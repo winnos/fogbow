@@ -178,6 +178,7 @@ pub struct ActionContext {
     pub highlight_covered: bool,
     pub project_errors_available: bool,
     pub highlighting_status_hidden: bool,
+    pub server_out_of_memory: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -705,4 +706,8 @@ fn refresh_project_errors(c: &ActionContext) -> bool {
 
 fn visible_highlighting_level(c: &ActionContext) -> bool {
     highlight_level(c) && !c.highlighting_status_hidden
+}
+
+fn server_out_of_memory(c: &ActionContext) -> bool {
+    c.server_out_of_memory && c.server_restartable
 }

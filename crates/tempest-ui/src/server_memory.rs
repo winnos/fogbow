@@ -6,9 +6,11 @@ use crate::{
         lsp::Environment,
         menu::Row,
         server_memory::{self, Readout},
+        settings_write::edit_number,
         tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length},
+    typescript::SettingWrite,
 };
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
@@ -26,6 +28,7 @@ enum Reading {
 struct OutOfMemory {
     epoch: u64,
     limit_mb: u32,
+    error: Option<String>,
 }
 
 pub(crate) struct Host {
@@ -36,6 +39,7 @@ pub(crate) struct Host {
     bounds: Rc<Cell<Rect>>,
     menu_generation: Option<usize>,
     out_of_memory: Option<OutOfMemory>,
+    pub(crate) physical_mb: Option<u64>,
 }
 
 impl Host {
@@ -49,6 +53,7 @@ impl Host {
             bounds: Rc::default(),
             menu_generation: None,
             out_of_memory: None,
+            physical_mb: None,
         }
     }
 }
@@ -170,11 +175,14 @@ impl Foundation {
             return;
         }
         self.commit_composition();
-        self.open_choice_menu(
-            vec![Row::action(ActionId::RestartLanguageServer, &context, true)],
-            anchor,
-            cx,
-        );
+        let mut rows = Vec::new();
+        if self.out_of_memory().is_some() {
+            let mut more = Row::action(ActionId::RestartServerWithMoreMemory, &context, true);
+            more.label = Some("Restart with More Memory".into());
+            rows.push(more);
+        }
+        rows.push(Row::action(ActionId::RestartLanguageServer, &context, true));
+        self.open_choice_menu(rows, anchor, cx);
         self.server_memory.menu_generation = Some(self.menu_generation);
     }
 
@@ -210,27 +218,109 @@ impl Foundation {
             )
     }
 
-    pub(crate) fn receive_server_out_of_memory(&mut self, server: ServerId, limit_mb: u32) {
-        if self.lsp_status.server == Some(server) {
-            self.server_memory.out_of_memory = Some(OutOfMemory {
-                epoch: self.lsp_epoch,
-                limit_mb,
-            });
+    fn out_of_memory(&self) -> Option<&OutOfMemory> {
+        self.server_memory
+            .out_of_memory
+            .as_ref()
+            .filter(|notice| notice.epoch == self.lsp_epoch)
+    }
+
+    fn record_out_of_memory(&mut self, limit_mb: u32) {
+        self.server_memory.out_of_memory = Some(OutOfMemory {
+            epoch: self.lsp_epoch,
+            limit_mb,
+            error: None,
+        });
+    }
+
+    pub(crate) fn receive_server_out_of_memory(
+        &mut self,
+        server: ServerId,
+        limit_mb: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lsp_status.server != Some(server) {
+            return;
+        }
+        self.record_out_of_memory(limit_mb);
+        if self.server_memory.physical_mb.is_none() && self.server_memory.override_mb.is_none() {
+            let reading = cx.background_spawn(async { server_memory::physical_memory_mb() });
+            cx.spawn(async move |this, cx| {
+                let physical_mb = reading.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.server_memory.physical_mb = Some(physical_mb);
+                    if this.out_of_memory().is_some() {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
+    pub(crate) fn seed_server_out_of_memory(&mut self, limit_mb: u32, physical_mb: u64) {
+        self.server_memory.override_mb = None;
+        self.server_memory.physical_mb = Some(physical_mb);
+        self.record_out_of_memory(limit_mb);
+    }
+
     pub(crate) fn out_of_memory_message(&self) -> Option<String> {
-        let notice = self
-            .server_memory
-            .out_of_memory
-            .as_ref()
-            .filter(|notice| notice.epoch == self.lsp_epoch)?;
-        let limit = if notice.limit_mb == 0 {
+        let limit_mb = self.out_of_memory()?.limit_mb;
+        let limit = if limit_mb == 0 {
             "automatic limit".into()
         } else {
-            format!("{} MB", notice.limit_mb)
+            format!("{limit_mb} MB")
         };
         Some(format!("TypeScript ran out of memory ({limit})"))
+    }
+
+    pub(crate) fn next_server_memory_limit(&self) -> Option<u32> {
+        if self.server_memory.override_mb.is_some() {
+            return None;
+        }
+        server_memory::next_limit(
+            self.out_of_memory()?.limit_mb,
+            self.server_memory.physical_mb?,
+        )
+    }
+
+    pub(crate) fn write_memory_limit(
+        &mut self,
+        mb: u32,
+        cx: &mut Context<Self>,
+    ) -> Result<(), (&'static str, String)> {
+        self.write_setting(
+            |source| edit_number(source, "typescript.tsserver.maxMemory", Some(mb)),
+            SettingWrite::ServerMemory,
+            cx,
+        )
+    }
+
+    pub(crate) fn restart_server_with_more_memory(&mut self, cx: &mut Context<Self>) {
+        if !ActionId::RestartServerWithMoreMemory
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        let Some(mb) = self.next_server_memory_limit() else {
+            return;
+        };
+        match self.write_memory_limit(mb, cx) {
+            Ok(()) => {
+                self.restart_language_server(cx);
+            }
+            Err((summary, detail)) => {
+                if let Some(notice) = &mut self.server_memory.out_of_memory {
+                    notice.error = Some(format!("{summary}. {detail}"));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn out_of_memory_tooltip(&self) -> Option<&str> {
+        self.out_of_memory()?.error.as_deref()
     }
 
     pub(crate) fn out_of_memory_status(&self, a: &ThemeAdapter) -> Option<AnyElement> {
@@ -239,7 +329,6 @@ impl Foundation {
         let label = div()
             .id("language-server-status")
             .debug_selector(|| "typescript-out-of-memory".into())
-            .pl(length(a.scales.space.step_1_5))
             .flex()
             .items_center()
             .gap(length(a.scales.space.step_2))
@@ -251,6 +340,74 @@ impl Foundation {
                     .size(length(a.scales.metric.icon_sm)),
             )
             .child(message);
-        Some(self.typescript_widget_click(label, a).into_any_element())
+        let notice = div()
+            .id("typescript-memory-notice")
+            .pl(length(a.scales.space.step_1_5))
+            .flex()
+            .items_center()
+            .gap(length(a.scales.space.step_2))
+            .child(self.typescript_widget_click(label, a))
+            .children(self.out_of_memory_control(a));
+        Some(if let Some(error) = self.out_of_memory_tooltip() {
+            self.tooltips
+                .anchor(
+                    "typescript-memory-notice",
+                    crate::state::tooltip::Content::Text(error.into()),
+                    notice,
+                    a,
+                )
+                .into_any_element()
+        } else {
+            notice.into_any_element()
+        })
+    }
+
+    fn out_of_memory_control(&self, a: &ThemeAdapter) -> Option<AnyElement> {
+        if let Some(mb) = self.next_server_memory_limit() {
+            return Some(
+                div()
+                    .id("restart-server-with-more-memory")
+                    .debug_selector(|| "restart-server-with-more-memory".into())
+                    .px(length(a.scales.space.step_2))
+                    .rounded(length(a.scales.radius.sm))
+                    .bg(color(a.theme.color.fill_active))
+                    .text_color(color(a.theme.color.text_primary))
+                    .hover(|el| el.bg(color(a.theme.color.fill_hover)))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|event, window, cx| {
+                        if matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
+                            window.dispatch_action(
+                                Box::new(actions::RestartServerWithMoreMemory),
+                                cx,
+                            );
+                        }
+                    })
+                    .child(format!("Restart with {mb} MB"))
+                    .into_any_element(),
+            );
+        }
+        let (selector, text) = if self.server_memory.override_mb.is_some() {
+            (
+                "typescript-memory-fixed",
+                "Limit is fixed by TEMPEST_TSSERVER_MAX_MEMORY_MB",
+            )
+        } else if self.server_memory.physical_mb? == 0 {
+            (
+                "typescript-memory-unavailable",
+                "Could not determine this Mac’s memory",
+            )
+        } else {
+            (
+                "typescript-memory-at-cap",
+                "Already at the largest limit for this Mac",
+            )
+        };
+        Some(
+            div()
+                .debug_selector(move || selector.into())
+                .child(text)
+                .into_any_element(),
+        )
     }
 }

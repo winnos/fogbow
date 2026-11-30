@@ -26,6 +26,7 @@ language_actions! {
     NextProblem => next_problem,
     PreviousProblem => previous_problem,
     TypeScriptServerMenu => toggle_typescript_server_menu,
+    RestartServerWithMoreMemory => restart_server_with_more_memory,
 }
 pub(crate) fn register(
     element: Stateful<Div>,

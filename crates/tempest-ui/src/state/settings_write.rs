@@ -30,10 +30,6 @@ pub(crate) fn edit_tsdk(source: &str, tsdk: &str) -> Result<(String, Settings), 
     Ok((edited, after))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Used by the TypeScript memory settings writer")
-)]
 pub(crate) fn edit_number(
     source: &str,
     key: &str,

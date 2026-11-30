@@ -1563,3 +1563,9 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `server-memory-warning` | Squall Light | **3.6 GB** uses the memory warning colour with the 4096 MB limit. | pending-manager |
 | `server-memory-menu` | Squall Dark | The TypeScript widget anchors a menu with **Restart Language Server**. | pending-manager |
 | `server-memory-menu` | Squall Light | The TypeScript widget anchors a menu with **Restart Language Server**. | pending-manager |
+| `server-out-of-memory` | Squall Dark | The error-tinted TypeScript notice shows the 4096 MB limit and **Restart with 6144 MB**. | pending-manager |
+| `server-out-of-memory` | Squall Light | The error-tinted TypeScript notice shows the 4096 MB limit and **Restart with 6144 MB**. | pending-manager |
+| `server-out-of-memory-menu` | Squall Dark | The notice label anchors a menu with **Restart with More Memory** and **Restart Language Server**. | pending-manager |
+| `server-out-of-memory-menu` | Squall Light | The notice label anchors a menu with **Restart with More Memory** and **Restart Language Server**. | pending-manager |
+| `server-out-of-memory-largest` | Squall Dark | The notice shows **Already at the largest limit for this Mac** beside the stopped label. | pending-manager |
+| `server-out-of-memory-largest` | Squall Light | The notice shows **Already at the largest limit for this Mac** beside the stopped label. | pending-manager |

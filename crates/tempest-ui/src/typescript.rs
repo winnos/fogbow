@@ -11,6 +11,12 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+use tempest_project::jsonc::ConfigError;
+
+pub(crate) enum SettingWrite {
+    TypeScriptVersion,
+    ServerMemory,
+}
 
 impl Foundation {
     pub(crate) fn open_typescript_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -60,6 +66,19 @@ impl Foundation {
         tsdk: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), (&'static str, String)> {
+        self.write_setting(
+            |source| edit_tsdk(source, tsdk),
+            SettingWrite::TypeScriptVersion,
+            cx,
+        )
+    }
+
+    pub(crate) fn write_setting(
+        &mut self,
+        edit: impl FnOnce(&str) -> Result<(String, settings::Settings), ConfigError>,
+        change: SettingWrite,
+        cx: &mut Context<Self>,
+    ) -> Result<(), (&'static str, String)> {
         let write_error = |error: io::Error| ("Could not update settings.json", error.to_string());
         let Some(directory) = self.config_directory.clone() else {
             return Err((
@@ -86,7 +105,12 @@ impl Foundation {
             if doc.dirty || doc.file.is_none() {
                 return Err((
                     "Save settings.json first",
-                    "Finish saving the settings tab before choosing a TypeScript version.".into(),
+                    match change {
+                        SettingWrite::TypeScriptVersion =>
+                            "Finish saving the settings tab before choosing a TypeScript version.",
+                        SettingWrite::ServerMemory =>
+                            "Finish saving the settings tab before changing the TypeScript memory limit.",
+                    }.into(),
                 ));
             }
         }
@@ -102,8 +126,8 @@ impl Foundation {
         };
         let exists = source.is_some();
         let source = source.unwrap_or_else(settings::default_file);
-        let (edited, settings) = edit_tsdk(&source, tsdk)
-            .map_err(|error| ("Fix settings.json first", error.to_string()))?;
+        let (edited, settings) =
+            edit(&source).map_err(|error| ("Fix settings.json first", error.to_string()))?;
         if edited != source {
             #[cfg(test)]
             if let Some(before_publish) = self.test_before_settings_publish.take() {
@@ -116,9 +140,16 @@ impl Foundation {
             if !same_source
                 || !publish_settings(&destination, exists, &edited).map_err(write_error)?
             {
-                self.apply_settings(read_settings(&directory), cx);
-                let mut detail =
-                    "Choose the TypeScript version again to use the current settings.".to_owned();
+                let mut detail = match change {
+                    SettingWrite::TypeScriptVersion => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Choose the TypeScript version again to use the current settings."
+                    }
+                    SettingWrite::ServerMemory => {
+                        "Try the restart again to use the current settings."
+                    }
+                }
+                .to_owned();
                 if latest_destination == destination
                     && let Some(id) = tab
                     && let Err(error) = self.reload_picker_settings_tab(id, &destination, cx)

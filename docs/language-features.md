@@ -447,3 +447,15 @@ its asynchronous log writer can send the queued `window/logMessage` exit line.
 
 When Tempest detects an out-of-memory stop, it skips the automatic retry and
 the TypeScript status widget shows the limit that was in use.
+Click **Restart with N MB** to save the higher limit and
+restart. Click the notice text to open the menu with **Restart with More
+Memory** and **Restart Language Server**. The latter applies the configured
+limit as usual. The Command Palette also offers **Restart TypeScript Server
+with More Memory** when a higher limit is available.
+
+The next limit is the first higher value in 3072, 4096, 6144, 8192, 12288 and
+16384 MB that fits within half the Mac’s physical memory. Auto starts from 4096
+MB on this ladder. If no higher value fits, the notice says the server is already
+at the largest limit for this Mac. A positive `TEMPEST_TSSERVER_MAX_MEMORY_MB`
+fixes the limit and hides the button. If Tempest cannot save the new limit, the
+notice stays available and its tooltip shows the reason.

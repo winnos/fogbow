@@ -2722,6 +2722,36 @@ pub const SCENES: &[Scene] = &[
             Step::Analysis(AnalysisScene::ServerMenu),
         ],
     },
+    Scene {
+        name: "server-out-of-memory",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::OutOfMemory),
+        ],
+    },
+    Scene {
+        name: "server-out-of-memory-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::OutOfMemoryMenu),
+        ],
+    },
+    Scene {
+        name: "server-out-of-memory-largest",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::OutOfMemoryLargest),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3313,6 +3343,12 @@ mod tests {
             ("server-memory-status", AnalysisScene::MemoryStatus),
             ("server-memory-warning", AnalysisScene::MemoryWarning),
             ("server-memory-menu", AnalysisScene::ServerMenu),
+            ("server-out-of-memory", AnalysisScene::OutOfMemory),
+            ("server-out-of-memory-menu", AnalysisScene::OutOfMemoryMenu),
+            (
+                "server-out-of-memory-largest",
+                AnalysisScene::OutOfMemoryLargest,
+            ),
         ];
         let registered: Vec<_> = SCENES
             .iter()

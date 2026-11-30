@@ -190,7 +190,7 @@ impl Foundation {
                 self.inlay_refresh_requested(generation, cx)
             }
             Event::OutOfMemory { server, limit_mb } => {
-                self.receive_server_out_of_memory(server, limit_mb);
+                self.receive_server_out_of_memory(server, limit_mb, cx);
             }
             _ => (),
         }

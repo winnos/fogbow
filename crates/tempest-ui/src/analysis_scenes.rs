@@ -140,6 +140,10 @@ impl Foundation {
                 }
                 AnalysisScene::MemoryWarning => self.seed_analysis_memory(3648),
                 AnalysisScene::ServerMenu => self.seed_analysis_memory(412),
+                AnalysisScene::OutOfMemory | AnalysisScene::OutOfMemoryMenu => {
+                    self.seed_server_out_of_memory(4096, 32768);
+                }
+                AnalysisScene::OutOfMemoryLargest => self.seed_server_out_of_memory(16384, 32768),
                 _ => {}
             }
             self.flush_analysis();
@@ -153,7 +157,11 @@ impl Foundation {
                 menu.animate = false;
             }
         }
-        if scene == AnalysisScene::ServerMenu && self.menu.is_none() {
+        if matches!(
+            scene,
+            AnalysisScene::ServerMenu | AnalysisScene::OutOfMemoryMenu
+        ) && self.menu.is_none()
+        {
             self.toggle_typescript_server_menu(cx);
             if let Some(menu) = &mut self.menu {
                 menu.animate = false;
@@ -247,6 +255,20 @@ impl Foundation {
                         .iter()
                         .any(|row| row.action == Some(ActionId::RestartLanguageServer))
             }),
+            AnalysisScene::OutOfMemory => self.next_server_memory_limit() == Some(6144),
+            AnalysisScene::OutOfMemoryMenu => {
+                self.next_server_memory_limit() == Some(6144)
+                    && self.menu.as_ref().is_some_and(|menu| {
+                        !menu.animate
+                            && menu.state.levels[0].rows.iter().map(|row| row.action).eq([
+                                Some(ActionId::RestartServerWithMoreMemory),
+                                Some(ActionId::RestartLanguageServer),
+                            ])
+                    })
+            }
+            AnalysisScene::OutOfMemoryLargest => {
+                self.out_of_memory_message().is_some() && self.next_server_memory_limit().is_none()
+            }
             _ => false,
         }
     }
@@ -260,6 +282,9 @@ impl Foundation {
             AnalysisScene::MemoryStatus
             | AnalysisScene::MemoryWarning
             | AnalysisScene::ServerMenu => QUIET_FILE,
+            AnalysisScene::OutOfMemory
+            | AnalysisScene::OutOfMemoryMenu
+            | AnalysisScene::OutOfMemoryLargest => QUIET_FILE,
             _ => return None,
         };
         Some(self.canonical_file_operation_root.as_ref()?.join(file))
@@ -433,6 +458,19 @@ mod tests {
                 AnalysisScene::ServerMenu => {
                     assert!(work.bounds("menu-row-0-0").is_some());
                 }
+                AnalysisScene::OutOfMemory | AnalysisScene::OutOfMemoryMenu => {
+                    assert!(work.bounds("typescript-out-of-memory").is_some());
+                    assert!(work.bounds("restart-server-with-more-memory").is_some());
+                    if kind == AnalysisScene::OutOfMemoryMenu {
+                        assert!(work.bounds("menu-row-0-0").is_some());
+                        assert!(work.bounds("menu-row-0-1").is_some());
+                    }
+                }
+                AnalysisScene::OutOfMemoryLargest => {
+                    assert!(work.bounds("typescript-out-of-memory").is_some());
+                    assert!(work.bounds("typescript-memory-at-cap").is_some());
+                    assert!(work.bounds("restart-server-with-more-memory").is_none());
+                }
                 _ => {}
             }
         }
@@ -443,9 +481,9 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let mut work = Workbench::new(project.path(), cx);
         work.update(|view, window, cx| {
-            view.arrange_analysis_scene(AnalysisScene::OutOfMemory, window, cx);
+            view.arrange_analysis_scene(AnalysisScene::ServerSettings, window, cx);
         });
         work.settle();
-        assert!(!work.read(|view, _| view.analysis_scene_ready(AnalysisScene::OutOfMemory)));
+        assert!(!work.read(|view, _| view.analysis_scene_ready(AnalysisScene::ServerSettings)));
     }
 }

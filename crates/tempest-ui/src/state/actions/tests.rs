@@ -1139,6 +1139,16 @@ fn enabled_rule_table() {
                 .chain([TypeScriptServerMenu])
                 .collect(),
         ),
+        (
+            ActionContext {
+                server_out_of_memory: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([RestartServerWithMoreMemory])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1263,6 +1273,7 @@ fn enabled_rule_table() {
             RefreshProjectErrors,
             HighlightingLevel,
             TypeScriptServerMenu,
+            RestartServerWithMoreMemory,
         ]))
         .copied()
         .collect()
@@ -1597,6 +1608,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RefreshProjectErrors,
         HighlightingLevel,
         TypeScriptServerMenu,
+        RestartServerWithMoreMemory,
     ]
     .into_iter()
     .collect();
@@ -1828,4 +1840,20 @@ fn attach_requires_a_project_and_no_live_session() {
             );
         }
     }
+}
+
+#[test]
+fn a_more_memory_restart_is_unbound_and_requires_an_available_limit() {
+    let spec = ActionId::RestartServerWithMoreMemory.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    let mut context = ready();
+    assert!(!spec.enabled(&context, true));
+    context.server_out_of_memory = true;
+    assert!(spec.enabled(&context, true));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
+    context.dialog_open = false;
+    context.server_restartable = false;
+    assert!(!spec.enabled(&context, true));
 }

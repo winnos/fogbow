@@ -1683,6 +1683,7 @@ impl Foundation {
             dock_focused: self.dock_focused(),
             highlight_covered: self.highlighting_document().is_some(),
             highlighting_status_hidden: self.analysis_status.hidden,
+            server_out_of_memory: self.next_server_memory_limit().is_some(),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();

@@ -1,6 +1,7 @@
 //! TypeScript server memory settings and display.
 
 pub const DEFAULT_MB: u32 = 4096;
+pub const LADDER: [u32; 6] = [3072, 4096, 6144, 8192, 12288, 16384];
 
 pub fn env_override(value: Option<&str>) -> Option<u32> {
     value
@@ -10,6 +11,38 @@ pub fn env_override(value: Option<&str>) -> Option<u32> {
 
 pub fn start_limit(override_mb: Option<u32>, setting_mb: u32) -> u32 {
     override_mb.unwrap_or(setting_mb)
+}
+
+pub fn next_limit(current_mb: u32, physical_mb: u64) -> Option<u32> {
+    let current = if current_mb == 0 {
+        DEFAULT_MB
+    } else {
+        current_mb
+    };
+    LADDER
+        .into_iter()
+        .find(|&mb| mb > current && u64::from(mb) <= physical_mb / 2)
+}
+
+pub(crate) fn physical_memory_mb() -> u64 {
+    use std::{process::Command, sync::OnceLock};
+
+    static PHYSICAL_MB: OnceLock<u64> = OnceLock::new();
+    *PHYSICAL_MB.get_or_init(|| {
+        Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                std::str::from_utf8(&output.stdout)
+                    .ok()?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .map_or(0, |bytes| bytes / MB)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,5 +166,23 @@ mod tests {
             readout(&sample(3127, 60), 4096),
             readout(&sample(3130, 61), 4096)
         );
+    }
+
+    #[test]
+    fn the_next_limit_is_the_first_rung_above_and_never_past_half_of_memory() {
+        for (current, physical, next) in [
+            (64, 8192, Some(3072)),
+            (3072, 8192, Some(4096)),
+            (4096, 12287, None),
+            (4096, 12288, Some(6144)),
+            (0, 12288, Some(6144)),
+            (6144, 16384, Some(8192)),
+            (8192, 24576, Some(12288)),
+            (12288, 32768, Some(16384)),
+            (16384, 65536, None),
+            (4096, 0, None),
+        ] {
+            assert_eq!(next_limit(current, physical), next);
+        }
     }
 }
