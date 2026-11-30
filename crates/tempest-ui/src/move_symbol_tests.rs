@@ -27,7 +27,14 @@ const SCRIPT: &str = r#"
             send(dict(id=message['id'], result=json.load(source)))
     if method == 'workspace/executeCommand':
         with open(log + '.edits') as source:
-            send(dict(id=message['id'], result=json.load(source)))
+            edits = json.load(source)
+        if os.path.exists(log + '.hold'):
+            import time
+            open(log + '.waiting', 'w').close()
+            deadline = time.monotonic() + 20
+            while not os.path.exists(log + '.release') and time.monotonic() < deadline:
+                time.sleep(0.01)
+        send(dict(id=message['id'], result=edits))
 "#;
 
 fn data(fixture: &Fixture, suffix: &str, value: Value) {
@@ -350,6 +357,46 @@ fn wildcard_exports_ignore_bare_packages_private_names_and_defaults(cx: &mut Tes
         query(work, "geometry");
         work.keys("enter");
         assert_preview(work, fixture, &destination);
+    });
+}
+
+#[gpui::test]
+fn editing_a_pending_new_path_discards_the_old_reply(cx: &mut TestAppContext) {
+    run(cx, &[MOVE], |work, fixture, source| {
+        open_chooser(work);
+        work.keys("enter");
+        let old = work.root.join("area.ts");
+        reply_with_move(fixture, source, &old, true);
+        data(fixture, "hold", Value::Null);
+        work.keys("enter");
+        let waiting = fixture.log.with_extension("jsonl.waiting");
+        work.until("the first move reply is held by the server", |_| {
+            waiting.is_file()
+        });
+        work.keys("cmd-a");
+        work.visual.simulate_input("renamed.ts");
+        work.settle();
+        let stopped_while_waiting = work.bounds("move-symbol-message").is_none();
+
+        let renamed = work.root.join("renamed.ts");
+        reply_with_move(fixture, source, &renamed, true);
+        work.keys("enter");
+        data(fixture, "release", Value::Null);
+
+        work.until("a move preview opens", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        let requests = execute(fixture);
+        assert_eq!(requests.len(), 2, "the changed path must submit a new move");
+        assert_eq!(
+            requests[1]["params"]["arguments"][1]["interactiveRefactorArguments"]["targetFile"],
+            json!(renamed)
+        );
+        assert!(stopped_while_waiting);
+        work.click("refactor-preview-apply");
+        applied(work);
+        assert_eq!(fs::read_to_string(&renamed).unwrap(), SOURCE);
+        assert!(!old.exists());
     });
 }
 

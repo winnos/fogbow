@@ -51,6 +51,7 @@ pub(crate) struct Session {
     filter_revision: Arc<AtomicU64>,
     requested_query: Option<String>,
     request: Option<Task<()>>,
+    requested_path_revision: Option<u64>,
     pub(crate) path_mode: bool,
     pub(crate) message: Option<String>,
 }
@@ -178,6 +179,7 @@ impl Foundation {
             filter_revision: Arc::default(),
             requested_query: None,
             request: None,
+            requested_path_revision: None,
             path_mode: false,
             message: None,
         });
@@ -208,6 +210,7 @@ impl Foundation {
             return;
         };
         if session.path_mode {
+            self.cancel_edited_move_path(cx);
             return;
         }
         if session.destinations.is_none() {
@@ -410,6 +413,7 @@ impl Foundation {
         session.filter_revision.fetch_add(1, Ordering::Relaxed);
         session.requested_query = None;
         session.request = None;
+        session.requested_path_revision = None;
         session.message = None;
         self.input.composition_generation += 1;
         self.input.line_bounds = None;
@@ -425,6 +429,7 @@ impl Foundation {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_edited_move_path(cx);
         let session = self.move_symbol().unwrap();
         if session.request.is_some() {
             return;
@@ -443,6 +448,9 @@ impl Foundation {
         let target = session.target.clone();
         let root = session.root.clone();
         let generation = session.generation;
+        let path_revision = session
+            .path_mode
+            .then(|| self.line_input.as_ref().unwrap().revision);
         let versions = self.refactor_sources().versions();
         let window = window.window_handle();
         self.move_symbol.as_mut().unwrap().message = None;
@@ -453,7 +461,7 @@ impl Foundation {
                 .spawn(async move { destination.check(&root, source.path(), &choices) })
                 .await;
             let Ok(request) = this.update(cx, |this, _| -> Result<_, String> {
-                this.check_move_request(generation, &target)?;
+                this.check_move_request(generation, &target, path_revision)?;
                 let path = checked?;
                 let action = with_move_target(&this.move_symbol().unwrap().action, &path)
                     .ok_or_else(|| "TypeScript could not move to that path".to_owned())?;
@@ -479,7 +487,7 @@ impl Foundation {
             let result = match answer {
                 Ok(delivered) => {
                     let Ok(plan) = this.update(cx, |this, cx| {
-                        this.check_move_request(generation, &target)?;
+                        this.check_move_request(generation, &target, path_revision)?;
                         this.resolve_intention(delivered, &target, "Move to File", &versions, cx)
                             .ok_or_else(|| model::NO_CHANGES.to_owned())
                     }) else {
@@ -494,19 +502,54 @@ impl Foundation {
             };
             let _ = window.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.finish_move_symbol(generation, &target, result, window, cx)
+                    this.finish_move_symbol(generation, &target, path_revision, result, window, cx)
                 });
             });
         });
-        self.move_symbol.as_mut().unwrap().request = Some(task);
+        let session = self.move_symbol.as_mut().unwrap();
+        session.request = Some(task);
+        session.requested_path_revision = path_revision;
         cx.notify();
     }
 
-    fn check_move_request(&self, generation: u64, target: &Target) -> Result<(), String> {
+    fn move_path_is_current(&self, revision: Option<u64>) -> bool {
+        self.move_symbol().is_some_and(|session| match revision {
+            Some(revision) => {
+                session.path_mode
+                    && self.line_input.as_ref().is_some_and(|input| {
+                        input.revision == revision && input.composition().is_none()
+                    })
+            }
+            None => !session.path_mode,
+        })
+    }
+
+    fn cancel_edited_move_path(&mut self, cx: &mut Context<Self>) {
+        let Some(revision) = self
+            .move_symbol()
+            .and_then(|session| session.requested_path_revision)
+        else {
+            return;
+        };
+        if !self.move_path_is_current(Some(revision)) {
+            let session = self.move_symbol.as_mut().unwrap();
+            session.request = None;
+            session.requested_path_revision = None;
+            cx.notify();
+        }
+    }
+
+    fn check_move_request(
+        &self,
+        generation: u64,
+        target: &Target,
+        path_revision: Option<u64>,
+    ) -> Result<(), String> {
         if self.move_symbol().is_none_or(|session| {
             session.generation != generation
                 || self.canonical_file_operation_root.as_ref() != Some(&session.root)
         }) || self.intentions_target().as_ref() != Some(target)
+            || !self.move_path_is_current(path_revision)
         {
             return Err(STALE.into());
         }
@@ -518,19 +561,23 @@ impl Foundation {
         &mut self,
         generation: u64,
         target: &Target,
+        path_revision: Option<u64>,
         result: Result<EditPlan, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self
-            .move_symbol
-            .as_mut()
-            .filter(|session| session.generation == generation)
-        else {
+        self.cancel_edited_move_path(cx);
+        let Some(session) = self.move_symbol.as_mut().filter(|session| {
+            session.generation == generation && session.requested_path_revision == path_revision
+        }) else {
             return;
         };
         session.request = None;
-        match self.check_move_request(generation, target).and(result) {
+        session.requested_path_revision = None;
+        match self
+            .check_move_request(generation, target, path_revision)
+            .and(result)
+        {
             Ok(plan) => {
                 self.close_popup(window, cx);
                 let mut origin = Origin::new(&plan.label);
