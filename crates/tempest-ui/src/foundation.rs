@@ -1521,7 +1521,7 @@ impl Foundation {
         }
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
-        self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+        self.replace_dialog(Some(crate::state::dialog::Dialog::about(
             ActionId::About.spec().title.into(),
             format!("Tempest {}", env!("CARGO_PKG_VERSION")),
         )));

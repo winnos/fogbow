@@ -399,3 +399,5 @@ mod tsconfig_chooser;
 pub mod install_notice;
 #[cfg(test)]
 mod install_notice_tests;
+
+mod about;

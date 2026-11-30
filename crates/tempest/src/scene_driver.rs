@@ -553,6 +553,7 @@ pub fn start(
             let arranged = arranged && git_ready;
             let arranged = arranged && search_ready;
             let arranged = arranged && debug_ready;
+            let arranged = arranged && (scene.name != "dialog-about" || cx.update(|_, cx| view.read(cx).about_dialog_visible()).unwrap_or(false));
             let test_ready = test_scene.zip(test_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
                 if !foreground || !steps_arranged {
                     return false;
@@ -942,6 +943,7 @@ fn arrange(
             Step::Insight(_) => {}
             Step::View(_) => {}
             Step::HistoryRun(_) => {}
+            Step::About => view.request_about(cx),
         }
     }
 }
@@ -1788,6 +1790,7 @@ mod tests {
             Step::RecentFiles,
             Step::GoToLine,
             Step::Switcher,
+            Step::About,
         ] {
             assert!(
                 !base_step(&step),
@@ -2797,5 +2800,43 @@ mod tests {
         );
         drop(temporary);
         assert!(!root.exists());
+    }
+
+    #[gpui::test]
+    fn dialog_about_scene_is_ready_when_the_branded_overlay_is_visible(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let scene = tempest_ui::state::scenes::find("dialog-about").unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let view = window.root(cx).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, app| {
+            view.update(app, |view, cx| {
+                if view.trust_dialog_visible() {
+                    view.answer_folder_trust(false, cx);
+                }
+                assert!(features_main(scene));
+                arrange(scene, false, view, window, cx);
+                assert!(!view.about_dialog_visible());
+                // The live driver's definition readiness controls when it calls this pass.
+                arrange(scene, true, view, window, cx);
+                assert!(view.about_dialog_visible());
+            })
+        });
+        visual.run_until_parked();
+        let panel = visual.debug_bounds("modal-panel").unwrap();
+        let glyph = visual.debug_bounds("dialog-glyph").unwrap();
+        assert!(panel.contains(&glyph.center()));
     }
 }

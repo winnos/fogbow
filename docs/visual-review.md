@@ -1639,3 +1639,4 @@ Hover and click a pinned header to jump to its first row, then scroll again.
 | Scene | Squall Dark | Squall Light | What to check |
 |---|---|---|---|
 | `welcome` | pending-manager | pending-manager | The Tempest mark sits left of the title, tinted with the accent colour. |
+| `dialog-about` | pending-manager | pending-manager | The About dialog shows the Tempest mark in the accent colour beside the title, with the version below and one OK button. |

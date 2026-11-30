@@ -86,6 +86,7 @@ pub enum Step {
     Insight(InsightScene),
     View(ViewScene),
     HistoryRun(super::history_run_scenes::HistoryRunScene),
+    About,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -2929,6 +2930,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "dialog-about",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::About,
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3560,5 +3573,21 @@ mod tests {
         let scene = find("perf-history").unwrap();
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required);
+    }
+
+    #[test]
+    fn about_scene_uses_the_main_project_layout() {
+        let scene = find("dialog-about").unwrap();
+        assert!(scene.tree_required && !scene.tooltip_required);
+        assert_eq!(
+            scene.steps,
+            &[
+                Step::ShowShell,
+                Step::MainTree,
+                Step::MainDocuments,
+                Step::FocusEditor,
+                Step::About,
+            ]
+        );
     }
 }
