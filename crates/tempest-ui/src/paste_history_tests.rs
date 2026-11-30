@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use gpui::{
     Bounds, ClipboardItem, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
     VisualTestContext, point, size,
@@ -26,7 +24,7 @@ impl Work {
     fn new(cx: &mut TestAppContext, source: &str, entries: &[&str]) -> Self {
         let (temp, owner, mut visual) = setup(cx, source.as_bytes());
         visual.update(|_, cx| {
-            install(Box::new(FixedProbe), PathBuf::new(), None, cx);
+            install(Box::new(FixedProbe), temp.path().to_owned(), None, cx);
             for entry in entries {
                 write(ClipboardItem::new_string((*entry).into()), cx);
             }
@@ -142,7 +140,12 @@ fn opening_the_popup_first_records_an_outside_copy(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &[]);
     work.visual.update(|_, cx| {
         let probe = FakeProbe::default();
-        install(Box::new(probe.clone()), PathBuf::new(), None, cx);
+        install(
+            Box::new(probe.clone()),
+            work.temp.path().to_owned(),
+            None,
+            cx,
+        );
         cx.write_to_clipboard(ClipboardItem::new_string("outside copy".into()));
         probe.count.set(1);
     });
@@ -511,7 +514,7 @@ fn the_large_history_lays_out_only_visible_rows(cx: &mut TestAppContext) {
     work.visual.update(|_, cx| {
         install(
             Box::new(FixedProbe),
-            PathBuf::new(),
+            work.temp.path().to_owned(),
             Some(&Settings {
                 clipboard_history_size: 2000,
                 ..Settings::default()

@@ -67,7 +67,7 @@ enum Change {
 }
 
 struct State {
-    persist: bool,
+    persist: Option<bool>,
     generation: u64,
     pending: Option<Change>,
 }
@@ -79,21 +79,30 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn new(directory: PathBuf, persist: bool) -> Self {
+    pub(crate) fn new(directory: PathBuf, persist: Option<bool>) -> Self {
         Self {
             directory,
             state: Mutex::new(State {
                 persist,
                 generation: 0,
-                pending: None,
+                pending: (persist == Some(false)).then_some(Change::Delete),
             }),
             serial: Mutex::new(()),
         }
     }
 
+    pub(crate) fn is_unconfigured(&self) -> bool {
+        self.state.lock().unwrap().persist.is_none()
+    }
+
+    pub(crate) fn load(&self) -> io::Result<Entries> {
+        let _serial = self.serial.lock().unwrap();
+        load(&self.directory)
+    }
+
     pub(crate) fn queue_save(&self, entries: impl FnOnce() -> Entries) -> bool {
         let mut state = self.state.lock().unwrap();
-        if !state.persist {
+        if state.persist != Some(true) {
             return false;
         }
         state.pending = Some(Change::Save(Snapshot::new(entries())));
@@ -107,10 +116,10 @@ impl Store {
         entries: impl FnOnce() -> Entries,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
-        if state.persist == persist && !(persist && trimmed) {
+        if state.persist == Some(persist) && !(persist && trimmed) {
             return false;
         }
-        state.persist = persist;
+        state.persist = Some(persist);
         state.generation += 1;
         state.pending = Some(if persist {
             Change::Save(Snapshot::new(entries()))
@@ -174,7 +183,7 @@ impl Store {
 
             before_rename();
             let state = self.state.lock().unwrap();
-            if state.persist && state.generation == generation {
+            if state.persist == Some(true) && state.generation == generation {
                 fs::rename(&path, self.directory.join(FILE_NAME))?;
             }
             Ok(())
@@ -225,7 +234,7 @@ mod tests {
     }
 
     fn save_fixture(directory: &Path) -> Store {
-        let store = Store::new(directory.to_owned(), true);
+        let store = Store::new(directory.to_owned(), Some(true));
         assert!(store.queue_save(entries));
         store.flush().unwrap();
         store
@@ -287,7 +296,7 @@ mod tests {
     #[test]
     fn a_save_from_an_old_settings_generation_discards_its_temporary_file() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::new(directory.path().to_owned(), true);
+        let store = Store::new(directory.path().to_owned(), Some(true));
         assert!(store.queue_save(entries));
         store
             .flush_with(|| {

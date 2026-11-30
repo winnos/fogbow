@@ -95,6 +95,25 @@ impl Model {
             .collect()
     }
 
+    pub(crate) fn restore_older(&mut self, entries: Vec<(String, Option<String>)>) {
+        let restored = Self::restore(entries, self.capacity);
+        for mut entry in restored.entries {
+            if self.entries.len() == self.capacity {
+                break;
+            }
+            if self
+                .entries
+                .iter()
+                .any(|current| current.text == entry.text)
+            {
+                continue;
+            }
+            entry.id = self.next_id;
+            self.next_id += 1;
+            self.entries.push_back(entry);
+        }
+    }
+
     pub fn restore(entries: Vec<(String, Option<String>)>, capacity: usize) -> Self {
         let mut model = Self::new(capacity);
         for (text, metadata) in entries.into_iter().rev() {

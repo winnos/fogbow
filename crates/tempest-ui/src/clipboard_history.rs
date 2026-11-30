@@ -4,11 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui::{App, ClipboardEntry, ClipboardItem, Global, Task};
 
-use crate::state::{
-    clipboard_history::Model,
-    clipboard_store::{self, Store},
-    settings::Settings,
-};
+use crate::state::{clipboard_history::Model, clipboard_store::Store, settings::Settings};
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const PRIVATE_PASTEBOARD_TYPES: [&str; 2] = [
@@ -83,12 +79,10 @@ pub fn install(
         || Settings::default().clipboard_history_size,
         |settings| settings.clipboard_history_size,
     ) as usize;
-    let persist = settings.is_some_and(|settings| settings.clipboard_history_persist);
-    let model = if persist {
-        Model::restore(
-            clipboard_store::load(&directory).unwrap_or_default(),
-            capacity,
-        )
+    let persist = settings.map(|settings| settings.clipboard_history_persist);
+    let store = Arc::new(Store::new(directory, persist));
+    let model = if persist == Some(true) {
+        Model::restore(store.load().unwrap_or_default(), capacity)
     } else {
         Model::new(capacity)
     };
@@ -96,9 +90,12 @@ pub fn install(
         model,
         last_count: probe.change_count(),
         probe,
-        store: Arc::new(Store::new(directory, persist)),
+        store,
         _store_task: None,
     });
+    if persist == Some(false) {
+        schedule_store(cx);
+    }
     cx.on_app_quit(|cx| {
         if let Some(history) = cx.try_global::<History>() {
             flush_store(&history.store);
@@ -163,6 +160,11 @@ pub(crate) fn apply_settings(settings: &Settings, cx: &mut App) {
             .model
             .set_capacity(settings.clipboard_history_size as usize);
         let trimmed = history.model.len() != previous_len;
+        if settings.clipboard_history_persist && history.store.is_unconfigured() {
+            history
+                .model
+                .restore_older(history.store.load().unwrap_or_default());
+        }
         if history
             .store
             .configure(settings.clipboard_history_persist, trimmed, || {

@@ -62,8 +62,8 @@ fn assert_entries(cx: &App, expected: &[&str]) {
     assert_eq!(matches, Some(true), "clipboard history differed");
 }
 
-fn install_fixed(visual: &mut VisualTestContext) {
-    visual.update(|_, cx| install(Box::new(FixedProbe), PathBuf::new(), None, cx));
+fn install_fixed(directory: &Path, visual: &mut VisualTestContext) {
+    visual.update(|_, cx| install(Box::new(FixedProbe), directory.to_owned(), None, cx));
 }
 
 fn install_fake(cx: &mut App) -> FakeProbe {
@@ -74,8 +74,8 @@ fn install_fake(cx: &mut App) -> FakeProbe {
 
 #[gpui::test]
 fn editor_copy_and_cut_record_entries_with_their_line_metadata(cx: &mut TestAppContext) {
-    let (_temp, owner, mut visual) = setup(cx, b"first\nsecond\nthird");
-    install_fixed(&mut visual);
+    let (temp, owner, mut visual) = setup(cx, b"first\nsecond\nthird");
+    install_fixed(temp.path(), &mut visual);
 
     for (keys, expected) in [("cmd-c", "first\n"), ("down cmd-x", "second\n")] {
         visual.simulate_keystrokes(keys);
@@ -114,8 +114,8 @@ fn editor_copy_and_cut_record_entries_with_their_line_metadata(cx: &mut TestAppC
 
 #[gpui::test]
 fn text_field_copy_records_an_entry(cx: &mut TestAppContext) {
-    let (_temp, _owner, mut visual) = setup(cx, b"editor text");
-    install_fixed(&mut visual);
+    let (temp, _owner, mut visual) = setup(cx, b"editor text");
+    install_fixed(temp.path(), &mut visual);
     visual.simulate_keystrokes("cmd-f f i n d cmd-a cmd-c");
     visual.update(|_, cx| {
         assert_entries(cx, &["find"]);
@@ -133,7 +133,7 @@ fn copy_reference_and_copy_path_record_entries(cx: &mut TestAppContext) {
     let (temp, owner, mut visual) = setup(cx, b"first\nsecond");
     let root = temp.path().canonicalize().unwrap();
     let path = root.join("a.ts");
-    install_fixed(&mut visual);
+    install_fixed(temp.path(), &mut visual);
     owner.update(&mut visual, |view, cx| {
         view.project_root = Some(root);
         cx.notify();
@@ -163,8 +163,8 @@ fn show_console(owner: &Entity<Foundation>, step: Step, visual: &mut VisualTestC
 
 #[gpui::test]
 fn terminal_and_dock_copies_record_entries(cx: &mut TestAppContext) {
-    let (_temp, owner, mut visual) = setup(cx, b"editor text");
-    install_fixed(&mut visual);
+    let (temp, owner, mut visual) = setup(cx, b"editor text");
+    install_fixed(temp.path(), &mut visual);
 
     let mut expected = Vec::new();
     for (step, sample) in [
@@ -231,8 +231,8 @@ fn without_the_store_installed_copy_still_reaches_the_clipboard(cx: &mut TestApp
 
 #[gpui::test]
 fn lowering_the_size_setting_trims_the_history(cx: &mut TestAppContext) {
-    let (_temp, owner, mut visual) = setup(cx, b"editor text");
-    install_fixed(&mut visual);
+    let (temp, owner, mut visual) = setup(cx, b"editor text");
+    install_fixed(temp.path(), &mut visual);
     visual.update(|_, cx| {
         for sample in ["first", "second"] {
             write(ClipboardItem::new_string(sample.into()), cx);
@@ -587,8 +587,8 @@ fn newest_metadata(cx: &App) -> Option<serde_json::Value> {
 fn a_selection_cut_and_a_multi_caret_whole_line_copy_record_their_own_line_metadata(
     cx: &mut TestAppContext,
 ) {
-    let (_temp, owner, mut visual) = setup(cx, b"alpha\nbeta\ngamma\n");
-    install_fixed(&mut visual);
+    let (temp, owner, mut visual) = setup(cx, b"alpha\nbeta\ngamma\n");
+    install_fixed(temp.path(), &mut visual);
     owner.update(&mut visual, |view, cx| {
         view.select_at(0, false, false, cx);
         view.select_at(5, true, false, cx);
@@ -678,4 +678,104 @@ fn a_default_launch_writes_no_history_file_through_copy_cut_paste_and_quit(
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(project, [std::ffi::OsString::from("a.ts")]);
+}
+
+fn saved_history_fixture(directory: &Path) -> PathBuf {
+    let path = directory.join("clipboard-history.json");
+    fs::write(
+        &path,
+        r#"{"version":1,"entries":[{"text":"previous copy","metadata":null},{"text":"older copy","metadata":null}]}"#,
+    )
+    .unwrap();
+    path
+}
+
+#[gpui::test]
+fn startup_with_persistence_off_deletes_an_old_snapshot(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = saved_history_fixture(directory.path());
+    cx.update(|cx| {
+        install_at(directory.path(), &Settings::default(), cx);
+        assert_entries(cx, &[]);
+    });
+    cx.run_until_parked();
+    assert!(!path.exists(), "startup left the old history on disk");
+}
+
+#[gpui::test]
+fn startup_with_invalid_settings_restores_history_when_first_valid_settings_enable_it(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = saved_history_fixture(directory.path());
+    let contents = fs::read(&path).unwrap();
+    let invalid = crate::state::settings::load(&Settings::default(), Some("{"));
+    assert!(invalid.is_err());
+    cx.update(|cx| {
+        install(
+            Box::new(FixedProbe),
+            directory.path().to_owned(),
+            invalid.as_ref().ok(),
+            cx,
+        );
+        assert_entries(cx, &[]);
+        write(ClipboardItem::new_string("older copy".into()), cx);
+        write(ClipboardItem::new_string("session copy".into()), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        fs::read(&path).unwrap() == contents,
+        "startup changed the snapshot"
+    );
+
+    cx.update(|cx| {
+        let id = read(cx, |model| model.entries().next().unwrap().id).unwrap();
+        apply_settings(&persistent_settings(), cx);
+        assert_entries(cx, &["session copy", "older copy", "previous copy"]);
+        assert_eq!(
+            read(cx, |model| model.entries().next().unwrap().id),
+            Some(id)
+        );
+    });
+    cx.run_until_parked();
+    let saved = crate::state::clipboard_store::load(directory.path()).unwrap();
+    assert!(
+        saved.iter().map(|(text, _)| text.as_str()).eq([
+            "session copy",
+            "older copy",
+            "previous copy"
+        ]),
+        "saved snapshot missed session or restored entries"
+    );
+}
+
+#[gpui::test]
+fn startup_with_invalid_settings_deletes_history_when_first_valid_settings_disable_it(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = saved_history_fixture(directory.path());
+    let invalid = crate::state::settings::load(&Settings::default(), Some("{"));
+    assert!(invalid.is_err());
+    cx.update(|cx| {
+        install(
+            Box::new(FixedProbe),
+            directory.path().to_owned(),
+            invalid.as_ref().ok(),
+            cx,
+        );
+        assert_entries(cx, &[]);
+    });
+    cx.run_until_parked();
+    assert!(
+        path.is_file(),
+        "startup removed a snapshot before settings parsed"
+    );
+
+    cx.update(|cx| apply_settings(&Settings::default(), cx));
+    cx.run_until_parked();
+    assert!(
+        !path.exists(),
+        "the first valid settings left history on disk"
+    );
 }
