@@ -705,3 +705,14 @@ fn shrinking_capacity_updates_open_rows_and_drops_evicted_picks(cx: &mut TestApp
     work.assert_closed();
     work.assert_text("retained");
 }
+
+#[gpui::test]
+fn delete_during_filtering_does_not_remove_a_stale_pick(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["matching", "wrong"]);
+    work.open();
+    work.press("m delete");
+    work.assert_entries(&["wrong", "matching"]);
+    work.session(|session| assert_eq!(session.shown.len(), 1));
+    work.press("delete");
+    work.assert_entries(&["wrong"]);
+}

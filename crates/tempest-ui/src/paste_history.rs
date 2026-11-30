@@ -296,6 +296,9 @@ impl Foundation {
     fn delete_paste_history_picks(&mut self, cx: &mut Context<Self>) {
         self.sync_paste_history(cx);
         let session = self.paste_history.as_mut().unwrap();
+        if session.filtering {
+            return;
+        }
         let ids: Vec<_> = session.picks.picked(&session.shown).collect();
         if ids.is_empty() {
             return;
