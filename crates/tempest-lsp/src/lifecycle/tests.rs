@@ -1454,3 +1454,247 @@ async fn next_protocol_event(events: &mut mpsc::UnboundedReceiver<Event>) -> Opt
     }
     None
 }
+
+fn crash_peer(root: &Path, setup: &str, crash: &str) -> Found {
+    let peer = process_peer(root, "silent", false);
+    let path = process_peer_source(root);
+    let source = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("    elif method == 'test/crash': sys.exit(7)", crash);
+    std::fs::write(path, format!("{setup}{source}")).unwrap();
+    peer
+}
+
+#[cfg(target_os = "macos")]
+fn delayed_abort_peer(root: &Path, include_stderr: bool) -> Found {
+    if include_stderr {
+        std::fs::write(root.join("exit-stderr"), "").unwrap();
+    }
+    crash_peer(
+        root,
+        r#"import os
+leader = os.getpid()
+ready_read, ready_write = os.pipe()
+child = os.fork()
+if child == 0:
+    os.close(ready_read)
+    import json, time
+    memory = bytearray(b'x') * (32 * 1024 * 1024)
+    os.write(ready_write, b'1')
+    os.close(ready_write)
+    while os.getppid() == leader:
+        time.sleep(0.005)
+    time.sleep(0.1)
+    message = '[lspserver] [tsclient] [tsserver] Exited. Code: null. Signal: SIGABRT'
+    body = json.dumps({'jsonrpc':'2.0','method':'window/logMessage','params':{'type':1,'message':message}}).encode()
+    os.write(1, ('Content-Length: %d\r\n\r\n' % len(body)).encode() + body)
+    if os.path.exists('exit-stderr'):
+        os.write(2, b'Error: tsserver process has exited (exit code: null, signal: SIGABRT). Stopping the server.\n')
+    os._exit(0)
+os.close(ready_write)
+assert os.read(ready_read, 1) == b'1'
+os.close(ready_read)
+open('memory-child', 'w').write(str(child))
+"#,
+        "    elif method == 'test/crash': os._exit(1)",
+    )
+}
+
+#[cfg(target_os = "macos")]
+async fn abort_after_sampling(
+    root: &Path,
+    server: &Server,
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    limit_mb: u32,
+) {
+    let connection = server.connection().unwrap();
+    let child: u32 = std::fs::read_to_string(root.join("memory-child"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    while let Some(event) = events.recv().await {
+        if let Event::Memory { sample, .. } = event {
+            assert_eq!(sample.leader, connection.process_id);
+            let member = sample
+                .members
+                .iter()
+                .find(|member| member.pid == child)
+                .unwrap();
+            assert!(member.resident_bytes >= 32 * 1024 * 1024, "{sample:?}");
+            assert_eq!(
+                sample.largest_child() * 100 >= u64::from(limit_mb) * 1024 * 1024 * 60,
+                limit_mb == 8,
+                "{sample:?} against {limit_mb} MB"
+            );
+            connection
+                .router
+                .notify("test/crash", Value::Null)
+                .await
+                .unwrap();
+            return;
+        }
+    }
+    panic!("no memory sample before the abort");
+}
+
+async fn next_crash_event(events: &mut mpsc::UnboundedReceiver<Event>) -> Option<Event> {
+    loop {
+        match events.recv().await {
+            Some(
+                Event::Memory { .. } | Event::TypeScriptVersion { .. } | Event::Notification { .. },
+            ) => (),
+            other => return other,
+        }
+    }
+}
+
+async fn expect_out_of_memory(
+    server: &Server,
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    limit_mb: u32,
+) {
+    assert_eq!(
+        next_crash_event(events).await,
+        Some(Event::OutOfMemory {
+            server: server.id(),
+            limit_mb
+        })
+    );
+    assert_eq!(
+        events.recv().await,
+        Some(Event::State {
+            server: server.id(),
+            state: State::Stopped("out of memory".into()),
+        })
+    );
+    assert!(server.connection().is_none());
+    assert!(events.recv().await.is_none(), "an OOM must never retry");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_abort_near_the_limit_stops_without_a_retry_and_reports_out_of_memory() {
+    run(async {
+        for include_stderr in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let mut opts = options(root.path());
+            opts.memory_limit_mb = 8;
+            let peer = delayed_abort_peer(root.path(), include_stderr);
+            let (mut server, mut events) = Server::start(Discovery::Found(peer), opts);
+            ready(&mut events, server.id(), 1).await;
+            abort_after_sampling(root.path(), &server, &mut events, 8).await;
+            expect_out_of_memory(&server, &mut events, 8).await;
+            server.shutdown().await;
+        }
+    });
+}
+
+#[test]
+fn a_heap_message_alone_reports_out_of_memory() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let peer = crash_peer(
+            root.path(),
+            "",
+            r#"    elif method == 'test/crash':
+        send({'jsonrpc':'2.0','method':'window/logMessage','params':{'type':1,'message':'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory'}})
+        sys.exit(1)"#,
+        );
+        let mut opts = options(root.path());
+        opts.memory_limit_mb = 0;
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), opts);
+        ready(&mut events, server.id(), 1).await;
+        server
+            .connection()
+            .unwrap()
+            .router
+            .notify("test/crash", Value::Null)
+            .await
+            .unwrap();
+        expect_out_of_memory(&server, &mut events, 0).await;
+        server.shutdown().await;
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_abort_far_below_the_limit_restarts_once() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(delayed_abort_peer(root.path(), true)),
+            options(root.path()),
+        );
+        ready(&mut events, server.id(), 1).await;
+        abort_after_sampling(root.path(), &server, &mut events, 4096).await;
+        assert_eq!(
+            next_crash_event(&mut events).await,
+            Some(Event::State {
+                server: server.id(),
+                state: State::Starting
+            })
+        );
+        assert_eq!(
+            next_crash_event(&mut events).await,
+            Some(Event::State {
+                server: server.id(),
+                state: State::Ready {
+                    encoding: Encoding::Utf16,
+                    generation: 2
+                }
+            })
+        );
+        abort_after_sampling(root.path(), &server, &mut events, 4096).await;
+        let event = next_crash_event(&mut events).await;
+        assert!(
+            matches!(
+                event,
+                Some(Event::State {
+                    state: State::Stopped(_),
+                    ..
+                })
+            ),
+            "{event:?}"
+        );
+        assert!(events.recv().await.is_none());
+        server.shutdown().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_out_of_memory_stop_leaves_no_process_in_the_group() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let peer = crash_peer(
+            root.path(),
+            r#"import subprocess
+child = subprocess.Popen(['/bin/sleep', '60'])
+open('sleep-child', 'w').write(str(child.pid))
+"#,
+            r#"    elif method == 'test/crash':
+        print('FATAL ERROR: Ineffective mark-compacts near heap limit', file=sys.stderr, flush=True)
+        sys.exit(1)"#,
+        );
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root.path()));
+        ready(&mut events, server.id(), 1).await;
+        let connection = server.connection().unwrap();
+        let child = std::fs::read_to_string(root.path().join("sleep-child"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(alive(child));
+        connection
+            .router
+            .notify("test/crash", Value::Null)
+            .await
+            .unwrap();
+        let group = connection.process_id as libc::pid_t;
+        drop(connection);
+        expect_out_of_memory(&server, &mut events, 4096).await;
+        assert!(!alive(child));
+        assert_eq!(unsafe { libc::killpg(group, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        server.shutdown().await;
+    });
+}

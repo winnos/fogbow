@@ -30,3 +30,5 @@ pub mod formatting;
 pub mod call_hierarchy;
 pub mod inlay_hints;
 pub mod memory;
+
+pub mod crash;

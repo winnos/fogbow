@@ -440,3 +440,7 @@ resident memory reaches 85% of a configured limit.
 Click the TypeScript widget and choose **Restart Language Server** to apply
 a changed heap limit. The tooltip shows **Memory limit changed · restart to
 apply** while the running server is using the previous limit.
+
+When a tsserver child exits unexpectedly under `typescript-language-server`
+6.1.0, the wrapper reports the exit code and signal on stderr. It throws before
+its asynchronous log writer can send the queued `window/logMessage` exit line.
