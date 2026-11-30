@@ -233,6 +233,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         if self.can_switch_project(ActionId::OpenRecent.spec(), cx) {
+            self.pending_opened_folder = None;
             self.switch_to_project_folder(path, window, cx);
         }
     }
@@ -293,6 +294,7 @@ impl Foundation {
 
     pub(crate) fn request_close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_switch_project(ActionId::CloseProject.spec(), cx) {
+            self.pending_opened_folder = None;
             self.clear_menu(cx);
             self.queue_project_switch(SwitchTarget::Welcome, window, cx);
         }
