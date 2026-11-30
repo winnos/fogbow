@@ -48,6 +48,7 @@ fn stamp(doc: &Document) -> Stamp {
         document: doc.id,
         version: doc.version,
         history: doc.history.version(),
+        history_break: doc.history.break_generation(),
         selections: doc.selections.clone(),
     }
 }

@@ -36,6 +36,7 @@ pub struct Stamp {
     pub document: DocumentId,
     pub version: u64,
     pub history: u64,
+    pub history_break: u64,
     pub selections: SelectionSet,
 }
 

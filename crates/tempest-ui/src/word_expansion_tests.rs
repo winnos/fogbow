@@ -266,12 +266,20 @@ fn redo_walks_forward_through_the_candidates_and_a_press_after_it_starts_over(
 }
 
 #[gpui::test]
-#[ignore = "a caret move that returns to the same position resumes the previous expansion session"]
 fn moving_the_caret_away_and_back_starts_a_new_session(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"foolish food fool\nfo");
     v.simulate_keystrokes("cmd-down alt-/");
     assert_eq!(state(&owner, &v).0, "foolish food fool\nfool");
     v.simulate_keystrokes("left right alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfoolish");
+}
+
+#[gpui::test]
+fn a_caret_move_at_the_document_boundary_ends_the_session(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"foolish food fool\nfo");
+    v.simulate_keystrokes("cmd-down alt-/");
+    assert_eq!(state(&owner, &v).0, "foolish food fool\nfool");
+    v.simulate_keystrokes("right alt-/");
     assert_eq!(state(&owner, &v).0, "foolish food fool\nfoolish");
 }
 
