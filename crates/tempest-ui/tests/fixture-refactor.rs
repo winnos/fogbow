@@ -2420,3 +2420,48 @@ mod move_symbol_workflow {
         });
     }
 }
+
+#[test]
+fn invoked_move_is_ineligible_at_a_local_name_even_when_typescript_offers_it() {
+    use tempest_ui::state::move_symbol::{Moved, retain_eligible_actions};
+
+    fn is_move(action: &code_action::Action) -> bool {
+        matches!(
+            action.kind.as_deref(),
+            Some("refactor.move.file" | "refactor.move.newFile")
+        )
+    }
+
+    run(async {
+        let copy = copy_fixture();
+        let root = copy.path().canonicalize().unwrap();
+        let file = "src/edit-assist/nested.ts";
+        fs::write(
+            root.join(file),
+            "export function outer() { const local = 1; return local; }\n",
+        )
+        .unwrap();
+        let source = Source::read(&root, file);
+        let mut probe = Probe::start(&root).await;
+        probe.open(&source).await;
+        let mut actions = code_action::request(
+            probe.connection(),
+            &source.uri,
+            source.range("local", false),
+            &[],
+            &["refactor"],
+            Trigger::Invoked,
+        )
+        .await
+        .unwrap();
+        assert!(actions.iter().any(is_move), "{actions:?}");
+        probe.stop().await;
+
+        let caret = source.text.find("local").unwrap();
+        let buffer = Buffer::new(&source.text);
+        retain_eligible_actions(&mut actions, || {
+            Moved::scan(&source.path, &buffer, None, caret..caret).is_some()
+        });
+        assert!(!actions.iter().any(is_move), "{actions:?}");
+    });
+}

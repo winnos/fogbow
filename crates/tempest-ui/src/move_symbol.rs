@@ -104,6 +104,21 @@ impl Destination {
 }
 
 impl Foundation {
+    pub(crate) fn move_symbol_eligible(&self, target: &Target) -> bool {
+        self.documents
+            .get(target.document)
+            .filter(|doc| doc.version == target.version)
+            .and_then(|doc| {
+                Moved::scan(
+                    target.key.path(),
+                    &doc.syntax_snapshot()?,
+                    doc.syntax.tree(doc.version).cloned(),
+                    target.selection.range(),
+                )
+            })
+            .is_some()
+    }
+
     pub(crate) fn move_symbol(&self) -> Option<&Session> {
         self.popup.as_ref()?;
         self.move_symbol
@@ -405,10 +420,6 @@ impl Foundation {
         };
         if self.intentions_target().as_ref() != Some(&session.target) {
             self.move_symbol_message(STALE.into(), cx);
-            return;
-        }
-        if choices.moved.names.is_empty() && !choices.moved.default_export {
-            self.move_symbol_message("Choose a top-level declaration to move".into(), cx);
             return;
         }
         let target = session.target.clone();

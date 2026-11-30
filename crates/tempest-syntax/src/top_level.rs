@@ -7,6 +7,7 @@ use tree_sitter::Node;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declaration {
     pub name: String,
+    pub name_range: Range<usize>,
     pub range: Range<usize>,
 }
 
@@ -88,6 +89,16 @@ pub fn touches(statement: &Range<usize>, range: &Range<usize>) -> bool {
     }
 }
 
+/// Whether a selection avoids cutting through any top-level statement.
+pub fn covers_statements(tree: &TreeSnapshot, range: &Range<usize>) -> bool {
+    let root = tree.0.root_node();
+    root.named_children(&mut root.walk())
+        .filter(|statement| !statement.is_extra())
+        .map(|statement| statement.byte_range())
+        .filter(|statement| touches(statement, range))
+        .all(|statement| range.start <= statement.start && statement.end <= range.end)
+}
+
 fn has_jsx(node: Node<'_>) -> bool {
     let mut cursor = node.walk();
     loop {
@@ -163,6 +174,7 @@ fn bindings(node: Node<'_>, buffer: &Buffer, range: &Range<usize>, output: &mut 
         "identifier" | "type_identifier" | "shorthand_property_identifier_pattern" => {
             output.push(Declaration {
                 name: text(buffer, node),
+                name_range: node.byte_range(),
                 range: range.clone(),
             });
         }

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempest_lsp::{
-    code_action::{Delivered, EditSource},
+    code_action::{Action, Delivered, EditSource},
     command::NO_REFACTOR_EDITS,
     rpc::Error,
     workspace_edit::{Operation, TextEdit},
@@ -20,6 +20,20 @@ pub(crate) const HINT: &str = "Choose a destination file";
 pub(crate) const NEW_FILE: &str = "New File…";
 pub(crate) const SAME_FILE: &str = "Choose a different file";
 pub(crate) const NO_CHANGES: &str = "TypeScript returned no changes for this move";
+
+pub(crate) fn is_move(action: &Action) -> bool {
+    matches!(
+        action.kind.as_deref(),
+        Some("refactor.move.file" | "refactor.move.newFile")
+    )
+}
+
+/// Keep server-supplied Move actions only at an eligible declaration or selection.
+pub fn retain_eligible_actions(actions: &mut Vec<Action>, eligible: impl FnOnce() -> bool) {
+    if actions.iter().any(is_move) && !eligible() {
+        actions.retain(|action| !is_move(action));
+    }
+}
 
 const TYPESCRIPT: &[&str] = &["ts", "tsx", "mts", "cts"];
 const JAVASCRIPT: &[&str] = &["js", "jsx", "mjs", "cjs"];
@@ -248,13 +262,41 @@ impl Moved {
     ) -> Option<Self> {
         let tree = tree.or_else(|| parse(path, buffer))?;
         let module = top_level::scan(&tree, buffer);
+        let statement_at_name = if range.is_empty() {
+            Some(
+                &module
+                    .declarations
+                    .iter()
+                    .find(|declaration| declaration.name_range.contains(&range.start))?
+                    .range,
+            )
+        } else {
+            if !top_level::covers_statements(&tree, &range) {
+                return None;
+            }
+            None
+        };
+        let selected = |statement: &Range<usize>| {
+            if let Some(at_name) = statement_at_name {
+                statement == at_name
+            } else {
+                range.start <= statement.start && statement.end <= range.end
+            }
+        };
+        let mut names = Vec::new();
+        for declaration in &module.declarations {
+            if selected(&declaration.range) && !names.contains(&declaration.name) {
+                names.push(declaration.name.clone());
+            }
+        }
+        let default_export = module.default_exports.iter().any(selected);
+        if names.is_empty() && !default_export {
+            return None;
+        }
         Some(Self {
-            default_export: module
-                .default_exports
-                .iter()
-                .any(|export| top_level::touches(export, &range)),
-            has_jsx: top_level::contains_jsx(&tree, range.clone()),
-            names: moved_names(&module.declarations, range),
+            default_export,
+            has_jsx: top_level::contains_jsx(&tree, range),
+            names,
         })
     }
 }
@@ -265,19 +307,6 @@ pub(crate) fn parse(path: &Path, buffer: &Buffer) -> Option<TreeSnapshot> {
             .ok()?
             .snapshot(),
     )
-}
-
-pub(crate) fn moved_names(
-    declarations: &[top_level::Declaration],
-    range: Range<usize>,
-) -> Vec<String> {
-    let mut names = Vec::new();
-    for declaration in declarations {
-        if top_level::touches(&declaration.range, &range) && !names.contains(&declaration.name) {
-            names.push(declaration.name.clone());
-        }
-    }
-    names
 }
 
 pub fn conflict(
@@ -570,28 +599,24 @@ mod tests {
     }
 
     #[test]
-    fn moved_names_are_the_declarations_the_selection_touches() {
+    fn moved_names_come_from_complete_statements_or_a_binding_at_the_caret() {
         let path = Path::new("a.ts");
         let source = "const { one, two } = shape;\nexport function* three() {}";
-        let module = module(path, source);
+        let buffer = Buffer::new(source);
+        let moved = |range| Moved::scan(path, &buffer, None, range);
         let first_end = source.find('\n').unwrap();
+        assert_eq!(moved(0..first_end).unwrap().names, ["one", "two"]);
+        assert_eq!(moved(first_end + 1..source.len()).unwrap().names, ["three"]);
         assert_eq!(
-            moved_names(&module.declarations, 0..first_end),
-            ["one", "two"]
-        );
-        assert_eq!(
-            moved_names(&module.declarations, first_end + 1..source.len()),
-            ["three"]
-        );
-        assert_eq!(
-            moved_names(&module.declarations, 0..source.len()),
+            moved(0..source.len()).unwrap().names,
             ["one", "two", "three"]
         );
         let caret = source.find("two").unwrap();
-        assert_eq!(
-            moved_names(&module.declarations, caret..caret),
-            ["one", "two"]
-        );
+        assert_eq!(moved(caret..caret).unwrap().names, ["one", "two"]);
+        assert!(moved(0..source.len() - 1).is_none());
+        assert!(moved(caret..caret + "two".len()).is_none());
+        let initializer = source.find("shape").unwrap();
+        assert!(moved(initializer..initializer).is_none());
     }
 
     #[test]

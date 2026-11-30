@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
 
 const SOURCE: &str = "export function area() { return 6; }\n";
+const NESTED: &str = "export function outer() { const local = 1; return local; }\n";
 const MOVE: &str = "refactor.move.file";
 const NEW: &str = "refactor.move.newFile";
 const EXECUTE: &str = "workspace/executeCommand";
@@ -62,13 +63,23 @@ fn run(
     kinds: &[&str],
     test: impl FnOnce(&mut Workbench, &Fixture, &Path),
 ) {
+    run_at(cx, kinds, SOURCE, "area", test);
+}
+
+fn run_at(
+    cx: &mut TestAppContext,
+    kinds: &[&str],
+    text: &str,
+    name: &str,
+    test: impl FnOnce(&mut Workbench, &Fixture, &Path),
+) {
     with_server(cx, SCRIPT, |work, fixture| {
         let script = fs::read_to_string(&fixture.server).unwrap().replace(
             "capabilities=dict(executeCommandProvider=dict(commands=['_typescript.applyFixAllCodeAction']))",
             "capabilities=dict(codeActionProvider=True, executeCommandProvider=dict(commands=['_typescript.applyRefactoring', 'typescript.tsserverRequest']))",
         );
         fs::write(&fixture.server, script).unwrap();
-        let path = work.write("shapes.ts", SOURCE);
+        let path = work.write("shapes.ts", text);
         data(
             fixture,
             "actions",
@@ -80,6 +91,8 @@ fn run(
         data(fixture, "edits", json!({"edits": []}));
         work.open(&path);
         wait_for_source(work, &path);
+        let caret = text.find(name).unwrap();
+        work.update(|view, _, cx| view.select_at(caret, false, false, cx));
         test(work, fixture, &path);
     });
 }
@@ -266,6 +279,38 @@ fn f6_reports_unavailable_when_no_move_is_listed(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn invoked_move_rows_are_hidden_at_a_local_name(cx: &mut TestAppContext) {
+    run_at(cx, &[MOVE, NEW], NESTED, "local", |work, fixture, _| {
+        open_refactor(work);
+        work.read(|view, _| {
+            let list = &view.intentions.as_ref().unwrap().list;
+            assert!(list.rows.iter().all(|row| {
+                match row {
+                    Row::Action(index) => list
+                        .entry(*index)
+                        .choices
+                        .iter()
+                        .all(|action| !matches!(action.kind.as_deref(), Some(MOVE | NEW))),
+                    _ => true,
+                }
+            }));
+        });
+        work.keys("escape f6");
+        work.until(
+            "Move Symbol reports unavailability at the local name",
+            |work| {
+                work.read(|view, _| {
+                    view.dialog.as_ref().is_some_and(|dialog| {
+                        dialog.body == "Move Symbol is not available at the caret"
+                    })
+                })
+            },
+        );
+        assert!(execute(fixture).is_empty());
+    });
+}
+
 fn has_mark(view: &Foundation) -> bool {
     view.line_input.as_ref().unwrap().composition().is_some()
 }
@@ -444,6 +489,8 @@ fn paths_are_project_relative_through_a_symlinked_root(cx: &mut TestAppContext) 
             view.focus_editor(window, cx);
         });
         wait_for_source(work, source);
+        let caret = SOURCE.find("area").unwrap();
+        work.update(|view, _, cx| view.select_at(caret, false, false, cx));
         work.read(|view, _| {
             assert_eq!(view.project_root.as_deref(), Some(alias.as_path()));
             assert_eq!(

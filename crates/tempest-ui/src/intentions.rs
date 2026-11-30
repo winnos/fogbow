@@ -338,7 +338,7 @@ impl Foundation {
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)
         {
-            let actions: Vec<_> = actions
+            let mut actions: Vec<_> = actions
                 .iter()
                 .filter(|action| match mode {
                     Mode::Context => action.is_supported(),
@@ -346,6 +346,9 @@ impl Foundation {
                 })
                 .cloned()
                 .collect();
+            crate::state::move_symbol::retain_eligible_actions(&mut actions, || {
+                self.move_symbol_eligible(&target)
+            });
             if !actions.is_empty() {
                 popup.list.replace(actions, "");
             }
@@ -580,6 +583,9 @@ impl Foundation {
         mut actions: Vec<Action>,
         cx: &mut Context<Self>,
     ) {
+        crate::state::move_symbol::retain_eligible_actions(&mut actions, || {
+            self.move_symbol_eligible(&target)
+        });
         if let Mode::Family(family) = mode {
             let mut choices = family.choices(actions);
             match choices.len() {
@@ -907,6 +913,11 @@ impl Foundation {
         action: Action,
         cx: &mut Context<Self>,
     ) {
+        if crate::state::move_symbol::is_move(&action) && !self.move_symbol_eligible(&target) {
+            self.close_intentions(cx);
+            self.refactor_unavailable(crate::state::refactor_menu::Family::Move, cx);
+            return;
+        }
         if crate::move_symbol::needs_target(&action) {
             let window = self.intentions.as_ref().and_then(|popup| popup.window);
             self.close_intentions(cx);
