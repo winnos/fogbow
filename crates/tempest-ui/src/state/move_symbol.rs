@@ -1,6 +1,7 @@
 //! Destination and conflict checks for a TypeScript move refactoring.
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     fmt, fs,
     io::ErrorKind,
     ops::Range,
@@ -337,25 +338,93 @@ pub fn conflict(
 }
 
 fn imports_source(specifier: &str, destination: &Path, source: &Path) -> bool {
-    if !specifier.starts_with("./") && !specifier.starts_with("../") {
-        return false;
+    resolve_relative_module(specifier, destination, |candidate| {
+        candidate
+            .is_file()
+            .then(|| candidate.canonicalize().ok())
+            .flatten()
+    })
+    .is_some_and(|path| path == source)
+}
+
+pub(crate) fn wildcard_conflict(
+    moved: &Moved,
+    target: &top_level::Module,
+    destination: &Path,
+    label: &Path,
+    open_buffers: &HashMap<PathBuf, Buffer>,
+) -> Option<String> {
+    const MAX_DEPTH: usize = 3;
+
+    if target.wildcard_exports.is_empty() || moved.names.iter().all(|name| name == "default") {
+        return None;
     }
-    let Some(folder) = destination.parent() else {
-        return false;
+    let mut visited = HashSet::from([destination.to_owned()]);
+    let mut pending = VecDeque::new();
+    let mut enqueue = |specifiers: &[String], importer: &Path, depth, pending: &mut VecDeque<_>| {
+        for specifier in specifiers {
+            let path = resolve_relative_module(specifier, importer, |candidate| {
+                if let Ok(path) = candidate.canonicalize() {
+                    return (open_buffers.contains_key(&path) || path.is_file()).then_some(path);
+                }
+                let path = candidate
+                    .parent()?
+                    .canonicalize()
+                    .ok()?
+                    .join(candidate.file_name()?);
+                open_buffers.contains_key(&path).then_some(path)
+            });
+            if let Some(path) = path
+                && visited.insert(path.clone())
+            {
+                pending.push_back((path, depth));
+            }
+        }
     };
-    let path = folder.join(specifier);
+    enqueue(&target.wildcard_exports, destination, 1, &mut pending);
+    while let Some((path, depth)) = pending.pop_front() {
+        let buffer = open_buffers.get(&path).map(Buffer::snapshot).or_else(|| {
+            fs::read_to_string(&path)
+                .ok()
+                .map(|text| Buffer::new(&text))
+        });
+        let Some(buffer) = buffer else { continue };
+        let Some(tree) = parse(&path, &buffer) else {
+            continue;
+        };
+        let module = top_level::scan(&tree, &buffer);
+        if let Some(name) = moved.names.iter().find(|name| {
+            name.as_str() != "default"
+                && (module.exports.iter().any(|item| &item.name == *name)
+                    || module
+                        .declarations
+                        .iter()
+                        .any(|item| item.exported && &item.name == *name))
+        }) {
+            return Some(format!("{name} is already exported in {}", label.display()));
+        }
+        if depth < MAX_DEPTH {
+            enqueue(&module.wildcard_exports, &path, depth + 1, &mut pending);
+        }
+    }
+    None
+}
+
+fn resolve_relative_module(
+    specifier: &str,
+    importer: &Path,
+    existing: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if !specifier.starts_with("./") && !specifier.starts_with("../") {
+        return None;
+    }
+    let path = importer.parent()?.join(specifier);
     let extensions: &[&str] = match path.extension().and_then(|ext| ext.to_str()) {
         Some("js") => &["ts", "tsx", "d.ts", "js", "jsx"],
         Some("jsx") => &["tsx", "ts", "d.ts", "jsx", "js"],
         Some("mjs") => &["mts", "d.mts", "mjs"],
         Some("cjs") => &["cts", "d.cts", "cjs"],
         _ => &[],
-    };
-    let existing = |candidate: &Path| {
-        candidate
-            .is_file()
-            .then(|| candidate.canonicalize().ok())
-            .flatten()
     };
     extensions
         .iter()
@@ -375,7 +444,6 @@ fn imports_source(specifier: &str, destination: &Path, source: &Path) -> bool {
                 .into_iter()
                 .find_map(|ext| existing(&path.join(format!("index.{ext}"))))
         })
-        .is_some_and(|path| path == source)
 }
 
 pub(crate) fn failure(error: &Error) -> String {
@@ -428,6 +496,35 @@ mod tests {
     fn module(path: &Path, text: &str) -> top_level::Module {
         let buffer = Buffer::new(text);
         top_level::scan(&parse(path, &buffer).unwrap(), &buffer)
+    }
+
+    #[test]
+    fn wildcard_conflicts_scan_disk_up_to_three_relative_hops() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let target = root.join("target.ts");
+        fs::write(root.join("first.ts"), "export * from './second.js';").unwrap();
+        fs::write(root.join("second.ts"), "export * from './third.js';").unwrap();
+        fs::write(
+            root.join("third.ts"),
+            "export { size as area } from './fourth.js';\nexport * from './fourth.js';",
+        )
+        .unwrap();
+        fs::write(root.join("fourth.ts"), "export const size = 1;").unwrap();
+        let barrel = module(&target, "export * from './first.js';");
+        let label = Path::new("target.ts");
+        let check = |name: &str| {
+            let moved = Moved {
+                names: vec![name.into()],
+                ..Moved::default()
+            };
+            wildcard_conflict(&moved, &barrel, &target, label, &HashMap::new())
+        };
+        assert_eq!(
+            check("area").as_deref(),
+            Some("area is already exported in target.ts")
+        );
+        assert_eq!(check("size"), None);
     }
 
     #[test]

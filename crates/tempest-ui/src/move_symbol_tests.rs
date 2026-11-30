@@ -311,6 +311,48 @@ fn invoked_move_rows_are_hidden_at_a_local_name(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn a_relative_wildcard_export_conflict_uses_the_open_buffer(cx: &mut TestAppContext) {
+    run(cx, &[MOVE], |work, fixture, source| {
+        work.write("geometry.ts", "export * from './barrel.js';\n");
+        work.write(
+            "barrel.ts",
+            "export * from './geometry.js';\nexport * from './other.js';\n",
+        );
+        let other = work.write("other.ts", "export const point = 1;\n");
+        work.open(&other);
+        work.keys("cmd-a");
+        work.visual
+            .simulate_input("export function area() { return 8; }");
+        work.open(source);
+        let caret = SOURCE.find("area").unwrap();
+        work.update(|view, _, cx| view.select_at(caret, false, false, cx));
+        open_chooser(work);
+        query(work, "geometry");
+        work.keys("enter");
+        assert_message(work, "area is already exported in geometry.ts");
+        assert!(execute(fixture).is_empty());
+    });
+}
+
+#[gpui::test]
+fn wildcard_exports_ignore_bare_packages_private_names_and_defaults(cx: &mut TestAppContext) {
+    run(cx, &[MOVE], |work, fixture, source| {
+        let destination = work.write(
+            "geometry.ts",
+            "export * from 'other';\nexport * from './private.js';\nexport * from './default.js';\n",
+        );
+        work.write("other.ts", "export function area() {}");
+        work.write("private.ts", "function area() {}");
+        work.write("default.ts", "export default function area() {}");
+        reply_with_move(fixture, source, &destination, false);
+        open_chooser(work);
+        query(work, "geometry");
+        work.keys("enter");
+        assert_preview(work, fixture, &destination);
+    });
+}
+
 fn has_mark(view: &Foundation) -> bool {
     view.line_input.as_ref().unwrap().composition().is_some()
 }

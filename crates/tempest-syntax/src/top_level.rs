@@ -9,6 +9,7 @@ pub struct Declaration {
     pub name: String,
     pub name_range: Range<usize>,
     pub range: Range<usize>,
+    pub exported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub struct Module {
     pub declarations: Vec<Declaration>,
     pub imports: Vec<ImportBinding>,
     pub exports: Vec<ExportSpecifier>,
+    pub wildcard_exports: Vec<String>,
     pub default_exports: Vec<Range<usize>>,
 }
 
@@ -55,15 +57,26 @@ pub fn scan(tree: &TreeSnapshot, buffer: &Buffer) -> Module {
                 }
             }
             "export_statement" => {
-                if exports(statement, buffer, &mut module.exports)
+                let default_export = exports(statement, buffer, &mut module.exports)
                     || statement
                         .children(&mut statement.walk())
-                        .any(|node| node.kind() == "default")
-                {
+                        .any(|node| node.kind() == "default");
+                if default_export {
                     module.default_exports.push(range.clone());
                 }
+                if statement
+                    .children(&mut statement.walk())
+                    .any(|node| node.kind() == "*")
+                    && let Some(source) = statement.child_by_field_name("source")
+                {
+                    module.wildcard_exports.push(property_text(buffer, source));
+                }
                 if let Some(declaration) = statement.child_by_field_name("declaration") {
+                    let start = module.declarations.len();
                     bindings(declaration, buffer, &range, &mut module.declarations);
+                    for declaration in &mut module.declarations[start..] {
+                        declaration.exported = !default_export;
+                    }
                 }
             }
             _ => bindings(statement, buffer, &range, &mut module.declarations),
@@ -176,6 +189,7 @@ fn bindings(node: Node<'_>, buffer: &Buffer, range: &Range<usize>, output: &mut 
                 name: text(buffer, node),
                 name_range: node.byte_range(),
                 range: range.clone(),
+                exported: false,
             });
         }
         _ => {}

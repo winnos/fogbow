@@ -14,6 +14,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -61,7 +62,7 @@ impl Drop for Session {
 }
 
 enum Destination {
-    Existing(PathBuf, Option<Buffer>),
+    Existing(PathBuf, HashMap<PathBuf, Buffer>),
     New(String),
 }
 
@@ -73,7 +74,7 @@ impl Destination {
                 model::validate_new_path(root, source, &value, has_jsx, &choices.excluded)
                     .map_err(|error| error.to_string())
             }
-            Self::Existing(relative, buffer) => {
+            Self::Existing(relative, open_buffers) => {
                 let candidate = root.join(&relative);
                 let path = candidate.canonicalize().map_err(|_| STALE.to_owned())?;
                 if path == source {
@@ -84,8 +85,8 @@ impl Destination {
                 if path != candidate || !path.is_file() {
                     return Err(STALE.into());
                 }
-                let buffer = match buffer {
-                    Some(buffer) => buffer,
+                let buffer = match open_buffers.get(&path) {
+                    Some(buffer) => buffer.snapshot(),
                     None => {
                         Buffer::new(&std::fs::read_to_string(&path).map_err(|_| STALE.to_owned())?)
                     }
@@ -93,7 +94,17 @@ impl Destination {
                 let tree = model::parse(&path, &buffer).ok_or_else(|| STALE.to_owned())?;
                 let target = tempest_syntax::top_level::scan(&tree, &buffer);
                 if let Some(message) =
-                    model::conflict(&choices.moved, &target, source, &path, &relative)
+                    model::conflict(&choices.moved, &target, source, &path, &relative).or_else(
+                        || {
+                            model::wildcard_conflict(
+                                &choices.moved,
+                                &target,
+                                &path,
+                                &relative,
+                                &open_buffers,
+                            )
+                        },
+                    )
                 {
                     return Err(message);
                 }
@@ -365,15 +376,22 @@ impl Foundation {
             self.move_symbol.as_mut().unwrap().path_mode = true;
             self.replace_move_symbol_input(&path, window, cx);
         } else if let Some(relative) = choices.files.paths.get(index) {
-            let absolute = session.root.join(relative);
-            let buffer = self
+            let open_buffers = self
                 .documents
                 .tabs
                 .iter()
-                .find(|doc| doc.key().is_some_and(|key| key.path() == absolute))
-                .and_then(|doc| doc.buffer.as_ref())
-                .map(Buffer::snapshot);
-            self.request_move_symbol(Destination::Existing(relative.clone(), buffer), window, cx);
+                .filter_map(|doc| {
+                    Some((
+                        doc.key()?.path().to_owned(),
+                        doc.buffer.as_ref()?.snapshot(),
+                    ))
+                })
+                .collect();
+            self.request_move_symbol(
+                Destination::Existing(relative.clone(), open_buffers),
+                window,
+                cx,
+            );
         }
     }
 
@@ -745,7 +763,7 @@ impl Foundation {
         let destination = if new_file {
             Destination::New(relative.display().to_string())
         } else {
-            Destination::Existing(relative.to_owned(), None)
+            Destination::Existing(relative.to_owned(), HashMap::new())
         };
         let Err(message) = destination.check(&session.root, session.target.key.path(), choices)
         else {
