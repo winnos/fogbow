@@ -46,7 +46,6 @@ pub struct Session {
     stamp: Option<Stamp>,
     active: Buffer,
     others: Vec<Buffer>,
-    carets: Vec<usize>,
     members: Vec<Option<usize>>,
     rings: Vec<Ring>,
     scans: RefCell<Vec<Scan>>,
@@ -57,6 +56,7 @@ struct Ring {
     prefix: String,
     anchor: usize,
     index: usize,
+    carets: Vec<usize>,
 }
 
 struct Scan {
@@ -79,11 +79,9 @@ impl Session {
         let mut rings: Vec<Ring> = Vec::new();
         let mut groups = Vec::new();
         let mut members = Vec::new();
-        let mut carets = Vec::new();
         let phase_budget =
             std::array::from_fn(|phase| limits.bytes / 3 + usize::from(phase < limits.bytes % 3));
         for &selection in &selections.selections {
-            carets.push(selection.head);
             let group = (|| {
                 let caret = selection.head;
                 if !selection.is_empty() {
@@ -94,35 +92,38 @@ impl Session {
                     return None;
                 }
                 let prefix = buffer.slice(start..caret).ok()?.to_string();
-                Some(
-                    if let Some(index) = rings.iter().position(|ring| ring.prefix == prefix) {
-                        index
-                    } else {
-                        let index = rings.len();
-                        rings.push(Ring {
-                            prefix,
-                            anchor: caret,
-                            index: 0,
-                        });
-                        groups.push(Scan {
-                            source: 0,
-                            offset: start,
-                            bytes_left: phase_budget,
-                            words: Vec::new(),
-                            seen: HashSet::new(),
-                        });
-                        index
-                    },
-                )
+                let index = if let Some(index) = rings.iter().position(|ring| ring.prefix == prefix)
+                {
+                    index
+                } else {
+                    let index = rings.len();
+                    rings.push(Ring {
+                        prefix,
+                        anchor: caret,
+                        index: 0,
+                        carets: Vec::new(),
+                    });
+                    groups.push(Scan {
+                        source: 0,
+                        offset: start,
+                        bytes_left: phase_budget,
+                        words: Vec::new(),
+                        seen: HashSet::new(),
+                    });
+                    index
+                };
+                rings[index].carets.push(caret);
+                Some(index)
             })();
             members.push(group);
         }
-        carets.sort_unstable();
+        for ring in &mut rings {
+            ring.carets.sort_unstable();
+        }
         (!rings.is_empty()).then(|| Self {
             stamp: None,
             active: buffer.snapshot(),
             others,
-            carets,
             members,
             rings,
             scans: RefCell::new(groups),
@@ -234,7 +235,7 @@ impl Scan {
             {
                 if range.len() <= ring.prefix.len()
                     || (self.source < 2
-                        && session.carets[session.carets.partition_point(|&at| at < range.start)..]
+                        && ring.carets[ring.carets.partition_point(|&at| at < range.start)..]
                             .first()
                             .is_some_and(|&at| at <= range.end))
                 {
@@ -491,12 +492,19 @@ mod tests {
     }
 
     #[test]
-    fn the_word_under_a_caret_is_never_offered() {
+    fn the_word_under_a_caret_in_the_same_prefix_group_is_not_offered() {
         let mut run = start("food fo|ol fo|am", &[], Limits::default());
         assert!(press(&mut run, Direction::Forward));
         assert_eq!(run.0.to_string(), "food foodol foodam");
         assert!(press(&mut run, Direction::Forward));
         assert_eq!(run.0.to_string(), "food fool foam");
+    }
+
+    #[test]
+    fn a_word_at_a_caret_in_another_prefix_group_can_be_offered() {
+        let mut run = start("bark|\nba|", &[], Limits::default());
+        assert!(press(&mut run, Direction::Forward));
+        assert_eq!(run.0.to_string(), "bark\nbark");
     }
 
     #[test]
