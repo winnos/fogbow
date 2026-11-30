@@ -61,6 +61,10 @@ pub enum Command {
     Close(DocumentKey),
     Trace(String),
     Configure(tempest_lsp::inlay_hints::Preferences),
+    Style {
+        key: DocumentKey,
+        style: Arc<tempest_lsp::configuration::Style>,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -795,6 +799,7 @@ async fn sync_documents(
     command_trace: Option<TraceSink>,
 ) {
     let request_timeout = environment.request_timeout;
+    let mut style_sync = super::style_sync::StyleSync::default();
     let mut last_memory = None;
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
@@ -810,12 +815,23 @@ async fn sync_documents(
         }
     };
     loop {
-        let next = match select(Box::pin(commands.recv()), Box::pin(incoming.recv())).await {
-            Either::Left((command, _)) => Either::Left(command),
-            Either::Right((event, _)) => Either::Right(event),
+        let next = if let Some(command) = style_sync.next_deferred() {
+            Either::Left(Some(command))
+        } else {
+            let command = std::pin::pin!(commands.recv());
+            let event = std::pin::pin!(incoming.recv());
+            let inputs = select(command, event);
+            match select(std::pin::pin!(style_sync.written()), inputs).await {
+                Either::Left(_) => continue,
+                Either::Right((Either::Left((command, _)), _)) => Either::Left(command),
+                Either::Right((Either::Right((event, _)), _)) => Either::Right(event),
+            }
         };
         match next {
             Either::Left(Some(command)) => {
+                let Some(command) = style_sync.defer_if_busy(command) else {
+                    continue;
+                };
                 let result = match command {
                     Command::Open {
                         key,
@@ -823,6 +839,7 @@ async fn sync_documents(
                         buffer,
                         version,
                     } => {
+                        style_sync.opened(&key);
                         versions.insert(key.clone(), version);
                         diagnostics.remove(&key);
                         let result = documents
@@ -929,6 +946,20 @@ async fn sync_documents(
                         if let Some(connection) = connection
                             && (workspace || snapshot.is_some())
                         {
+                            if reply.is_closed() {
+                                continue;
+                            }
+                            let deadline = Instant::now() + request_timeout;
+                            let mut style_request =
+                                match style_sync.before(&connection, key.as_ref(), &query).await {
+                                    Ok(request) => request,
+                                    Err(error) => {
+                                        let _ = reply.send(Err(error));
+                                        continue;
+                                    }
+                                };
+                            let style_trace =
+                                style_request.as_ref().and_then(|_| command_trace.clone());
                             let timeout = request_timeout;
                             let apply_commands = apply_commands.clone();
                             let followup = matches!(query, Query::Followup { .. });
@@ -968,14 +999,35 @@ async fn sync_documents(
                                 if reply.is_closed() {
                                     return;
                                 }
-                                let request = request_at_version(
-                                    connection.clone(),
-                                    key,
-                                    snapshot,
-                                    query,
-                                    version,
-                                    &diagnostics,
-                                );
+                                let timeout = if let Some(style_request) = &mut style_request {
+                                    match style_request
+                                        .prepare(deadline, style_trace.as_ref(), reply.closed())
+                                        .await
+                                    {
+                                        Ok(remaining) => remaining,
+                                        Err(error) => {
+                                            let _ = reply.send(Err(error));
+                                            return;
+                                        }
+                                    }
+                                } else {
+                                    timeout
+                                };
+                                let request = async {
+                                    let request = request_at_version(
+                                        connection.clone(),
+                                        key,
+                                        snapshot,
+                                        query,
+                                        version,
+                                        &diagnostics,
+                                    );
+                                    if let Some(style_request) = style_request {
+                                        style_request.write(request).await
+                                    } else {
+                                        request.await
+                                    }
+                                };
                                 let result = if let Some(origin) = origin {
                                     apply_commands
                                         .deliver(
@@ -1005,6 +1057,7 @@ async fn sync_documents(
                     }
                     Command::Save(key) => documents.save(&key).await,
                     Command::Close(key) => {
+                        style_sync.closed(&key);
                         apply_commands.refuse(|pending| pending.owner.key == key);
                         versions.remove(&key);
                         diagnostics.remove(&key);
@@ -1017,11 +1070,12 @@ async fn sync_documents(
                         Ok(())
                     }
                     Command::Configure(preferences) => {
-                        if let Some(connection) = current_connection(&documents, server) {
-                            tempest_lsp::inlay_hints::configure(&connection, &preferences).await
-                        } else {
-                            Ok(())
-                        }
+                        let connection = current_connection(&documents, server);
+                        style_sync.configure(connection.as_ref(), preferences).await
+                    }
+                    Command::Style { key, style } => {
+                        style_sync.set(key, style);
+                        Ok(())
                     }
                 };
                 if let Err(error) = result {
@@ -1058,6 +1112,7 @@ async fn sync_documents(
                         _ => {
                             apply_commands.refuse(|_| true);
                             documents.disconnected();
+                            style_sync.disconnected();
                         }
                     }
                     if connection.is_none() {
