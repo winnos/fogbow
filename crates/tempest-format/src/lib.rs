@@ -85,3 +85,6 @@ pub use prettier::prettier_format_if_declared;
 
 mod code_style;
 pub use code_style::{PrettierStyle, prettier_style};
+
+#[cfg(unix)]
+pub use eslint_worker::EslintStyle;

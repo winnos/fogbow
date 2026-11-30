@@ -73,6 +73,24 @@ async function answer(request) {
   const { id, root, file, text, op } = request;
   try {
     const instance = await engineFor(request);
+    if (op === "style") {
+      const config = await instance.engine.calculateConfigForFile(file);
+      const coreRules = ["quotes", "semi", "comma-dangle", "indent",
+        "object-curly-spacing", "array-bracket-spacing"];
+      const styleRules = [...coreRules, ...coreRules.map(rule => "@stylistic/" + rule),
+        "@typescript-eslint/consistent-type-imports"];
+      const configRules = config?.rules ?? {};
+      const rules = Object.fromEntries(styleRules
+        .filter(rule => Object.prototype.hasOwnProperty.call(configRules, rule))
+        .map(rule => [rule, configRules[rule]]));
+      const config_file = config ? await instance.engine.findConfigFile?.(file) : undefined;
+      return {
+        id,
+        ready: true,
+        report: { ignored: !config, diagnostics: [] },
+        style: { rules, config_file },
+      };
+    }
     instance.fixing = op === "fix";
     if (await instance.engine.isPathIgnored(file)) {
       return { id, ready: true, report: { ignored: true, diagnostics: [] } };
