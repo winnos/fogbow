@@ -519,6 +519,18 @@ mod config_schemas {
                         ],
                     },
                 }),
+                SettingType::Quotes => {
+                    json!({"type": "string", "enum": ["auto", "single", "double"]})
+                }
+                SettingType::Semicolons => {
+                    json!({"type": "string", "enum": ["auto", "insert", "remove"]})
+                }
+                SettingType::TrailingCommas => {
+                    json!({"type": "string", "enum": ["auto", "none", "multiline", "all"]})
+                }
+                SettingType::ImportPathStyle => {
+                    json!({"type": "string", "enum": ["shortest", "relative", "non-relative", "project-relative"]})
+                }
             };
             property["default"] = (spec.default)();
             property["description"] = json!(spec.description);
@@ -965,5 +977,26 @@ mod tests {
         let placement = &schema["properties"]["editor.breadcrumbs.placement"];
         assert_eq!(placement["enum"], serde_json::json!(["bottom", "top"]));
         assert!(!schema_errors(schema, r#"{"editor.breadcrumbs.placement":"middle"}"#,).is_empty());
+    }
+
+    #[test]
+    fn the_settings_schema_offers_code_style_enum_values() {
+        let schema = config_schemas::settings();
+        for (key, words) in [
+            ("codeStyle.quotes", &["auto", "single", "double"][..]),
+            ("codeStyle.semicolons", &["auto", "insert", "remove"][..]),
+            (
+                "codeStyle.trailingCommas",
+                &["auto", "none", "multiline", "all"][..],
+            ),
+            (
+                "codeStyle.importPathStyle",
+                &["shortest", "relative", "non-relative", "project-relative"][..],
+            ),
+        ] {
+            assert_eq!(schema["properties"][key]["enum"], serde_json::json!(words));
+            let source = serde_json::json!({key: "unknown"}).to_string();
+            assert!(!schema_errors(schema.clone(), &source).is_empty(), "{key}");
+        }
     }
 }

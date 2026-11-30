@@ -27,6 +27,10 @@ pub enum SettingType {
     Boolean,
     Object,
     BreadcrumbsPlacement,
+    Quotes,
+    Semicolons,
+    TrailingCommas,
+    ImportPathStyle,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -157,6 +161,13 @@ settings_schema! {
     inlay_return_types: bool, "editor.inlayHints.returnTypes", Boolean, true, None, "Show inferred function return types.";
     inlay_enum_values: bool, "editor.inlayHints.enumValues", Boolean, true, None, "Show inferred enum member values.";
     typescript_max_memory: u32, "typescript.tsserver.maxMemory", Integer, super::server_memory::DEFAULT_MB, Some((0.0, 65536.0)), "TypeScript server heap limit in MB. Use 0 for Auto. Restart the server to apply changes.";
+    code_style_quotes: super::code_style::Quotes, "codeStyle.quotes", Quotes, super::code_style::Quotes::Auto, None, "Quote style for JavaScript and TypeScript, including imports.";
+    code_style_semicolons: super::code_style::Semicolons, "codeStyle.semicolons", Semicolons, super::code_style::Semicolons::Auto, None, "Preserve, insert, or remove semicolons.";
+    code_style_trailing_commas: super::code_style::TrailingCommas, "codeStyle.trailingCommas", TrailingCommas, super::code_style::TrailingCommas::Auto, None, "Trailing comma preference. The TypeScript formatter does not apply it.";
+    code_style_space_inside_braces: bool, "codeStyle.spaceInsideBraces", Boolean, true, None, "Pad the inside of nonempty braces with spaces.";
+    code_style_space_inside_brackets: bool, "codeStyle.spaceInsideBrackets", Boolean, false, None, "Pad the inside of nonempty brackets with spaces.";
+    code_style_type_only_imports: bool, "codeStyle.typeOnlyImports", Boolean, false, None, "Prefer type-only auto-imports when a type is requested.";
+    code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -391,6 +402,13 @@ mod tests {
             "editor.inlayHints.returnTypes",
             "editor.inlayHints.enumValues",
             "typescript.tsserver.maxMemory",
+            "codeStyle.quotes",
+            "codeStyle.semicolons",
+            "codeStyle.trailingCommas",
+            "codeStyle.spaceInsideBraces",
+            "codeStyle.spaceInsideBrackets",
+            "codeStyle.typeOnlyImports",
+            "codeStyle.importPathStyle",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -554,6 +572,59 @@ mod tests {
             let source = format!(r#"{{"typescript.tsserver.maxMemory":{invalid}}}"#);
             let error = load(&defaults, Some(&source)).unwrap_err();
             assert!(error.message.contains("typescript.tsserver.maxMemory"));
+        }
+    }
+
+    #[test]
+    fn the_code_style_enums_parse_and_reject_unknown_words() {
+        use super::super::code_style::{ImportPathStyle, Quotes, Semicolons, TrailingCommas};
+
+        let defaults = Settings::default();
+        let loaded = load(
+            &defaults,
+            Some(
+                r#"{
+                    "codeStyle.quotes":"single",
+                    "codeStyle.semicolons":"remove",
+                    "codeStyle.trailingCommas":"multiline",
+                    "codeStyle.spaceInsideBraces":false,
+                    "codeStyle.spaceInsideBrackets":true,
+                    "codeStyle.typeOnlyImports":true,
+                    "codeStyle.importPathStyle":"project-relative"
+                }"#,
+            ),
+        )
+        .unwrap();
+        assert_eq!(loaded.code_style_quotes, Quotes::Single);
+        assert_eq!(loaded.code_style_semicolons, Semicolons::Remove);
+        assert_eq!(loaded.code_style_trailing_commas, TrailingCommas::Multiline);
+        assert!(!loaded.code_style_space_inside_braces);
+        assert!(loaded.code_style_space_inside_brackets);
+        assert!(loaded.code_style_type_only_imports);
+        assert_eq!(
+            loaded.code_style_import_path,
+            ImportPathStyle::ProjectRelative
+        );
+        for (key, valid) in [
+            ("codeStyle.quotes", &["auto", "single", "double"][..]),
+            ("codeStyle.semicolons", &["auto", "insert", "remove"][..]),
+            (
+                "codeStyle.trailingCommas",
+                &["auto", "none", "multiline", "all"][..],
+            ),
+            (
+                "codeStyle.importPathStyle",
+                &["shortest", "relative", "non-relative", "project-relative"][..],
+            ),
+        ] {
+            for word in valid {
+                let source = serde_json::json!({key: word}).to_string();
+                assert!(load(&defaults, Some(&source)).is_ok(), "{source}");
+            }
+            let source = serde_json::json!({key: "unknown"}).to_string();
+            let error = load(&defaults, Some(&source)).unwrap_err();
+            assert!(error.message.contains(key));
+            assert!(error.message.contains("unknown variant"));
         }
     }
 }

@@ -69,6 +69,13 @@ use their defaults. For example:
 | `editor.inlayHints.returnTypes` | `true` | Show inferred function return types |
 | `editor.inlayHints.enumValues` | `true` | Show inferred enum member values |
 | `typescript.tsserver.maxMemory` | `4096` | TypeScript server heap limit in MB (0–65536). Use `0` for Auto. Restart the server to apply changes. |
+| `codeStyle.quotes` | `"auto"` | `"auto"`, `"single"`, or `"double"`. Imports follow the same quote style. |
+| `codeStyle.semicolons` | `"auto"` | `"auto"`, `"insert"`, or `"remove"`. Auto leaves existing semicolons alone. |
+| `codeStyle.trailingCommas` | `"auto"` | `"auto"`, `"none"`, `"multiline"`, or `"all"`. |
+| `codeStyle.spaceInsideBraces` | `true` | Boolean. Add spaces inside nonempty braces. |
+| `codeStyle.spaceInsideBrackets` | `false` | Boolean. Add spaces inside nonempty brackets. |
+| `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
+| `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -707,3 +714,28 @@ the Command Palette to apply the new limit.
 
 A positive integer in `TEMPEST_TSSERVER_MAX_MEMORY_MB` when Tempest starts takes
 precedence over the setting.
+
+## Code style
+
+The formatter selected for a JavaScript or TypeScript file determines which
+sources apply. Each row lists its sources in order of precedence.
+
+| Preference | When Prettier formats | When TypeScript formats |
+| --- | --- | --- |
+| Indentation size and tabs or spaces | Prettier config → EditorConfig as read by Prettier → Prettier defaults | EditorConfig → ESLint `indent` → `editor.tabSize` and `editor.insertSpaces` → defaults |
+| Quotes | Prettier config → EditorConfig as read by Prettier → Prettier default | ESLint `quotes` → `codeStyle.quotes` → default |
+| Semicolons, trailing commas and spaces inside braces | Prettier config → Prettier defaults | Matching ESLint rule → `codeStyle.*` → defaults |
+| Spaces inside brackets | Prettier always leaves the insides of brackets unpadded | ESLint `array-bracket-spacing` → `codeStyle.spaceInsideBrackets` → default |
+| Type-only imports | ESLint `@typescript-eslint/consistent-type-imports` → `codeStyle.typeOnlyImports` → default | Same |
+| Import path style | `codeStyle.importPathStyle` → default | Same |
+
+Prettier's defaults are two spaces per indent, double quotes, semicolons,
+`all` trailing commas and spaces inside braces. In tabs mode, Tempest uses the
+editor's displayed tab width as its indent size. Import quotes use the same
+quote preference as other strings. The TypeScript formatter has no option for
+trailing commas. Prettier uses its own configuration when it formats.
+
+For an ESLint style rule, an active `@stylistic` rule takes precedence over the
+matching core rule. In untrusted folders, Tempest uses EditorConfig and
+settings. A sourced value from the settings registry shows **Tempest settings**
+when it differs from the registry default and **default** when it matches.
