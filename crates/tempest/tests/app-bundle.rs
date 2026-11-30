@@ -126,6 +126,13 @@ fn plist_raw(plist: &Path, key: &str) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
+fn assert_plist_version(plist: &Path, cargo_version: &str) {
+    let version = cargo_version.split(['-', '+']).next().unwrap();
+    for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+        assert_eq!(plist_raw(plist, key), version, "{key}");
+    }
+}
+
 #[test]
 fn bundle_script_assembles_a_signed_app() {
     use std::os::unix::fs::PermissionsExt;
@@ -157,8 +164,6 @@ fn bundle_script_assembles_a_signed_app() {
         ("CFBundleIdentifier", "io.github.winnos.tempest"),
         ("CFBundleExecutable", "tempest"),
         ("CFBundleIconFile", "AppIcon"),
-        ("CFBundleShortVersionString", env!("CARGO_PKG_VERSION")),
-        ("CFBundleVersion", env!("CARGO_PKG_VERSION")),
         ("NSHighResolutionCapable", "true"),
         (
             "CFBundleDocumentTypes.0.LSItemContentTypes.0",
@@ -170,6 +175,7 @@ fn bundle_script_assembles_a_signed_app() {
     ] {
         assert_eq!(plist_raw(&info, key), expected, "{key}");
     }
+    assert_plist_version(&info, env!("CARGO_PKG_VERSION"));
     let min_macos = plist_raw(&info, "LSMinimumSystemVersion");
     assert!(
         min_macos.contains('.') && min_macos.split('.').all(|part| part.parse::<u32>().is_ok())
@@ -266,9 +272,7 @@ esac
     );
     let info = target.join("release/bundle/Tempest.app/Contents/Info.plist");
     assert!(info.is_file());
-    for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
-        assert_eq!(plist_raw(&info, key), "9.8.7", "{key}");
-    }
+    assert_plist_version(&info, version);
     assert_eq!(
         fs::read_to_string(build_call).unwrap(),
         "build --release -p tempest --message-format=json-render-diagnostics\n"
@@ -352,4 +356,40 @@ fn bundle_replaces_a_symlinked_app_without_touching_its_target() {
     let metadata = fs::symlink_metadata(&app).unwrap();
     assert!(metadata.is_dir() && !metadata.file_type().is_symlink());
     assert!(app.join("Contents/MacOS/tempest").is_file());
+}
+
+#[test]
+fn bundle_recovers_the_previous_app_before_staging() {
+    for installed in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("Tempest.app");
+        let previous = temp.path().join(".Tempest.app.previous");
+        fs::create_dir(&previous).unwrap();
+        fs::write(previous.join("keep.txt"), "previous bundle").unwrap();
+        if installed {
+            fs::create_dir(&app).unwrap();
+            fs::write(app.join("keep.txt"), "published bundle").unwrap();
+        }
+
+        let output = Command::new(repo().join("scripts/bundle-app.sh"))
+            .arg("--binary")
+            .arg(temp.path().join("missing-binary"))
+            .arg("--out")
+            .arg(temp.path())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Tempest binary is not executable")
+        );
+        assert_eq!(
+            fs::read_to_string(app.join("keep.txt")).as_deref().ok(),
+            Some(if installed {
+                "published bundle"
+            } else {
+                "previous bundle"
+            })
+        );
+        assert_eq!(directory_entries(temp.path()).unwrap(), ["Tempest.app"]);
+    }
 }

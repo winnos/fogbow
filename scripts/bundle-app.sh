@@ -37,6 +37,36 @@ if [[ -n $out ]]; then
 fi
 cd "$(dirname "$0")/.."
 
+metadata=$(cargo metadata --no-deps --format-version 1 --offline)
+version=$(printf '%s\n' "$metadata" | python3 -c '
+import json, sys
+packages = json.load(sys.stdin)["packages"]
+version = next(package["version"] for package in packages if package["name"] == "tempest")
+print(version.split("-", 1)[0].split("+", 1)[0])
+')
+if [[ -z $out ]]; then
+    target=$(printf '%s\n' "$metadata" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["target_directory"])
+')
+    if [[ ! -n $target || ( -n $binary && ! -d $target ) ]]; then
+        printf 'Invalid Cargo target directory: %s\n' "$target" >&2
+        exit 1
+    fi
+    mkdir -p -- "$target/release/bundle"
+    out=$(cd -- "$target/release/bundle" && pwd -P)
+fi
+
+destination="${out:?}/Tempest.app"
+previous="${out:?}/.Tempest.app.previous"
+if [[ -e $previous || -L $previous ]]; then
+    if [[ -e $destination || -L $destination ]]; then
+        rm -rf -- "${out:?}/.Tempest.app.previous"
+    else
+        mv -- "$previous" "$destination"
+    fi
+fi
+
 if [[ -z $binary ]]; then
     binary=$(cargo build --release -p tempest --message-format=json-render-diagnostics | python3 -c '
 import json, sys
@@ -51,25 +81,6 @@ if len(executables) != 1:
     sys.exit("Expected one Tempest executable in the Cargo build output")
 print(executables[0])
 ')
-fi
-metadata=$(cargo metadata --no-deps --format-version 1 --offline)
-version=$(printf '%s\n' "$metadata" | python3 -c '
-import json, sys
-packages = json.load(sys.stdin)["packages"]
-version = next(package["version"] for package in packages if package["name"] == "tempest")
-print(version.split("-", 1)[0].split("+", 1)[0])
-')
-if [[ -z $out ]]; then
-    target=$(printf '%s\n' "$metadata" | python3 -c '
-import json, sys
-print(json.load(sys.stdin)["target_directory"])
-')
-    if [[ ! -n $target || ! -d $target ]]; then
-        printf 'Invalid Cargo target directory: %s\n' "$target" >&2
-        exit 1
-    fi
-    mkdir -p -- "$target/release/bundle"
-    out=$(cd -- "$target/release/bundle" && pwd -P)
 fi
 
 if [[ ! -f $binary || ! -x $binary ]]; then
@@ -100,8 +111,6 @@ sed -e "s/__VERSION__/$version/g" -e "s/__MIN_MACOS__/$min_macos/g" \
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --strict "$app"
 
-destination="${out:?}/Tempest.app"
-previous="${out:?}/.Tempest.app.previous"
 if [[ -e $previous || -L $previous ]]; then
     printf 'Previous bundle still exists: %s\n' "$previous" >&2
     exit 1
