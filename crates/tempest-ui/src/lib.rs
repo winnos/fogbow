@@ -357,3 +357,5 @@ mod analysis_tools_tests;
 mod analysis_status;
 #[cfg(test)]
 mod analysis_status_tests;
+
+mod analysis_scenes;

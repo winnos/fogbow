@@ -84,6 +84,7 @@ pub enum Step {
     DockTerminalDebuggerOffer,
     Nav(NavScene),
     Insight(InsightScene),
+    Analysis(AnalysisScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3217,4 +3218,24 @@ mod tests {
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisScene {
+    LevelMenu,
+    SyntaxOnly,
+    LevelNone,
+    PowerSave,
+    ProjectErrorsRefresh,
+    MemoryStatus,
+    MemoryWarning,
+    ServerMenu,
+    OutOfMemory,
+    OutOfMemoryMenu,
+    OutOfMemoryLargest,
+    ServerSettings,
+    ServerSettingsAuto,
+    ServerSettingsTelex,
+    CodeStyle,
+    CodeStyleUnread,
 }
