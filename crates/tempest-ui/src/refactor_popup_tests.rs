@@ -238,8 +238,8 @@ fn ctrl_t_groups_scopes_and_requests_invoked_refactorings_only(cx: &mut TestAppC
             inline(
                 path,
                 SOURCE,
-                "Move to a new file",
-                "refactor.move.newFile",
+                "Inline function",
+                "refactor.inline.function",
                 "",
             ),
         ]);
