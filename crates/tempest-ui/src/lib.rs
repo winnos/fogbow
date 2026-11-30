@@ -359,3 +359,5 @@ mod analysis_status;
 mod analysis_status_tests;
 
 mod analysis_scenes;
+
+mod server_memory;

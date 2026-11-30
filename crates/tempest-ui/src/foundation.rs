@@ -247,6 +247,7 @@ pub struct Foundation {
     pub(crate) analysis: crate::analysis::Host,
     pub(crate) syntax_errors: crate::syntax_errors::Host,
     pub(crate) analysis_status: crate::analysis_status::Status,
+    pub(crate) server_memory: crate::server_memory::Host,
 }
 
 impl Foundation {
@@ -456,6 +457,7 @@ impl Foundation {
             analysis: Default::default(),
             syntax_errors: Default::default(),
             analysis_status: Default::default(),
+            server_memory: crate::server_memory::Host::new(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {

@@ -950,3 +950,6 @@ fn quit_after_restart_shuts_down_the_new_session(cx: &mut TestAppContext) {
     });
     wait(&mut v, || unsafe { libc::kill(new_pid as i32, 0) } != 0);
 }
+
+#[path = "../server_memory_tests.rs"]
+mod server_memory_tests;

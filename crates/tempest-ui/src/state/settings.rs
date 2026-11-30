@@ -156,6 +156,7 @@ settings_schema! {
     inlay_variable_types: bool, "editor.inlayHints.variableTypes", Boolean, false, None, "Show inferred variable types.";
     inlay_return_types: bool, "editor.inlayHints.returnTypes", Boolean, true, None, "Show inferred function return types.";
     inlay_enum_values: bool, "editor.inlayHints.enumValues", Boolean, true, None, "Show inferred enum member values.";
+    typescript_max_memory: u32, "typescript.tsserver.maxMemory", Integer, super::server_memory::DEFAULT_MB, Some((0.0, 65536.0)), "TypeScript server heap limit in MB. Use 0 for Auto. Restart the server to apply changes.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -389,6 +390,7 @@ mod tests {
             "editor.inlayHints.variableTypes",
             "editor.inlayHints.returnTypes",
             "editor.inlayHints.enumValues",
+            "typescript.tsserver.maxMemory",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -533,5 +535,25 @@ mod tests {
         .unwrap_err();
         assert!(error.message.contains("editor.breadcrumbs.placement"));
         assert!(error.message.contains("unknown variant"));
+    }
+
+    #[test]
+    fn typescript_memory_defaults_to_4096_and_accepts_limits_from_auto_to_65536() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.typescript_max_memory, 4096);
+        for limit in [0, 1, 6144, 65536] {
+            let source = format!(r#"{{"typescript.tsserver.maxMemory":{limit}}}"#);
+            assert_eq!(
+                load(&defaults, Some(&source))
+                    .unwrap()
+                    .typescript_max_memory,
+                limit,
+            );
+        }
+        for invalid in ["-1", "65537", "1.5", r#""6144""#] {
+            let source = format!(r#"{{"typescript.tsserver.maxMemory":{invalid}}}"#);
+            let error = load(&defaults, Some(&source)).unwrap_err();
+            assert!(error.message.contains("typescript.tsserver.maxMemory"));
+        }
     }
 }

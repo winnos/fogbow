@@ -154,3 +154,4 @@ pub mod type_info;
 
 pub mod analysis;
 pub mod analysis_store;
+pub mod server_memory;

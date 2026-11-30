@@ -68,6 +68,7 @@ use their defaults. For example:
 | `editor.inlayHints.variableTypes` | `false` | Show inferred variable types |
 | `editor.inlayHints.returnTypes` | `true` | Show inferred function return types |
 | `editor.inlayHints.enumValues` | `true` | Show inferred enum member values |
+| `typescript.tsserver.maxMemory` | `4096` | TypeScript server heap limit in MB (0–65536). Use `0` for Auto. Restart the server to apply changes. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
@@ -694,3 +695,13 @@ A failed, skipped or stopped action shows a warning in the status bar.
 Click it to see each recorded step, its outcome and how long it took.
 The next clean save clears the warning. An action that does not apply to the
 file or project leaves the status bar clear.
+
+## TypeScript server memory
+
+Set `typescript.tsserver.maxMemory` in `settings.json` to change the TypeScript
+server's Node heap limit. The default is 4096 MB. Use `0` for Auto, which lets Node
+choose its heap limit. Save the file and run **Restart Language Server** from
+the Command Palette to apply the new limit.
+
+A positive integer in `TEMPEST_TSSERVER_MAX_MEMORY_MB` when Tempest starts takes
+precedence over the setting.

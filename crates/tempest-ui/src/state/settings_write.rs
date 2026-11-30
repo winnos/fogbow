@@ -8,12 +8,65 @@ const KEY: &str = "typescript.tsdk";
 
 pub(crate) fn edit_tsdk(source: &str, tsdk: &str) -> Result<(String, Settings), ConfigError> {
     let before = load(&Settings::default(), Some(source))?;
+    let edited = if !tsdk.is_empty() && before.typescript_tsdk == tsdk {
+        source.to_owned()
+    } else {
+        let value = (!tsdk.is_empty()).then(|| serde_json::to_string(tsdk).expect("JSON string"));
+        edit_key(source, KEY, value)?
+    };
+    let after = load(&before, Some(&edited))?;
+    let expected = Settings {
+        typescript_tsdk: tsdk.into(),
+        ..before
+    };
+    if after != expected {
+        return Err(ConfigError::at(
+            FILE,
+            source,
+            0,
+            "Could not preserve settings",
+        ));
+    }
+    Ok((edited, after))
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Used by the TypeScript memory settings writer")
+)]
+pub(crate) fn edit_number(
+    source: &str,
+    key: &str,
+    value: Option<u32>,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, key, value.map(|value| value.to_string()))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+fn edit_key(source: &str, key: &str, value: Option<String>) -> Result<String, ConfigError> {
     let ast = jsonc::parse(FILE, source)?;
     let object = ast.as_object().expect("validated settings object");
     let properties = &object.properties;
     let mut edited = source.to_owned();
-    let matches = |index: usize| properties[index].name.as_str() == KEY;
-    if tsdk.is_empty() {
+    let matches = |index: usize| properties[index].name.as_str() == key;
+    if let Some(value) = value {
+        if let Some(index) = (0..properties.len()).rfind(|&index| matches(index)) {
+            let value_span = &properties[index].value;
+            edited.replace_range(value_span.start()..value_span.end(), &value);
+        } else {
+            let newline = if source.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let comma = if properties.is_empty() { "" } else { "," };
+            let name = serde_json::to_string(key).expect("JSON property name");
+            let property = format!("{newline}  {name}: {value}{comma}");
+            edited.insert_str(object.start() + 1, &property);
+        }
+    } else {
         let mut remove = Vec::new();
         for (index, property) in properties.iter().enumerate().filter(|(i, _)| matches(*i)) {
             // Preserve comments even between the key, colon and value.
@@ -42,36 +95,8 @@ pub(crate) fn edit_tsdk(source: &str, tsdk: &str) -> Result<(String, Settings), 
         for span in remove.into_iter().rev() {
             edited.replace_range(span, "");
         }
-    } else if before.typescript_tsdk != tsdk {
-        let value = serde_json::to_string(tsdk).expect("JSON string");
-        if let Some(index) = (0..properties.len()).rfind(|&index| matches(index)) {
-            let value_span = &properties[index].value;
-            edited.replace_range(value_span.start()..value_span.end(), &value);
-        } else {
-            let newline = if source.contains("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
-            };
-            let comma = if properties.is_empty() { "" } else { "," };
-            let property = format!("{newline}  \"{KEY}\": {value}{comma}");
-            edited.insert_str(object.start() + 1, &property);
-        }
     }
-    let after = load(&before, Some(&edited))?;
-    let expected = Settings {
-        typescript_tsdk: tsdk.into(),
-        ..before
-    };
-    if after != expected {
-        return Err(ConfigError::at(
-            FILE,
-            source,
-            0,
-            "Could not preserve settings",
-        ));
-    }
-    Ok((edited, after))
+    Ok(edited)
 }
 
 fn punctuation(source: &str, span: Range<usize>, token: u8) -> Option<usize> {
@@ -163,5 +188,30 @@ mod tests {
         let (edited, settings) = edit_tsdk("{}", "Thư mục/\"name\"/a\\b").unwrap();
         assert_eq!(settings.typescript_tsdk, "Thư mục/\"name\"/a\\b");
         assert!(edited.contains(r#"Thư mục/\"name\"/a\\b"#));
+    }
+
+    #[test]
+    fn a_number_is_written_replaced_and_removed_keeping_comments() {
+        let key = "typescript.tsserver.maxMemory";
+        let source = "{\r\n  \"theme\": \"dark\", // keep\r\n}";
+        let (inserted, settings) = edit_number(source, key, Some(6144)).unwrap();
+        assert_eq!(
+            inserted,
+            "{\r\n  \"typescript.tsserver.maxMemory\": 6144,\r\n  \"theme\": \"dark\", // keep\r\n}"
+        );
+        assert_eq!(settings.typescript_max_memory, 6144);
+        let commented = inserted.replace(": 6144", "/* key */: /* value */ 6144");
+        let (replaced, settings) = edit_number(&commented, key, Some(0)).unwrap();
+        assert_eq!(replaced, commented.replace("6144", "0"));
+        assert_eq!(settings.typescript_max_memory, 0);
+        let (removed, settings) = edit_number(&replaced, key, None).unwrap();
+        assert_eq!(
+            removed,
+            "{\r\n  /* key */ /* value */ \r\n  \"theme\": \"dark\", // keep\r\n}"
+        );
+        assert_eq!(settings.typescript_max_memory, 4096);
+        assert_eq!(settings.theme, super::super::settings::Theme::Dark);
+        assert!(edit_number(r#"{"editor.tabSize":99}"#, key, Some(6144)).is_err());
+        assert!(edit_number(source, key, Some(65537)).is_err());
     }
 }

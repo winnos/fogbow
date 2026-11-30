@@ -44,15 +44,15 @@ impl Foundation {
             let Some(root) = self.project_root.clone() else {
                 return;
             };
+            let environment = self.session_environment();
+            let limit_mb = environment.memory_mb;
             let (session, mut events) = Session::start_with_tsdk(
                 root,
                 trusted,
-                self.lsp_environment.clone(),
+                environment,
                 crate::state::typescript::expand_tsdk(&self.settings.typescript_tsdk),
             );
-            crate::measurement::record(|m| {
-                m.lsp_memory_limit_mb = Some(self.lsp_environment.memory_mb)
-            });
+            crate::measurement::record(|m| m.lsp_memory_limit_mb = Some(limit_mb));
             self.lsp_epoch = self.lsp_epoch.wrapping_add(1);
             let epoch = self.lsp_epoch;
             self.lsp_session = Some(session);
