@@ -458,4 +458,36 @@ mod open_url_tests {
         cx.run_until_parked();
         assert_folder_is_waiting_for_trust(window, &second, cx);
     }
+
+    #[gpui::test]
+    fn an_opened_folder_reached_through_a_symlink_opens_its_canonical_path(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let support = root.join("support");
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&project, &alias).unwrap();
+        let delivered = folder_from_open_url(&format!("file://{}", alias.display())).unwrap();
+        assert_eq!(delivered, alias);
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(app);
+            project_switch::install_for_launch(support.clone(), None, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let view =
+                project_switch::build_welcome_root(window, cx, support, Ok(Default::default()));
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+
+        cx.update(|app| open_folder_in_window(delivered, app));
+        cx.run_until_parked();
+        assert_folder_is_waiting_for_trust(window, &project, cx);
+    }
 }

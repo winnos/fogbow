@@ -233,20 +233,49 @@ esac
     let build_call = temp.path().join("build-call");
     let release = repo().join("target/release");
     let before = directory_entries(&release);
+    // A version no checked-in file carries, so the plist can only get it from Cargo metadata.
+    let version = "9.8.7";
+    assert_ne!(version, env!("CARGO_PKG_VERSION"));
     run(Command::new(repo().join("scripts/bundle-app.sh"))
         .env("PATH", path)
         .env("TEST_CARGO_CALL", &build_call)
         .env("TEST_TARGET", &target)
         .env("TEST_BINARY", env!("CARGO_BIN_EXE_tempest"))
-        .env("TEST_VERSION", env!("CARGO_PKG_VERSION")));
+        .env("TEST_VERSION", version));
     assert_eq!(
         fs::read_to_string(build_call).unwrap(),
         "build --release -p tempest\n"
     );
-    assert!(
-        target
-            .join("release/bundle/Tempest.app/Contents/Info.plist")
-            .is_file()
-    );
+    let info = target.join("release/bundle/Tempest.app/Contents/Info.plist");
+    assert!(info.is_file());
+    for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+        assert_eq!(plist_raw(&info, key), version, "{key}");
+    }
     assert_eq!(directory_entries(&release), before);
+}
+
+#[test]
+fn bundle_replaces_a_symlinked_app_without_touching_its_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("out");
+    let elsewhere = temp.path().join("elsewhere");
+    fs::create_dir(&out).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
+    let app = out.join("Tempest.app");
+    std::os::unix::fs::symlink(&elsewhere, &app).unwrap();
+    run(Command::new(repo().join("scripts/bundle-app.sh"))
+        .args(["--binary", env!("CARGO_BIN_EXE_tempest"), "--out"])
+        .arg(&out));
+    assert_eq!(
+        directory_entries(&elsewhere),
+        Some(vec![std::ffi::OsString::from("keep.txt")])
+    );
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("keep.txt")).unwrap(),
+        "keep"
+    );
+    let metadata = fs::symlink_metadata(&app).unwrap();
+    assert!(metadata.is_dir() && !metadata.file_type().is_symlink());
+    assert!(app.join("Contents/MacOS/tempest").is_file());
 }
