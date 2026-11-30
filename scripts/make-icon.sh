@@ -10,15 +10,18 @@ mkdir -p -- "$1"
 out=$(cd -- "$1" && pwd -P)
 cd "$(dirname "$0")/.."
 
-iconset="$out/AppIcon.iconset"
-if [[ -e $iconset || -L $iconset ]]; then
-    printf 'Iconset already exists: %s\n' "$iconset" >&2
-    exit 1
-fi
 if [[ -L $out/AppIcon.icns ]]; then
     printf 'Icon output is a symlink: %s\n' "$out/AppIcon.icns" >&2
     exit 1
 fi
+stage=$(mktemp -d "${out:?}/.AppIcon.XXXXXX")
+cleanup() {
+    if [[ -d ${stage:?} ]]; then
+        rm -rf -- "${stage:?}"
+    fi
+}
+trap cleanup EXIT
+iconset="$stage/AppIcon.iconset"
 mkdir -- "$iconset"
 svg=crates/tempest-ui/assets/brand/tempest-app-icon.svg
 

@@ -45,7 +45,7 @@ fn make_icon(output_dir: &Path) {
     run(Command::new(root.join("scripts/make-icon.sh")).arg(output_dir));
 }
 
-fn check_iconset(dir: &Path, require_rgba: bool) {
+fn check_iconset(dir: &Path) {
     assert_eq!(fs::read_dir(dir).unwrap().count(), ICON_SIZES.len());
     for (name, size) in ICON_SIZES {
         let png = fs::read(dir.join(name)).unwrap();
@@ -53,9 +53,7 @@ fn check_iconset(dir: &Path, require_rgba: bool) {
         assert_eq!(&png[12..16], b"IHDR", "{name}");
         assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), size);
         assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), size);
-        if require_rgba {
-            assert_eq!(png[25], 6, "{name} must be RGBA");
-        }
+        assert_eq!(png[25], 6, "{name} must be RGBA");
     }
 }
 
@@ -68,27 +66,37 @@ fn icon_script_writes_every_macos_size() {
         .current_dir(temp.path())
         .arg(relative_out));
     let out = temp.path().join(relative_out);
-    check_iconset(&out.join("AppIcon.iconset"), true);
-    let stale = Command::new(root.join("scripts/make-icon.sh"))
-        .arg(&out)
-        .output()
-        .unwrap();
-    assert!(!stale.status.success());
-    assert!(String::from_utf8_lossy(&stale.stderr).contains("Iconset already exists"));
-
     let icns = out.join("AppIcon.icns");
+    let original = fs::read(&icns).unwrap();
+    make_icon(&out);
+    assert_eq!(fs::read(&icns).unwrap(), original);
+    assert_eq!(directory_entries(&out).unwrap(), ["AppIcon.icns"]);
+
     let bytes = fs::read(&icns).unwrap();
     assert_eq!(&bytes[..4], b"icns");
     assert_eq!(
         u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize,
         bytes.len()
     );
-    let round_trip = out.join("RoundTrip.iconset");
+    let round_trip = temp.path().join("RoundTrip.iconset");
     run(Command::new("/usr/bin/iconutil")
         .args(["-c", "iconset", "-o"])
         .arg(&round_trip)
         .arg(icns));
-    check_iconset(&round_trip, false);
+    check_iconset(&round_trip);
+
+    let protected = temp.path().join("protected.icns");
+    fs::write(&protected, "keep").unwrap();
+    fs::remove_file(out.join("AppIcon.icns")).unwrap();
+    std::os::unix::fs::symlink(&protected, out.join("AppIcon.icns")).unwrap();
+    let rejected = Command::new(root.join("scripts/make-icon.sh"))
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Icon output is a symlink"));
+    assert!(out.join("AppIcon.icns").is_symlink());
+    assert_eq!(fs::read_to_string(protected).unwrap(), "keep");
 }
 
 #[test]
@@ -208,10 +216,13 @@ fn bundle_defaults_use_the_cargo_target_directory() {
         r#"#!/bin/bash
 set -euo pipefail
 case "$*" in
-    'build --release -p tempest')
+    'build --release -p tempest'|'build --release -p tempest --message-format=json-render-diagnostics')
         printf '%s\n' "$*" > "$TEST_CARGO_CALL"
-        mkdir -p "$TEST_TARGET/release"
-        cp "$TEST_BINARY" "$TEST_TARGET/release/tempest"
+        /usr/bin/python3 -c 'import json, sys; print(json.dumps({
+            "reason": "compiler-artifact",
+            "target": {"name": "tempest", "kind": ["bin"]},
+            "executable": sys.argv[1],
+        }))' "$TEST_BINARY"
         ;;
     'metadata --no-deps --format-version 1 --offline')
         /usr/bin/python3 -c 'import json, sys; print(json.dumps({
@@ -230,28 +241,91 @@ esac
         env::join_paths(std::iter::once(temp.path().to_owned()).chain(env::split_paths(&path)))
             .unwrap();
     let target = temp.path().join("cargo target");
+    let artifact = target.join("aarch64-apple-darwin/release/tempest");
+    let stale = target.join("release/tempest");
+    fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_tempest"), &artifact).unwrap();
+    fs::copy("/usr/bin/true", &stale).unwrap();
     let build_call = temp.path().join("build-call");
     let release = repo().join("target/release");
     let before = directory_entries(&release);
     // A version no checked-in file carries, so the plist can only get it from Cargo metadata.
-    let version = "9.8.7";
+    let version = "9.8.7-beta.1";
     assert_ne!(version, env!("CARGO_PKG_VERSION"));
     run(Command::new(repo().join("scripts/bundle-app.sh"))
         .env("PATH", path)
         .env("TEST_CARGO_CALL", &build_call)
         .env("TEST_TARGET", &target)
-        .env("TEST_BINARY", env!("CARGO_BIN_EXE_tempest"))
+        .env("TEST_BINARY", &artifact)
         .env("TEST_VERSION", version));
     assert_eq!(
-        fs::read_to_string(build_call).unwrap(),
-        "build --release -p tempest\n"
+        macho_uuids(&target.join("release/bundle/Tempest.app/Contents/MacOS/tempest")),
+        macho_uuids(&artifact),
+        "the bundle must contain the executable Cargo reported"
     );
     let info = target.join("release/bundle/Tempest.app/Contents/Info.plist");
     assert!(info.is_file());
     for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
-        assert_eq!(plist_raw(&info, key), version, "{key}");
+        assert_eq!(plist_raw(&info, key), "9.8.7", "{key}");
     }
+    assert_eq!(
+        fs::read_to_string(build_call).unwrap(),
+        "build --release -p tempest --message-format=json-render-diagnostics\n"
+    );
     assert_eq!(directory_entries(&release), before);
+}
+
+fn macho_uuids(binary: &Path) -> Vec<String> {
+    let output = run(Command::new("/usr/bin/dwarfdump").arg("--uuid").arg(binary));
+    let uuids: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| line.split_whitespace().nth(1).unwrap().to_owned())
+        .collect();
+    assert!(!uuids.is_empty(), "{binary:?}");
+    uuids
+}
+
+#[test]
+fn bundle_restores_the_installed_app_when_publication_fails() {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("out");
+    let app = out.join("Tempest.app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("keep.txt"), "installed bundle").unwrap();
+    let stub = temp.path().join("mv");
+    fs::write(
+        &stub,
+        r#"#!/bin/bash
+set -euo pipefail
+case "$2" in
+    */.Tempest.app.*/Tempest.app) echo 'simulated publication failure' >&2; exit 73 ;;
+esac
+exec /bin/mv "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = env::var_os("PATH").unwrap_or_default();
+    let path =
+        env::join_paths(std::iter::once(temp.path().to_owned()).chain(env::split_paths(&path)))
+            .unwrap();
+    let output = Command::new(repo().join("scripts/bundle-app.sh"))
+        .args(["--binary", env!("CARGO_BIN_EXE_tempest"), "--out"])
+        .arg(&out)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(73), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("simulated publication failure"));
+    assert_eq!(
+        fs::read_to_string(app.join("keep.txt")).as_deref().ok(),
+        Some("installed bundle")
+    );
+    assert_eq!(directory_entries(&out).unwrap(), ["Tempest.app"]);
 }
 
 #[test]

@@ -38,15 +38,28 @@ fi
 cd "$(dirname "$0")/.."
 
 if [[ -z $binary ]]; then
-    cargo build --release -p tempest
+    binary=$(cargo build --release -p tempest --message-format=json-render-diagnostics | python3 -c '
+import json, sys
+executables = []
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("reason") == "compiler-artifact":
+        target = message["target"]
+        if target["name"] == "tempest" and "bin" in target["kind"] and message["executable"]:
+            executables.append(message["executable"])
+if len(executables) != 1:
+    sys.exit("Expected one Tempest executable in the Cargo build output")
+print(executables[0])
+')
 fi
 metadata=$(cargo metadata --no-deps --format-version 1 --offline)
 version=$(printf '%s\n' "$metadata" | python3 -c '
 import json, sys
 packages = json.load(sys.stdin)["packages"]
-print(next(package["version"] for package in packages if package["name"] == "tempest"))
+version = next(package["version"] for package in packages if package["name"] == "tempest")
+print(version.split("-", 1)[0].split("+", 1)[0])
 ')
-if [[ -z $binary || -z $out ]]; then
+if [[ -z $out ]]; then
     target=$(printf '%s\n' "$metadata" | python3 -c '
 import json, sys
 print(json.load(sys.stdin)["target_directory"])
@@ -55,13 +68,8 @@ print(json.load(sys.stdin)["target_directory"])
         printf 'Invalid Cargo target directory: %s\n' "$target" >&2
         exit 1
     fi
-    if [[ -z $binary ]]; then
-        binary="$target/release/tempest"
-    fi
-    if [[ -z $out ]]; then
-        mkdir -p -- "$target/release/bundle"
-        out=$(cd -- "$target/release/bundle" && pwd -P)
-    fi
+    mkdir -p -- "$target/release/bundle"
+    out=$(cd -- "$target/release/bundle" && pwd -P)
 fi
 
 if [[ ! -f $binary || ! -x $binary ]]; then
@@ -92,8 +100,24 @@ sed -e "s/__VERSION__/$version/g" -e "s/__MIN_MACOS__/$min_macos/g" \
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --strict "$app"
 
-if [[ -e ${out:?}/Tempest.app || -L ${out:?}/Tempest.app ]]; then
-    rm -rf -- "${out:?}/Tempest.app"
+destination="${out:?}/Tempest.app"
+previous="${out:?}/.Tempest.app.previous"
+if [[ -e $previous || -L $previous ]]; then
+    printf 'Previous bundle still exists: %s\n' "$previous" >&2
+    exit 1
 fi
-mv -- "$app" "${out:?}/Tempest.app"
-printf '%s\n' "${out:?}/Tempest.app"
+if [[ -e $destination || -L $destination ]]; then
+    mv -- "$destination" "$previous"
+fi
+if mv -- "$app" "$destination"; then
+    if [[ -e $previous || -L $previous ]]; then
+        rm -rf -- "${previous:?}"
+    fi
+else
+    status=$?
+    if [[ -e $previous || -L $previous ]]; then
+        mv -- "$previous" "$destination"
+    fi
+    exit "$status"
+fi
+printf '%s\n' "$destination"
