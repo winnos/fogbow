@@ -356,17 +356,13 @@ impl Foundation {
         let input = self.line_input.as_ref().unwrap();
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
-        if key == "delete" {
-            self.delete_paste_history_picks(cx);
-            return true;
-        }
         if input.composition().is_some() {
             match key {
                 "enter" => self.commit_composition(),
                 "escape" => self.clear_composition(),
                 "tab" | "up" | "down" | "pageup" | "pagedown" => return true,
-                "backspace" if !modifiers.modified() => {
-                    self.backspace_paste_history_mark(window, cx);
+                "delete" | "backspace" if key == "delete" || !modifiers.modified() => {
+                    self.delete_from_paste_history_mark(key == "delete", window, cx);
                     return true;
                 }
                 _ => return false,
@@ -382,6 +378,7 @@ impl Foundation {
                 self.sync_paste_history(cx);
                 self.accept_paste_history(window, cx);
             }
+            "delete" => self.delete_paste_history_picks(cx),
             "backspace" if input.buffer.is_empty() => self.delete_paste_history_picks(cx),
             "up" | "down" | "pageup" | "pagedown" => {
                 self.sync_paste_history(cx);
@@ -415,14 +412,27 @@ impl Foundation {
         true
     }
 
-    fn backspace_paste_history_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_from_paste_history_mark(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mark = self.line_input.as_ref().unwrap().composition().unwrap();
         let mut range = mark.selected.clone();
         if range.is_empty() {
-            let Some((start, _)) = mark.text[..range.end].grapheme_indices(true).next_back() else {
-                return;
-            };
-            range.start = start;
+            if forward {
+                let Some(next) = mark.text[range.end..].graphemes(true).next() else {
+                    return;
+                };
+                range.end += next.len();
+            } else {
+                let Some((start, _)) = mark.text[..range.end].grapheme_indices(true).next_back()
+                else {
+                    return;
+                };
+                range.start = start;
+            }
         }
         let caret = mark.text[..range.start].encode_utf16().count();
         let mut text = mark.text.clone();

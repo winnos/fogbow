@@ -348,6 +348,17 @@ fn delete_removes_the_picked_entries_and_selects_the_neighbour(cx: &mut TestAppC
     work.press("down shift-down");
     work.mark("ộ");
     work.press("delete");
+    work.assert_entries(&[
+        "common first",
+        "common second",
+        "common third",
+        "common last",
+    ]);
+    work.owner.read_with(&work.visual, |view, _| {
+        let input = view.line_input.as_ref().unwrap();
+        assert!(input.composition().is_some_and(|mark| mark.text == "ộ"));
+    });
+    work.press("escape delete");
     work.assert_entries(&["common first", "common last"]);
     work.session(|session| {
         assert_eq!(session.picks.cursor(), Some(1));
@@ -356,7 +367,7 @@ fn delete_removes_the_picked_entries_and_selects_the_neighbour(cx: &mut TestAppC
     work.owner.read_with(&work.visual, |view, _| {
         let input = view.line_input.as_ref().unwrap();
         assert!(input.buffer.serialize() == "common");
-        assert!(input.composition().is_some_and(|mark| mark.text == "ộ"));
+        assert!(input.composition().is_none());
     });
 }
 
@@ -715,4 +726,22 @@ fn delete_during_filtering_does_not_remove_a_stale_pick(cx: &mut TestAppContext)
     work.session(|session| assert_eq!(session.shown.len(), 1));
     work.press("delete");
     work.assert_entries(&["wrong"]);
+}
+
+#[gpui::test]
+fn forward_delete_while_composing_edits_only_the_mark(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["clipboard entry"]);
+    work.open();
+    work.visual.update(|window, app| {
+        work.owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "ộb", Some(0..0), window, cx);
+        });
+    });
+    work.press("delete");
+    work.assert_entries(&["clipboard entry"]);
+    work.owner.read_with(&work.visual, |view, _| {
+        let input = view.line_input.as_ref().unwrap();
+        assert!(input.buffer.is_empty());
+        assert!(input.composition().is_some_and(|mark| mark.text == "b"));
+    });
 }
