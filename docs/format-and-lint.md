@@ -111,8 +111,7 @@ TypeScript editor. One Undo restores the original text.
 
 The TypeScript formatter requires a ready server. With a selection, Tempest
 applies only edits inside the selection. The formatter receives the effective
-indent size, tab width and indent style
-from EditorConfig and editor settings. The pinned TypeScript server applies
+indent size, tab width and indent style. The pinned TypeScript server applies
 these indentation options and can trim trailing whitespace. It leaves final
 newlines unchanged. Tempest applies the EditorConfig trailing-whitespace and
 final-newline rules to the whole-file result in the same undo step.
@@ -141,3 +140,24 @@ The status bar shows the current step and its position, such as
 EditorConfig cleanup still runs before the write if the document is current.
 If the document changed or has an active composition, the save writes the
 last safe snapshot and leaves later edits in the editor.
+
+## Effective code style
+
+In a trusted folder Tempest runs the project's Prettier and ESLint to read their configuration when a file opens.
+The formatter that will run owns its formatting preferences. When Prettier is
+selected, its config, EditorConfig as read by Prettier, and Prettier's defaults
+determine indentation size and style, quotes, semicolons, trailing commas and
+spaces inside braces, in that order. Prettier leaves the insides of brackets
+unpadded. Otherwise, indentation follows EditorConfig, ESLint's `indent` rule,
+then editor settings. Other preferences follow the matching ESLint rule, then
+Tempest's [code-style settings](settings.md#code-style). Type-only imports use
+ESLint or settings with either formatter, and import path style uses settings.
+
+Enter, Tab, Reindent Lines and Complete Current Statement use the effective
+indentation. EditorConfig and editor settings determine the displayed tab
+width. In tabs mode, each indentation level uses one displayed tab width.
+
+Saving a style config, changing it on disk, or updating settings refreshes
+the open files. In untrusted folders Tempest reads EditorConfig and uses the
+editor settings as fallbacks. Until the tool results arrive, the same fallback
+applies.

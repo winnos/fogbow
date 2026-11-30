@@ -248,6 +248,7 @@ pub struct Foundation {
     pub(crate) syntax_errors: crate::syntax_errors::Host,
     pub(crate) analysis_status: crate::analysis_status::Status,
     pub(crate) server_memory: crate::server_memory::Host,
+    pub(crate) code_style: crate::code_style::Host,
 }
 
 impl Foundation {
@@ -458,6 +459,7 @@ impl Foundation {
             syntax_errors: Default::default(),
             analysis_status: Default::default(),
             server_memory: crate::server_memory::Host::new(),
+            code_style: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -636,6 +638,7 @@ impl Foundation {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 self.settings = settings;
+                self.code_style_config_changed(cx);
                 self.settings_error = None;
                 if tsdk_changed && self.lsp_session.is_some() {
                     self.lsp_tsdk_restart_pending = true;
@@ -840,6 +843,15 @@ impl Foundation {
         )
         .detach();
         self.reset_git_project();
+        cx.subscribe(
+            &project,
+            |this, project, _: &crate::tree::StyleConfigChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.code_style_config_changed(cx);
+                }
+            },
+        )
+        .detach();
         self.project = Some(project);
         cx.notify();
     }
@@ -1911,6 +1923,7 @@ impl Render for Foundation {
         self.sync_inlay_hints(cx);
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
+        self.sync_code_style(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);

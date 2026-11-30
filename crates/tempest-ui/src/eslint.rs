@@ -717,3 +717,76 @@ fn eslint_unavailable(reason: Unavailable) -> StepFailure {
         _ => StepFailure::Unavailable(reason.to_string()),
     }
 }
+
+pub(crate) struct StyleWorker(Arc<Worker>);
+
+impl StyleWorker {
+    pub(crate) fn read(
+        self,
+        root: PathBuf,
+        path: PathBuf,
+        path_env: OsString,
+        cancelled: Arc<AtomicBool>,
+    ) -> Option<crate::state::code_style::EslintInput> {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let style = self
+            .0
+            .client
+            .style(
+                &tempest_format::Document {
+                    project_root: &root,
+                    path: &path,
+                    text: "",
+                    trusted: true,
+                    path_env: Some(&path_env),
+                },
+                LINT_LIMIT,
+            )
+            .ok()?;
+        Some(crate::state::code_style::EslintInput::from_rules(
+            &style.rules,
+            style.config_file,
+        ))
+    }
+}
+
+impl Foundation {
+    pub(crate) fn eslint_style_worker(
+        &mut self,
+        id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Option<StyleWorker>>> {
+        let scope = self.eslint_scope()?;
+        let key = candidate(self.documents.get(id)?, &scope.root)?.clone();
+        let root = scope.root.clone();
+        let directory = self.folder_trust.as_ref()?.store().directory().to_owned();
+        let trusted = cx
+            .background_executor()
+            .spawn(async move { tempest_project::TrustStore::load(directory).is_trusted(&root) });
+        Some(cx.spawn(async move |this, cx| {
+            if !trusted.await {
+                return None;
+            }
+            let worker = this
+                .update(cx, |this, cx| {
+                    (this.eslint_scope().as_ref() == Some(&scope))
+                        .then(|| this.eslint_worker(&scope, key, cx))
+                })
+                .ok()
+                .flatten()?;
+            worker.await.ok().map(StyleWorker)
+        }))
+    }
+
+    pub(crate) fn retire_eslint_style_worker(
+        &mut self,
+    ) -> Option<futures::future::BoxFuture<'static, ()>> {
+        use futures::FutureExt as _;
+        let eslint = &mut self.code_quality.eslint;
+        let exit = eslint.stop()?;
+        eslint.retiring = Some(exit.clone());
+        Some(exit.boxed())
+    }
+}

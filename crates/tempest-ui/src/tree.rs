@@ -102,6 +102,10 @@ impl EventEmitter<PackageManifestChanged> for ProjectTree {}
 
 pub(crate) struct PackageManifestChanged;
 
+impl EventEmitter<StyleConfigChanged> for ProjectTree {}
+
+pub(crate) struct StyleConfigChanged;
+
 impl ProjectTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut tree = Self {
@@ -356,6 +360,13 @@ impl ProjectTree {
                 if changes.iter().any(|change| change.path.file_name().is_some_and(|name| name == "package.json")))
         {
             cx.emit(PackageManifestChanged);
+        }
+        if matches!(&event, Ok(ProjectEvent::Rescan))
+            || matches!(&event, Ok(ProjectEvent::Changes(changes))
+                if changes.iter().any(|change| change.path.file_name()
+                    .and_then(|name| name.to_str()).is_some_and(crate::code_style::is_style_config)))
+        {
+            cx.emit(StyleConfigChanged);
         }
         match event {
             Ok(ProjectEvent::Changes(changes)) if changes.is_empty() => {

@@ -85,6 +85,7 @@ pub struct Document {
     pub held: super::diagnostics::Diagnostics,
     pub(crate) typescript_published: Option<u64>,
     pub(crate) typescript_diagnostics_revision: u64,
+    pub(crate) code_style: Option<std::sync::Arc<super::code_style::CodeStyle>>,
 }
 pub struct Indentation {
     pub size: usize,
@@ -97,6 +98,18 @@ impl Document {
         let tab_width = config
             .and_then(|c| c.tab_width)
             .unwrap_or(settings.tab_size) as usize;
+        if let Some(style) = &self.code_style {
+            let insert_spaces = style.insert_spaces.value;
+            return Indentation {
+                size: if insert_spaces {
+                    style.indent_size.value as usize
+                } else {
+                    tab_width
+                },
+                tab_width,
+                insert_spaces,
+            };
+        }
         Indentation {
             size: match config.and_then(|c| c.indent_size) {
                 Some(IndentSize::Columns(size)) => size as usize,
@@ -539,6 +552,7 @@ impl Documents {
             held: Default::default(),
             typescript_published: None,
             typescript_diagnostics_revision: 0,
+            code_style: None,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

@@ -184,8 +184,8 @@ directory up to the project root or a file with `root = true`. Nearer files and
 later matching sections override earlier values. Section globs support `*`,
 `**`, `?`, character classes such as `[ab]`, and alternatives such as `{ts,tsx}`.
 Resolution uses the canonical file path, stays within the project root, and
-applies in **untrusted folders too**. Properties are resolved at open time;
-close and reopen the tab after editing `.editorconfig`.
+applies in **untrusted folders too**. Tempest resolves properties on open
+and refreshes open files when you save `.editorconfig` or it changes on disk.
 
 The five applied keys are:
 
@@ -197,7 +197,8 @@ The five applied keys are:
 | `trim_trailing_whitespace` | `true` removes trailing whitespace on save; `false` preserves it |
 | `insert_final_newline` | `true` adds a missing final newline to nonempty text; `false` removes terminal newlines |
 
-Indentation precedence is EditorConfig, then `editor.tabSize` /
+See [Code style](#code-style) for JavaScript and TypeScript indentation
+precedence. Other files use EditorConfig, then `editor.tabSize` and
 `editor.insertSpaces`, then their defaults. A tab-width change rebuilds cached
 long-line segments. Unknown keys and invalid values, including indentation sizes
 and tab widths outside 1–16, are ignored and fall back to the setting.

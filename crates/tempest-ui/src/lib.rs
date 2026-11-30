@@ -361,3 +361,7 @@ mod analysis_status_tests;
 mod analysis_scenes;
 
 mod server_memory;
+
+mod code_style;
+#[cfg(test)]
+mod code_style_tests;
