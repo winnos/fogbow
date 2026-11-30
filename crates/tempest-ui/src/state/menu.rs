@@ -178,6 +178,7 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(Cut, context, true),
         Row::action(Copy, context, true),
         Row::action(Paste, context, true),
+        Row::action(PasteFromHistory, context, true),
         Row::action(FindUsages, context, true),
     ]
 }
@@ -402,41 +403,41 @@ mod tests {
             ..Default::default()
         };
         for (context, enabled) in [
-            (ready, [true, false, true, true, true, true]),
+            (ready, [true, false, true, true, true, true, true]),
             (
                 ActionContext {
                     read_only: true,
                     ..ready
                 },
-                [true, false, false, true, false, true],
+                [true, false, false, true, false, false, true],
             ),
             (
                 ActionContext {
                     has_selection: false,
                     ..ready
                 },
-                [true, false, true, true, true, true],
+                [true, false, true, true, true, true, true],
             ),
             (
                 ActionContext {
                     server_ready: false,
                     ..ready
                 },
-                [false, false, true, true, true, false],
+                [false, false, true, true, true, true, false],
             ),
             (
                 ActionContext {
                     large_file: true,
                     ..ready
                 },
-                [false, false, true, true, true, false],
+                [false, false, true, true, true, true, false],
             ),
             (
                 ActionContext {
                     can_references: false,
                     ..ready
                 },
-                [true, false, true, true, true, false],
+                [true, false, true, true, true, true, false],
             ),
         ] {
             let rows = editor_rows(&context);
@@ -448,6 +449,7 @@ mod tests {
                     Some(ActionId::Cut),
                     Some(ActionId::Copy),
                     Some(ActionId::Paste),
+                    Some(ActionId::PasteFromHistory),
                     Some(ActionId::FindUsages),
                 ]
             );

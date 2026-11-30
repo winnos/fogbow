@@ -249,6 +249,7 @@ pub struct Foundation {
     pub(crate) editor_aids_enabled: bool,
     pub(crate) editor_panes: crate::editor_groups::Panes,
     pub(crate) word_expansion: Option<crate::state::word_expansion::Session>,
+    pub(crate) paste_history: Option<crate::paste_history::Session>,
 }
 
 impl Foundation {
@@ -472,6 +473,7 @@ impl Foundation {
             editor_aids_enabled: true,
             editor_panes: Default::default(),
             word_expansion: None,
+            paste_history: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1435,6 +1437,8 @@ impl Foundation {
                         "Type a file name"
                     } else if view.attach_picker_live() {
                         crate::attach_picker::QUERY_PLACEHOLDER
+                    } else if view.paste_history().is_some() {
+                        "Filter clipboard history"
                     } else {
                         "Type a command name"
                     };
@@ -2051,6 +2055,7 @@ impl Render for Foundation {
             .map(|el| crate::soft_wrap::register(el, &context, cx))
             .map(|el| crate::paste_simple::register(el, &context, cx))
             .map(|el| crate::word_expansion::register(el, &context, cx))
+            .map(|el| crate::paste_history::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2818,6 +2823,13 @@ impl Render for Foundation {
                 }
                 if event.keystroke.key == "escape"
                     && this.recent_locations().is_some()
+                    && this.popup_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.paste_history().is_some()
                     && this.popup_key(event, window, cx)
                 {
                     cx.stop_propagation();

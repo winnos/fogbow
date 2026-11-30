@@ -530,6 +530,7 @@ impl Foundation {
         self.focus_region(FocusRegion::Query, window, cx);
         self.popup_generation += 1;
         self.recent_locations = None;
+        self.paste_history = None;
     }
     pub(crate) fn show_branch_popup(
         &mut self,
@@ -569,6 +570,7 @@ impl Foundation {
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup_generation += 1;
         self.recent_locations = None;
+        self.paste_history = None;
         self.popup = None;
         self.close_line_input(cx);
         self.focus_editor(window, cx);
@@ -714,6 +716,10 @@ impl Foundation {
             self.sync_recent_locations(cx);
             return;
         }
+        if self.paste_history().is_some() {
+            self.sync_paste_history(cx);
+            return;
+        }
         self.sync_symbol_query(cx);
         self.request_branch_catalog(cx);
         let sync = self.vcs_sync_operation();
@@ -843,6 +849,9 @@ impl Foundation {
         }
         if self.recent_locations().is_some() {
             return self.recent_locations_key(event, window, cx);
+        }
+        if self.paste_history().is_some() {
+            return self.paste_history_key(event, window, cx);
         }
         let key = event.keystroke.key.as_str();
         if self
@@ -1112,6 +1121,9 @@ impl Foundation {
         }
         if self.recent_locations().is_some() {
             return self.render_recent_locations(popup, a, window, cx);
+        }
+        if self.paste_history().is_some() {
+            return self.render_paste_history(popup, a, window, cx);
         }
         let s = &a.scales;
         let c = &a.theme.color;

@@ -489,6 +489,7 @@ expanded when recent projects are available.
 | `PasteSimple` | Paste Simple | `alt-shift-cmd-v` | Built |
 | `CyclicExpandWord` | Cyclic Expand Word | `alt-/` | Built |
 | `CyclicExpandWordBackward` | Cyclic Expand Word (Backward) | `alt-?` | Built |
+| `PasteFromHistory` | Paste from History… | `shift-cmd-v` | Built |
 
 <!-- /actions -->
 

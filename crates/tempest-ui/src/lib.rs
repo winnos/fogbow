@@ -377,3 +377,7 @@ mod clipboard_history_tests;
 
 #[cfg(target_os = "macos")]
 mod pasteboard;
+
+mod paste_history;
+#[cfg(test)]
+mod paste_history_tests;

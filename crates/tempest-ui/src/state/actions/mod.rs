@@ -718,3 +718,7 @@ fn soft_wrap(c: &ActionContext) -> bool {
 fn paste_simple(c: &ActionContext) -> bool {
     writable(c) && (c.editor_region || c.text_field_target)
 }
+
+fn paste_from_history(c: &ActionContext) -> bool {
+    writable(c) && c.editor_region
+}

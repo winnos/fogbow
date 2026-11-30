@@ -285,6 +285,8 @@
     "inlay-hint.gap": 2,
     "quick-definition.width": 680,
     "quick-definition.max-rows": 16,
-    "recent-locations.snippet.lines": 4
+    "recent-locations.snippet.lines": 4,
+    "paste-history.width": 680,
+    "paste-history.preview.lines": 8
   }
 }

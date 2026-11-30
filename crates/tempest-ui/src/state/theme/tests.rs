@@ -994,6 +994,13 @@ fn recent_location_metrics_set_a_four_line_preview() {
 }
 
 #[test]
+fn paste_history_metrics_set_an_eight_line_preview() {
+    let metric = Scales::load().unwrap().metric;
+    assert_eq!(metric.paste_history_width, 680.);
+    assert_eq!(metric.paste_history_preview_lines, 8.);
+}
+
+#[test]
 fn debug_console_tokens_match_the_approved_delta() {
     assert_eq!(
         Scales::load().unwrap().metric.debug_console_input_max_lines,
