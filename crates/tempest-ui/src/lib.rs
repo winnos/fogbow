@@ -374,3 +374,6 @@ mod word_expansion_tests;
 pub mod clipboard_history;
 #[cfg(test)]
 mod clipboard_history_tests;
+
+#[cfg(target_os = "macos")]
+mod pasteboard;

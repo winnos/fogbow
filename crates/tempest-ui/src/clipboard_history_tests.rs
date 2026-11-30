@@ -5,7 +5,9 @@ use gpui::{
 };
 
 use crate::{
-    clipboard_history::{FixedProbe, PasteboardProbe, install, read, remove, sync, write},
+    clipboard_history::{
+        FixedProbe, PRIVATE_PASTEBOARD_TYPES, PasteboardProbe, install, read, remove, sync, write,
+    },
     foundation::Foundation,
     input::tests::{setup, state},
     state::{actions::ActionId, scenes::Step, settings::Settings, terminal::Stream},
@@ -14,7 +16,9 @@ use crate::{
 #[derive(Clone, Default)]
 pub(crate) struct FakeProbe {
     pub(crate) count: Rc<Cell<i64>>,
-    pub(crate) private: Rc<Cell<bool>>,
+    private_type: Rc<Cell<Option<&'static str>>>,
+    type_checks: Rc<Cell<usize>>,
+    count_after_types: Rc<Cell<Option<i64>>>,
     // Advance the fake count immediately after its next observation.
     pub(crate) next_count: Rc<Cell<Option<i64>>>,
 }
@@ -29,7 +33,15 @@ impl PasteboardProbe for FakeProbe {
     }
 
     fn private_marked(&self) -> bool {
-        self.private.get()
+        self.type_checks.set(self.type_checks.get() + 1);
+        let private = self
+            .private_type
+            .get()
+            .is_some_and(|kind| PRIVATE_PASTEBOARD_TYPES.contains(&kind));
+        if let Some(count) = self.count_after_types.take() {
+            self.count.set(count);
+        }
+        private
     }
 }
 
@@ -265,4 +277,118 @@ fn terminal_paste_records_the_outside_change(cx: &mut TestAppContext) {
     });
     visual.simulate_keystrokes("cmd-v");
     visual.update(|_, cx| assert_entries(cx, &["outside copy"]));
+}
+
+#[gpui::test]
+fn a_copy_made_elsewhere_appears_after_the_window_becomes_active(cx: &mut TestAppContext) {
+    let (_temp, _owner, mut visual) = setup(cx, b"");
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    visual.deactivate_window();
+    let probe = visual.update(|window, cx| {
+        assert!(!window.is_window_active());
+        let probe = install_fake(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("outside copy".into()));
+        probe.count.set(1);
+        assert_entries(cx, &[]);
+        probe
+    });
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        assert!(window.is_window_active());
+        assert_entries(cx, &["outside copy"]);
+        assert_eq!(probe.type_checks.get(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_copy_made_elsewhere_is_recorded_before_tempest_overwrites_the_clipboard(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, _owner, mut visual) = setup(cx, b"editor copy");
+    visual.update(|_, cx| {
+        let probe = install_fake(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("outside copy".into()));
+        probe.count.set(1);
+    });
+    visual.simulate_keystrokes("cmd-a cmd-c");
+    visual.update(|_, cx| assert_entries(cx, &["editor copy", "outside copy"]));
+}
+
+#[gpui::test]
+fn a_paste_records_the_outside_text_it_pastes(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"");
+    visual.update(|_, cx| {
+        let probe = install_fake(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("outside copy".into()));
+        probe.count.set(1);
+    });
+    visual.simulate_keystrokes("cmd-v");
+    assert!(state(&owner, &visual).0 == "outside copy", "paste differed");
+    visual.update(|_, cx| assert_entries(cx, &["outside copy"]));
+}
+
+#[gpui::test]
+fn concealed_and_transient_changes_are_skipped_and_not_retried(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let probe = install_fake(cx);
+        for (count, kind) in [
+            (1, "org.nspasteboard.ConcealedType"),
+            (2, "org.nspasteboard.TransientType"),
+        ] {
+            probe.private_type.set(Some(kind));
+            probe.count.set(count);
+            cx.write_to_clipboard(ClipboardItem::new_string("private fixture".into()));
+            assert!(!sync(cx));
+            probe.private_type.set(None);
+            assert!(!sync(cx));
+            assert_eq!(probe.type_checks.get(), count as usize);
+            assert_entries(cx, &[]);
+        }
+    });
+}
+
+#[gpui::test]
+fn an_unchanged_count_reads_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let probe = install_fake(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+        assert!(!sync(cx));
+        assert_eq!(probe.type_checks.get(), 0);
+        assert_entries(cx, &[]);
+    });
+}
+
+#[gpui::test]
+fn a_sync_with_the_fixed_probe_never_adds_an_entry(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        install(Box::new(FixedProbe), PathBuf::new(), None, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("outside copy".into()));
+        assert!(!sync(cx));
+        assert_entries(cx, &[]);
+    });
+}
+
+#[gpui::test]
+fn a_change_between_the_type_check_and_the_read_is_not_recorded(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let probe = install_fake(cx);
+        probe.count.set(1);
+        probe.count_after_types.set(Some(2));
+        cx.write_to_clipboard(ClipboardItem::new_string("changed fixture".into()));
+        assert!(!sync(cx), "recorded data from a changed pasteboard");
+        assert_entries(cx, &[]);
+        assert_eq!(probe.type_checks.get(), 1);
+
+        // The last acknowledged count is still the installation baseline.
+        probe.count.set(0);
+        assert!(!sync(cx), "the previously acknowledged count was lost");
+        assert_eq!(probe.type_checks.get(), 1);
+
+        probe.count.set(2);
+        cx.write_to_clipboard(ClipboardItem::new_string("stable fixture".into()));
+        assert!(sync(cx), "the new count was already acknowledged");
+        assert_entries(cx, &["stable fixture"]);
+    });
 }

@@ -6,6 +6,12 @@ use gpui::{App, ClipboardEntry, ClipboardItem, Global};
 
 use crate::state::{clipboard_history::Model, settings::Settings};
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PRIVATE_PASTEBOARD_TYPES: [&str; 2] = [
+    "org.nspasteboard.ConcealedType",
+    "org.nspasteboard.TransientType",
+];
+
 pub trait PasteboardProbe: 'static {
     fn change_count(&self) -> Option<i64>;
     fn private_marked(&self) -> bool;
@@ -21,6 +27,17 @@ impl PasteboardProbe for FixedProbe {
 
     fn private_marked(&self) -> bool {
         false
+    }
+}
+
+pub fn native_probe() -> Box<dyn PasteboardProbe> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::pasteboard::native()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(FixedProbe)
     }
 }
 
@@ -95,7 +112,12 @@ pub(crate) fn sync(cx: &mut App) -> bool {
     let item = if history.probe.private_marked() {
         None
     } else {
-        cx.read_from_clipboard()
+        let item = cx.read_from_clipboard();
+        // An outside write can replace the data after the types were checked.
+        if history.probe.change_count() != Some(count) {
+            return false;
+        }
+        item
     };
     let history = cx.global_mut::<History>();
     history.last_count = Some(count);

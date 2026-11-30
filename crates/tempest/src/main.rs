@@ -155,8 +155,13 @@ fn main() {
         }
         tempest_ui::measurement::mark("menus installed");
         tempest_ui::actions::install_keymap(keymap, menus::refresh, cx);
+        let probe = if scene.is_none() {
+            tempest_ui::clipboard_history::native_probe()
+        } else {
+            Box::new(tempest_ui::clipboard_history::FixedProbe)
+        };
         tempest_ui::clipboard_history::install(
-            Box::new(tempest_ui::clipboard_history::FixedProbe),
+            probe,
             trust_directory.clone(),
             settings.as_ref().ok(),
             cx,

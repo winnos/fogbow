@@ -245,6 +245,7 @@ impl Foundation {
         smart: bool,
         cx: &mut Context<Self>,
     ) {
+        crate::clipboard_history::sync(cx);
         let Some(text) = item.text() else {
             return;
         };

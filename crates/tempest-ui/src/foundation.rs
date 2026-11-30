@@ -279,6 +279,12 @@ impl Foundation {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                crate::clipboard_history::sync(cx);
+            }
+        })
+        .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
             this.flush_dock_layout();
             let mut exits = std::mem::take(&mut this.child_exits);
