@@ -290,7 +290,7 @@ fn function_call_setting_is_sent_again_for_the_second_generation() {
         for generation in 1..=2 {
             ready(&mut events, server.id(), generation).await;
             assert!(matches!(
-                events.recv().await.unwrap(),
+                next_protocol_event(&mut events).await.unwrap(),
                 Event::TypeScriptVersion { .. }
             ));
             let connection = server.connection().unwrap();
@@ -577,14 +577,14 @@ while True:
 }
 async fn ready(events: &mut mpsc::UnboundedReceiver<Event>, id: ServerId, generation: u64) {
     assert_eq!(
-        events.recv().await.unwrap(),
+        next_protocol_event(events).await.unwrap(),
         Event::State {
             server: id,
             state: State::Starting
         }
     );
     assert_eq!(
-        events.recv().await.unwrap(),
+        next_protocol_event(events).await.unwrap(),
         Event::State {
             server: id,
             state: State::Ready {
@@ -654,7 +654,7 @@ fn state_goes_starting_then_ready() {
         ready(&mut events, server.id(), 1).await;
         assert_eq!(server.connection().unwrap().encoding, Encoding::Utf16);
         assert_eq!(
-            events.recv().await.unwrap(),
+            next_protocol_event(&mut events).await.unwrap(),
             Event::TypeScriptVersion {
                 server: server.id(),
                 params: json!({"version":"5.9.3","source":"user-setting"})
@@ -674,7 +674,7 @@ fn crash_restarts_once_then_stays_stopped() {
         for generation in 1..=2 {
             ready(&mut events, server.id(), generation).await;
             assert!(matches!(
-                events.recv().await.unwrap(),
+                next_protocol_event(&mut events).await.unwrap(),
                 Event::TypeScriptVersion { .. }
             ));
             server
@@ -686,7 +686,7 @@ fn crash_restarts_once_then_stays_stopped() {
                 .unwrap();
         }
         assert!(matches!(
-            events.recv().await.unwrap(),
+            next_protocol_event(&mut events).await.unwrap(),
             Event::State {
                 state: State::Stopped(_),
                 ..
@@ -897,7 +897,7 @@ fn server_stop_closes_open_progress() {
         );
         ready(&mut events, server.id(), 1).await;
         assert!(matches!(
-            events.recv().await.unwrap(),
+            next_protocol_event(&mut events).await.unwrap(),
             Event::TypeScriptVersion { .. }
         ));
         server
@@ -907,7 +907,7 @@ fn server_stop_closes_open_progress() {
             .notify("test/progress", Value::Null)
             .await
             .unwrap();
-        let Event::Progress(mut progress) = events.recv().await.unwrap() else {
+        let Event::Progress(mut progress) = next_protocol_event(&mut events).await.unwrap() else {
             panic!("expected progress begin")
         };
         assert_eq!(progress.server, server.id());
@@ -921,7 +921,10 @@ fn server_stop_closes_open_progress() {
             .await
             .unwrap();
         progress.done = true;
-        assert_eq!(events.recv().await.unwrap(), Event::Progress(progress));
+        assert_eq!(
+            next_protocol_event(&mut events).await.unwrap(),
+            Event::Progress(progress)
+        );
         ready(&mut events, server.id(), 2).await;
         server.shutdown().await;
     });
@@ -950,7 +953,7 @@ fn two_servers_on_one_document_both_get_sync_and_diagnostics_stay_tagged_by_serv
             );
             ready(&mut events, server.id(), 1).await;
             assert!(matches!(
-                events.recv().await.unwrap(),
+                next_protocol_event(&mut events).await.unwrap(),
                 Event::TypeScriptVersion { .. }
             ));
             let mut docs = Documents::new(server.id());
@@ -958,7 +961,7 @@ fn two_servers_on_one_document_both_get_sync_and_diagnostics_stay_tagged_by_serv
             docs.open(key.clone(), "typescript", buffer.clone())
                 .await
                 .unwrap();
-            let Event::Diagnostics(batch) = events.recv().await.unwrap() else {
+            let Event::Diagnostics(batch) = next_protocol_event(&mut events).await.unwrap() else {
                 panic!("expected open diagnostics");
             };
             assert_eq!(batch.server, server.id());
@@ -979,7 +982,9 @@ fn two_servers_on_one_document_both_get_sync_and_diagnostics_stay_tagged_by_serv
         .unwrap();
         for index in 0..2 {
             let version = documents[index].change(&key, &record).await.unwrap();
-            let Event::Diagnostics(batch) = receivers[index].recv().await.unwrap() else {
+            let Event::Diagnostics(batch) =
+                next_protocol_event(&mut receivers[index]).await.unwrap()
+            else {
                 panic!("expected change diagnostics");
             };
             assert_eq!(batch.server, servers[index].id());
@@ -991,7 +996,9 @@ fn two_servers_on_one_document_both_get_sync_and_diagnostics_stay_tagged_by_serv
             );
             documents[index].save(&key).await.unwrap();
             documents[index].close(&key).await.unwrap();
-            let Event::Diagnostics(batch) = receivers[index].recv().await.unwrap() else {
+            let Event::Diagnostics(batch) =
+                next_protocol_event(&mut receivers[index]).await.unwrap()
+            else {
                 panic!("expected close diagnostics");
             };
             assert_eq!(batch.server, servers[index].id());
@@ -1360,4 +1367,90 @@ fn auto_sends_no_memory_option() {
         initialize_params(&options, &found)["initializationOptions"],
         json!({"tsserver":{"path":"/external/TypeScript/lib/tsserver.js"}})
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_ready_server_reports_its_group_memory_and_stops_when_it_ends() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let peer = process_peer(root.path(), "silent", false);
+        let script = process_peer_source(root.path());
+        let source = std::fs::read_to_string(&script).unwrap();
+        std::fs::write(
+            script,
+            format!(
+                "import subprocess\nchild = subprocess.Popen(['/bin/sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n{source}"
+            ),
+        )
+        .unwrap();
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root.path()));
+        let mut previous_pid = None;
+        for generation in 1..=2 {
+            let mut starting = false;
+            loop {
+                match events.recv().await.unwrap() {
+                    Event::State {
+                        state: State::Starting,
+                        ..
+                    } => starting = true,
+                    Event::State {
+                        state:
+                            State::Ready {
+                                generation: ready, ..
+                            },
+                        ..
+                    } if ready == generation => break,
+                    Event::Memory { sample, .. } => {
+                        assert!(!starting, "sample before Ready");
+                        assert_eq!(Some(sample.leader), previous_pid);
+                    }
+                    _ => (),
+                }
+            }
+            let connection = server.connection().unwrap();
+            assert_ne!(Some(connection.process_id), previous_pid);
+            loop {
+                if let Event::Memory { server: id, sample } = events.recv().await.unwrap() {
+                    assert_eq!(id, server.id());
+                    assert_eq!(sample.leader, connection.process_id);
+                    assert!(sample.members.iter().any(|m| m.pid == sample.leader));
+                    assert!(sample.largest_child() > 0, "{sample:?}");
+                    assert!(sample.total() > 0, "{sample:?}");
+                    break;
+                }
+            }
+            if generation == 1 {
+                connection
+                    .router
+                    .notify("test/crash", Value::Null)
+                    .await
+                    .unwrap();
+            }
+            previous_pid = Some(connection.process_id);
+        }
+        server.shutdown().await;
+        assert!(server.connection().is_none());
+        let mut stopped = false;
+        while let Some(event) = events.recv().await {
+            match event {
+                Event::State {
+                    state: State::Stopped(_),
+                    ..
+                } => stopped = true,
+                Event::Memory { .. } => assert!(!stopped, "sample after shutdown"),
+                _ => (),
+            }
+        }
+        assert!(stopped);
+    });
+}
+
+async fn next_protocol_event(events: &mut mpsc::UnboundedReceiver<Event>) -> Option<Event> {
+    while let Some(event) = events.recv().await {
+        if !matches!(event, Event::Memory { .. }) {
+            return Some(event);
+        }
+    }
+    None
 }

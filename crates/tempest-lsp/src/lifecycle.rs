@@ -77,6 +77,10 @@ pub enum Event {
     InlayHintRefresh {
         server: ServerId,
     },
+    Memory {
+        server: ServerId,
+        sample: crate::memory::Sample,
+    },
 }
 pub struct Options {
     pub root: PathBuf,
@@ -447,6 +451,8 @@ async fn supervise(
                 }
             }),
         };
+        let peak_child = Arc::new(AtomicU64::new(0));
+        let mut memory_watch = None;
         let protocol = async {
             let (encoding, capabilities) = handshake(&router, &options, &found).await?;
             if let Some(forced) = &found.forced_tsserver_path {
@@ -495,6 +501,7 @@ async fn supervise(
                 encoding,
                 generation,
             });
+            memory_watch = crate::memory::watch(process_id, id, events.clone(), peak_child.clone());
             while let Some(event) = incoming.recv().await {
                 match event {
                     rpc::Event::Notification { method, params } => {
@@ -526,6 +533,9 @@ async fn supervise(
                 }
             }
         };
+        if let Some(watch) = memory_watch {
+            watch.stop().await;
+        }
         let was_ready = connection.lock().unwrap().take().is_some();
         for update in progress.stop() {
             let _ = events.send(Event::Progress(update));

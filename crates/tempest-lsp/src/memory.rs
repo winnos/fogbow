@@ -236,3 +236,50 @@ mod sample_tests {
         assert_eq!(sample.largest_child(), 70);
     }
 }
+
+use crate::lifecycle::{Event, ServerId};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{sync::mpsc, task::JoinHandle};
+
+pub(crate) struct Watch(JoinHandle<()>);
+
+impl Watch {
+    pub(crate) async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) fn watch(
+    pgid: u32,
+    server: ServerId,
+    events: mpsc::UnboundedSender<Event>,
+    peak_child: Arc<AtomicU64>,
+) -> Option<Watch> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    Some(Watch(tokio::spawn(async move {
+        loop {
+            if let Some(sample) = sample_group(pgid) {
+                peak_child.fetch_max(sample.largest_child(), Ordering::Relaxed);
+                if events.send(Event::Memory { server, sample }).is_err() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    })))
+}
