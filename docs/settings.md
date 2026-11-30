@@ -467,6 +467,7 @@ expanded when recent projects are available.
 | `HighlightSyntaxOnly` | Highlighting: Syntax Only | Unbound | Built |
 | `HighlightNone` | Highlighting: None | Unbound | Built |
 | `RefreshProjectErrors` | Refresh Project Errors | Unbound | Built |
+| `HighlightingLevel` | Highlighting Level… | `alt-shift-cmd-h` | Built |
 
 <!-- /actions -->
 

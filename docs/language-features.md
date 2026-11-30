@@ -384,8 +384,11 @@ when the command runs.
 ## Highlighting level
 
 In a JavaScript, TypeScript or JSON file, choose a highlighting level from the
-Command Palette. **All Problems** shows available diagnostics. **Syntax Only**
-shows syntax errors and hides TypeScript server and ESLint diagnostics.
+Command Palette, or open the level menu by clicking the status-bar icon or
+pressing **⌘⌥⇧H**. The menu marks the current level. The status bar shows a
+label next to the icon for **Syntax Only** and **None**. **All Problems**
+shows available diagnostics. **Syntax Only** shows syntax errors and hides
+TypeScript server and ESLint diagnostics.
 **None** hides all diagnostics and keeps syntax colours.
 
 The editor, diagnostic hover, error stripe, Problems rows and counts, and
@@ -406,12 +409,12 @@ the new server publishes. **None** hides them.
 
 ## Power Save Mode
 
-Choose **Power Save Mode** from the File menu or Command Palette. The choice
-is saved per project. While it is on, Tempest pauses inlay hints, usage
-highlighting, automatic context-action checks, automatic completion and
-signature help, and pointer-idle documentation. **Syntax Only** and **None**
-also pause inlay hints, usage highlighting, and automatic context-action
-checks for the current file.
+Choose **Power Save Mode** from the File menu, Command Palette or status-bar
+highlighting menu. The choice is saved per project. While it is on, Tempest
+pauses inlay hints, usage highlighting, automatic context-action checks,
+automatic completion and signature help, and pointer-idle documentation.
+**Syntax Only** and **None** also pause inlay hints, usage highlighting, and
+automatic context-action checks for the current file.
 
 Under Power Save the outline, breadcrumbs and structure update on save.
 Tempest can still load the first outline for a document. File Structure

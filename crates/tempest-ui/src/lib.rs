@@ -353,3 +353,7 @@ mod analysis_request_tests;
 
 #[cfg(test)]
 mod analysis_tools_tests;
+
+mod analysis_status;
+#[cfg(test)]
+mod analysis_status_tests;

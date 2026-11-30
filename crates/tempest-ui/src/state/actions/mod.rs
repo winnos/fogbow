@@ -177,6 +177,7 @@ pub struct ActionContext {
     pub can_call_hierarchy: bool,
     pub highlight_covered: bool,
     pub project_errors_available: bool,
+    pub highlighting_status_hidden: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -700,4 +701,8 @@ fn highlight_level(c: &ActionContext) -> bool {
 
 fn refresh_project_errors(c: &ActionContext) -> bool {
     c.has_project && c.project_errors_available
+}
+
+fn visible_highlighting_level(c: &ActionContext) -> bool {
+    highlight_level(c) && !c.highlighting_status_hidden
 }

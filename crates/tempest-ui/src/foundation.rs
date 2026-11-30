@@ -246,6 +246,7 @@ pub struct Foundation {
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
     pub(crate) analysis: crate::analysis::Host,
     pub(crate) syntax_errors: crate::syntax_errors::Host,
+    pub(crate) analysis_status: crate::analysis_status::Status,
 }
 
 impl Foundation {
@@ -454,6 +455,7 @@ impl Foundation {
             complete_after_accept: None,
             analysis: Default::default(),
             syntax_errors: Default::default(),
+            analysis_status: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1678,6 +1680,7 @@ impl Foundation {
             dock_visible: self.dock.any_visible(),
             dock_focused: self.dock_focused(),
             highlight_covered: self.highlighting_document().is_some(),
+            highlighting_status_hidden: self.analysis_status.hidden,
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
@@ -2024,6 +2027,7 @@ impl Render for Foundation {
             .map(|el| crate::type_info::register(el, &context, cx))
             .map(|el| crate::quick_definition::register(el, &context, cx))
             .map(|el| crate::analysis::register(el, &context, cx))
+            .map(|el| crate::analysis_status::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2930,6 +2934,7 @@ impl Render for Foundation {
                                             .child(text)
                                     }),
                             )
+                            .children(self.highlighting_status(a))
                             .children(self.caret_position().map(|text| {
                                 div()
                                     .debug_selector(|| "caret-position".into())
@@ -3347,10 +3352,22 @@ mod large_file_tests {
             .debug_bounds("large-file-status")
             .expect("actual painted status notice");
         let padding = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_3);
+        let widget = visual
+            .debug_bounds("highlighting-level")
+            .expect("actual painted highlighting widget");
         let position = visual.debug_bounds("caret-position").unwrap();
         let gap = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_4);
         assert!((f32::from(position.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
-        assert!((f32::from(position.left() - notice.right()) - gap).abs() < 0.1);
+        let notice_gap = f32::from(widget.left() - notice.right());
+        assert!(
+            (notice_gap - gap).abs() < 0.1,
+            "gap from large-file notice to highlighting widget: expected {gap}, got {notice_gap}",
+        );
+        let caret_gap = f32::from(position.left() - widget.right());
+        assert!(
+            (caret_gap - gap).abs() < 0.1,
+            "gap from highlighting widget to caret: expected {gap}, got {caret_gap}",
+        );
         assert!(notice.left() >= bar.left());
         assert!((f32::from(notice.center().y - bar.center().y)).abs() <= 0.5);
         owner.update(&mut visual, |view, cx| view.open_document(normal, cx));

@@ -1121,6 +1121,7 @@ fn enabled_rule_table() {
             live.iter()
                 .copied()
                 .chain([HighlightAllProblems, HighlightSyntaxOnly, HighlightNone])
+                .chain([HighlightingLevel])
                 .collect(),
         ),
         (
@@ -1257,6 +1258,7 @@ fn enabled_rule_table() {
             HighlightSyntaxOnly,
             HighlightNone,
             RefreshProjectErrors,
+            HighlightingLevel,
         ]))
         .copied()
         .collect()
@@ -1589,6 +1591,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         HighlightSyntaxOnly,
         HighlightNone,
         RefreshProjectErrors,
+        HighlightingLevel,
     ]
     .into_iter()
     .collect();

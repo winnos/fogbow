@@ -146,3 +146,31 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
         ));
     });
 }
+
+#[gpui::test]
+fn highlighting_level_has_a_unique_default_shortcut(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        let bindings = actions::key_bindings(app);
+        let action = actions::HighlightingLevel;
+        let binding = bindings
+            .iter()
+            .find(|binding| binding.action().partial_eq(&action))
+            .expect("highlighting level default");
+        let matching: Vec<_> = bindings
+            .iter()
+            .filter(|other| {
+                !gpui::is_no_action(other.action()) && other.keystrokes() == binding.keystrokes()
+            })
+            .map(|other| other.action().name())
+            .collect();
+        assert_eq!(
+            matching,
+            [gpui::Action::name(&action)],
+            "default shortcut collision"
+        );
+        assert_eq!(
+            binding.keystrokes(),
+            gpui::KeyBinding::new("alt-shift-cmd-h", action, None).keystrokes()
+        );
+    });
+}
