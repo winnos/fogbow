@@ -51,6 +51,7 @@ pub fn start(
         let mut completion_document_opened = false;
         let mut completion_arranged = false;
         let mut completion_ready_frame = None;
+        let mut about_visible_at = None;
         let workbench_step = workbench_step(scene);
         let mut workbench_ready_frame = None;
         let fold_scene = scene.steps.iter().find_map(|step| match step {
@@ -553,7 +554,13 @@ pub fn start(
             let arranged = arranged && git_ready;
             let arranged = arranged && search_ready;
             let arranged = arranged && debug_ready;
-            let arranged = arranged && (scene.name != "dialog-about" || cx.update(|_, cx| view.read(cx).about_dialog_visible()).unwrap_or(false));
+            let about_ready = scene.name != "dialog-about" || about_frame_ready(
+                cx.update(|_, cx| view.read(cx).about_dialog_visible()).unwrap_or(false),
+                &mut about_visible_at,
+                submitted,
+                || { let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify())); },
+            );
+            let arranged = arranged && about_ready;
             let test_ready = test_scene.zip(test_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
                 if !foreground || !steps_arranged {
                     return false;
@@ -1437,6 +1444,24 @@ fn run_scene_fixture(
     let root = temporary.path().canonicalize()?.join(name);
     tempest_ui::history_run_scenes::prepare_run_scene_fixture(kind, source, &root)?;
     Ok((temporary, root))
+}
+
+fn about_frame_ready(
+    visible: bool,
+    visible_at: &mut Option<Instant>,
+    submitted: Option<Instant>,
+    request_frame: impl FnOnce(),
+) -> bool {
+    if !visible {
+        *visible_at = None;
+        return false;
+    }
+    let visible_at = *visible_at.get_or_insert_with(|| {
+        let now = Instant::now();
+        request_frame();
+        now
+    });
+    submitted.is_some_and(|painted| painted >= visible_at)
 }
 
 #[cfg(test)]
@@ -2802,12 +2827,52 @@ mod tests {
         assert!(!root.exists());
     }
 
+    #[test]
+    fn dialog_about_scene_requires_a_frame_submitted_after_the_overlay_appears() {
+        let mut visible_at = None;
+        let stale = Instant::now() - Duration::from_secs(1);
+        assert!(!about_frame_ready(
+            false,
+            &mut visible_at,
+            Some(stale),
+            || {
+                panic!("the overlay is still hidden");
+            }
+        ));
+        assert!(!about_frame_ready(
+            true,
+            &mut visible_at,
+            Some(stale),
+            || {}
+        ));
+        let fresh = visible_at.unwrap();
+        assert!(about_frame_ready(
+            true,
+            &mut visible_at,
+            Some(fresh),
+            || {
+                panic!("the overlay already requested a frame");
+            }
+        ));
+    }
+
     #[gpui::test]
-    fn dialog_about_scene_is_ready_when_the_branded_overlay_is_visible(
+    fn dialog_about_scene_is_ready_when_the_branded_overlay_is_visible_offline(
         cx: &mut gpui::TestAppContext,
     ) {
+        use std::os::unix::fs::PermissionsExt;
+
         let scene = tempest_ui::state::scenes::find("dialog-about").unwrap();
         let support = tempfile::tempdir().unwrap();
+        let tools = support.path().join("tools");
+        let typescript = tools.join("node_modules/typescript/lib");
+        fs::create_dir_all(&typescript).unwrap();
+        fs::write(typescript.join("tsserver.js"), "").unwrap();
+        for name in ["node", "typescript-language-server"] {
+            let executable = tools.join(name);
+            fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/ts-sample")
             .canonicalize()
@@ -2823,6 +2888,8 @@ mod tests {
         visual.run_until_parked();
         visual.update(|window, app| {
             view.update(app, |view, cx| {
+                view.set_scene_language_server_path(tools.into_os_string());
+                view.set_scene_language_server_path(Default::default());
                 if view.trust_dialog_visible() {
                     view.answer_folder_trust(false, cx);
                 }
@@ -2838,5 +2905,15 @@ mod tests {
         let panel = visual.debug_bounds("modal-panel").unwrap();
         let glyph = visual.debug_bounds("dialog-glyph").unwrap();
         assert!(panel.contains(&glyph.center()));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !visual.update(|_, app| view.read(app).language_server_not_found()) {
+            assert!(
+                Instant::now() < deadline,
+                "host language server discovery was not disabled"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            visual.run_until_parked();
+        }
     }
 }

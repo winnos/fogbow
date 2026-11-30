@@ -1640,3 +1640,5 @@ Hover and click a pinned header to jump to its first row, then scroll again.
 |---|---|---|---|
 | `welcome` | pending-manager | pending-manager | The Tempest mark sits left of the title, tinted with the accent colour. |
 | `dialog-about` | pending-manager | pending-manager | The About dialog shows the Tempest mark in the accent colour beside the title, with the version below and one OK button. |
+| `welcome-search` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title while the recent-project search is active. |
+| `welcome-empty` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title when there are no recent projects. |

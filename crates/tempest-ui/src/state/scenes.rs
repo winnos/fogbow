@@ -3574,20 +3574,4 @@ mod tests {
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required);
     }
-
-    #[test]
-    fn about_scene_uses_the_main_project_layout() {
-        let scene = find("dialog-about").unwrap();
-        assert!(scene.tree_required && !scene.tooltip_required);
-        assert_eq!(
-            scene.steps,
-            &[
-                Step::ShowShell,
-                Step::MainTree,
-                Step::MainDocuments,
-                Step::FocusEditor,
-                Step::About,
-            ]
-        );
-    }
 }

@@ -3450,4 +3450,9 @@ impl Foundation {
         self.sync_opened_folder(window, cx);
         cx.notify();
     }
+
+    /// Supply a controlled tool search path before opening documents in a scene.
+    pub fn set_scene_language_server_path(&mut self, path: std::ffi::OsString) {
+        self.lsp_environment.path = path;
+    }
 }
