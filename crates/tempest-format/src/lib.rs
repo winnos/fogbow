@@ -82,3 +82,6 @@ pub use eslint_worker::{
 pub use discovery::prettier_declared;
 pub use prettier::prettier_format_cancellable;
 pub use prettier::prettier_format_if_declared;
+
+mod code_style;
+pub use code_style::{PrettierStyle, prettier_style};
