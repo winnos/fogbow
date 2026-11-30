@@ -14,7 +14,11 @@ use crate::{
 };
 use gpui::{Context, Window};
 use std::path::PathBuf;
-use tempest_lsp::{inlay_hints::Kind, lifecycle::ServerId};
+use tempest_lsp::{
+    inlay_hints::Kind,
+    lifecycle::{Encoding, ServerId, State},
+    memory::{Member, Sample},
+};
 use tempest_text::{EditCommand, EditKind};
 
 const LEVEL_FILE: &str = "src/analysis/level.ts";
@@ -27,6 +31,7 @@ impl Foundation {
         scene: Option<AnalysisScene>,
         cx: &mut Context<Self>,
     ) {
+        self.freeze_server_memory_for_driver();
         let Some(scene) = scene else {
             self.hide_highlighting_widget_for_driver();
             return;
@@ -129,6 +134,12 @@ impl Foundation {
                     }
                     self.sync_problems_window();
                 }
+                AnalysisScene::MemoryStatus => {
+                    self.set_power_save(true, cx);
+                    self.seed_analysis_memory(412);
+                }
+                AnalysisScene::MemoryWarning => self.seed_analysis_memory(3648),
+                AnalysisScene::ServerMenu => self.seed_analysis_memory(412),
                 _ => {}
             }
             self.flush_analysis();
@@ -138,6 +149,12 @@ impl Foundation {
         }
         if scene == AnalysisScene::LevelMenu && self.menu.is_none() {
             self.toggle_highlighting_menu(cx);
+            if let Some(menu) = &mut self.menu {
+                menu.animate = false;
+            }
+        }
+        if scene == AnalysisScene::ServerMenu && self.menu.is_none() {
+            self.toggle_typescript_server_menu(cx);
             if let Some(menu) = &mut self.menu {
                 menu.animate = false;
             }
@@ -209,6 +226,27 @@ impl Foundation {
                     && !self.problems_window.model.tree().is_empty()
                     && self.code_quality.project.problems.status == Status::Done
             }
+            AnalysisScene::MemoryStatus => {
+                self.power_save()
+                    && self.highlighting_level() == Some(Level::All)
+                    && (!cfg!(target_os = "macos")
+                        || self
+                            .visible_server_memory()
+                            .is_some_and(|reading| reading.text == "410 MB"))
+            }
+            AnalysisScene::MemoryWarning => {
+                !cfg!(target_os = "macos")
+                    || self
+                        .visible_server_memory()
+                        .is_some_and(|reading| reading.warning && reading.text == "3.6 GB")
+            }
+            AnalysisScene::ServerMenu => self.menu.as_ref().is_some_and(|menu| {
+                !menu.animate
+                    && menu.state.levels[0]
+                        .rows
+                        .iter()
+                        .any(|row| row.action == Some(ActionId::RestartLanguageServer))
+            }),
             _ => false,
         }
     }
@@ -219,9 +257,38 @@ impl Foundation {
                 LEVEL_FILE
             }
             AnalysisScene::PowerSave | AnalysisScene::ProjectErrorsRefresh => QUIET_FILE,
+            AnalysisScene::MemoryStatus
+            | AnalysisScene::MemoryWarning
+            | AnalysisScene::ServerMenu => QUIET_FILE,
             _ => return None,
         };
         Some(self.canonical_file_operation_root.as_ref()?.join(file))
+    }
+
+    fn seed_analysis_memory(&mut self, total_mb: u64) {
+        use crate::state::server_memory::{DEFAULT_MB, readout};
+
+        self.lsp_status.state = Some(State::Ready {
+            encoding: Encoding::Utf16,
+            generation: 1,
+        });
+        self.lsp_status.typescript = Some(("5.9.3".into(), "bundled".into()));
+        let sample = Sample {
+            leader: 1,
+            members: vec![
+                Member {
+                    pid: 1,
+                    resident_bytes: 64 * 1024 * 1024,
+                    footprint_bytes: 0,
+                },
+                Member {
+                    pid: 2,
+                    resident_bytes: (total_mb - 64) * 1024 * 1024,
+                    footprint_bytes: 0,
+                },
+            ],
+        };
+        self.seed_server_memory(Some(readout(&sample, DEFAULT_MB)));
     }
 }
 
@@ -331,6 +398,19 @@ mod tests {
                 "{}",
                 scene.name
             );
+            if matches!(
+                kind,
+                AnalysisScene::MemoryStatus
+                    | AnalysisScene::MemoryWarning
+                    | AnalysisScene::ServerMenu
+            ) {
+                assert_eq!(
+                    work.bounds("status-typescript-memory").is_some(),
+                    cfg!(target_os = "macos"),
+                    "{}",
+                    scene.name,
+                );
+            }
             match kind {
                 AnalysisScene::LevelMenu => {
                     assert!(work.bounds("menu-annotation-0-0").is_some());
@@ -347,6 +427,12 @@ mod tests {
                     assert!(work.bounds("problems-project-paused").is_some());
                     assert!(work.bounds("refresh-project-errors").is_some());
                 }
+                AnalysisScene::MemoryStatus => {
+                    assert!(work.bounds("power-save-indicator").is_some());
+                }
+                AnalysisScene::ServerMenu => {
+                    assert!(work.bounds("menu-row-0-0").is_some());
+                }
                 _ => {}
             }
         }
@@ -357,9 +443,9 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let mut work = Workbench::new(project.path(), cx);
         work.update(|view, window, cx| {
-            view.arrange_analysis_scene(AnalysisScene::MemoryStatus, window, cx);
+            view.arrange_analysis_scene(AnalysisScene::OutOfMemory, window, cx);
         });
         work.settle();
-        assert!(!work.read(|view, _| view.analysis_scene_ready(AnalysisScene::MemoryStatus)));
+        assert!(!work.read(|view, _| view.analysis_scene_ready(AnalysisScene::OutOfMemory)));
     }
 }

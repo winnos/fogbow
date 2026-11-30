@@ -25,6 +25,7 @@ language_actions! {
     GoToImplementation => go_to_implementation,
     NextProblem => next_problem,
     PreviousProblem => previous_problem,
+    TypeScriptServerMenu => toggle_typescript_server_menu,
 }
 pub(crate) fn register(
     element: Stateful<Div>,

@@ -119,6 +119,7 @@
     "editor.inlay-hint": "#8790A3",
     "editor.inlay-hint-background": "#1C212A",
     "status.power-save": "#97C89D",
+    "status.memory-warning": "#F0A35E",
     "debug.console-error": "#FF9B9B"
   },
   "syntax": {

@@ -612,6 +612,11 @@ pub enum Event {
         server: ServerId,
         generation: u64,
     },
+    Memory {
+        server: ServerId,
+        generation: u64,
+        readout: super::server_memory::Readout,
+    },
 }
 
 /// Read once per app window. Never accesses the filesystem on the UI thread.
@@ -717,7 +722,7 @@ fn trace(path: Option<PathBuf>) -> std::io::Result<Option<TraceSink>> {
 async fn run(
     root: PathBuf,
     trusted: bool,
-    environment: Environment,
+    mut environment: Environment,
     tsdk: Option<PathBuf>,
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
@@ -733,7 +738,7 @@ async fn run(
     let mut options = Options::new(root.clone(), uri);
     options.memory_limit_mb = environment.memory_mb;
     options.path = environment.path.clone();
-    match trace(environment.log) {
+    match trace(environment.log.take()) {
         Ok(sink) => options.trace = sink,
         Err(error) => {
             let _ = events.send(Event::Error(format!("trace log: {error}")));
@@ -764,7 +769,7 @@ async fn run(
         commands,
         incoming,
         events,
-        environment.request_timeout,
+        &environment,
         apply_commands,
         command_trace,
     ));
@@ -781,10 +786,12 @@ async fn sync_documents(
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut incoming: mpsc::UnboundedReceiver<ServerEvent>,
     events: mpsc::UnboundedSender<Event>,
-    request_timeout: std::time::Duration,
+    environment: &Environment,
     apply_commands: Arc<ApplyCommands>,
     command_trace: Option<TraceSink>,
 ) {
+    let request_timeout = environment.request_timeout;
+    let mut last_memory = None;
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
     let mut diagnostics = HashMap::<DocumentKey, Vec<Diagnostic>>::new();
@@ -1156,6 +1163,23 @@ async fn sync_documents(
                             server: id,
                             generation: connection.generation,
                         });
+                    }
+                }
+                ServerEvent::Memory { server: id, sample } => {
+                    if id == server.id()
+                        && let Some(connection) = current_connection(&documents, server)
+                        && sample.leader == connection.process_id
+                    {
+                        let reading = super::server_memory::readout(&sample, environment.memory_mb);
+                        let current = (connection.generation, reading);
+                        if last_memory.as_ref() != Some(&current) {
+                            let _ = events.send(Event::Memory {
+                                server: id,
+                                generation: current.0,
+                                readout: current.1.clone(),
+                            });
+                            last_memory = Some(current);
+                        }
                     }
                 }
                 _ => (),

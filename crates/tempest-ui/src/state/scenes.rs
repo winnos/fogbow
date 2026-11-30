@@ -2692,6 +2692,36 @@ pub const SCENES: &[Scene] = &[
             Step::Analysis(AnalysisScene::ProjectErrorsRefresh),
         ],
     },
+    Scene {
+        name: "server-memory-status",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::MemoryStatus),
+        ],
+    },
+    Scene {
+        name: "server-memory-warning",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::MemoryWarning),
+        ],
+    },
+    Scene {
+        name: "server-memory-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerMenu),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3280,6 +3310,9 @@ mod tests {
                 "project-errors-refresh",
                 AnalysisScene::ProjectErrorsRefresh,
             ),
+            ("server-memory-status", AnalysisScene::MemoryStatus),
+            ("server-memory-warning", AnalysisScene::MemoryWarning),
+            ("server-memory-menu", AnalysisScene::ServerMenu),
         ];
         let registered: Vec<_> = SCENES
             .iter()

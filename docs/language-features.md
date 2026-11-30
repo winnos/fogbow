@@ -427,3 +427,16 @@ Go to Definition, **Ctrl+Space** completion, Reformat Code, Show Context
 Actions, Signature Help, and **F1** documentation stay available. The
 TypeScript server still analyses every open file after each edit. Power Save
 stops Tempest's own background requests.
+
+## TypeScript server memory
+
+On macOS the TypeScript status widget shows the resident memory of the server
+and its wrapper. Tempest samples their process group every five seconds while
+the server is ready. The status bar rounds readings to 10 MB below 1 GB and to
+one decimal place from 1 GB onward. Hover for the TypeScript and wrapper totals and
+the active heap limit. The readout uses a warning colour when the group's
+resident memory reaches 85% of a configured limit.
+
+Click the TypeScript widget and choose **Restart Language Server** to apply
+a changed heap limit. The tooltip shows **Memory limit changed · restart to
+apply** while the running server is using the previous limit.

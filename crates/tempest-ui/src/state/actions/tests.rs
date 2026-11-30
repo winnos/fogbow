@@ -241,6 +241,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         ConvertParametersToObject,
         MoveFile,
         CopyFile,
+        TypeScriptServerMenu,
     ]
     .into_iter()
     .collect();
@@ -827,6 +828,7 @@ fn enabled_rule_table() {
                 .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .chain([DebugAttach])
                 .chain([TogglePowerSave])
+                .chain([TypeScriptServerMenu])
                 .collect(),
         ),
         (
@@ -1134,6 +1136,7 @@ fn enabled_rule_table() {
                 .copied()
                 .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .chain([DebugAttach, TogglePowerSave, RefreshProjectErrors])
+                .chain([TypeScriptServerMenu])
                 .collect(),
         ),
     ];
@@ -1259,6 +1262,7 @@ fn enabled_rule_table() {
             HighlightNone,
             RefreshProjectErrors,
             HighlightingLevel,
+            TypeScriptServerMenu,
         ]))
         .copied()
         .collect()
@@ -1592,6 +1596,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         HighlightNone,
         RefreshProjectErrors,
         HighlightingLevel,
+        TypeScriptServerMenu,
     ]
     .into_iter()
     .collect();

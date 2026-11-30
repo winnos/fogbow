@@ -251,6 +251,7 @@ macro_rules! action_table {
             HighlightNone, "HighlightNone", "Highlighting: None", None, None, 3, Some(highlight_level), true;
             RefreshProjectErrors, "RefreshProjectErrors", "Refresh Project Errors", None, None, 3, Some(refresh_project_errors), true;
             HighlightingLevel, "HighlightingLevel", "Highlighting Level…", None, key("h", ALT | SHIFT | CMD), 3, Some(visible_highlighting_level), true;
+            TypeScriptServerMenu, "TypeScriptServerMenu", "TypeScript Server…", None, None, 3, Some(|context| context.has_project), false;
         }
     };
 }

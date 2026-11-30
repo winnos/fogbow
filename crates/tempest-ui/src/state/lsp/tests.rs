@@ -2300,3 +2300,114 @@ fn definitions_drop_non_file_uris_and_keep_file_targets() {
         assert_eq!(targets[0].end.character, 12);
     });
 }
+
+/// Feed repeatable process readings through the session with a live protocol peer.
+pub(crate) fn memory_events(sizes_mb: &[u64]) -> Vec<Event> {
+    use tempest_lsp::memory::{Member, Sample};
+
+    let fixture = Fixture::new(false);
+    runtime().block_on(async {
+        let environment = fixture.environment.clone();
+        let mut options = Options::new(fixture.root.clone(), "file:///test".into());
+        options.path = environment.path.clone();
+        options.memory_limit_mb = environment.memory_mb;
+        let (mut server, mut peer_events) = Server::start(
+            tempest_lsp::discovery::discover(&fixture.root, true, &environment.path, None),
+            options,
+        );
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            loop {
+                let event = peer_events.recv().await.unwrap();
+                if matches!(
+                    event,
+                    ServerEvent::State {
+                        state: State::Ready { .. },
+                        ..
+                    }
+                ) {
+                    break event;
+                }
+            }
+        })
+        .await
+        .expect("fake server did not become Ready");
+        let connection = server.connection().unwrap();
+        let (input, incoming) = mpsc::unbounded_channel();
+        let (keep_commands_open, commands) = mpsc::unbounded_channel();
+        let (output, mut received) = mpsc::unbounded_channel();
+        input.send(ready).unwrap();
+        for &size in sizes_mb {
+            input
+                .send(ServerEvent::Memory {
+                    server: server.id(),
+                    sample: Sample {
+                        leader: connection.process_id,
+                        members: vec![
+                            Member {
+                                pid: connection.process_id,
+                                resident_bytes: 60 * 1024 * 1024,
+                                footprint_bytes: 60 * 1024 * 1024,
+                            },
+                            Member {
+                                pid: connection.process_id + 1,
+                                resident_bytes: size * 1024 * 1024,
+                                footprint_bytes: size * 1024 * 1024,
+                            },
+                        ],
+                    },
+                })
+                .unwrap();
+        }
+        input
+            .send(ServerEvent::TypeScriptVersion {
+                server: server.id(),
+                params: serde_json::json!({"version": "5.9.3", "source": "bundled"}),
+            })
+            .unwrap();
+        let collect = async {
+            let mut events = Vec::new();
+            loop {
+                let event = next(&mut received).await;
+                let finished = matches!(event, Event::TypeScriptVersion { .. });
+                events.push(event);
+                if finished {
+                    break events;
+                }
+            }
+        };
+        let events = {
+            let session = sync_documents(
+                &server,
+                commands,
+                incoming,
+                output,
+                &environment,
+                Arc::new(ApplyCommands::default()),
+                None,
+            );
+            match select(Box::pin(session), Box::pin(collect)).await {
+                Either::Right((events, _)) => events,
+                Either::Left(_) => panic!("session closed before the event barrier"),
+            }
+        };
+        drop(keep_commands_open);
+        server.shutdown().await;
+        events
+    })
+}
+
+#[test]
+fn memory_is_forwarded_only_when_the_readout_changes() {
+    let displays = memory_events(&[352, 353, 371, 371])
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Memory {
+                generation: 1,
+                readout,
+                ..
+            } => Some(readout.text),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(displays, ["410 MB", "430 MB"]);
+}

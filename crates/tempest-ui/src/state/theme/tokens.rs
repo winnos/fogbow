@@ -130,6 +130,7 @@ tokens!(Colors {
     editor_inlay_hint: Color => "editor.inlay-hint",
     editor_inlay_hint_background: Color => "editor.inlay-hint-background",
     status_power_save: Color => "status.power-save",
+    status_memory_warning: Color => "status.memory-warning",
 });
 
 tokens!(Syntax {
@@ -485,7 +486,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 86] {
+    pub fn entries(&self) -> [(&'static str, Color); 87] {
         [
             (
                 "editor.snippet-placeholder",
@@ -606,6 +607,7 @@ impl Colors {
                 self.editor_inlay_hint_background,
             ),
             ("status.power-save", self.status_power_save),
+            ("status.memory-warning", self.status_memory_warning),
         ]
     }
 }
@@ -621,7 +623,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                86,
+                87,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

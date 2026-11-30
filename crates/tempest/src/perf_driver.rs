@@ -12,6 +12,7 @@ fn trust_folder_for_scene(scene: &str) -> bool {
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
     view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
+    view.update(cx, |view, _| view.freeze_server_memory_for_driver());
     if scene != "perf-power-save" {
         view.update(cx, |view, _| view.hide_highlighting_widget_for_driver());
     }

@@ -1552,3 +1552,14 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `power-save-on` | Squall Light | The editor has no inlay hints or error marks. **Power Save** is visible beside the dimmed highlighting icon. | pending-manager |
 | `project-errors-refresh` | Squall Dark | **Project Errors** shows its last report, the **Paused in Power Save Mode** note and the **Refresh** button. | pending-manager |
 | `project-errors-refresh` | Squall Light | **Project Errors** shows its last report, the **Paused in Power Save Mode** note and the **Refresh** button. | pending-manager |
+
+## TypeScript server memory
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `server-memory-status` | Squall Dark | The status bar shows **TypeScript 5.9.3 · 410 MB**, the highlighting icon, and **Power Save**. | pending-manager |
+| `server-memory-status` | Squall Light | The status bar shows **TypeScript 5.9.3 · 410 MB**, the highlighting icon, and **Power Save**. | pending-manager |
+| `server-memory-warning` | Squall Dark | **3.6 GB** uses the memory warning colour with the 4096 MB limit. | pending-manager |
+| `server-memory-warning` | Squall Light | **3.6 GB** uses the memory warning colour with the 4096 MB limit. | pending-manager |
+| `server-memory-menu` | Squall Dark | The TypeScript widget anchors a menu with **Restart Language Server**. | pending-manager |
+| `server-memory-menu` | Squall Light | The TypeScript widget anchors a menu with **Restart Language Server**. | pending-manager |
