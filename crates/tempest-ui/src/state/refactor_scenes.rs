@@ -26,4 +26,6 @@ pub enum RefactorScene {
     TreeCopyDialog,
     IntentionsEslint,
     IntentionsEslintLoading,
+    RefactorThisMove,
+    PreviewMove,
 }

@@ -85,6 +85,7 @@ pub enum Step {
     Nav(NavScene),
     Insight(InsightScene),
     View(ViewScene),
+    Assist(AssistScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -292,6 +293,20 @@ pub enum ViewScene {
     SoftWrap,
     SoftWrapMarkdown,
     StickyLines,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistScene {
+    WordExpansion,
+    History,
+    HistoryMulti,
+    HistoryTelex,
+    HistoryEmpty,
+    HistoryNoMatch,
+    Chooser,
+    ChooserTelex,
+    ChooserConflict,
+    ChooserNewFile,
 }
 
 #[derive(Debug)]
@@ -2772,6 +2787,135 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "word-expansion-carets",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::WordExpansion),
+        ],
+    },
+    Scene {
+        name: "paste-history",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::History),
+        ],
+    },
+    Scene {
+        name: "paste-history-multi",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryMulti),
+        ],
+    },
+    Scene {
+        name: "paste-history-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryTelex),
+        ],
+    },
+    Scene {
+        name: "paste-history-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryEmpty),
+        ],
+    },
+    Scene {
+        name: "paste-history-no-match",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryNoMatch),
+        ],
+    },
+    Scene {
+        name: "refactor-this-move",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorThisMove),
+        ],
+    },
+    Scene {
+        name: "move-symbol-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::Chooser),
+        ],
+    },
+    Scene {
+        name: "move-symbol-chooser-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::ChooserTelex),
+        ],
+    },
+    Scene {
+        name: "move-symbol-conflict",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::ChooserConflict),
+        ],
+    },
+    Scene {
+        name: "move-symbol-new-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::ChooserNewFile),
+        ],
+    },
+    Scene {
+        name: "refactor-preview-move",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::PreviewMove),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3396,5 +3540,54 @@ mod tests {
         let scene = find("perf-editor-view").expect("editor view perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn assist_scenes_are_registered_with_steps() {
+        use crate::state::refactor_scenes::RefactorScene;
+
+        for (name, kind) in [
+            ("word-expansion-carets", AssistScene::WordExpansion),
+            ("paste-history", AssistScene::History),
+            ("paste-history-multi", AssistScene::HistoryMulti),
+            ("paste-history-telex", AssistScene::HistoryTelex),
+            ("paste-history-empty", AssistScene::HistoryEmpty),
+            ("paste-history-no-match", AssistScene::HistoryNoMatch),
+            ("move-symbol-chooser", AssistScene::Chooser),
+            ("move-symbol-chooser-telex", AssistScene::ChooserTelex),
+            ("move-symbol-conflict", AssistScene::ChooserConflict),
+            ("move-symbol-new-file", AssistScene::ChooserNewFile),
+        ] {
+            let scene = find(name).unwrap_or_else(|_| panic!("missing scene {name}"));
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+            assert_eq!(
+                scene.steps,
+                &[
+                    Step::ShowShell,
+                    Step::MainTree,
+                    Step::FocusEditor,
+                    Step::Assist(kind)
+                ],
+                "{name}"
+            );
+        }
+        let entry = find("refactor-this-move").unwrap();
+        assert_eq!(
+            entry.steps,
+            &[
+                Step::ShowShell,
+                Step::Refactor(RefactorScene::RefactorThisMove)
+            ]
+        );
+        let preview = find("refactor-preview-move").unwrap();
+        assert!(preview.tree_required);
+        assert_eq!(
+            preview.steps,
+            &[
+                Step::ShowShell,
+                Step::MainTree,
+                Step::Refactor(RefactorScene::PreviewMove)
+            ]
+        );
     }
 }

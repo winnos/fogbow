@@ -715,3 +715,40 @@ impl Foundation {
         Some(panel.into_any_element())
     }
 }
+
+impl Foundation {
+    pub(crate) fn arrange_move_symbol_scene_error(
+        &mut self,
+        relative: &Path,
+        new_file: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.move_symbol().unwrap();
+        let Some(choices) = &session.destinations else {
+            return;
+        };
+        if session.message.is_some() {
+            return;
+        }
+        let destination = if new_file {
+            Destination::New(relative.display().to_string())
+        } else {
+            Destination::Existing(relative.to_owned(), None)
+        };
+        let Err(message) = destination.check(&session.root, session.target.key.path(), choices)
+        else {
+            return;
+        };
+        if new_file {
+            self.accept_move_symbol_row(0, window, cx);
+            if !self.move_symbol().unwrap().path_mode {
+                return;
+            }
+            self.replace_move_symbol_input(&relative.display().to_string(), window, cx);
+        }
+        self.input.line_bounds = None;
+        self.move_symbol_message(message, cx);
+        self.hold_scene_caret(cx);
+    }
+}

@@ -218,3 +218,12 @@ fn flush_store(store: &Store) {
 pub(crate) fn store(cx: &App) -> Arc<Store> {
     Arc::clone(&cx.global::<History>().store)
 }
+
+pub(crate) fn seed_scene(entries: &[&str], cx: &mut App) {
+    let history = cx.global_mut::<History>();
+    let mut model = Model::new(Settings::default().clipboard_history_size as usize);
+    for text in entries {
+        model.push(text, None);
+    }
+    history.model = model;
+}

@@ -219,6 +219,13 @@ pub fn start(
                 .expect("existing editor view scene fixture root")
         });
         let mut view_ready_frame = None;
+        let assist_scene = assist_kind(scene);
+        let assist_root = assist_scene.map(|_| {
+            PathBuf::from(std::env::args_os().nth(1).expect("edit assist scene fixture root"))
+                .canonicalize()
+                .expect("existing edit assist scene fixture root")
+        });
+        let mut assist_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -687,6 +694,28 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && view_ready;
+            let assist_ready = assist_scene.zip(assist_root.as_ref()).is_none_or(|(kind, root)| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.tree_scene_ready(cx) {
+                        return false;
+                    }
+                    if !view.assist_scene_ready(kind) {
+                        view.arrange_assist_scene(kind, root, window, cx);
+                    }
+                    view.assist_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    assist_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *assist_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && assist_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -851,6 +880,7 @@ fn arrange(
             Step::Nav(_) => {}
             Step::Insight(_) => {}
             Step::View(_) => {}
+            Step::Assist(_) => {}
         }
     }
 }
@@ -1161,6 +1191,13 @@ fn insight_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::InsightScene
 fn view_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::ViewScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::View(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn assist_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::AssistScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Assist(kind) => Some(*kind),
         _ => None,
     })
 }
@@ -2121,6 +2158,8 @@ mod tests {
             "tree-move-dialog-telex",
             "tree-move-error",
             "tree-copy-dialog",
+            "refactor-this-move",
+            "refactor-preview-move",
         ] {
             let scene = find(name).unwrap();
             let kind = scene
@@ -2390,5 +2429,38 @@ mod tests {
         assert!(kinds.contains(&ViewScene::SoftWrap));
         assert!(kinds.contains(&ViewScene::SoftWrapMarkdown));
         assert!(kinds.contains(&ViewScene::StickyLines));
+    }
+
+    #[test]
+    fn assist_scenes_use_the_main_fixture() {
+        use tempest_ui::{assist_scenes, state::scenes::SCENES};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let mut count = 0;
+        for (scene, kind) in SCENES
+            .iter()
+            .filter_map(|scene| Some((scene, assist_kind(scene)?)))
+        {
+            let path = root.join(assist_scenes::fixture(kind));
+            assert!(path.is_file(), "{}: {}", scene.name, path.display());
+            assert!(
+                path.canonicalize().unwrap().starts_with(&root),
+                "{}",
+                scene.name
+            );
+            assert!(
+                !features_main(scene),
+                "{} needs no language server",
+                scene.name
+            );
+            count += 1;
+        }
+        assert_eq!(count, 10);
+        for name in ["geometry.ts", "usage.ts"] {
+            assert!(root.join("src/edit-assist").join(name).is_file(), "{name}");
+        }
     }
 }

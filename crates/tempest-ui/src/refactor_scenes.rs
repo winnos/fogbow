@@ -33,6 +33,7 @@ impl Foundation {
             }
             RefactorScene::RefactorThis
             | RefactorScene::RefactorThisTelex
+            | RefactorScene::RefactorThisMove
             | RefactorScene::RefactorScopeChooser
             | RefactorScene::RefactorUnavailable => {
                 self.arrange_intentions_scene(scene, window, cx);
@@ -53,6 +54,7 @@ impl Foundation {
             ),
             RefactorScene::Preview
             | RefactorScene::PreviewConflicts
+            | RefactorScene::PreviewMove
             | RefactorScene::PreviewStale => {
                 self.arrange_preview_scene(scene, window, cx);
                 return;
@@ -82,6 +84,7 @@ impl Foundation {
             | RefactorScene::TreeMoveError => return self.move_scene_ready(scene),
             RefactorScene::RefactorThis
             | RefactorScene::RefactorThisTelex
+            | RefactorScene::RefactorThisMove
             | RefactorScene::RefactorScopeChooser => {
                 return self
                     .intentions
@@ -102,6 +105,7 @@ impl Foundation {
             RefactorScene::UndoConflict => Choice::ReplayRefactorOthers,
             RefactorScene::Preview
             | RefactorScene::PreviewConflicts
+            | RefactorScene::PreviewMove
             | RefactorScene::PreviewStale => {
                 return self.dock.showing(ToolWindowId::RefactorPreview)
                     && self.refactor.preview.is_some();
@@ -161,6 +165,9 @@ impl Foundation {
         }
         let a = cx.global::<ThemeAdapter>();
         self.resize_dock(a.scales.metric.dock_height_default, a, window);
+        if scene == RefactorScene::PreviewMove {
+            self.hold_scene_caret(cx);
+        }
     }
 
     fn arrange_intentions_scene(
@@ -173,6 +180,11 @@ impl Foundation {
             return;
         };
         let path = root.join("src/refactor/consumer.ts");
+        let path = if scene == RefactorScene::RefactorThisMove {
+            root.join(crate::assist_scenes::SHAPES)
+        } else {
+            path
+        };
         self.close_intentions(cx);
         self.open_document(path.clone(), cx);
         self.focus_editor(window, cx);
@@ -226,6 +238,14 @@ impl Foundation {
             return true;
         }
         let anchor = buffer.line_to_byte(2);
+        let anchor = if scene == RefactorScene::RefactorThisMove {
+            let Some(caret) = buffer.serialize().find("area") else {
+                return false;
+            };
+            caret
+        } else {
+            anchor
+        };
         let mut popup = IntentionsPopup::new(
             doc.id,
             anchor,
@@ -250,8 +270,25 @@ impl Foundation {
             }
             RefactorScene::RefactorThis
             | RefactorScene::RefactorThisTelex
+            | RefactorScene::RefactorThisMove
             | RefactorScene::RefactorScopeChooser => {
                 popup.mode = Mode::Refactor;
+                if scene == RefactorScene::RefactorThisMove {
+                    popup.list.refactor_families = true;
+                    popup.list.replace(
+                        vec![
+                            crate::assist_scenes::move_to_file_action(),
+                            action("refactor.move.newFile", "Move to a new file", false),
+                        ],
+                        "",
+                    );
+                    popup.preview = PreviewState::Hint(crate::state::move_symbol::HINT);
+                    self.select_at(anchor, false, false, cx);
+                    self.intentions = Some(popup);
+                    self.hold_scene_caret(cx);
+                    cx.notify();
+                    return true;
+                }
                 let function = "refactor.extract.function";
                 if scene == RefactorScene::RefactorScopeChooser {
                     popup.list = ActionList::new(
@@ -460,6 +497,9 @@ fn sample_preview(
     root: &Path,
     scene: RefactorScene,
 ) -> Result<EditPlan, Box<dyn std::error::Error>> {
+    if scene == RefactorScene::PreviewMove {
+        return sample_move_preview(root);
+    }
     let mut plan = EditPlan::empty("Rename score to calculateScore", EditSource::Inline, root)?;
     let sources = Sources::default();
     for path in [
@@ -498,5 +538,71 @@ fn sample_preview(
             },
         ]);
     }
+    Ok(plan)
+}
+
+pub(crate) fn sample_move_preview(root: &Path) -> Result<EditPlan, Box<dyn std::error::Error>> {
+    use tempest_lsp::{
+        lifecycle::Encoding,
+        sync::{Range, path_to_uri},
+        workspace_edit::{Operation, TextEdit, WorkspaceEdit},
+    };
+    use tempest_text::Buffer;
+
+    let source = root.join(crate::assist_scenes::SHAPES);
+    let consumer = root.join("src/edit-assist/usage.ts");
+    let declaration = std::fs::read_to_string(&source)?;
+    let usage = std::fs::read_to_string(&consumer)?;
+    let encoding = Encoding::Utf16;
+    let edit = |uri, before: &str, bytes: std::ops::Range<usize>, new_text: String| {
+        let buffer = Buffer::new(before);
+        Operation::Edit {
+            uri,
+            version: None,
+            edits: vec![TextEdit {
+                range: Range {
+                    start: encoding.position(&buffer, bytes.start),
+                    end: encoding.position(&buffer, bytes.end),
+                },
+                new_text,
+                annotation: None,
+            }],
+        }
+    };
+    let Some(import) = usage.find("./shapes.js") else {
+        return Err("Move preview consumer must import from shapes.ts".into());
+    };
+    let destination = format!("{}/src/edit-assist/area.ts", path_to_uri(root)?);
+    let workspace_edit = WorkspaceEdit {
+        operations: vec![
+            edit(
+                path_to_uri(source)?,
+                &declaration,
+                0..declaration.len(),
+                String::new(),
+            ),
+            edit(
+                path_to_uri(consumer)?,
+                &usage,
+                import..import + "./shapes.js".len(),
+                "./area.js".into(),
+            ),
+            Operation::Create {
+                uri: destination.clone(),
+                overwrite: false,
+                ignore_if_exists: false,
+            },
+            edit(destination, "", 0..0, declaration.clone()),
+        ],
+        ..Default::default()
+    };
+    let mut plan = crate::state::refactor::resolve_with_source(
+        &workspace_edit,
+        encoding,
+        &Sources::default(),
+        root,
+        EditSource::TsserverRequest,
+    )?;
+    plan.label = "Move area to area.ts".into();
     Ok(plan)
 }

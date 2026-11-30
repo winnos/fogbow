@@ -385,3 +385,7 @@ mod paste_history_tests;
 mod move_symbol;
 #[cfg(test)]
 mod move_symbol_tests;
+
+pub mod assist_scenes;
+#[cfg(test)]
+mod assist_scenes_tests;
