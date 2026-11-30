@@ -1,10 +1,8 @@
-//! In-memory clipboard entries, with bounded search keys and previews.
+//! In-memory clipboard entries with bounded previews.
 
 use std::{collections::VecDeque, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-
-use super::fuzzy::fold_text;
 
 pub const FILTER_PREFIX_BYTES: usize = 4 * 1024;
 const ROW_PREVIEW_CHARS: usize = 80;
@@ -15,7 +13,6 @@ pub struct Entry {
     pub metadata: Option<String>,
     pub preview: String,
     pub lines: usize,
-    folded: String,
 }
 
 pub struct Model {
@@ -54,7 +51,6 @@ impl Model {
             metadata,
             preview: row_preview(prefix, prefix.len() < text.len()),
             lines: text.lines().count(),
-            folded: fold_text(prefix).to_lowercase(),
         });
         self.next_id += 1;
         self.entries.truncate(self.capacity);
@@ -80,15 +76,6 @@ impl Model {
 
     pub fn entries(&self) -> impl ExactSizeIterator<Item = &Entry> {
         self.entries.iter()
-    }
-
-    pub fn filter(&self, committed_query: &str) -> Vec<usize> {
-        let query = fold_text(committed_query).to_lowercase();
-        self.entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| entry.folded.contains(&query).then_some(index))
-            .collect()
     }
 
     pub fn export(&self) -> Vec<(String, Option<String>)> {
@@ -124,7 +111,7 @@ impl Model {
         model
     }
 }
-fn prefix(text: &str) -> &str {
+pub(super) fn prefix(text: &str) -> &str {
     let mut end = text.len().min(FILTER_PREFIX_BYTES);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -299,31 +286,13 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_ignores_case_and_vietnamese_marks_and_keeps_newest_first() {
-        let mut model = Model::new(3);
-        model.push("bản ĐỒ", None);
-        model.push("unrelated", None);
-        model.push("ba\u{309}n đo\u{302}\u{300} mới", None);
-        assert_eq!(model.filter("BẢN đồ"), [0, 2]);
-        assert_eq!(model.filter("an D"), [0, 2]);
-        assert_eq!(model.filter(""), [0, 1, 2]);
-    }
-
-    #[test]
-    fn the_filter_looks_only_at_a_bounded_prefix() {
-        let mut model = Model::new(1);
-        let text = "a".repeat(4094) + "zé outside";
-        model.push(&text, None);
-        assert_eq!(model.filter("z"), [0]);
-        assert!(
-            model.filter("outside").is_empty(),
-            "matched outside the prefix"
+    fn an_entry_has_room_only_for_its_display_and_paste_data() {
+        type Payload = (u64, Arc<str>, Option<String>, String, usize);
+        assert_eq!(
+            std::mem::size_of::<Entry>(),
+            std::mem::size_of::<Payload>(),
+            "history entries allocate room for an extra field"
         );
-        assert!(
-            model.filter("ze").is_empty(),
-            "matched across a UTF-8 boundary"
-        );
-        assert_eq!(model.entries().next().unwrap().text.len(), text.len());
     }
 
     #[test]

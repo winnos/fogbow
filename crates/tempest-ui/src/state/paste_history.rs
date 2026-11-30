@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use super::{clipboard_history::FILTER_PREFIX_BYTES, fuzzy::fold_text};
+use super::{clipboard_history::prefix, fuzzy::fold_text};
 
 pub struct SearchEntry {
     pub id: u64,
@@ -24,13 +24,8 @@ impl SearchEntry {
     }
 
     fn key(&self) -> &str {
-        self.folded.get_or_init(|| {
-            let mut end = self.text.len().min(FILTER_PREFIX_BYTES);
-            while !self.text.is_char_boundary(end) {
-                end -= 1;
-            }
-            fold_text(&self.text[..end]).to_lowercase()
-        })
+        self.folded
+            .get_or_init(|| fold_text(prefix(&self.text)).to_lowercase())
     }
 }
 
@@ -123,6 +118,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::state::clipboard_history::FILTER_PREFIX_BYTES;
 
     const SHOWN: [u64; 4] = [4, 8, 2, 9];
 
