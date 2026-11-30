@@ -32,3 +32,5 @@ pub mod inlay_hints;
 pub mod memory;
 
 pub mod crash;
+
+pub mod configuration;
