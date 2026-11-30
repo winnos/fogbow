@@ -40,7 +40,7 @@ fn main() {
     let project = std::env::args_os()
         .nth(1)
         .filter(|_| !welcome_scene)
-        .filter(|path| !path.as_encoded_bytes().starts_with(b"-psn_"))
+        .filter(|path| !is_process_serial_number(path))
         .map(|path| {
             let project = std::fs::canonicalize(path).unwrap_or_else(|error| {
                 eprintln!("Cannot open project folder: {error}");
@@ -306,7 +306,11 @@ fn folder_from_open_url(url: &str) -> Option<std::path::PathBuf> {
         if byte == b'%' {
             let high = char::from(encoded.next()?).to_digit(16)?;
             let low = char::from(encoded.next()?).to_digit(16)?;
-            decoded.push((high * 16 + low) as u8);
+            let byte = (high * 16 + low) as u8;
+            if byte == b'/' {
+                return None;
+            }
+            decoded.push(byte);
         } else {
             decoded.push(byte);
         }
@@ -336,12 +340,41 @@ fn open_folder_in_window(path: std::path::PathBuf, cx: &mut App) {
     });
 }
 
+fn is_process_serial_number(argument: &std::ffi::OsStr) -> bool {
+    let Some(serial) = argument.as_encoded_bytes().strip_prefix(b"-psn_") else {
+        return false;
+    };
+    let mut parts = serial.splitn(2, |byte| *byte == b'_');
+    let digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+    parts.next().is_some_and(digits) && parts.next().is_some_and(digits)
+}
+
 #[cfg(test)]
 mod open_url_tests {
     use super::*;
     use gpui::{Entity, TestAppContext, WindowHandle};
     use std::{fs, path::Path};
     use tempest_ui::{foundation::Foundation, state::theme::Appearance};
+
+    #[test]
+    fn launch_argument_only_filters_process_serial_numbers() {
+        use std::ffi::OsStr;
+
+        assert!(is_process_serial_number(OsStr::new("-psn_0_12345")));
+        for folder in ["-psn_notes", "-psn_0_", "-psn__1", "-psn_0_1_2"] {
+            assert!(!is_process_serial_number(OsStr::new(folder)), "{folder}");
+        }
+    }
+
+    #[test]
+    fn folder_from_open_url_rejects_encoded_path_separators() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("one/two")).unwrap();
+        for encoded in ["%2F", "%2f"] {
+            let url = format!("file://{}/one{encoded}two", temp.path().display());
+            assert_eq!(folder_from_open_url(&url), None, "{url}");
+        }
+    }
 
     #[test]
     fn folder_from_open_url_accepts_plain_spaces_and_vietnamese_paths() {
@@ -398,17 +431,17 @@ mod open_url_tests {
     }
 
     #[gpui::test]
-    fn open_folder_uses_the_same_window_cold_and_warm_and_ignores_busy_requests(
-        cx: &mut TestAppContext,
-    ) {
+    fn open_folder_replays_only_the_latest_request_after_about_closes(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let support = root.join("support");
         let first = root.join("first");
         let second = root.join("second");
+        let third = root.join("third");
         fs::create_dir(&first).unwrap();
         fs::create_dir(&second).unwrap();
+        fs::create_dir(&third).unwrap();
         cx.update(|app| {
             gpui_component::init(app);
             app.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
@@ -428,35 +461,46 @@ mod open_url_tests {
             })
             .unwrap();
 
+        let view = workbench(window, cx);
+        view.update(cx, |view, cx| view.request_about(cx));
         cx.update(|app| open_folder_in_window(first.clone(), app));
-        cx.run_until_parked();
-        assert_folder_is_waiting_for_trust(window, &first, cx);
-
         cx.update(|app| open_folder_in_window(second.clone(), app));
         cx.run_until_parked();
-        assert_folder_is_waiting_for_trust(window, &first, cx);
+        view.read_with(cx, |view, app| {
+            assert!(view.about_dialog_visible());
+            assert!(project_switch::recent_projects(app).is_empty());
+        });
 
-        let view = workbench(window, cx);
-        window
-            .update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| {
-                    view.answer_folder_trust(false, cx);
-                    view.focus_editor(window, cx);
-                });
-                assert!(window.focused(cx).is_some());
-            })
-            .unwrap();
+        view.update(cx, |view, cx| view.dismiss_about(cx));
         cx.run_until_parked();
+        assert_folder_is_waiting_for_trust(window, &second, cx);
         cx.read(|app| {
             assert_eq!(
                 project_switch::recent_projects(app),
-                std::slice::from_ref(&first)
+                std::slice::from_ref(&second)
             )
         });
 
-        cx.update(|app| open_folder_in_window(second.clone(), app));
+        cx.update(|app| open_folder_in_window(first.clone(), app));
         cx.run_until_parked();
         assert_folder_is_waiting_for_trust(window, &second, cx);
+        workbench(window, cx).update(cx, |view, cx| view.answer_folder_trust(false, cx));
+        cx.run_until_parked();
+        assert_folder_is_waiting_for_trust(window, &first, cx);
+
+        workbench(window, cx).update(cx, |view, cx| view.answer_folder_trust(false, cx));
+        cx.run_until_parked();
+        cx.update(|app| {
+            open_folder_in_window(second.clone(), app);
+            open_folder_in_window(third.clone(), app);
+        });
+        cx.run_until_parked();
+        if cx.read(|app| project_switch::recent_projects(app).first() == Some(&second)) {
+            assert_folder_is_waiting_for_trust(window, &second, cx);
+            workbench(window, cx).update(cx, |view, cx| view.answer_folder_trust(false, cx));
+            cx.run_until_parked();
+        }
+        assert_folder_is_waiting_for_trust(window, &third, cx);
     }
 
     #[gpui::test]

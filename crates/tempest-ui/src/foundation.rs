@@ -248,6 +248,7 @@ pub struct Foundation {
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
     pub(crate) editor_aids_enabled: bool,
     pub(crate) editor_panes: crate::editor_groups::Panes,
+    pub(crate) pending_opened_folder: Option<PathBuf>,
 }
 
 impl Foundation {
@@ -454,6 +455,7 @@ impl Foundation {
             complete_after_accept: None,
             editor_aids_enabled: true,
             editor_panes: Default::default(),
+            pending_opened_folder: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1881,6 +1883,7 @@ impl Render for Foundation {
         }
         self.clear_replaced_trash_prompt();
         self.sync_project_switch(window, cx);
+        self.replay_opened_folder_when_idle(window, cx);
         self.sync_vcs_cancel();
         self.sync_popup(cx);
         self.sync_find(window, cx);
@@ -3443,13 +3446,8 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_switch_project(ActionId::OpenRecent.spec(), cx) {
-            eprintln!(
-                "Ignoring open folder while Tempest is busy: {}",
-                path.display()
-            );
-            return;
-        }
-        self.request_project_switch(path, window, cx);
+        self.pending_opened_folder = Some(path);
+        self.sync_opened_folder(window, cx);
+        cx.notify();
     }
 }

@@ -61,7 +61,8 @@ scripts/bundle-app.sh
 The script builds `target/release/bundle/Tempest.app` and signs it ad hoc for
 local use. macOS may quarantine a distributed copy. Double-click the bundle in
 Finder, or open a folder in it from a terminal. This command works whether
-Tempest is running or quit.
+Tempest is running or quit. If Tempest is busy, it opens the latest requested
+folder once it can switch projects.
 
 ```sh
 open -a "$PWD/target/release/bundle/Tempest.app" /absolute/path/to/project
