@@ -1349,3 +1349,15 @@ fn inlay_hint_refresh_is_acknowledged_and_reported_by_the_lifecycle() {
         assert_eq!(refresh, Some(server.id()));
     });
 }
+
+#[test]
+fn auto_sends_no_memory_option() {
+    let mut options = options(Path::new("/test"));
+    options.memory_limit_mb = 0;
+    let mut found = found();
+    found.forced_tsserver_path = Some("/external/TypeScript/lib/tsserver.js".into());
+    assert_eq!(
+        initialize_params(&options, &found)["initializationOptions"],
+        json!({"tsserver":{"path":"/external/TypeScript/lib/tsserver.js"}})
+    );
+}

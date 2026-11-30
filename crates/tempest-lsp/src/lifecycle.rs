@@ -175,7 +175,10 @@ impl Drop for Server {
 }
 
 fn initialize_params(options: &Options, found: &Found) -> Value {
-    let mut init = json!({"maxTsServerMemory": options.memory_limit_mb.max(1)});
+    let mut init = json!({});
+    if options.memory_limit_mb != 0 {
+        init["maxTsServerMemory"] = json!(options.memory_limit_mb);
+    }
     if let Some(path) = found
         .forced_tsserver_path
         .as_ref()
