@@ -18,7 +18,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        clipboard_history::{Entry, join, join_preview},
+        clipboard_history::{Entry, Model, join, join_preview},
         documents::DocumentId,
         paste_history::{Picks, SearchEntry, matching_cancellable},
     },
@@ -44,6 +44,7 @@ pub(crate) fn register(
 
 pub(crate) struct Session {
     origin: DocumentId,
+    _history_subscription: Subscription,
     window: AnyWindowHandle,
     generation: u64,
     query: Option<String>,
@@ -63,6 +64,37 @@ struct Row {
 }
 
 impl Session {
+    fn refresh_entries(&mut self, model: &Model) -> bool {
+        if model
+            .entries()
+            .map(|entry| entry.id)
+            .eq(self.entries.iter().map(|entry| entry.id))
+        {
+            return false;
+        }
+
+        let previous: HashMap<_, _> = self.entries.iter().map(|entry| (entry.id, entry)).collect();
+        let (entries, rows) = model
+            .entries()
+            .map(|entry| {
+                let search = previous.get(&entry.id).map_or_else(
+                    || Arc::new(SearchEntry::new(entry.id, Arc::clone(&entry.text))),
+                    |search| Arc::clone(search),
+                );
+                let row = self.rows.remove(&entry.id).unwrap_or_else(|| Row {
+                    label: entry.preview.clone().into(),
+                    lines: entry.lines,
+                });
+                (search, (entry.id, row))
+            })
+            .unzip::<_, _, Vec<_>, _>();
+        self.entries = entries.into();
+        self.rows = rows;
+        self.shown.retain(|id| self.rows.contains_key(id));
+        self.picks.retain(&self.shown);
+        true
+    }
+
     fn show(&mut self, mut shown: Vec<u64>) {
         shown.retain(|id| self.rows.contains_key(id));
         self.shown = shown;
@@ -125,59 +157,63 @@ impl Foundation {
         };
         self.flush_pending_command(cx);
         clipboard_history::sync(cx);
-        let (entries, rows) = clipboard_history::read(cx, |model| {
-            model
-                .entries()
-                .map(|entry| {
-                    (
-                        Arc::new(SearchEntry::new(entry.id, Arc::clone(&entry.text))),
-                        (
-                            entry.id,
-                            Row {
-                                label: entry.preview.clone().into(),
-                                lines: entry.lines,
-                            },
-                        ),
-                    )
-                })
-                .unzip::<_, _, Vec<_>, _>()
-        })
-        .unwrap_or_default();
         self.begin_popup(true, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(crate::popup::Session::empty(max));
         self.paste_history = Some(Session {
             origin,
+            _history_subscription: cx
+                .observe_global::<clipboard_history::History>(Self::refresh_paste_history),
             window: window.window_handle(),
             generation: self.popup_generation,
             query: None,
             request: Arc::default(),
             filtering: false,
             accept_when_filtered: false,
-            entries: entries.into(),
+            entries: Arc::default(),
             shown: Vec::new(),
-            rows,
+            rows: HashMap::new(),
             picks: Picks::default(),
             preview: Buffer::new(""),
         });
-        self.sync_paste_history(cx);
+        self.refresh_paste_history(cx);
+    }
+
+    fn refresh_paste_history(&mut self, cx: &mut Context<Self>) {
+        if self.paste_history().is_none() {
+            return;
+        }
+        let session = self.paste_history.as_mut().unwrap();
+        let changed =
+            clipboard_history::read(cx, |model| session.refresh_entries(model)).unwrap_or_default();
+        if changed || session.query.is_none() {
+            self.filter_paste_history(changed, cx);
+        }
     }
 
     pub(crate) fn sync_paste_history(&mut self, cx: &mut Context<Self>) {
+        self.filter_paste_history(false, cx);
+    }
+
+    fn filter_paste_history(&mut self, history_changed: bool, cx: &mut Context<Self>) {
         let Some((session, input)) = self.paste_history.as_mut().zip(self.line_input.as_ref())
         else {
             return;
         };
         // LineInput::text() includes the mark. The buffer is the committed query.
         let query = input.buffer.serialize();
-        if session.query.as_ref() == Some(&query) {
+        let query_changed = session.query.as_ref() != Some(&query);
+        if !query_changed && !history_changed {
             return;
         }
         let revision = session.request.fetch_add(1, Ordering::Relaxed) + 1;
         session.query = Some(query.clone());
-        session.accept_when_filtered = false;
+        if query_changed {
+            session.accept_when_filtered = false;
+        }
         session.filtering = !query.is_empty() && !session.rows.is_empty();
         if !session.filtering {
+            session.accept_when_filtered = false;
             session.show(session.entries.iter().map(|entry| entry.id).collect());
             self.update_paste_history_preview(cx);
             return;
@@ -224,6 +260,9 @@ impl Foundation {
             }
         })
         .detach();
+        if history_changed {
+            self.update_paste_history_preview(cx);
+        }
     }
 
     fn update_paste_history_preview(&mut self, cx: &mut Context<Self>) {

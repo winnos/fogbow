@@ -41,7 +41,7 @@ pub fn native_probe() -> Box<dyn PasteboardProbe> {
     }
 }
 
-struct History {
+pub(crate) struct History {
     model: Model,
     probe: Box<dyn PasteboardProbe>,
     last_count: Option<i64>,

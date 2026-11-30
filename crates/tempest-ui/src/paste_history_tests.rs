@@ -637,3 +637,71 @@ fn a_copy_reference_entry_pastes_inline_at_the_caret(cx: &mut TestAppContext) {
     work.press("enter");
     work.assert_text("fia.ts:2rst\nsecond");
 }
+
+#[gpui::test]
+fn an_open_filtered_popup_updates_after_an_outside_copy(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &[]);
+    let probe = FakeProbe::default();
+    work.visual.update(|window, cx| {
+        install(
+            Box::new(probe.clone()),
+            work.temp.path().to_owned(),
+            None,
+            cx,
+        );
+        write(ClipboardItem::new_string("older match".into()), cx);
+        window.activate_window();
+    });
+    work.visual.run_until_parked();
+    work.open();
+    work.visual.simulate_input("match");
+    let old = work.session(|session| session.shown[0]);
+    work.visual.deactivate_window();
+    work.visual.update(|window, cx| {
+        assert!(!window.is_window_active());
+        cx.write_to_clipboard(ClipboardItem::new_string("outside match".into()));
+        probe.count.set(1);
+        window.activate_window();
+    });
+    work.visual.run_until_parked();
+    work.assert_entries(&["outside match", "older match"]);
+    work.session(|session| {
+        assert_eq!(session.shown.len(), 2);
+        assert_eq!(session.shown[1], old);
+        assert!(session.picks.contains(old));
+        assert_eq!(session.picks.cursor(), Some(1));
+    });
+    work.press("up enter");
+    work.assert_text("outside match");
+}
+
+#[gpui::test]
+fn shrinking_capacity_updates_open_rows_and_drops_evicted_picks(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["evicted", "retained", "newest"]);
+    work.open();
+    work.press("down shift-down");
+    let evicted = work.session(|session| {
+        let evicted = session.shown[2];
+        assert!(session.picks.contains(evicted));
+        evicted
+    });
+    work.visual.update(|_, cx| {
+        crate::clipboard_history::apply_settings(
+            &Settings {
+                clipboard_history_size: 2,
+                ..Settings::default()
+            },
+            cx,
+        );
+    });
+    work.visual.run_until_parked();
+    work.assert_entries(&["newest", "retained"]);
+    work.session(|session| {
+        assert_eq!(session.shown.len(), 2);
+        assert!(!session.picks.contains(evicted));
+        assert_eq!(session.picks.cursor(), Some(1));
+    });
+    work.press("enter");
+    work.assert_closed();
+    work.assert_text("retained");
+}
