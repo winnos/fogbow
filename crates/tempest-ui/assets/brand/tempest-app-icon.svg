@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img">
+  <title>Tempest Shear app icon</title>
+  <defs>
+    <linearGradient id="tile" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#2B313D"/>
+      <stop offset="1" stop-color="#1C212A"/>
+    </linearGradient>
+  </defs>
+  <path d="M 36 5 H 92 C 104 5 110 5 116.5 11.5 C 123 18 123 24 123 36 V 92 C 123 104 123 110 116.5 116.5 C 110 123 104 123 92 123 H 36 C 24 123 18 123 11.5 116.5 C 5 110 5 104 5 92 V 36 C 5 24 5 18 11.5 11.5 C 18 5 24 5 36 5 Z" fill="url(#tile)" stroke="#465066" stroke-width="1.2" transform="translate(65.08474576 65.08474576) scale(6.98305085)"/>
+  <g fill="#F2D04B" transform="translate(175.41694915 177.51186441) scale(11.17288136)">
+    <path d="M 8 16 H 40 C 48 16 54 13 60 7 L 57 19 C 55 25 50 28 43 28 H 38 C 34 28 32 30 30 35 L 22 55 H 9 L 18 34 C 19 31 21 29 23 28 H 4 Z"/>
+  </g>
+</svg>

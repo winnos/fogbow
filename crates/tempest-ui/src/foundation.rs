@@ -248,6 +248,7 @@ pub struct Foundation {
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
     pub(crate) editor_aids_enabled: bool,
     pub(crate) editor_panes: crate::editor_groups::Panes,
+    pub(crate) pending_opened_folder: Option<PathBuf>,
 }
 
 impl Foundation {
@@ -454,6 +455,7 @@ impl Foundation {
             complete_after_accept: None,
             editor_aids_enabled: true,
             editor_panes: Default::default(),
+            pending_opened_folder: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1521,7 +1523,7 @@ impl Foundation {
         }
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
-        self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+        self.replace_dialog(Some(crate::state::dialog::Dialog::about(
             ActionId::About.spec().title.into(),
             format!("Tempest {}", env!("CARGO_PKG_VERSION")),
         )));
@@ -1881,6 +1883,7 @@ impl Render for Foundation {
         }
         self.clear_replaced_trash_prompt();
         self.sync_project_switch(window, cx);
+        self.replay_opened_folder_when_idle(window, cx);
         self.sync_vcs_cancel();
         self.sync_popup(cx);
         self.sync_find(window, cx);
@@ -3432,5 +3435,24 @@ impl Foundation {
             self.editor_aids_enabled = enabled;
             cx.notify();
         }
+    }
+}
+
+impl Foundation {
+    /// Handles a folder opened outside Tempest through the usual project switch.
+    pub fn request_opened_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_opened_folder = Some(path);
+        self.sync_opened_folder(window, cx);
+        cx.notify();
+    }
+
+    /// Supply a controlled tool search path before opening documents in a scene.
+    pub fn set_scene_language_server_path(&mut self, path: std::ffi::OsString) {
+        self.lsp_environment.path = path;
     }
 }

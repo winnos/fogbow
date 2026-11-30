@@ -1633,3 +1633,12 @@ Hover and click a pinned header to jump to its first row, then scroll again.
 |---|---|---|---|
 | `install-notice` | pending-manager | pending-manager | The notice sits above the status bar and inside the right stripe, over an open editor with the bottom dock closed. The reason, **Run npm install**, **Dismiss**, and corner close control are visible. |
 | `install-notice-right-dock` | pending-manager | pending-manager | The notice sits over NPM Scripts with a clear gap to the right stripe and status bar. The Project tree and editor are visible, and the bottom dock is closed. |
+
+### Brand mark
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `welcome` | pending-manager | pending-manager | The Tempest mark sits left of the title, tinted with the accent colour. |
+| `dialog-about` | pending-manager | pending-manager | The About dialog shows the Tempest mark in the accent colour beside the title, with the version below and one OK button. |
+| `welcome-search` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title while the recent-project search is active. |
+| `welcome-empty` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title when there are no recent projects. |

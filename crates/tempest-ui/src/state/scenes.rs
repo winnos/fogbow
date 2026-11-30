@@ -86,6 +86,7 @@ pub enum Step {
     Insight(InsightScene),
     View(ViewScene),
     HistoryRun(super::history_run_scenes::HistoryRunScene),
+    About,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -2928,6 +2929,18 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "dialog-about",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::About,
+        ],
     },
 ];
 

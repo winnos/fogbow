@@ -4,6 +4,7 @@ use crate::{
     popup::{QueryPaint, paint_query},
     project_switch::{OpenRecentProject, recent_projects},
     state::{
+        BRAND_MARK_PATH,
         actions::ActionId,
         label::single_line,
         measurement::Target,
@@ -336,22 +337,36 @@ impl Foundation {
                     .child(
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
+                            .gap(length(s.space.step_3))
                             .child(
-                                div()
-                                    .debug_selector(|| "welcome-app-name".into())
-                                    .text_size(length(s.typography.ui_welcome_title.size))
-                                    .line_height(length(s.typography.ui_welcome_title.line))
-                                    .font_weight(weight(&s.typography.ui_welcome_title))
-                                    .child("Tempest"),
+                                svg()
+                                    .debug_selector(|| "welcome-mark".into())
+                                    .path(BRAND_MARK_PATH)
+                                    .size(length(s.metric.welcome_mark_size))
+                                    .flex_shrink_0()
+                                    .text_color(color(c.accent_fg)),
                             )
                             .child(
                                 div()
-                                    .debug_selector(|| "welcome-version".into())
-                                    .text_size(length(s.typography.ui_sm.size))
-                                    .line_height(length(s.typography.ui_sm.line))
-                                    .text_color(color(c.text_muted))
-                                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "welcome-app-name".into())
+                                            .text_size(length(s.typography.ui_welcome_title.size))
+                                            .line_height(length(s.typography.ui_welcome_title.line))
+                                            .font_weight(weight(&s.typography.ui_welcome_title))
+                                            .child("Tempest"),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "welcome-version".into())
+                                            .text_size(length(s.typography.ui_sm.size))
+                                            .line_height(length(s.typography.ui_sm.line))
+                                            .text_color(color(c.text_muted))
+                                            .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                                    ),
                             ),
                     )
                     .child(self.welcome_search_field(a, cx))
