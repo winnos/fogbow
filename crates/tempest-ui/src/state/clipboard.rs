@@ -211,8 +211,15 @@ mod tests {
             tab_width: 4,
             insert_spaces: true,
         };
-        let adjust: &PasteAdjuster<'_> =
-            &|landing, text| smart_paste::adjust(&buffer, landing, text, &style);
+        let adjust: &PasteAdjuster<'_> = &|landing, text| {
+            smart_paste::adjust(
+                &buffer,
+                landing,
+                text,
+                &style,
+                smart_paste::MAX_INDENT_GROWTH,
+            )
+        };
         let tx = paste_with(
             &buffer,
             &selections,

@@ -260,8 +260,11 @@ impl Foundation {
         } else if let Some(tx) = self.documents.active().and_then(|doc| {
             let buffer = doc.buffer.as_ref()?;
             let style = doc.indentation(&self.settings);
+            use crate::state::smart_paste;
+            let max_growth =
+                smart_paste::MAX_INDENT_GROWTH / doc.selections.selections.len().max(1);
             let adjust: &crate::state::clipboard::PasteAdjuster<'_> =
-                &|landing, text| crate::state::smart_paste::adjust(buffer, landing, text, &style);
+                &|landing, text| smart_paste::adjust(buffer, landing, text, &style, max_growth);
             crate::state::clipboard::paste_with(
                 buffer,
                 &doc.selections,

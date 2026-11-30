@@ -3,6 +3,8 @@ use super::{documents::Indentation, indent};
 use std::borrow::Cow;
 use tempest_text::Buffer;
 
+pub(crate) const MAX_INDENT_GROWTH: usize = 4 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Landing {
     pub at: usize,
@@ -19,6 +21,7 @@ pub fn adjust<'a>(
     landing: Landing,
     text: &'a str,
     style: &Indentation,
+    max_growth: usize,
 ) -> PasteAdjustment<'a> {
     let unchanged = || PasteAdjustment {
         text: Cow::Borrowed(text),
@@ -98,9 +101,9 @@ pub fn adjust<'a>(
             let columns = if line[indent.bytes..].chars().all(char::is_whitespace) {
                 None
             } else if landing.linewise || index > 0 {
-                Some(target + (indent.columns - reference))
+                Some(target.saturating_add(indent.columns - reference))
             } else if in_indent {
-                Some(first_line_indent + indent.columns.saturating_sub(reference))
+                Some(first_line_indent.saturating_add(indent.columns.saturating_sub(reference)))
             } else {
                 None
             };
@@ -117,7 +120,30 @@ pub fn adjust<'a>(
         };
     }
 
-    let mut result = String::with_capacity(text.len());
+    let indent_bytes = |columns| {
+        if insert_spaces {
+            columns
+        } else {
+            columns / tab_width + columns % tab_width
+        }
+    };
+    let limit = text.len().saturating_add(max_growth);
+    let projected = shifted_lines().enumerate().try_fold(
+        usize::from(trailing_newline).saturating_add(indent_bytes(trailing_indent)),
+        |size, (index, (line, indent, columns))| {
+            let line_bytes = columns.map_or(line.len(), |columns| {
+                indent_bytes(columns).saturating_add(line.len() - indent.bytes)
+            });
+            let size = size
+                .saturating_add(line_bytes)
+                .saturating_add(usize::from(index > 0));
+            (size <= limit).then_some(size)
+        },
+    );
+    let Some(projected) = projected else {
+        return unchanged();
+    };
+    let mut result = String::with_capacity(projected);
     for (index, (line, indent, columns)) in shifted_lines().enumerate() {
         if index > 0 {
             result.push('\n');
@@ -225,7 +251,14 @@ mod tests {
         text: &'a str,
         style: &Indentation,
     ) -> Cow<'a, str> {
-        adjust(&Buffer::new(line), Landing { at, linewise }, text, style).text
+        adjust(
+            &Buffer::new(line),
+            Landing { at, linewise },
+            text,
+            style,
+            MAX_INDENT_GROWTH,
+        )
+        .text
     }
 
     fn assert_text(actual: Cow<'_, str>, expected: &str) {
@@ -289,6 +322,21 @@ mod tests {
             paste(&doc, before.len(), false, "one\n  two", &TABS),
             "\t\tone\n\t\ttwo",
         );
+    }
+
+    #[test]
+    fn an_excessive_projected_paste_size_falls_back_to_verbatim_text() {
+        let indent = " ".repeat(32 * 1024);
+        let line = format!("{indent}end");
+        let text = "x\n".repeat(256);
+        let result = paste(&line, indent.len(), false, &text, &SPACES);
+        assert!(
+            matches!(result, Cow::Borrowed(_)),
+            "projected paste produced {} bytes from a {}-byte input",
+            result.len(),
+            text.len()
+        );
+        assert_text(result, &text);
     }
 
     #[test]
