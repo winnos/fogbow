@@ -389,3 +389,5 @@ mod move_symbol_tests;
 pub mod assist_scenes;
 #[cfg(test)]
 mod assist_scenes_tests;
+
+mod assist_perf;

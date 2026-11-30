@@ -3501,6 +3501,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-structure-nav" => Some(run_structure_nav),
         "perf-inlay" => Some(run_inlay),
         "perf-editor-view" => Some(editor_view::run_editor_view),
+        "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         _ => None,
     }
 }
@@ -4652,3 +4653,5 @@ fn scroll_inlay(window: &mut Window, view: Entity<Foundation>) {
 }
 
 mod editor_view;
+
+mod edit_assist;

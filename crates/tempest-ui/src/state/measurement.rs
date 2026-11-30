@@ -1906,6 +1906,8 @@ pub struct Measurement {
     pub inlay: Option<InlayReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor_view: Option<EditorViewReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_assist: Option<EditAssistReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2442,6 +2444,9 @@ impl Measurement {
         }
         if let Some(editor_view) = &mut self.editor_view {
             editor_view.submitted(draw_start, submitted);
+        }
+        if let Some(edit_assist) = &mut self.edit_assist {
+            edit_assist.submitted(draw_start, submitted);
         }
     }
     pub fn memory(&mut self, name: String, resident_mb: f64) {
@@ -4403,3 +4408,6 @@ impl InlayReadings {
 
 mod editor_view;
 pub use editor_view::{EditorViewFrame, EditorViewPaint, EditorViewReadings};
+
+mod edit_assist;
+pub use edit_assist::{EditAssistReadings, EditAssistSample};

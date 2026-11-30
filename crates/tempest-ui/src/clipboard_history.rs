@@ -227,3 +227,8 @@ pub(crate) fn seed_scene(entries: &[&str], cx: &mut App) {
     }
     history.model = model;
 }
+
+pub(crate) fn seed_perf_history(model: Model, cx: &mut App) {
+    assert!(crate::measurement::record(|m| m.edit_assist.is_some()).unwrap_or(false));
+    cx.global_mut::<History>().model = model;
+}
