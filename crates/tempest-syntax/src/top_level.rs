@@ -33,10 +33,6 @@ pub struct Module {
     pub default_exports: Vec<Range<usize>>,
 }
 
-pub fn declarations(tree: &TreeSnapshot, buffer: &Buffer) -> Vec<Declaration> {
-    scan(tree, buffer).declarations
-}
-
 pub fn scan(tree: &TreeSnapshot, buffer: &Buffer) -> Module {
     let mut module = Module::default();
     let root = tree.0.root_node();
