@@ -104,6 +104,7 @@ icons!(
     "highlighting-all",
     "highlighting-syntax",
     "highlighting-none",
+    "power-save",
 );
 
 pub struct Assets;
@@ -130,7 +131,7 @@ mod tests {
 
     #[test]
     fn every_icon_name_in_the_registry_has_an_embedded_svg() {
-        assert_eq!(ICON_NAMES.len(), 72);
+        assert_eq!(ICON_NAMES.len(), 73);
         for name in ICON_NAMES {
             let path = format!("icons/{name}.svg");
             let data = Assets.load(&path).unwrap().unwrap();

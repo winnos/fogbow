@@ -410,11 +410,14 @@ the new server publishes. **None** hides them.
 ## Power Save Mode
 
 Choose **Power Save Mode** from the File menu, Command Palette or status-bar
-highlighting menu. The choice is saved per project. While it is on, Tempest
-pauses inlay hints, usage highlighting, automatic context-action checks,
-automatic completion and signature help, and pointer-idle documentation.
-**Syntax Only** and **None** also pause inlay hints, usage highlighting, and
-automatic context-action checks for the current file.
+highlighting menu. Tempest saves the choice per project. While it is on, the
+status bar displays **Power Save** and shows only the dimmed icon for the
+highlighting level. Click the **Power Save** indicator to turn the mode off.
+
+Power Save pauses inlay hints, usage highlighting, automatic context-action
+checks, automatic completion and signature help, and pointer-idle
+documentation. **Syntax Only** and **None** also pause inlay hints, usage
+highlighting, and automatic context-action checks for the current file.
 
 Under Power Save the outline, breadcrumbs and structure update on save.
 Tempest can still load the first outline for a document. File Structure

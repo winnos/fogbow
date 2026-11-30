@@ -2935,6 +2935,7 @@ impl Render for Foundation {
                                     }),
                             )
                             .children(self.highlighting_status(a))
+                            .children(self.power_save_status(a))
                             .children(self.caret_position().map(|text| {
                                 div()
                                     .debug_selector(|| "caret-position".into())

@@ -81,3 +81,4 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/highlighting-all.svg | Original drawing for Tempest | 1 | 7ac1706dbe0e6a7e00314b1dadf5e0b8f654bea5e8c4b59d0608ad6152254675 | MIT OR Apache-2.0, 24-unit outline |
 | icons/highlighting-syntax.svg | Original drawing for Tempest | 1 | cfd008013ba8d72f57f918bfee908b16164dcea7e46317fad9d2df7fffd7a96b | MIT OR Apache-2.0, 24-unit outline |
 | icons/highlighting-none.svg | Original drawing for Tempest | 1 | 33e3a7bb4687211c4a9516bf58f3db74f9ae9fe01ed6cf0bc2f573ce3dd704da | MIT OR Apache-2.0, 24-unit outline |
+| icons/power-save.svg | Original drawing for Tempest | 1 | e47f586ced773961f9ddb8945887b5d610904e075a5bca5db8660248a853e249 | MIT OR Apache-2.0, 24-unit outline |

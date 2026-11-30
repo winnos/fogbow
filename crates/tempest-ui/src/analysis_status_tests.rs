@@ -2,7 +2,7 @@ use crate::{
     actions,
     foundation::Foundation,
     state::{actions::ActionId, analysis::Level, theme::Appearance, tooltip::Content},
-    theme_adapter::ThemeAdapter,
+    theme_adapter::{ThemeAdapter, color},
 };
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use std::{fs, time::Duration};
@@ -58,6 +58,11 @@ impl Shell {
             .simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         self.visual
             .simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+        self.visual.run_until_parked();
+    }
+
+    fn show_power_save(&mut self) {
+        self.visual.dispatch_action(actions::TogglePowerSave);
         self.visual.run_until_parked();
     }
 
@@ -188,6 +193,22 @@ fn the_shortcut_opens_the_popup_on_the_widget(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_power_save_indicator_appears_only_while_on_and_a_click_turns_it_off(
+    cx: &mut TestAppContext,
+) {
+    let mut shell = Shell::new(cx);
+    shell.open("main.ts");
+    assert!(shell.visual.debug_bounds("power-save-indicator").is_none());
+    shell.show_power_save();
+    let widget = shell.visual.debug_bounds("highlighting-level").unwrap();
+    let indicator = shell.visual.debug_bounds("power-save-indicator").unwrap();
+    assert!(widget.right() < indicator.left());
+    shell.click("power-save-indicator");
+    assert!(shell.visual.debug_bounds("power-save-indicator").is_none());
+    assert!(!shell.power_save());
+}
+
+#[gpui::test]
 fn the_popup_toggles_power_save(cx: &mut TestAppContext) {
     let mut shell = Shell::new(cx);
     shell.open("main.ts");
@@ -201,6 +222,54 @@ fn the_popup_toggles_power_save(cx: &mut TestAppContext) {
     );
     shell.click("menu-row-0-4");
     assert!(!shell.power_save());
+}
+
+#[gpui::test]
+fn the_widget_is_dimmed_in_power_save(cx: &mut TestAppContext) {
+    let mut shell = Shell::new(cx);
+    shell.open("main.ts");
+    shell.visual.dispatch_action(actions::HighlightSyntaxOnly);
+    shell.visual.run_until_parked();
+    let theme = ThemeAdapter::new(Appearance::Dark);
+    shell.view.read_with(&shell.visual, |view, _| {
+        assert_eq!(
+            view.highlighting_status_tint(&theme),
+            color(theme.theme.color.text_secondary)
+        );
+        assert_eq!(
+            view.tooltips.content_for("highlighting-level"),
+            Some(Content::Text("Highlighting: Syntax only".into()))
+        );
+    });
+    assert!(
+        shell
+            .visual
+            .debug_bounds("highlighting-level-label")
+            .is_some()
+    );
+    shell.show_power_save();
+    shell.view.read_with(&shell.visual, |view, _| {
+        assert_eq!(view.highlighting_status_tint(&theme), color(theme.theme.color.text_disabled));
+        assert_eq!(
+            view.tooltips.content_for("highlighting-level"),
+            Some(Content::Text(
+                "Power Save Mode limits this file to syntax errors · the TypeScript server still analyses open files"
+                    .into()
+            ))
+        );
+    });
+    assert!(
+        shell
+            .visual
+            .debug_bounds("highlighting-icon-syntax")
+            .is_some()
+    );
+    assert!(
+        shell
+            .visual
+            .debug_bounds("highlighting-level-label")
+            .is_none()
+    );
 }
 
 #[gpui::test]

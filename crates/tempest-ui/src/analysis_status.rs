@@ -81,6 +81,14 @@ impl Foundation {
         self.analysis_status.menu_generation = Some(self.menu_generation);
     }
 
+    pub(crate) fn highlighting_status_tint(&self, a: &ThemeAdapter) -> Hsla {
+        color(if self.power_save() {
+            a.theme.color.text_disabled
+        } else {
+            a.theme.color.text_secondary
+        })
+    }
+
     pub(crate) fn highlighting_status(&self, a: &ThemeAdapter) -> Option<Stateful<Div>> {
         if self.analysis_status.hidden {
             return None;
@@ -92,10 +100,15 @@ impl Foundation {
             Level::None => ("icons/highlighting-none.svg", "highlighting-icon-none"),
         };
         let label = level_label(level);
-        let tooltip = format!("Highlighting: {label}");
+        let power_save = self.power_save();
+        let tooltip = if power_save {
+            "Power Save Mode limits this file to syntax errors · the TypeScript server still analyses open files".into()
+        } else {
+            format!("Highlighting: {label}")
+        };
         let bounds = self.analysis_status.bounds.clone();
         let s = &a.scales;
-        let tint = color(a.theme.color.text_secondary);
+        let tint = self.highlighting_status_tint(a);
         let widget = div()
             .id("highlighting-level")
             .debug_selector(|| "highlighting-level".into())
@@ -116,7 +129,7 @@ impl Foundation {
                     .size(length(s.metric.icon_sm))
                     .text_color(tint),
             )
-            .when(level != Level::All, |widget| {
+            .when(!power_save && level != Level::All, |widget| {
                 widget.child(
                     div()
                         .debug_selector(|| "highlighting-level-label".into())
@@ -144,5 +157,31 @@ impl Foundation {
             self.tooltips
                 .anchor("highlighting-level", Content::Text(tooltip), widget, a),
         )
+    }
+
+    pub(crate) fn power_save_status(&self, a: &ThemeAdapter) -> Option<Stateful<Div>> {
+        self.power_save().then(|| {
+            let tint = color(a.theme.color.status_power_save);
+            div()
+                .id("power-save-indicator")
+                .debug_selector(|| "power-save-indicator".into())
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(length(a.scales.space.step_1))
+                .cursor_pointer()
+                .text_color(tint)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(actions::TogglePowerSave), cx)
+                })
+                .child(
+                    svg()
+                        .path("icons/power-save.svg")
+                        .size(length(a.scales.metric.icon_sm))
+                        .text_color(tint),
+                )
+                .child("Power Save")
+        })
     }
 }
