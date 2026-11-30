@@ -49,7 +49,7 @@ pub struct Session {
     carets: Vec<usize>,
     members: Vec<Option<usize>>,
     rings: Vec<Ring>,
-    scans: RefCell<Scans>,
+    scans: RefCell<Vec<Scan>>,
     candidate_cap: usize,
 }
 
@@ -59,15 +59,11 @@ struct Ring {
     index: usize,
 }
 
-struct Scans {
-    groups: Vec<Scan>,
-    bytes_left: usize,
-}
-
 struct Scan {
     // Active backward, active forward, then each of the other documents.
     source: usize,
     offset: usize,
+    bytes_left: [usize; 3],
     words: Vec<Rc<str>>,
     seen: HashSet<Rc<str>>,
 }
@@ -84,6 +80,8 @@ impl Session {
         let mut groups = Vec::new();
         let mut members = Vec::new();
         let mut carets = Vec::new();
+        let phase_budget =
+            std::array::from_fn(|phase| limits.bytes / 3 + usize::from(phase < limits.bytes % 3));
         for &selection in &selections.selections {
             carets.push(selection.head);
             let group = (|| {
@@ -109,6 +107,7 @@ impl Session {
                         groups.push(Scan {
                             source: 0,
                             offset: start,
+                            bytes_left: phase_budget,
                             words: Vec::new(),
                             seen: HashSet::new(),
                         });
@@ -126,10 +125,7 @@ impl Session {
             carets,
             members,
             rings,
-            scans: RefCell::new(Scans {
-                groups,
-                bytes_left: limits.bytes,
-            }),
+            scans: RefCell::new(groups),
             candidate_cap: limits.candidates,
         })
     }
@@ -154,14 +150,14 @@ impl Session {
         selections: &SelectionSet,
         direction: Direction,
     ) -> Option<(Transaction, Position)> {
-        let Scans { groups, bytes_left } = &mut *self.scans.borrow_mut();
+        let groups = &mut *self.scans.borrow_mut();
         let indices: Vec<_> = self
             .rings
             .iter()
             .zip(groups.iter_mut())
             .map(|(ring, scan)| match direction {
                 Direction::Forward => {
-                    scan.fill(self, ring, ring.index + 1, bytes_left);
+                    scan.fill(self, ring, ring.index + 1);
                     if ring.index < scan.words.len() {
                         ring.index + 1
                     } else {
@@ -170,7 +166,7 @@ impl Session {
                 }
                 Direction::Backward if ring.index > 0 => ring.index - 1,
                 Direction::Backward => {
-                    scan.fill(self, ring, self.candidate_cap, bytes_left);
+                    scan.fill(self, ring, self.candidate_cap);
                     scan.words.len()
                 }
             })
@@ -219,17 +215,19 @@ impl Scan {
         }
     }
 
-    fn fill(&mut self, session: &Session, ring: &Ring, count: usize, bytes_left: &mut usize) {
+    fn fill(&mut self, session: &Session, ring: &Ring, count: usize) {
         let count = count.min(session.candidate_cap);
-        while self.words.len() < count && *bytes_left > 0 {
+        while self.words.len() < count {
             let (buffer, direction) = match self.source {
                 0 => (&session.active, Direction::Backward),
                 1 => (&session.active, Direction::Forward),
+                _ if self.bytes_left[2] == 0 => return,
                 source => match session.others.get(source - 2) {
                     Some(buffer) => (buffer, Direction::Forward),
                     None => return,
                 },
             };
+            let bytes_left = &mut self.bytes_left[self.source.min(2)];
             let mut text = ScanText::new(buffer, direction);
             while self.words.len() < count
                 && let Some(range) = text.word(&mut self.offset, bytes_left)
@@ -575,16 +573,48 @@ mod tests {
     }
 
     #[test]
+    fn an_exhausted_prefix_cannot_starve_a_second_caret() {
+        let padding = " ".repeat(SCAN_BUDGET_BYTES + 1);
+        let (buffer, mut selections, _) =
+            start(&format!("{padding}bark\nba|\nzz|"), &[], Limits::default());
+        selections.selections.swap(0, 1);
+        let session = Session::start(&buffer, &selections, vec![], Limits::default()).unwrap();
+        let mut run = (buffer, selections, session);
+        assert!(press(&mut run, Direction::Forward));
+        assert!(run.0.to_string().ends_with("bark\nbark\nzz"));
+    }
+
+    #[test]
+    fn exhausted_backward_and_forward_searches_leave_a_budget_for_later_sources() {
+        let limits = Limits {
+            bytes: 48,
+            candidates: 10,
+        };
+        let padding = " ".repeat(limits.bytes + 1);
+        assert_eq!(
+            cycle(
+                &format!("{padding}ba| bark{padding} bangle"),
+                &["batch"],
+                limits
+            ),
+            [
+                format!("{padding}bark bark{padding} bangle"),
+                format!("{padding}batch bark{padding} bangle"),
+            ]
+        );
+    }
+
+    #[test]
     fn the_scan_stops_at_the_byte_budget_and_at_the_candidate_cap() {
         let limits = Limits {
-            bytes: 6,
+            bytes: 18,
             candidates: 10,
         };
         assert_eq!(
-            cycle("forest\nfoxy fo|", &["fossil"], limits),
+            cycle("forest\nfoxy fo|", &["foxtrot"], limits),
             ["forest\nfoxy foxy"]
         );
-        assert!(cycle("forest fo|", &[], Limits { bytes: 4, ..limits }).is_empty());
+        assert!(cycle("forest fo|", &[], limits).is_empty());
         assert_eq!(
             cycle(
                 "forest foxy fo|",
@@ -596,10 +626,10 @@ mod tests {
             ),
             ["forest foxy foxy"]
         );
-        assert_eq!(cycle("fo|", &["", "foxy ", "fossil"], limits), ["foxy"]);
+        assert_eq!(cycle("fo|", &["", "foxy ", "foe"], limits), ["foxy"]);
         let mut run = start("fable fact fa|", &[], Limits::default());
         assert!(press(&mut run, Direction::Forward));
-        let scanned = &run.2.scans.borrow().groups[0];
+        let scanned = &run.2.scans.borrow()[0];
         assert_eq!(scanned.words.len(), 1);
         assert_eq!(scanned.offset, "fable".len());
     }
