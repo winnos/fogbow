@@ -1,4 +1,9 @@
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui::{
     App, ClipboardEntry, ClipboardItem, Entity, ExternalPaths, TestAppContext, VisualTestContext,
@@ -6,7 +11,8 @@ use gpui::{
 
 use crate::{
     clipboard_history::{
-        FixedProbe, PRIVATE_PASTEBOARD_TYPES, PasteboardProbe, install, read, remove, sync, write,
+        FixedProbe, PRIVATE_PASTEBOARD_TYPES, PasteboardProbe, apply_settings, install, read,
+        remove, sync, write,
     },
     foundation::Foundation,
     input::tests::{setup, state},
@@ -391,4 +397,175 @@ fn a_change_between_the_type_check_and_the_read_is_not_recorded(cx: &mut TestApp
         assert!(sync(cx), "the new count was already acknowledged");
         assert_entries(cx, &["stable fixture"]);
     });
+}
+
+fn persistent_settings() -> Settings {
+    Settings {
+        clipboard_history_persist: true,
+        ..Settings::default()
+    }
+}
+
+fn install_at(directory: &Path, settings: &Settings, cx: &mut App) {
+    install(
+        Box::new(FakeProbe::default()),
+        directory.to_owned(),
+        Some(settings),
+        cx,
+    );
+}
+
+#[gpui::test]
+fn nothing_is_written_while_persistence_is_off(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        install_at(directory.path(), &Settings::default(), cx);
+        write(ClipboardItem::new_string("memory fixture".into()), cx);
+        assert_entries(cx, &["memory fixture"]);
+    });
+    cx.run_until_parked();
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[gpui::test]
+fn turning_persistence_on_writes_the_history_and_off_deletes_the_file(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("clipboard-history.json");
+    cx.update(|cx| {
+        install_at(directory.path(), &Settings::default(), cx);
+        write(ClipboardItem::new_string("memory fixture".into()), cx);
+        apply_settings(&persistent_settings(), cx);
+    });
+    cx.run_until_parked();
+    assert!(path.is_file(), "enabling persistence did not write history");
+
+    cx.update(|cx| {
+        apply_settings(&Settings::default(), cx);
+        assert_entries(cx, &["memory fixture"]);
+    });
+    cx.run_until_parked();
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[gpui::test]
+fn a_new_launch_restores_the_saved_history_when_persistence_is_on(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("clipboard-history.json"),
+        r#"{"version":1,"entries":[{"text":"newer fixture","metadata":"linewise"},{"text":"older fixture","metadata":null}]}"#,
+    )
+    .unwrap();
+    cx.update(|cx| {
+        install_at(directory.path(), &persistent_settings(), cx);
+        assert_entries(cx, &["newer fixture", "older fixture"]);
+        assert!(
+            read(cx, |model| model
+                .entries()
+                .next()
+                .unwrap()
+                .metadata
+                .as_deref()
+                == Some("linewise"))
+            .unwrap(),
+            "saved metadata was not restored"
+        );
+    });
+}
+
+#[gpui::test]
+fn turning_persistence_off_while_a_save_is_running_leaves_no_file(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let directory = temp.path().join("support");
+    let store = visual.update(|_, cx| {
+        install_at(&directory, &persistent_settings(), cx);
+        write(ClipboardItem::new_string("in-flight fixture".into()), cx);
+        crate::clipboard_history::store(cx)
+    });
+    store
+        .flush_with(|| {
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+            owner.update(&mut visual, |view, cx| {
+                view.apply_settings(Ok(Settings::default()), cx);
+            });
+        })
+        .unwrap();
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+    visual.run_until_parked();
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+}
+
+#[gpui::test]
+fn quitting_flushes_a_save_that_has_not_started(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("clipboard-history.json");
+    cx.update(|cx| {
+        install_at(directory.path(), &persistent_settings(), cx);
+        for text in ["first quit fixture", "last quit fixture"] {
+            write(ClipboardItem::new_string(text.into()), cx);
+        }
+    });
+    assert!(!path.exists());
+    cx.quit();
+    assert!(path.is_file(), "quitting did not flush the pending save");
+    let saved = crate::state::clipboard_store::load(directory.path()).unwrap();
+    assert!(
+        saved
+            .iter()
+            .map(|entry| entry.0.as_str())
+            .eq(["last quit fixture", "first quit fixture",]),
+        "quit did not flush the latest snapshot"
+    );
+}
+
+#[gpui::test]
+fn writing_the_history_file_does_not_reload_settings(cx: &mut TestAppContext) {
+    use std::{
+        sync::mpsc::{self, TryRecvError},
+        time::{Duration, Instant},
+    };
+    use tempest_project::watch::{ConfigFile, ConfigWatcher};
+
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("settings.json"),
+        r#"{"clipboard.history.persist":true}"#,
+    )
+    .unwrap();
+    let (reloaded, reloads) = mpsc::channel();
+    let (polled, polls) = mpsc::channel();
+    let _watcher = ConfigWatcher::with_identity_poll(
+        directory.path(),
+        move |result| {
+            let _ = reloaded.send(result);
+        },
+        move |_| {
+            let _ = polled.send(Instant::now());
+        },
+    )
+    .unwrap();
+    let timeout = Duration::from_secs(30);
+    assert!(
+        reloads
+            .recv_timeout(timeout)
+            .unwrap()
+            .unwrap()
+            .contains(&ConfigFile::Settings)
+    );
+    cx.update(|cx| {
+        let settings = crate::foundation::read_settings(directory.path()).unwrap();
+        install_at(directory.path(), &settings, cx);
+        write(ClipboardItem::new_string("watch fixture".into()), cx);
+    });
+    cx.run_until_parked();
+    assert!(directory.path().join("clipboard-history.json").is_file());
+    let written = Instant::now();
+    // Wait for the poll fallback to see the file and for its debounce window
+    // to elapse. The test does not depend on a native event being delivered.
+    for _ in 0..2 {
+        while polls.recv_timeout(timeout).unwrap() < written {}
+    }
+    assert!(
+        matches!(reloads.try_recv(), Err(TryRecvError::Empty)),
+        "writing history prompted a settings reload"
+    );
 }

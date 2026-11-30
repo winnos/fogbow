@@ -77,6 +77,11 @@ use their defaults. For example:
 | `clipboard.history.persist` | `false` | Boolean. Keep the clipboard history on disk between sessions. When false it stays in memory only. |
 <!-- /settings -->
 
+Turning on `clipboard.history.persist` saves Paste from History entries in
+`~/Library/Application Support/Tempest/clipboard-history.json`, a per-user file
+readable only by its owner. Turning the setting off deletes the file. Tempest
+skips clipboard items marked concealed or transient by their source app.
+
 Relative TypeScript SDK paths resolve inside the current project and require
 a trusted folder, as do absolute paths to a project-local SDK. **Select TypeScript Version…**
 updates `settings.json` and restarts the language server when the setting changes.

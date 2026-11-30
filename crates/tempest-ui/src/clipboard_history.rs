@@ -1,10 +1,14 @@
 //! Feed clipboard changes into the app-wide history.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use gpui::{App, ClipboardEntry, ClipboardItem, Global};
+use gpui::{App, ClipboardEntry, ClipboardItem, Global, Task};
 
-use crate::state::{clipboard_history::Model, settings::Settings};
+use crate::state::{
+    clipboard_history::Model,
+    clipboard_store::{self, Store},
+    settings::Settings,
+};
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const PRIVATE_PASTEBOARD_TYPES: [&str; 2] = [
@@ -45,6 +49,8 @@ struct History {
     model: Model,
     probe: Box<dyn PasteboardProbe>,
     last_count: Option<i64>,
+    store: Arc<Store>,
+    _store_task: Option<Task<()>>,
 }
 
 impl Global for History {}
@@ -69,19 +75,37 @@ impl History {
 
 pub fn install(
     probe: Box<dyn PasteboardProbe>,
-    _directory: PathBuf,
+    directory: PathBuf,
     settings: Option<&Settings>,
     cx: &mut App,
 ) {
     let capacity = settings.map_or_else(
         || Settings::default().clipboard_history_size,
         |settings| settings.clipboard_history_size,
-    );
+    ) as usize;
+    let persist = settings.is_some_and(|settings| settings.clipboard_history_persist);
+    let model = if persist {
+        Model::restore(
+            clipboard_store::load(&directory).unwrap_or_default(),
+            capacity,
+        )
+    } else {
+        Model::new(capacity)
+    };
     cx.set_global(History {
-        model: Model::new(capacity as usize),
+        model,
         last_count: probe.change_count(),
         probe,
+        store: Arc::new(Store::new(directory, persist)),
+        _store_task: None,
     });
+    cx.on_app_quit(|cx| {
+        if let Some(history) = cx.try_global::<History>() {
+            flush_store(&history.store);
+        }
+        async {}
+    })
+    .detach();
 }
 
 pub(crate) fn write(item: ClipboardItem, cx: &mut App) {
@@ -94,8 +118,11 @@ pub(crate) fn write(item: ClipboardItem, cx: &mut App) {
     let copied = item.clone();
     cx.write_to_clipboard(item);
     let history = cx.global_mut::<History>();
-    history.record(&copied);
+    let changed = history.record(&copied);
     history.last_count = history.probe.change_count();
+    if changed {
+        save(cx);
+    }
 }
 
 pub(crate) fn sync(cx: &mut App) -> bool {
@@ -121,14 +148,29 @@ pub(crate) fn sync(cx: &mut App) -> bool {
     };
     let history = cx.global_mut::<History>();
     history.last_count = Some(count);
-    item.is_some_and(|item| history.record(&item))
+    let changed = item.is_some_and(|item| history.record(&item));
+    if changed {
+        save(cx);
+    }
+    changed
 }
 
 pub(crate) fn apply_settings(settings: &Settings, cx: &mut App) {
     if cx.has_global::<History>() {
-        cx.global_mut::<History>()
+        let history = cx.global_mut::<History>();
+        let previous_len = history.model.len();
+        history
             .model
             .set_capacity(settings.clipboard_history_size as usize);
+        let trimmed = history.model.len() != previous_len;
+        if history
+            .store
+            .configure(settings.clipboard_history_persist, trimmed, || {
+                history.model.export()
+            })
+        {
+            schedule_store(cx);
+        }
     }
 }
 
@@ -138,6 +180,41 @@ pub(crate) fn read<R>(cx: &App, f: impl FnOnce(&Model) -> R) -> Option<R> {
 
 pub(crate) fn remove(ids: &[u64], cx: &mut App) {
     if cx.has_global::<History>() {
-        cx.global_mut::<History>().model.remove(ids);
+        let model = &mut cx.global_mut::<History>().model;
+        let previous_len = model.len();
+        model.remove(ids);
+        if model.len() != previous_len {
+            save(cx);
+        }
     }
+}
+
+fn save(cx: &mut App) {
+    let history = cx.global::<History>();
+    if history.store.queue_save(|| history.model.export()) {
+        schedule_store(cx);
+    }
+}
+
+fn schedule_store(cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    let history = cx.global_mut::<History>();
+    let store = Arc::clone(&history.store);
+    // Replacing the task cancels work that has not started. The serial store
+    // still owns the latest pending operation and orders running work.
+    history._store_task = Some(executor.spawn(async move { flush_store(&store) }));
+}
+
+fn flush_store(store: &Store) {
+    if let Err(error) = store.flush() {
+        log::warn!(
+            "Could not update clipboard history on disk ({:?})",
+            error.kind()
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn store(cx: &App) -> Arc<Store> {
+    Arc::clone(&cx.global::<History>().store)
 }
