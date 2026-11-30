@@ -261,6 +261,7 @@ macro_rules! action_table {
             CyclicExpandWord, "CyclicExpandWord", "Cyclic Expand Word", None, key("/", ALT), 3, Some(text_command), true;
             CyclicExpandWordBackward, "CyclicExpandWordBackward", "Cyclic Expand Word (Backward)", None, key("?", ALT), 3, Some(text_command), true;
             PasteFromHistory, "PasteFromHistory", "Paste from History…", None, key("v", SHIFT | CMD), 3, Some(paste_from_history), true;
+            MoveSymbol, "MoveSymbol", "Move Symbol…", None, key("f6", 0), 3, Some(move_symbol), false;
         }
     };
 }

@@ -2206,3 +2206,217 @@ mod move_symbol {
         });
     }
 }
+
+mod move_symbol_workflow {
+    use super::*;
+    use tempest_ui::state::{
+        documents::Documents,
+        move_symbol::{Moved, conflict, prepare_delivery},
+        refactor::{
+            Application, Direction, FsOp, Preview, Sources, WorkspaceHistory, resolve_with_source,
+        },
+    };
+
+    const SHAPES: &str = "src/edit-assist/shapes.ts";
+    const GEOMETRY: &str = "src/edit-assist/geometry.ts";
+    const USAGE: &str = "src/edit-assist/usage.ts";
+    const DESTINATION: &str = "src/edit-assist/measurements.ts";
+    const EXISTING: &str = "export const measurementUnit = 'cm';\n";
+    const MOVED: &str =
+        "export function area(width: number, height: number) {\n    return width * height;\n}\n";
+
+    async fn open(root: &Path, source: &Source) -> Probe {
+        let mut probe = Probe::start(root).await;
+        probe.open(source).await;
+        probe
+    }
+
+    async fn action(probe: &Probe, source: &Source) -> Action {
+        code_action::request(
+            probe.connection(),
+            &source.uri,
+            source.range("area", false),
+            &[],
+            &["refactor"],
+            Trigger::Invoked,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind.as_deref() == Some("refactor.move.file"))
+        .unwrap()
+    }
+
+    async fn preview(root: &Path, probe: &Probe, source: &Source, target: &Path) -> Preview {
+        let action = code_action::with_move_target(&action(probe, source).await, target).unwrap();
+        let Delivered::Edit {
+            edit,
+            source: EditSource::TsserverRequest,
+            ..
+        } = prepare_delivery(
+            code_action::deliver(probe.connection(), &source.uri, &action, Purpose::Preview)
+                .await
+                .unwrap(),
+        )
+        else {
+            panic!("expected a pulled workspace edit");
+        };
+        let plan = resolve_with_source(
+            &edit,
+            Encoding::Utf16,
+            &Sources::default(),
+            root,
+            EditSource::TsserverRequest,
+        )
+        .unwrap_or_else(|error| panic!("{error}: {edit:#?}"));
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        let expected = [&source.path, &root.join(USAGE), &target.to_owned()];
+        assert_eq!(plan.files.len(), expected.len(), "{:?}", plan.files);
+        for path in expected {
+            assert!(
+                plan.files.iter().any(|file| file.key.path() == path),
+                "{path:?}"
+            );
+        }
+        let mut preview = Preview::new(plan);
+        for file in 0..expected.len() {
+            assert!(preview.diff(file).is_some());
+        }
+        preview
+    }
+
+    #[test]
+    fn moving_a_function_to_an_existing_file_updates_the_consumer_import() {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, SHAPES);
+            let destination = root.join(DESTINATION);
+            fs::write(&destination, EXISTING).unwrap();
+            let probe = open(&root, &source).await;
+            let preview = preview(&root, &probe, &source, &destination).await;
+            assert!(preview.plan().ops.is_empty());
+            assert_eq!(fs::read_to_string(&destination).unwrap(), EXISTING);
+            let consumer = Source::read(&root, USAGE);
+            let changes = preview
+                .plan()
+                .files
+                .into_iter()
+                .find(|file| file.key.path() == consumer.path)
+                .unwrap()
+                .changes;
+            assert!(
+                changes
+                    .iter()
+                    .any(|change| change.text().contains("./measurements.js")),
+                "{changes:?}"
+            );
+            assert!(consumer.text.contains("./shapes.js"));
+            probe.stop().await;
+        });
+    }
+
+    async fn apply_and_undo(create: bool) {
+        let copy = copy_fixture();
+        let root = copy.path().canonicalize().unwrap();
+        let source = Source::read(&root, SHAPES);
+        let consumer = Source::read(&root, USAGE);
+        let destination = root.join(DESTINATION);
+        if !create {
+            fs::write(&destination, EXISTING).unwrap();
+        }
+        let probe = open(&root, &source).await;
+        let preview = preview(&root, &probe, &source, &destination).await;
+        assert_eq!(destination.exists(), !create);
+        assert_eq!(fs::read_to_string(&source.path).unwrap(), source.text);
+        assert_eq!(fs::read_to_string(&consumer.path).unwrap(), consumer.text);
+        let plan = preview.plan();
+        if create {
+            assert_eq!(
+                plan.ops,
+                [FsOp::Create {
+                    path: destination.clone()
+                }]
+            );
+        } else {
+            assert!(plan.ops.is_empty());
+        }
+        let mut documents = Documents::default();
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        assert!(
+            !fs::read_to_string(&source.path)
+                .unwrap()
+                .contains("function area")
+        );
+        assert_eq!(
+            fs::read_to_string(&consumer.path).unwrap(),
+            consumer.text.replace("./shapes.js", "./measurements.js"),
+        );
+        let after = fs::read_to_string(&destination).unwrap();
+        assert!(after.contains(MOVED), "{after}");
+        if !create {
+            assert!(after.contains(EXISTING.trim()));
+        }
+        history
+            .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&source.path).unwrap(), source.text);
+        assert_eq!(fs::read_to_string(&consumer.path).unwrap(), consumer.text);
+        if create {
+            assert!(!destination.exists());
+        } else {
+            assert_eq!(fs::read_to_string(&destination).unwrap(), EXISTING);
+        }
+        probe.stop().await;
+    }
+
+    #[test]
+    fn applying_the_move_and_undoing_it_restores_every_file() {
+        run(apply_and_undo(false));
+    }
+
+    #[test]
+    fn moving_to_a_new_path_creates_the_file_and_undo_removes_it() {
+        run(apply_and_undo(true));
+    }
+
+    #[test]
+    fn a_target_that_already_declares_the_name_is_caught_before_the_request() {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, SHAPES);
+            let destination = Source::read(&root, GEOMETRY);
+            let probe = open(&root, &source).await;
+            assert!(action(&probe, &source).await.is_supported());
+            let caret = source.text.find("area").unwrap();
+            let moved =
+                Moved::scan(&source.path, &Buffer::new(&source.text), None, caret..caret).unwrap();
+            let buffer = Buffer::new(&destination.text);
+            let language = tempest_syntax::language_for_path(&destination.path).unwrap();
+            let tree = tempest_syntax::SyntaxState::new(language, &buffer).unwrap();
+            let target = tempest_syntax::top_level::scan(&tree.snapshot(), &buffer);
+            assert_eq!(
+                conflict(
+                    &moved,
+                    &target,
+                    &source.path,
+                    &destination.path,
+                    Path::new(GEOMETRY)
+                )
+                .as_deref(),
+                Some("area is already declared in src/edit-assist/geometry.ts"),
+            );
+            assert!(
+                !probe
+                    .wire
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, message)| { message["method"] == "workspace/executeCommand" })
+            );
+            probe.stop().await;
+        });
+    }
+}

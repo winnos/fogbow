@@ -70,6 +70,7 @@ fn family(action: &Action) -> Option<&'static str> {
     match action.kind.as_deref()? {
         "refactor.extract.constant" => Some("Extract Constant…"),
         "refactor.extract.function" => Some("Extract Function…"),
+        "refactor.move.file" => Some(super::move_symbol::TITLE),
         _ => None,
     }
 }

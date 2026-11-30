@@ -166,7 +166,7 @@ pub struct ActionContext {
     pub can_rename_symbol: bool,
     pub symbol_rename_active: bool,
     pub rename_dialog_text: bool,
-    pub refactor_families: Option<u8>,
+    pub refactor_families: Option<u16>,
     pub tree_item_selected: bool,
     pub move_dialog_text: bool,
     pub problems_window_focused: bool,
@@ -721,4 +721,8 @@ fn paste_simple(c: &ActionContext) -> bool {
 
 fn paste_from_history(c: &ActionContext) -> bool {
     writable(c) && c.editor_region
+}
+
+fn move_symbol(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Move)
 }

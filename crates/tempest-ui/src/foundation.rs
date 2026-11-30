@@ -250,6 +250,7 @@ pub struct Foundation {
     pub(crate) editor_panes: crate::editor_groups::Panes,
     pub(crate) word_expansion: Option<crate::state::word_expansion::Session>,
     pub(crate) paste_history: Option<crate::paste_history::Session>,
+    pub(crate) move_symbol: Option<crate::move_symbol::Session>,
 }
 
 impl Foundation {
@@ -474,6 +475,7 @@ impl Foundation {
             editor_panes: Default::default(),
             word_expansion: None,
             paste_history: None,
+            move_symbol: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1439,6 +1441,12 @@ impl Foundation {
                         crate::attach_picker::QUERY_PLACEHOLDER
                     } else if view.paste_history().is_some() {
                         "Filter clipboard history"
+                    } else if let Some(session) = view.move_symbol() {
+                        if session.path_mode {
+                            "Project-relative file path"
+                        } else {
+                            "Filter destination files"
+                        }
                     } else {
                         "Type a command name"
                     };
@@ -2830,6 +2838,13 @@ impl Render for Foundation {
                 }
                 if event.keystroke.key == "escape"
                     && this.paste_history().is_some()
+                    && this.popup_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.move_symbol().is_some()
                     && this.popup_key(event, window, cx)
                 {
                     cx.stop_propagation();

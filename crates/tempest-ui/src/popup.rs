@@ -531,6 +531,7 @@ impl Foundation {
         self.popup_generation += 1;
         self.recent_locations = None;
         self.paste_history = None;
+        self.move_symbol = None;
     }
     pub(crate) fn show_branch_popup(
         &mut self,
@@ -571,6 +572,7 @@ impl Foundation {
         self.popup_generation += 1;
         self.recent_locations = None;
         self.paste_history = None;
+        self.move_symbol = None;
         self.popup = None;
         self.close_line_input(cx);
         self.focus_editor(window, cx);
@@ -681,6 +683,7 @@ impl Foundation {
                     Err(error) => {
                         eprintln!("quick open index: {error}");
                         this.search_everywhere_indexed(false, true);
+                        this.move_symbol_index_failed(&walk.1);
                         if let Some(popup) = &mut this.popup
                             && popup.files.as_ref().is_some_and(|files| {
                                 !files.recent && files.root == walk.1 && files.index.is_none()
@@ -718,6 +721,10 @@ impl Foundation {
         }
         if self.paste_history().is_some() {
             self.sync_paste_history(cx);
+            return;
+        }
+        if self.move_symbol().is_some() {
+            self.sync_move_symbol(cx);
             return;
         }
         self.sync_symbol_query(cx);
@@ -853,6 +860,9 @@ impl Foundation {
         if self.paste_history().is_some() {
             return self.paste_history_key(event, window, cx);
         }
+        if self.move_symbol().is_some() {
+            return self.move_symbol_key(event, window, cx);
+        }
         let key = event.keystroke.key.as_str();
         if self
             .popup
@@ -903,6 +913,9 @@ impl Foundation {
             }
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
+                if self.move_symbol().is_some() {
+                    return self.accept_move_symbol_row(index, window, cx);
+                }
                 if self.attach_picker_live() {
                     return self.accept_attach_picker_row(index, window, cx);
                 }
@@ -1124,6 +1137,9 @@ impl Foundation {
         }
         if self.paste_history().is_some() {
             return self.render_paste_history(popup, a, window, cx);
+        }
+        if self.move_symbol().is_some() {
+            return self.render_move_symbol(popup, a, window, cx);
         }
         let s = &a.scales;
         let c = &a.theme.color;

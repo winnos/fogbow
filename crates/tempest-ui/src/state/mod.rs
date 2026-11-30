@@ -171,3 +171,5 @@ pub mod clipboard_history;
 pub mod clipboard_store;
 
 pub mod paste_history;
+
+pub mod move_symbol;

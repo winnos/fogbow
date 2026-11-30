@@ -490,6 +490,7 @@ expanded when recent projects are available.
 | `CyclicExpandWord` | Cyclic Expand Word | `alt-/` | Built |
 | `CyclicExpandWordBackward` | Cyclic Expand Word (Backward) | `alt-?` | Built |
 | `PasteFromHistory` | Paste from History… | `shift-cmd-v` | Built |
+| `MoveSymbol` | Move Symbol… | `f6` | Built |
 
 <!-- /actions -->
 
@@ -504,6 +505,7 @@ With focus on the Project Tree, ⇧F6 renames the selected file or folder in
 place, F6 opens Move and F5 opens Copy for it. Enter an existing destination folder inside the project. Copy
 also lets you change the name and applies TypeScript import edits only inside
 the copy. Undo sends the copy to the Trash if it is unchanged.
+In the editor, F6 moves the symbol at the caret to another file.
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 

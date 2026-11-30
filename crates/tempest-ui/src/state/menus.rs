@@ -212,6 +212,7 @@ pub const MENUS: &[Menu] = &[
             A(InlineSymbol),
             A(ConvertExport),
             A(ConvertParametersToObject),
+            A(MoveSymbol),
         ],
     },
     Menu {
@@ -381,6 +382,7 @@ mod tests {
                 InlineSymbol,
                 ConvertExport,
                 ConvertParametersToObject,
+                MoveSymbol,
                 RunSelected,
                 Stop,
                 Rerun,

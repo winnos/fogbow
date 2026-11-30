@@ -45,6 +45,7 @@ pub(crate) fn register(
     family!(InlineSymbol, Inline);
     family!(ConvertExport, Export);
     family!(ConvertParametersToObject, Destructure);
+    family!(MoveSymbol, Move);
     element
 }
 

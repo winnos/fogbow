@@ -381,3 +381,7 @@ mod pasteboard;
 mod paste_history;
 #[cfg(test)]
 mod paste_history_tests;
+
+mod move_symbol;
+#[cfg(test)]
+mod move_symbol_tests;
