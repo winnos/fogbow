@@ -171,3 +171,156 @@ fn auto_passes_no_heap_flag() {
         "{members:?}"
     );
 }
+
+#[test]
+fn an_aborted_tsserver_is_reported_with_its_signal_and_the_wrapper_exits() {
+    let fixture = Fixture::new(false);
+    let root = fixture.0.path().canonicalize().unwrap();
+    let log = root.join("trace.jsonl");
+    let source = "export const value: number = 'wrong type';\n";
+    let path = root.join("probe.ts");
+    fs::write(&path, source).unwrap();
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{"typeAcquisition":{"enable":false}}"#,
+    )
+    .unwrap();
+    let key = DocumentKey::new(&path).unwrap();
+    let (first, second) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (session, mut events) = Session::start_with_tsdk(
+                root,
+                true,
+                Environment {
+                    log: Some(log.clone()),
+                    memory_mb: 4096,
+                    ..Environment::default()
+                },
+                Some(pinned_fixture().join("node_modules/typescript/lib")),
+            );
+            session.send(Command::Open {
+                key: key.clone(),
+                language: "typescript".into(),
+                buffer: Buffer::new(source),
+                version: 1,
+            });
+            let result = tokio::time::timeout(Duration::from_secs(20), async {
+                let mut first = None;
+                let mut aborted = false;
+                while let Some(event) = events.recv().await {
+                    match event {
+                        Event::State {
+                            connection: Some(connection),
+                            ..
+                        } => match connection.generation {
+                            1 => first = Some(connection.process_id),
+                            2 if aborted => return Ok((first.unwrap(), connection.process_id)),
+                            generation => {
+                                return Err(format!("unexpected Ready generation {generation}"));
+                            }
+                        },
+                        Event::Diagnostics {
+                            key: received,
+                            batch,
+                            ..
+                        } if !aborted
+                            && received == key
+                            && batch.diagnostics.iter().any(|d| {
+                                d.code.as_ref().and_then(serde_json::Value::as_u64) == Some(2322)
+                            }) =>
+                        {
+                            let leader = first.expect("Ready before diagnostics");
+                            let pid = group_members(leader)
+                                .into_iter()
+                                .find(|&pid| {
+                                    argv(pid).is_some_and(|args| {
+                                        args.split_whitespace()
+                                            .any(|arg| arg.ends_with("/tsserver.js"))
+                                    })
+                                })
+                                .expect("a tsserver child in the wrapper's group");
+                            assert_eq!(
+                                unsafe { libc::kill(pid as libc::pid_t, libc::SIGABRT) },
+                                0,
+                                "{}",
+                                std::io::Error::last_os_error()
+                            );
+                            aborted = true;
+                        }
+                        Event::State {
+                            state: State::NotFound(error) | State::Stopped(error),
+                            ..
+                        }
+                        | Event::Error(error) => return Err(error),
+                        _ => (),
+                    }
+                }
+                Err("server event stream closed".into())
+            })
+            .await;
+            if let Ok(Ok((first, _))) = result {
+                assert_process_groups_stopped(&[first as libc::pid_t]);
+            }
+            session.shutdown().await;
+            let launches = fixture.recorded_pids();
+            assert_process_groups_stopped(&launches);
+            let trace = fs::read_to_string(&log).unwrap();
+            let (first, second) = result
+                .unwrap_or_else(|_| panic!("wrapper restart timed out\n{trace}"))
+                .unwrap_or_else(|error| panic!("wrapper restart failed: {error}\n{trace}"));
+            assert_ne!(first, second);
+            assert_eq!(launches.len(), 2, "{launches:?}");
+            assert!(
+                launches.contains(&(first as libc::pid_t))
+                    && launches.contains(&(second as libc::pid_t)),
+                "{launches:?}"
+            );
+            (first, second)
+        });
+    let trace = fs::read_to_string(log).unwrap();
+    let records: Vec<serde_json::Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let stderr: String = records
+        .iter()
+        .filter_map(|r| r["stderr"].as_str())
+        .collect();
+    let stderr_exit =
+        "tsserver process has exited (exit code: null, signal: SIGABRT). Stopping the server.";
+    assert!(
+        stderr.contains(stderr_exit),
+        "wrapper {first} did not write the pinned exit error\n{trace}"
+    );
+    let exits: Vec<_> = records
+        .iter()
+        .filter_map(|r| r["client"].as_str())
+        .filter(|line| line.starts_with("server exit:"))
+        .collect();
+    assert_eq!(
+        exits.len(),
+        1,
+        "wrapper {first}, replacement {second}\n{trace}"
+    );
+    assert!(
+        exits[0].starts_with("server exit: code=null signal=SIGABRT peak_child_mb=")
+            && exits[0].ends_with("out_of_memory=false"),
+        "{:?}\n{trace}",
+        exits[0]
+    );
+    let log_report = records.iter().any(|r| {
+        r["message"]["method"] == "window/logMessage"
+            && r["message"]["params"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("[tsserver] Exited. Code:"))
+    });
+    eprintln!(
+        "wrapper {first} exited before replacement {second}: {}",
+        exits[0]
+    );
+    eprintln!("wrapper stderr: {stderr_exit}");
+    eprintln!("wrapper exit notification received: {log_report}");
+}
