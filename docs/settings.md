@@ -470,6 +470,7 @@ expanded when recent projects are available.
 | `RefreshProjectErrors` | Refresh Project Errors | Unbound | Built |
 | `HighlightingLevel` | Highlighting Level… | `alt-shift-cmd-h` | Built |
 | `RestartServerWithMoreMemory` | Restart TypeScript Server with More Memory | Unbound | Built |
+| `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
 
 <!-- /actions -->
 
