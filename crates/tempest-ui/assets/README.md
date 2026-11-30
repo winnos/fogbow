@@ -78,3 +78,15 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/minimize-2.svg | https://unpkg.com/lucide-static@1.74.0/icons/minimize-2.svg | lucide-static 1.74.0 | 74db2d848c9888db175ded9838b5062dd14d5ca2be7b382068fb4d0fffb1d7cc | ISC + MIT; stroke-width 2 → 1.5 only |
 | icons/unplug.svg | https://unpkg.com/lucide-static@1.74.0/icons/unplug.svg | lucide-static 1.74.0 | efe058323fbf575c1868941f3a2c012bf32c5e62fe79b7e00183ba2be0bfbb9f | ISC; stroke-width 2 → 1.5 only |
 | icons/network.svg | https://unpkg.com/lucide-static@1.74.0/icons/network.svg | lucide-static 1.74.0 | 7b8964c772ab3256a2cbd11932f1d3ce5e4953ff4ee2af6d5a5137af25c0d977 | ISC + MIT; stroke-width 2 → 1.5 only |
+
+## Tempest brand
+
+Only `brand/tempest-mark.svg` is compiled into Tempest. The lockup uses live text
+with the system font stack declared in the SVG.
+
+| Asset | Source | Version | SHA-256 | Licence |
+|---|---|---|---|---|
+| brand/tempest-mark.svg | Drawn for this project; scripts/make-brand.py | 1 | 4bd959c2a039cfcf341589b221f512b351250d50ff0e5c962bcd8e693ef4d9af | MIT OR Apache-2.0 |
+| brand/tempest-mark-color.svg | Drawn for this project; scripts/make-brand.py | 1 | 8ecb1c823fb97e7d4ff94d98c3e7d69631392d820e0b9e866fd306a9aa79de7a | MIT OR Apache-2.0 |
+| brand/tempest-wordmark.svg | Drawn for this project; scripts/make-brand.py | 1 | 693e3017854b4b7ea0991835d8e14fb23a9ea2270a06f8721e283181906ae0a5 | MIT OR Apache-2.0 |
+| brand/tempest-app-icon.svg | Drawn for this project; scripts/make-brand.py | 1 | 6153ca17c6ab658b9e0e13c43b0c1b3f9b5e55f314ed6b151db9c578947b42db | MIT OR Apache-2.0 |

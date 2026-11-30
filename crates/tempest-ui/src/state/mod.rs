@@ -173,3 +173,5 @@ pub mod recent_changes;
 pub(crate) mod tsconfig;
 
 pub(crate) mod install_notice;
+
+pub const BRAND_MARK_PATH: &str = "brand/tempest-mark.svg";

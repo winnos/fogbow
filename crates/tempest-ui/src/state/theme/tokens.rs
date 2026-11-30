@@ -411,6 +411,7 @@ tokens!(Metric {
     quick_definition_max_rows: f32 => "quick-definition.max-rows",
     history_list_width: f32 => "history.list.width",
     notice_card_width: f32 => "notice.card.width",
+    welcome_mark_size: f32 => "welcome.mark.size",
 
 });
 
