@@ -2,6 +2,8 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
+use serde::{Deserialize, Serialize};
+
 use super::fuzzy::fold_text;
 
 pub const FILTER_PREFIX_BYTES: usize = 4 * 1024;
@@ -145,7 +147,34 @@ fn row_preview(prefix: &str, truncated: bool) -> String {
     preview
 }
 
-/// Join the entries in the supplied order, keeping metadata for a single entry.
+// The serialized whole-line clipboard metadata accepted by editor paste.
+#[derive(Deserialize, Serialize)]
+struct LineMetadata {
+    tempest_lines: usize,
+    text: String,
+}
+
+fn is_linewise(entry: &Entry) -> bool {
+    entry
+        .metadata
+        .as_deref()
+        .and_then(|metadata| serde_json::from_str::<LineMetadata>(metadata).ok())
+        .is_some_and(|metadata| {
+            entry.text.ends_with('\n')
+                && metadata.tempest_lines == entry.text.split_inclusive('\n').count()
+                && metadata.text == entry.text.as_ref()
+        })
+}
+
+fn linewise_metadata(text: &str) -> String {
+    serde_json::to_string(&LineMetadata {
+        tempest_lines: text.split_inclusive('\n').count(),
+        text: text.into(),
+    })
+    .unwrap()
+}
+
+/// Join in pick order, preserving whole-line paste when every pick is whole-line.
 pub fn join(entries: &[&Entry]) -> (String, Option<String>) {
     let mut text = String::new();
     for entry in entries {
@@ -156,6 +185,9 @@ pub fn join(entries: &[&Entry]) -> (String, Option<String>) {
     }
     let metadata = match entries {
         [entry] => entry.metadata.clone(),
+        [_, _, ..] if entries.iter().all(|entry| is_linewise(entry)) => {
+            Some(linewise_metadata(&text))
+        }
         _ => None,
     };
     (text, metadata)
@@ -313,11 +345,12 @@ mod tests {
     }
 
     #[test]
-    fn joined_entries_use_single_newlines_and_drop_line_metadata() {
+    fn joined_entries_use_single_newlines_and_drop_metadata_for_mixed_picks() {
         let mut model = Model::new(3);
         model.push("third", None);
         model.push("second", None);
-        model.push("first\n", Some("line".into()));
+        let line = linewise_metadata("first\n");
+        model.push("first\n", Some(line.clone()));
         let picks: Vec<_> = model.entries().collect();
 
         let (joined, metadata) = join(&picks);
@@ -326,7 +359,7 @@ mod tests {
         let (single, metadata) = join(&picks[..1]);
         assert!(single == "first\n", "single entry text changed");
         assert!(
-            metadata.as_deref() == Some("line"),
+            metadata.as_deref() == Some(line.as_str()),
             "single entry metadata was lost"
         );
 

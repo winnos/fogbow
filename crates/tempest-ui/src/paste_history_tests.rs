@@ -745,3 +745,21 @@ fn forward_delete_while_composing_edits_only_the_mark(cx: &mut TestAppContext) {
         assert!(input.composition().is_some_and(|mark| mark.text == "b"));
     });
 }
+
+#[gpui::test]
+fn joining_whole_line_picks_pastes_above_the_landing_line(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "first\nsecond\ntarget", &[]);
+    work.press("cmd-c");
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.select_at(8, false, false, cx)
+    });
+    work.press("cmd-c");
+    work.assert_entries(&["second\n", "first\n"]);
+    work.owner.update(&mut work.visual, |view, cx| {
+        view.select_at(15, false, false, cx)
+    });
+    work.open();
+    work.press("shift-down enter");
+    work.assert_closed();
+    work.assert_text("first\nsecond\nsecond\nfirst\ntarget");
+}
