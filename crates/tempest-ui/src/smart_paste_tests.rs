@@ -28,6 +28,54 @@ fn cmd_v_reindents_a_block_and_one_undo_restores_the_document(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_block_ending_in_a_newline_does_not_leave_whitespace_on_a_blank_landing_line(
+    cx: &mut TestAppContext,
+) {
+    let original = "    start();\n    \n    end();\n";
+    let (_temp, owner, mut v) = setup(cx, original.as_bytes());
+    for at in ["    start();\n  ".len(), "    start();\n    ".len()] {
+        owner.update(&mut v, |view, cx| view.select_at(at, false, false, cx));
+        copy_text(&mut v, "one();\n  two();\n");
+        v.simulate_keystrokes("cmd-v");
+        assert!(
+            state(&owner, &v).0 == "    start();\n    one();\n    two();\n\n    end();\n",
+            "smart paste left an indented blank line or misaligned the pasted block"
+        );
+        v.simulate_keystrokes("cmd-z");
+        let (text, selection) = state(&owner, &v);
+        assert!(text == original, "one undo did not restore the document");
+        assert_eq!(selection, Selection::caret(at));
+    }
+}
+
+#[gpui::test]
+fn blank_landing_cleanup_keeps_both_pastes_on_the_same_line(cx: &mut TestAppContext) {
+    let before = "    start();\n";
+    let original = format!("{before}    \n    end();\n");
+    let (_temp, owner, mut v) = setup(cx, original.as_bytes());
+    crate::caret_tests::set_selections(
+        &owner,
+        &mut v,
+        &[
+            Selection::caret(before.len()),
+            Selection::caret(before.len() + 2),
+        ],
+    );
+    copy_text(&mut v, "one();\n  two();\n  three();\n");
+    v.simulate_keystrokes("cmd-v");
+    let block = "    one();\n    two();\n    three();\n";
+    assert!(
+        state(&owner, &v).0 == format!("{before}{block}{block}\n    end();\n"),
+        "smart paste lost a caret's block or left blank-line whitespace"
+    );
+    v.simulate_keystrokes("cmd-z");
+    assert!(
+        state(&owner, &v).0 == original,
+        "one undo did not restore the document"
+    );
+}
+
+#[gpui::test]
 fn a_whole_line_copy_pasted_into_a_deeper_block_lands_above_at_that_blocks_indent(
     cx: &mut TestAppContext,
 ) {

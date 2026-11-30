@@ -1,5 +1,5 @@
 //! Indent pasted text relative to its landing position.
-use super::documents::Indentation;
+use super::{documents::Indentation, indent};
 use std::borrow::Cow;
 use tempest_text::Buffer;
 
@@ -9,14 +9,23 @@ pub struct Landing {
     pub linewise: bool,
 }
 
+pub struct PasteAdjustment<'a> {
+    pub(crate) text: Cow<'a, str>,
+    pub(crate) clear_to: Option<usize>,
+}
+
 pub fn adjust<'a>(
     buffer: &Buffer,
     landing: Landing,
     text: &'a str,
     style: &Indentation,
-) -> Cow<'a, str> {
+) -> PasteAdjustment<'a> {
+    let unchanged = || PasteAdjustment {
+        text: Cow::Borrowed(text),
+        clear_to: None,
+    };
     if !landing.linewise && !text.contains('\n') {
-        return Cow::Borrowed(text);
+        return unchanged();
     }
 
     let tab_width = style.tab_width.max(1);
@@ -24,7 +33,7 @@ pub fn adjust<'a>(
     let source_lines = || {
         lines
             .clone()
-            .map(|line| (line, leading_indent(line, tab_width)))
+            .map(|line| (line, leading_indent(line.bytes(), tab_width)))
     };
     // A selection can start after the first line's indentation.
     let Some(reference) = source_lines()
@@ -36,16 +45,19 @@ pub fn adjust<'a>(
         .map(|(_, (_, indent))| indent.columns)
         .min()
     else {
-        return Cow::Borrowed(text);
+        return unchanged();
     };
 
     let row = buffer.byte_to_line(landing.at);
-    let offset = landing.at - buffer.line_to_byte(row);
+    let row_start = buffer.line_to_byte(row);
+    let offset = landing.at - row_start;
     let mut indent = Indent::default();
     let mut caret_column = 0;
+    let mut blank = true;
     if let Some(line) = buffer.line(row) {
         for byte in line.chunks().flat_map(str::bytes) {
             if !indent.advance(byte, tab_width) {
+                blank = byte == b'\n';
                 break;
             }
             if indent.bytes == offset {
@@ -54,7 +66,9 @@ pub fn adjust<'a>(
         }
     }
     let in_indent = offset <= indent.bytes;
-    let target = if !landing.linewise && in_indent {
+    let target = if blank {
+        blank_line_indent(buffer, row, style, tab_width).unwrap_or(indent.columns)
+    } else if !landing.linewise && in_indent {
         caret_column
     } else {
         indent.columns
@@ -65,9 +79,16 @@ pub fn adjust<'a>(
         !indent.has_tab
     };
     let trailing_newline = text.ends_with('\n');
+    let clear_to =
+        (blank && trailing_newline && !landing.linewise).then_some(row_start + indent.bytes);
     // A replacement can carry the landing indentation onto its final line.
-    let trailing_indent = if trailing_newline && !landing.linewise && in_indent {
+    let trailing_indent = if trailing_newline && !landing.linewise && in_indent && !blank {
         target
+    } else {
+        0
+    };
+    let first_line_indent = if blank {
+        target.saturating_sub(caret_column)
     } else {
         0
     };
@@ -79,7 +100,7 @@ pub fn adjust<'a>(
             } else if landing.linewise || index > 0 {
                 Some(target + (indent.columns - reference))
             } else if in_indent {
-                Some(indent.columns.saturating_sub(reference))
+                Some(first_line_indent + indent.columns.saturating_sub(reference))
             } else {
                 None
             };
@@ -90,7 +111,10 @@ pub fn adjust<'a>(
     if trailing_indent == 0
         && shifted_lines().all(|(_, indent, columns)| columns.is_none_or(|n| n == indent.columns))
     {
-        return Cow::Borrowed(text);
+        return PasteAdjustment {
+            text: Cow::Borrowed(text),
+            clear_to,
+        };
     }
 
     let mut result = String::with_capacity(text.len());
@@ -109,7 +133,33 @@ pub fn adjust<'a>(
         result.push('\n');
         write_indent(&mut result, trailing_indent, insert_spaces, tab_width);
     }
-    Cow::Owned(result)
+    PasteAdjustment {
+        text: Cow::Owned(result),
+        clear_to,
+    }
+}
+
+fn blank_line_indent(
+    buffer: &Buffer,
+    row: usize,
+    style: &Indentation,
+    tab_width: usize,
+) -> Option<usize> {
+    let (previous, last) = (0..row).rev().find_map(|row| {
+        let line = buffer.line(row)?;
+        let last = line
+            .chunks()
+            .filter_map(|chunk| chunk.trim_end().chars().next_back())
+            .last()?;
+        Some((line, last))
+    })?;
+    let mut indent = leading_indent(previous.chunks().flat_map(str::bytes), tab_width);
+    if indent::opening_delimiter(Some(last)).is_some() {
+        for byte in indent::newline_unit(style).bytes() {
+            indent.advance(byte, tab_width);
+        }
+    }
+    Some(indent.columns)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -134,9 +184,9 @@ impl Indent {
     }
 }
 
-fn leading_indent(line: &str, tab_width: usize) -> Indent {
+fn leading_indent(bytes: impl IntoIterator<Item = u8>, tab_width: usize) -> Indent {
     let mut indent = Indent::default();
-    for byte in line.bytes() {
+    for byte in bytes {
         if !indent.advance(byte, tab_width) {
             break;
         }
@@ -175,7 +225,7 @@ mod tests {
         text: &'a str,
         style: &Indentation,
     ) -> Cow<'a, str> {
-        adjust(&Buffer::new(line), Landing { at, linewise }, text, style)
+        adjust(&Buffer::new(line), Landing { at, linewise }, text, style).text
     }
 
     fn assert_text(actual: Cow<'_, str>, expected: &str) {
@@ -216,6 +266,28 @@ mod tests {
         assert_text(
             paste("    end", 6, false, "  one\n  two\n    three", &SPACES),
             "  one\n    two\n      three",
+        );
+    }
+
+    #[test]
+    fn a_blank_landing_line_takes_the_indent_enter_would_add_after_an_opener() {
+        let before = "  function f() {\n";
+        let doc = format!("{before}\n}}");
+        for linewise in [false, true] {
+            assert_text(
+                paste(&doc, before.len(), linewise, "  one\n    two\n", &SPACES),
+                "      one\n        two\n",
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_landing_line_falls_back_to_the_nearest_nonblank_line() {
+        let before = "\t\tone();\n\n";
+        let doc = format!("{before}\n}}");
+        assert_text(
+            paste(&doc, before.len(), false, "one\n  two", &TABS),
+            "\t\tone\n\t\ttwo",
         );
     }
 

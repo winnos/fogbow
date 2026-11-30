@@ -1,5 +1,5 @@
 //! Clipboard text rules, independent of the platform clipboard.
-use super::smart_paste::Landing;
+use super::smart_paste::{Landing, PasteAdjustment};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
@@ -93,7 +93,8 @@ pub fn paste(
     paste_with(buffer, selections, text, metadata, None)
 }
 
-pub(crate) type PasteAdjuster<'a> = dyn for<'text> Fn(Landing, &'text str) -> Cow<'text, str> + 'a;
+pub(crate) type PasteAdjuster<'a> =
+    dyn for<'text> Fn(Landing, &'text str) -> PasteAdjustment<'text> + 'a;
 
 pub(crate) fn paste_with(
     buffer: &Buffer,
@@ -104,9 +105,13 @@ pub(crate) fn paste_with(
 ) -> Result<Transaction, TextError> {
     let text = Buffer::new(text).to_string();
     let adjusted = |at, linewise, text| {
-        adjust.map_or(Cow::Borrowed(text), |adjust| {
-            adjust(Landing { at, linewise }, text)
-        })
+        adjust.map_or(
+            PasteAdjustment {
+                text: Cow::Borrowed(text),
+                clear_to: None,
+            },
+            |adjust| adjust(Landing { at, linewise }, text),
+        )
     };
     let linewise = metadata
         .and_then(|m| serde_json::from_str::<LineMetadata>(m).ok())
@@ -124,7 +129,7 @@ pub(crate) fn paste_with(
             .map(|(order, (_, s))| {
                 let start = buffer.line_to_byte(buffer.byte_to_line(s.head));
                 let text = if distribute { lines[order] } else { &text };
-                Change::new(start..start, adjusted(start, true, text))
+                Change::new(start..start, adjusted(start, true, text).text)
             })
             .collect();
         mapped_transaction(buffer, selections, changes)
@@ -140,10 +145,19 @@ pub(crate) fn paste_with(
             };
             selections.selections.len()
         ];
-        for (order, (index, selection)) in selections.in_document_order().enumerate() {
+        let mut ordered = selections.in_document_order().enumerate().peekable();
+        while let Some((order, (index, selection))) = ordered.next() {
             let text = if distribute { lines[order] } else { &text };
-            let range = selection.range();
-            let text = adjusted(range.start, false, text);
+            let mut range = selection.range();
+            let PasteAdjustment { text, clear_to } = adjusted(range.start, false, text);
+            // Do not extend a replacement across the next selection on the same line.
+            if let Some(end) = clear_to
+                && ordered
+                    .peek()
+                    .is_none_or(|(_, (_, next))| end < next.range().start)
+            {
+                range.end = range.end.max(end);
+            }
             replacements[index] = Replacement {
                 range,
                 selection_in_text: Selection::caret(text.len()),
