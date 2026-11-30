@@ -69,6 +69,7 @@ fn install_fixed(directory: &Path, visual: &mut VisualTestContext) {
 fn install_fake(cx: &mut App) -> FakeProbe {
     let probe = FakeProbe::default();
     install(Box::new(probe.clone()), PathBuf::new(), None, cx);
+    probe.type_checks.set(0);
     probe
 }
 
@@ -368,9 +369,11 @@ fn an_unchanged_count_reads_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_sync_with_the_fixed_probe_never_adds_an_entry(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        install(Box::new(FixedProbe), PathBuf::new(), None, cx);
         cx.write_to_clipboard(ClipboardItem::new_string("outside copy".into()));
+        install(Box::new(FixedProbe), directory.path().to_owned(), None, cx);
+        assert_entries(cx, &[]);
         assert!(!sync(cx));
         assert_entries(cx, &[]);
     });
@@ -408,7 +411,7 @@ fn persistent_settings() -> Settings {
 
 fn install_at(directory: &Path, settings: &Settings, cx: &mut App) {
     install(
-        Box::new(FakeProbe::default()),
+        Box::new(FixedProbe),
         directory.to_owned(),
         Some(settings),
         cx,
@@ -778,4 +781,66 @@ fn startup_with_invalid_settings_deletes_history_when_first_valid_settings_disab
         !path.exists(),
         "the first valid settings left history on disk"
     );
+}
+
+#[gpui::test]
+fn startup_imports_the_existing_pasteboard_text_once(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let probe = FakeProbe::default();
+        probe.count.set(10);
+        cx.write_to_clipboard(ClipboardItem::new_string("before launch".into()));
+        install(
+            Box::new(probe.clone()),
+            directory.path().to_owned(),
+            None,
+            cx,
+        );
+        assert_entries(cx, &["before launch"]);
+        assert!(!sync(cx));
+        assert_eq!(probe.type_checks.get(), 1);
+    });
+}
+
+#[gpui::test]
+fn startup_does_not_import_concealed_or_transient_text(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        for kind in PRIVATE_PASTEBOARD_TYPES {
+            let probe = FakeProbe::default();
+            probe.private_type.set(Some(kind));
+            cx.write_to_clipboard(ClipboardItem::new_string("private fixture".into()));
+            install(
+                Box::new(probe.clone()),
+                directory.path().to_owned(),
+                None,
+                cx,
+            );
+            probe.private_type.set(None);
+            assert!(!sync(cx));
+            assert_entries(cx, &[]);
+            assert_eq!(probe.type_checks.get(), 1);
+        }
+    });
+}
+
+#[gpui::test]
+fn startup_rechecks_the_count_after_reading_the_pasteboard(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let probe = FakeProbe::default();
+        probe.count_after_types.set(Some(1));
+        cx.write_to_clipboard(ClipboardItem::new_string("changing fixture".into()));
+        install(
+            Box::new(probe.clone()),
+            directory.path().to_owned(),
+            None,
+            cx,
+        );
+        assert_entries(cx, &[]);
+        assert_eq!(probe.type_checks.get(), 1);
+        cx.write_to_clipboard(ClipboardItem::new_string("stable fixture".into()));
+        assert!(sync(cx));
+        assert_entries(cx, &["stable fixture"]);
+    });
 }

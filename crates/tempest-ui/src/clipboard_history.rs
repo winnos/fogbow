@@ -13,6 +13,10 @@ pub(crate) const PRIVATE_PASTEBOARD_TYPES: [&str; 2] = [
 ];
 
 pub trait PasteboardProbe: 'static {
+    fn import_on_install(&self) -> bool {
+        true
+    }
+
     fn change_count(&self) -> Option<i64>;
     fn private_marked(&self) -> bool;
 }
@@ -21,6 +25,10 @@ pub trait PasteboardProbe: 'static {
 pub struct FixedProbe;
 
 impl PasteboardProbe for FixedProbe {
+    fn import_on_install(&self) -> bool {
+        false
+    }
+
     fn change_count(&self) -> Option<i64> {
         Some(0)
     }
@@ -86,15 +94,24 @@ pub fn install(
     } else {
         Model::new(capacity)
     };
+    let import_on_install = probe.import_on_install();
+    let last_count = if import_on_install {
+        None
+    } else {
+        probe.change_count()
+    };
     cx.set_global(History {
         model,
-        last_count: probe.change_count(),
+        last_count,
         probe,
         store,
         _store_task: None,
     });
     if persist == Some(false) {
         schedule_store(cx);
+    }
+    if import_on_install {
+        sync(cx);
     }
     cx.on_app_quit(|cx| {
         if let Some(history) = cx.try_global::<History>() {
