@@ -110,3 +110,143 @@ fn brand_sources_match_the_generator() {
         .arg(repo().join("scripts/make-brand.py"))
         .arg("--check"));
 }
+
+fn plist_raw(plist: &Path, key: &str) -> String {
+    let output = run(Command::new("/usr/bin/plutil")
+        .args(["-extract", key, "raw", "-o", "-"])
+        .arg(plist));
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+#[test]
+fn bundle_script_assembles_a_signed_app() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = repo();
+    let app = temp.path().join("Tempest.app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("obsolete"), "superseded bundle").unwrap();
+    let sibling = temp.path().join("keep.txt");
+    fs::write(&sibling, "keep").unwrap();
+    let output = run(Command::new(root.join("scripts/bundle-app.sh"))
+        .args(["--binary", env!("CARGO_BIN_EXE_tempest"), "--out"])
+        .arg(temp.path()));
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .is_some_and(|line| Path::new(line) == app.canonicalize().unwrap())
+    );
+    assert!(!app.join("obsolete").exists());
+    assert_eq!(fs::read_to_string(sibling).unwrap(), "keep");
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+
+    let info = app.join("Contents/Info.plist");
+    run(Command::new("/usr/bin/plutil").arg("-lint").arg(&info));
+    for (key, expected) in [
+        ("CFBundleIdentifier", "io.github.winnos.tempest"),
+        ("CFBundleExecutable", "tempest"),
+        ("CFBundleIconFile", "AppIcon"),
+        ("CFBundleShortVersionString", env!("CARGO_PKG_VERSION")),
+        ("CFBundleVersion", env!("CARGO_PKG_VERSION")),
+        ("NSHighResolutionCapable", "true"),
+        (
+            "CFBundleDocumentTypes.0.LSItemContentTypes.0",
+            "public.folder",
+        ),
+        ("CFBundleDocumentTypes.0.CFBundleTypeName", "Folder"),
+        ("CFBundleDocumentTypes.0.CFBundleTypeRole", "Editor"),
+        ("CFBundleDocumentTypes.0.LSHandlerRank", "Alternate"),
+    ] {
+        assert_eq!(plist_raw(&info, key), expected, "{key}");
+    }
+    let min_macos = plist_raw(&info, "LSMinimumSystemVersion");
+    assert!(
+        min_macos.contains('.') && min_macos.split('.').all(|part| part.parse::<u32>().is_ok())
+    );
+    assert_eq!(
+        plist_raw(&info, "CFBundleName"),
+        plist_raw(&root.join("crates/tempest/Info.plist"), "CFBundleName")
+    );
+    let binary = app.join("Contents/MacOS/tempest");
+    let binary = fs::metadata(binary).unwrap();
+    assert!(binary.is_file() && binary.permissions().mode() & 0o111 != 0);
+    assert!(
+        fs::read(app.join("Contents/Resources/AppIcon.icns"))
+            .unwrap()
+            .starts_with(b"icns")
+    );
+    run(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(&app));
+    let signature = run(Command::new("/usr/bin/codesign").arg("-dv").arg(&app));
+    assert!(String::from_utf8_lossy(&signature.stderr).contains("Signature=adhoc"));
+}
+
+fn directory_entries(path: &Path) -> Option<Vec<std::ffi::OsString>> {
+    if !path.exists() {
+        return None;
+    }
+    let mut entries: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    entries.sort();
+    Some(entries)
+}
+
+#[test]
+fn bundle_defaults_use_the_cargo_target_directory() {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let stub = temp.path().join("cargo");
+    fs::write(
+        &stub,
+        r#"#!/bin/bash
+set -euo pipefail
+case "$*" in
+    'build --release -p tempest')
+        printf '%s\n' "$*" > "$TEST_CARGO_CALL"
+        mkdir -p "$TEST_TARGET/release"
+        cp "$TEST_BINARY" "$TEST_TARGET/release/tempest"
+        ;;
+    'metadata --no-deps --format-version 1 --offline')
+        /usr/bin/python3 -c 'import json, sys; print(json.dumps({
+            "target_directory": sys.argv[1],
+            "packages": [{"name": "tempest", "version": sys.argv[2]}],
+        }))' "$TEST_TARGET" "$TEST_VERSION"
+        ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = env::var_os("PATH").unwrap_or_default();
+    let path =
+        env::join_paths(std::iter::once(temp.path().to_owned()).chain(env::split_paths(&path)))
+            .unwrap();
+    let target = temp.path().join("cargo target");
+    let build_call = temp.path().join("build-call");
+    let release = repo().join("target/release");
+    let before = directory_entries(&release);
+    run(Command::new(repo().join("scripts/bundle-app.sh"))
+        .env("PATH", path)
+        .env("TEST_CARGO_CALL", &build_call)
+        .env("TEST_TARGET", &target)
+        .env("TEST_BINARY", env!("CARGO_BIN_EXE_tempest"))
+        .env("TEST_VERSION", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        fs::read_to_string(build_call).unwrap(),
+        "build --release -p tempest\n"
+    );
+    assert!(
+        target
+            .join("release/bundle/Tempest.app/Contents/Info.plist")
+            .is_file()
+    );
+    assert_eq!(directory_entries(&release), before);
+}
