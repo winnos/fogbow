@@ -85,6 +85,8 @@ use their defaults. For example:
 | `codeStyle.spaceInsideBrackets` | `false` | Boolean. Add spaces inside nonempty brackets. |
 | `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
+| `editor.postfix.enabled` | `true` | Boolean. Offer postfix templates in JavaScript and TypeScript completion. |
+| `editor.postfix.disabled` | `""` | String. Separate disabled template keys with semicolons, for example `"if;log"`. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

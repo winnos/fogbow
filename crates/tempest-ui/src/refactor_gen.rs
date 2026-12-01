@@ -21,6 +21,8 @@ use crate::{
 pub(crate) struct State {
     pub(crate) list_bounds: Rc<Cell<Rect>>,
     pub(crate) surround: Option<crate::surround::Session>,
+    pub(crate) postfix_task: Option<Task<()>>,
+    pub(crate) postfix_ready: Option<crate::postfix::Prepared>,
 }
 
 pub(crate) fn script_language(path: &Path) -> Option<&'static tempest_syntax::LanguageConfig> {

@@ -177,6 +177,8 @@ settings_schema! {
     code_style_space_inside_brackets: bool, "codeStyle.spaceInsideBrackets", Boolean, false, None, "Pad the inside of nonempty brackets with spaces.";
     code_style_type_only_imports: bool, "codeStyle.typeOnlyImports", Boolean, false, None, "Prefer type-only auto-imports when a type is requested.";
     code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
+    postfix_enabled: bool, "editor.postfix.enabled", Boolean, true, None, "Offer postfix templates in JavaScript and TypeScript completion.";
+    postfix_disabled: String, "editor.postfix.disabled", String, String::new(), None, "Postfix template keys to disable, separated by semicolons.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -427,6 +429,8 @@ mod tests {
             "codeStyle.spaceInsideBrackets",
             "codeStyle.typeOnlyImports",
             "codeStyle.importPathStyle",
+            "editor.postfix.enabled",
+            "editor.postfix.disabled",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
