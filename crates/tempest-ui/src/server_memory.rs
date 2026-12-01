@@ -44,9 +44,8 @@ pub(crate) struct Host {
 
 impl Host {
     pub(crate) fn new() -> Self {
-        let value = std::env::var("TEMPEST_TSSERVER_MAX_MEMORY_MB").ok();
         Self {
-            override_mb: server_memory::env_override(value.as_deref()),
+            override_mb: tempest_lsp::lifecycle::memory_override(),
             running_limit_mb: None,
             frozen: None,
             reading: None,

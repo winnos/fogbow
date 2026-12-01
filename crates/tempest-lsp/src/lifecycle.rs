@@ -99,20 +99,23 @@ impl Options {
             root,
             path: std::env::var_os("PATH").unwrap_or_default(),
             root_uri,
-            memory_limit_mb: memory_limit(
-                std::env::var("TEMPEST_TSSERVER_MAX_MEMORY_MB")
-                    .ok()
-                    .as_deref(),
-            ),
+            memory_limit_mb: memory_override().unwrap_or(4096),
             trace: None,
         }
     }
 }
-pub fn memory_limit(value: Option<&str>) -> u32 {
+pub fn memory_override() -> Option<u32> {
+    parse_memory_override(
+        std::env::var("TEMPEST_TSSERVER_MAX_MEMORY_MB")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn parse_memory_override(value: Option<&str>) -> Option<u32> {
     value
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(4096)
 }
 
 #[derive(Clone)]

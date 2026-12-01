@@ -166,7 +166,7 @@ fn initialize_carries_the_tsserver_memory_limit() {
     );
 }
 #[test]
-fn memory_limit_override_must_be_a_positive_number_or_the_default_is_used() {
+fn memory_limit_override_must_be_a_positive_number() {
     for input in [
         None,
         Some(""),
@@ -176,9 +176,9 @@ fn memory_limit_override_must_be_a_positive_number_or_the_default_is_used() {
         Some("1.5"),
         Some("4294967296"),
     ] {
-        assert_eq!(memory_limit(input), 4096, "{input:?}");
+        assert_eq!(parse_memory_override(input), None, "{input:?}");
     }
-    assert_eq!(memory_limit(Some("768")), 768);
+    assert_eq!(parse_memory_override(Some("768")), Some(768));
 }
 
 fn received(root: &Path) -> Vec<Value> {

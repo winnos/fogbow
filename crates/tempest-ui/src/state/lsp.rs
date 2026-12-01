@@ -641,11 +641,8 @@ impl Default for Environment {
             request_timeout: std::time::Duration::from_secs(10),
             path: std::env::var_os("PATH").unwrap_or_default(),
             log: std::env::var_os("TEMPEST_LSP_LOG").map(PathBuf::from),
-            memory_mb: tempest_lsp::lifecycle::memory_limit(
-                std::env::var("TEMPEST_TSSERVER_MAX_MEMORY_MB")
-                    .ok()
-                    .as_deref(),
-            ),
+            memory_mb: tempest_lsp::lifecycle::memory_override()
+                .unwrap_or(super::server_memory::DEFAULT_MB),
         }
     }
 }
