@@ -180,6 +180,7 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(Paste, context, true),
         Row::action(PasteFromHistory, context, true),
         Row::action(FindUsages, context, true),
+        Row::action(SurroundWith, context, true),
     ]
 }
 pub fn tab_rows(context: &ActionContext) -> Vec<Row> {
@@ -400,44 +401,52 @@ mod tests {
             has_selection: true,
             server_ready: true,
             can_references: true,
+            script_document: true,
             ..Default::default()
         };
         for (context, enabled) in [
-            (ready, [true, false, true, true, true, true, true]),
+            (ready, [true, false, true, true, true, true, true, true]),
             (
                 ActionContext {
                     read_only: true,
                     ..ready
                 },
-                [true, false, false, true, false, false, true],
+                [true, false, false, true, false, false, true, false],
             ),
             (
                 ActionContext {
                     has_selection: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, true],
+                [true, false, true, true, true, true, true, true],
             ),
             (
                 ActionContext {
                     server_ready: false,
                     ..ready
                 },
-                [false, false, true, true, true, true, false],
+                [false, false, true, true, true, true, false, true],
             ),
             (
                 ActionContext {
                     large_file: true,
                     ..ready
                 },
-                [false, false, true, true, true, true, false],
+                [false, false, true, true, true, true, false, true],
             ),
             (
                 ActionContext {
                     can_references: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, false],
+                [true, false, true, true, true, true, false, true],
+            ),
+            (
+                ActionContext {
+                    script_document: false,
+                    ..ready
+                },
+                [true, false, true, true, true, true, true, false],
             ),
         ] {
             let rows = editor_rows(&context);
@@ -451,6 +460,7 @@ mod tests {
                     Some(ActionId::Paste),
                     Some(ActionId::PasteFromHistory),
                     Some(ActionId::FindUsages),
+                    Some(ActionId::SurroundWith),
                 ]
             );
             assert_eq!(

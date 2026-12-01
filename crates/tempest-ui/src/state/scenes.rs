@@ -90,6 +90,7 @@ pub enum Step {
     Assist(AssistScene),
     UntrackedStatusNote,
     Analysis(AnalysisScene),
+    RefactorGen(super::refactor_gen_scenes::RefactorGenScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3271,6 +3272,36 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "surround-popup-ts",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SurroundPopupTs),
+        ],
+    },
+    Scene {
+        name: "surround-popup-tsx",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SurroundPopupTsx),
+        ],
+    },
+    Scene {
+        name: "surround-jsx-linked",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SurroundJsxLinked),
+        ],
     },
 ];
 

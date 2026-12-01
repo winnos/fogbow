@@ -282,6 +282,7 @@ macro_rules! action_table {
             RestartServerWithMoreMemory, "RestartServerWithMoreMemory", "Restart TypeScript Server with More Memory", None, None, 3, Some(server_out_of_memory), true;
             TypeScriptServerSettings, "TypeScriptServerSettings", "TypeScript Server Settings…", None, None, 3, Some(always), true;
             CodeStyleSettings, "CodeStyleSettings", "Code Style…", None, None, 3, Some(always), true;
+            SurroundWith, "SurroundWith", "Surround With…", None, key("t", ALT | CMD), 6, Some(surround_with), true;
         }
     };
 }

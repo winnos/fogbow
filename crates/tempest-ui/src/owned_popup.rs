@@ -14,6 +14,7 @@ pub(crate) enum Owned {
     RecentChanges(crate::recent_changes::Load),
     HistoryFilter(DocumentId),
     Tsconfig(Vec<std::path::PathBuf>),
+    SurroundWith,
 }
 
 impl Foundation {
@@ -71,6 +72,7 @@ impl Foundation {
             Some(Owned::RecentChanges(_)) => self.recent_changes_key(event, window, cx),
             Some(Owned::HistoryFilter(id)) => self.history_filter_key(*id, key, window, cx),
             Some(Owned::Tsconfig(_)) => self.tsconfig_chooser_key(key, window, cx),
+            Some(Owned::SurroundWith) => self.surround_with_key(event, window, cx),
             None => false,
         }
     }
@@ -80,6 +82,7 @@ impl Foundation {
             Some(Owned::RecentChanges(_)) => self.sync_recent_changes(cx),
             Some(Owned::HistoryFilter(id)) => self.sync_history_filter_input(*id, cx),
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
+            Some(Owned::SurroundWith) => self.sync_surround_with(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -99,6 +102,7 @@ impl Foundation {
             Owned::RecentChanges(load) => Some(self.render_recent_changes(load, a, window, cx)),
             Owned::HistoryFilter(_) => None,
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
+            Owned::SurroundWith => self.render_surround_with(a, window, cx),
         }
     }
 

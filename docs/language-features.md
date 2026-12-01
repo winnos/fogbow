@@ -32,6 +32,7 @@ tooltips show the effective bindings.
 | `InlineSymbol` | ⌥⌘N | Inline a variable when TypeScript offers the edit |
 | `MoveFile` | F6 in Project Tree | Move the selected file or folder |
 | `CopyFile` | F5 in Project Tree | Copy the selected file or folder |
+| `SurroundWith` | ⌥⌘T | Wrap the selection or current line in script files |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -465,3 +466,30 @@ MB on this ladder. If no higher value fits, the notice says the server is alread
 at the largest limit for this Mac. A positive `TEMPEST_TSSERVER_MAX_MEMORY_MB`
 fixes the limit and hides the button. If Tempest cannot save the new limit, the
 notice stays available and its tooltip shows the reason.
+
+## Surround With
+
+In TypeScript, JavaScript, TSX or JSX, press ⌥⌘T or choose **Surround With…**
+from **Edit** or the editor context menu. Type to filter, then use the arrow
+keys and Enter. With an empty filter, press the digit beside a wrapper.
+
+| Key | Wrapper |
+|---|---|
+| 1 | if |
+| 2 | if / else |
+| 3 | try / catch |
+| 4 | try / finally |
+| 5 | for |
+| 6 | Block |
+| 7 | Parentheses |
+| 8 | Template literal |
+| 9 | Region |
+| 0 | JSX element (TSX and JSX) |
+
+Block wrappers and regions use whole lines containing complete statements.
+Place the caret on a statement to wrap its line or select across several
+lines. Block wrappers indent the body using the file’s indentation settings.
+Parentheses and template literals use the exact selection. In JSX children,
+select text or complete child nodes, or place the caret on a child’s line.
+The JSX wrapper selects both tag names for linked editing. Tab moves between
+editable stops. One Undo restores all sites wrapped by the command.

@@ -421,6 +421,8 @@ tokens!(Metric {
     settings_dialog_width: f32 => "settings-dialog.width",
     settings_dialog_height: f32 => "settings-dialog.height",
     settings_dialog_page_list_width: f32 => "settings-dialog.page-list.width",
+    refactor_gen_popup_width: f32 => "refactor-gen.popup.width",
+    refactor_gen_popup_mnemonic_width: f32 => "refactor-gen.popup.mnemonic.width",
 });
 
 tokens!(UiFont {

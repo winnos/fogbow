@@ -197,3 +197,6 @@ pub mod code_style;
 mod style_sync;
 
 pub mod settings_dialog;
+
+pub mod refactor_gen_scenes;
+pub mod surround;

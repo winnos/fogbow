@@ -378,4 +378,5 @@ mod config_identity {
     }
 }
 
+pub mod surround;
 pub mod syntax_errors;

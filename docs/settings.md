@@ -522,6 +522,7 @@ expanded when recent projects are available.
 | `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
 | `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
 | `CodeStyleSettings` | Code Style… | Unbound | Built |
+| `SurroundWith` | Surround With… | `alt-cmd-t` | Built |
 
 <!-- /actions -->
 

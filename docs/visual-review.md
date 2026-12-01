@@ -1732,3 +1732,14 @@ the candidate window follows the active field.
 | `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
 | `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
 | `settings-code-style-unread` | Squall Light | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+
+## Surround With
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `surround-popup-ts` | Squall Dark | The popup follows the caret beside the selected call. Fixed digits align in one column and the selected row fills the list width. | pending-manager |
+| `surround-popup-ts` | Squall Light | The popup follows the caret beside the selected call. Fixed digits align in one column and the selected row fills the list width. | pending-manager |
+| `surround-popup-tsx` | Squall Dark | The popup anchors beside the selected JSX child. **JSX element** shows digit 0 and the statement and expression wrappers appear disabled. | pending-manager |
+| `surround-popup-tsx` | Squall Light | The popup anchors beside the selected JSX child. **JSX element** shows digit 0 and the statement and expression wrappers appear disabled. | pending-manager |
+| `surround-jsx-linked` | Squall Dark | The nested JSX child is wrapped in `<div>…</div>`. Both tag names are selected. | pending-manager |
+| `surround-jsx-linked` | Squall Light | The nested JSX child is wrapped in `<div>…</div>`. Both tag names are selected. | pending-manager |

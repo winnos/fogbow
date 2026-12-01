@@ -258,6 +258,7 @@ pub struct Foundation {
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
+    pub(crate) refactor_gen: crate::refactor_gen::State,
 }
 
 impl Foundation {
@@ -491,6 +492,7 @@ impl Foundation {
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
             settings_dialog: None,
+            refactor_gen: crate::refactor_gen::State::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1845,6 +1847,7 @@ impl Foundation {
             .documents
             .active()
             .is_some_and(crate::soft_wrap::can_wrap);
+        self.refactor_gen_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2119,6 +2122,7 @@ impl Render for Foundation {
             .map(|el| crate::analysis::register(el, &context, cx))
             .map(|el| crate::analysis_status::register(el, &context, cx))
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
+            .map(|el| crate::refactor_gen::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

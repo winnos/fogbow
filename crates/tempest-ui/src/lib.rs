@@ -464,3 +464,9 @@ mod code_style_tests;
 mod settings_dialog;
 #[cfg(test)]
 mod settings_dialog_tests;
+
+mod refactor_gen;
+mod refactor_gen_scenes;
+mod surround;
+#[cfg(test)]
+mod surround_tests;

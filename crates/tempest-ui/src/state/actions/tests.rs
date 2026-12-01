@@ -1212,6 +1212,13 @@ fn enabled_rule_table() {
                 .chain([RestartServerWithMoreMemory])
                 .collect(),
         ),
+        (
+            ActionContext {
+                script_document: true,
+                ..ready()
+            },
+            live.iter().copied().chain([SurroundWith]).collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1360,6 +1367,7 @@ fn enabled_rule_table() {
             HighlightingLevel,
             TypeScriptServerMenu,
             RestartServerWithMoreMemory,
+            SurroundWith,
         ]))
         .copied()
         .collect()
@@ -1724,6 +1732,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RestartServerWithMoreMemory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        SurroundWith,
     ]
     .into_iter()
     .collect();
@@ -2200,5 +2209,18 @@ fn a_more_memory_restart_is_unbound_and_requires_an_available_limit() {
     assert!(!spec.enabled(&context, true));
     context.dialog_open = false;
     context.server_restartable = false;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn surround_with_is_registered_for_writable_script_editors() {
+    let spec = ActionId::SurroundWith.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert_eq!(spec.shortcut, key("t", ALT | CMD));
+    let mut context = ready();
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.read_only = true;
     assert!(!spec.enabled(&context, true));
 }
