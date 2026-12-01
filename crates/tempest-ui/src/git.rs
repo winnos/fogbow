@@ -53,6 +53,7 @@ pub(crate) struct Host {
     opening_task: Option<Task<()>>,
     pending_trust_prompt: Option<PathBuf>,
     pub(crate) status_generation: u64,
+    pub(crate) untracked_count: usize,
     conflicts: bool,
     pub(crate) marker_epoch: u64,
     marker_task: Option<Task<()>>,
@@ -338,7 +339,10 @@ impl Worker {
     }
 
     fn snapshot(&self) -> Result<Ready, GitError> {
-        let status = self.repo.status()?;
+        let status = {
+            let _span = crate::measurement::WorkSpan::new("git.status");
+            self.repo.status()?
+        };
         let sequence = match self.repo.sequence() {
             Ok(sequence) => sequence,
             Err(error @ (GitError::Untrusted | GitError::UntrustedWorktree(_))) => {
@@ -596,7 +600,7 @@ impl Foundation {
         cx.notify();
     }
 
-    fn apply_git_snapshot(&mut self, snapshot: Result<Ready, GitError>) -> bool {
+    pub(crate) fn apply_git_snapshot(&mut self, snapshot: Result<Ready, GitError>) -> bool {
         let repo = match snapshot {
             Ok(ready) => Repo::Ready(ready),
             Err(error) => {
@@ -611,6 +615,14 @@ impl Foundation {
         }
         self.git.conflicts = matches!(&repo, Repo::Ready(ready)
             if ready.entries.iter().any(|entry| matches!(entry, Entry::Conflicted { .. })));
+        self.git.untracked_count = match &repo {
+            Repo::Ready(ready) => ready
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Untracked { .. }))
+                .count(),
+            _ => 0,
+        };
         self.git.state.repo = repo;
         self.git.status_generation += 1;
         true

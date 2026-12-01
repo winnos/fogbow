@@ -2448,6 +2448,64 @@ class HistoryTests(unittest.TestCase):
             self.assertIn('history_vcs_snapshot_ms | informational | 1234.000 ms', table)
 
 
+class LargeUntrackedTests(unittest.TestCase):
+    def record(self):
+        frames = [[410 + i * 25, 420 + i * 25] for i in range(100)]
+        frames[0][1] = 430
+        frames[20][1] = 934  # 24 ms, after the scan ended
+        return {
+            'interactive': 400,
+            'work_profiles': [{'scope': 'git.status', 'start': 405, 'wall_ms': 495}],
+            'large_untracked': {
+                'untracked_count': 27_600, 'peak_footprint_mb': 300, 'typing_frames': frames,
+            },
+        }
+
+    def test_targets_parse_and_enforce_inclusive_limits(self):
+        workload_limits = {
+            'large_untracked_interactive': (400, 'ms'),
+            'large_untracked_peak_footprint': (300, 'MB'),
+            'large_untracked_typing_frame_p95': (10, 'ms'),
+            'large_untracked_typing_frame_max': (20, 'ms'),
+        }
+        limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        self.assertEqual(list(limits.items())[-4:], list(workload_limits.items()))
+        self.assertEqual(limits['folder_interactive'], limits['large_untracked_interactive'])
+        values = perf.large_untracked_readings(self.record())
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed)
+        for name, (limit, unit) in workload_limits.items():
+            with self.subTest(name=name):
+                self.assertIn(f'{name} | {limit:g} {unit} | {limit:.3f} {unit} | met', rows)
+                above = limit + 0.125
+                failing, missed = perf.compare(limits, {**values, name: above})
+                self.assertTrue(missed)
+                self.assertIn(f'{name} | {limit:g} {unit} | {above:.3f} {unit} | missed', failing)
+        omitted, missed = perf.compare(limits, {})
+        self.assertFalse(missed)
+        self.assertIn('large_untracked_peak_footprint | 300 MB | n/a | NOT MEASURED', omitted)
+
+    def test_rejects_missing_scan_overlap_or_incomplete_workload(self):
+        for mutate, reason in [
+            (lambda r: r['work_profiles'][0].update(start=3000), 'overlapping'),
+            (lambda r: r['large_untracked'].update(untracked_count=10_000), '27,600'),
+            (lambda r: r['large_untracked'].update(peak_footprint_mb=None), 'physical footprint'),
+            (lambda r: r['large_untracked']['typing_frames'].pop(), '100 distinct'),
+        ]:
+            with self.subTest(reason=reason):
+                record = self.record()
+                mutate(record)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    perf.large_untracked_readings(record)
+
+    def test_scenario_is_opt_in(self):
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'untracked', 'perf-large-untracked']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-large-untracked'])
+        self.assertNotIn('perf-large-untracked', perf.SCENARIOS)
+
+
 if __name__ == '__main__':
     import sys
 

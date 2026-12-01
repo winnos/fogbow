@@ -1908,6 +1908,8 @@ pub struct Measurement {
     pub editor_view: Option<EditorViewReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub large_untracked: Option<LargeUntrackedReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2302,6 +2304,11 @@ impl Measurement {
                 .any(|at| *at >= draw_start && *at <= submitted)
             {
                 let elapsed = submitted - key.start;
+                if let Some(run) = &mut self.large_untracked
+                    && matches!(key.target, Target::Document(..))
+                {
+                    run.typing_frames.push([draw_start, submitted]);
+                }
                 if let Some(phase) = key.language_phase {
                     let record = if phase < 3 {
                         &mut self.language_phases[phase]
@@ -4514,4 +4521,11 @@ fn history_samples_require_a_submitted_list_with_a_changed_scroll_offset() {
     paint(&mut m, 5_000, 300., 14.);
     m.submitted(15., 16., None, None);
     assert_eq!(m.history.unwrap().scroll_ms, [2.]);
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct LargeUntrackedReadings {
+    pub typing_frames: Vec<[f64; 2]>,
+    pub untracked_count: Option<usize>,
+    pub peak_footprint_mb: Option<f64>,
 }

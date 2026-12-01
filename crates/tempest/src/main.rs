@@ -89,6 +89,15 @@ fn main() {
             std::process::exit(1);
         });
     }
+    if scene.is_some_and(|scene| scene.name == "perf-large-untracked") {
+        let project = project.as_deref().expect("large untracked fixture root");
+        tempest_ui::measurement::seed_large_untracked(&trust_directory, project).unwrap_or_else(
+            |error| {
+                eprintln!("tempest-perf-failed: seed large untracked fixture state: {error}");
+                std::process::exit(1);
+            },
+        );
+    }
     let settings = tempest_ui::foundation::read_settings(&trust_directory);
     let keymap = tempest_ui::foundation::read_keymap(&trust_directory);
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();

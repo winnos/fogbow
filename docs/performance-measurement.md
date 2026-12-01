@@ -1,8 +1,8 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view]`. The script requires the pinned,
-clean TypeScript fixture. It records the current MAIN display and checks each
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-large-untracked]`. The TypeScript workloads require the pinned,
+clean TypeScript fixture. The runner records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
 twice, reports the second run, and preserves both raw logs under
@@ -1664,3 +1664,29 @@ Git worktree and times the same capped snapshot used before Checkout and Update.
 
 All five readings are informational. The harness requires a completed workload
 and all sample sets. Compile TypeScript uses the existing Problems tree rows.
+
+## Large untracked folder
+
+Run `sh scripts/prepare-large-untracked.sh`, then run
+`scripts/perf.sh <label> perf-large-untracked` with the frozen release binary.
+The generator works offline and creates `fixtures/large-untracked` with 27,600
+untracked files, including logs and sparse binaries with format signatures.
+The fixture has one empty Git commit and no `.gitignore`. Re-running the
+generator leaves the prepared fixture in place.
+
+The app starts with an isolated trust store and the Commit dock visible. It opens
+`plans/README.md` and sends 100 keystrokes, alternating insertion and Backspace.
+Edits stay in memory.
+The driver also requests a normal background status refresh once typing can start
+to cover runs where the initial scan finishes before the window activates.
+The record requires the adopted 27,600-entry status and 100 submitted editor
+edits. The typing readings use only frames whose draw-to-submission interval
+overlaps a measured background Git status scan. A run with zero overlapping
+frames fails validation.
+
+| Reading | Measurement | Limit |
+|---|---|---|
+| `large_untracked_interactive` | Launch to handled input after the first submitted Project tree frame, as in `perf-open` | 400 ms |
+| `large_untracked_peak_footprint` | macOS lifetime peak physical footprint of the app process, in decimal MB | 300 MB |
+| `large_untracked_typing_frame_p95` | Draw start to submission for typing frames during Git status, nearest-rank p95 | 10 ms |
+| `large_untracked_typing_frame_max` | Draw start to submission for the slowest typing frame during Git status | 20 ms |

@@ -2942,7 +2942,14 @@ impl Render for Foundation {
                                     .font_features(crate::theme_adapter::tabular_figures())
                                     .child(text)
                             }))
-                            .children(self.vcs_sync_status(a)),
+                            .children(self.vcs_sync_status(a))
+                            .children(self.untracked_status_note().map(|message| {
+                                div()
+                                    .debug_selector(|| "untracked-status-note".into())
+                                    .min_w(length(a.scales.space.step_0))
+                                    .text_ellipsis()
+                                    .child(message)
+                            })),
                     ),
             )
             .when(
@@ -3431,6 +3438,92 @@ impl Foundation {
         if self.editor_aids_enabled != enabled {
             self.editor_aids_enabled = enabled;
             cx.notify();
+        }
+    }
+}
+
+impl Foundation {
+    pub(crate) fn adopted_untracked_count(&self) -> Option<usize> {
+        matches!(self.git.state.repo, crate::state::git::Repo::Ready(_))
+            .then_some(self.git.untracked_count)
+    }
+
+    fn untracked_status_note(&self) -> Option<String> {
+        let count = self
+            .adopted_untracked_count()
+            .filter(|&count| count >= 10_000)?;
+        let digits = count.to_string();
+        let mut grouped = String::new();
+        for (i, digit) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        Some(format!("{grouped} untracked files — add a .gitignore"))
+    }
+
+    pub fn arrange_untracked_status_scene(&mut self, cx: &mut Context<Self>) {
+        if let Some(root) = self.project_root.clone() {
+            self.adopt_untracked_scene_status(root, 27_600, cx);
+        }
+    }
+
+    fn adopt_untracked_scene_status(
+        &mut self,
+        root: PathBuf,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_git_snapshot(Ok(crate::state::git::Ready {
+            worktree: root,
+            head: tempest_git::Head {
+                branch: Some("main".into()),
+                oid: None,
+            },
+            entries: (0..count)
+                .map(|index| tempest_git::Entry::Untracked {
+                    path: format!("generated/file-{index}.txt").into(),
+                })
+                .collect(),
+            sequence: tempest_git::Sequence::None,
+        }));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod untracked_status_tests {
+    use super::{Foundation, ThemeAdapter};
+    use gpui::{TestAppContext, VisualTestContext};
+    use std::path::PathBuf;
+
+    #[gpui::test]
+    fn untracked_status_note_follows_the_adopted_count(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(ThemeAdapter::new(crate::state::theme::Appearance::Dark));
+        });
+        let window = cx.add_window(Foundation::new);
+        let owner = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        for (count, expected) in [
+            (9_999, None),
+            (10_000, Some("10,000 untracked files — add a .gitignore")),
+            (9_999, None),
+        ] {
+            owner.update(&mut visual, |view, cx| {
+                view.adopt_untracked_scene_status(PathBuf::from("/fixture"), count, cx)
+            });
+            visual.run_until_parked();
+            assert_eq!(
+                owner.read_with(&visual, |view, _| view.untracked_status_note()),
+                expected.map(str::to_owned)
+            );
+            assert_eq!(
+                visual.debug_bounds("untracked-status-note").is_some(),
+                expected.is_some()
+            );
         }
     }
 }

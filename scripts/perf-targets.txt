@@ -31,3 +31,7 @@ symbol_keystroke_p95 10 ms
 structure_results_p95 150 ms
 completion_keystroke_p95 10 ms
 completion_filter_p95 50 ms
+large_untracked_interactive 400 ms
+large_untracked_peak_footprint 300 MB
+large_untracked_typing_frame_p95 10 ms
+large_untracked_typing_frame_max 20 ms

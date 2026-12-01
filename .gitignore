@@ -5,6 +5,7 @@
 *.key
 .DS_Store
 /fixtures/large/
+/fixtures/large-untracked/
 /fixtures/ts-sample/node_modules/
 /fixtures/ts-sample/perf/
 /fixtures/ts-sample/stress/

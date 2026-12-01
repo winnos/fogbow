@@ -14,6 +14,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
     view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
+        if scene == "perf-large-untracked" {
+            view.open_perf_large_untracked(cx);
+        }
     });
     window
         .spawn(cx, async move |cx| {
@@ -55,6 +58,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 startup.check("root rows / submitted root frame / handled input");
             }
             measurement::memory("interactive");
+            if scene == "perf-large-untracked" {
+                run_large_untracked(&view, cx, deadline).await;
+                return;
+            }
             if let Some(run) = in_memory_workload(scene) {
                 run(&view, cx).await;
                 return;
@@ -4754,4 +4761,79 @@ fn scroll_history(window: &mut Window, view: Entity<Foundation>, step: usize) {
         scroll_history(window, view, step + 1);
         window.refresh();
     });
+}
+
+async fn run_large_untracked(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |view| {
+            view.server_trust() == Some(true)
+                && view.perf_large_untracked_commit_visible()
+                && measurement::record(|m| m.files.iter().any(|file| file.text.is_some()))
+                    .unwrap_or(false)
+        },
+        "trusted untracked fixture with the Commit dock and submitted editor text",
+    )
+    .await;
+    cx.update(|window, cx| view.update(cx, |view, cx| view.focus_editor(window, cx)))
+        .expect("untracked fixture editor");
+    let mut refresh_requested = None;
+    for index in 0..100 {
+        cx.update(|window, cx| {
+            // Also request a normal refresh once input can run. The initial scan
+            // can finish before native activation on a machine with a warm cache.
+            refresh_requested = refresh_requested.or_else(|| {
+                let requested_at = measurement::now();
+                view.read(cx)
+                    .refresh_perf_large_untracked()
+                    .then_some(requested_at)
+            });
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                let key = if index % 2 == 0 { "x" } else { "backspace" };
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            });
+            window.refresh();
+        })
+        .expect("untracked fixture typing window");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |_| {
+                measurement::record(|m| {
+                    m.large_untracked.as_ref().unwrap().typing_frames.len() > index
+                })
+                .unwrap_or(false)
+            },
+            "a submitted untracked-fixture editor edit",
+        )
+        .await;
+    }
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |view| {
+            measurement::record(|m| {
+                refresh_requested.is_some_and(|at| {
+                    m.work_profiles
+                        .iter()
+                        .any(|span| span.scope == "git.status" && span.start >= at)
+                })
+            })
+            .unwrap_or(false)
+                && view.finish_perf_large_untracked()
+        },
+        "the background Git refresh and an adopted status with the Commit dock visible",
+    )
+    .await;
+    cx.update(|_, cx| cx.quit())
+        .expect("untracked fixture shutdown");
 }
