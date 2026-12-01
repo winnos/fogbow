@@ -50,12 +50,18 @@ pub(crate) struct Session {
     query: Option<String>,
     request: Arc<AtomicU64>,
     filtering: bool,
-    accept_when_filtered: bool,
+    filtering_new_query: bool,
+    accept_when_filtered: Option<DeferredAccept>,
     entries: Arc<[Arc<SearchEntry>]>,
     pub(crate) shown: Vec<u64>,
     rows: HashMap<u64, Row>,
     pub(crate) picks: Picks,
     pub(crate) preview: Buffer,
+}
+
+struct DeferredAccept {
+    ids: Vec<u64>,
+    use_filtered_picks: bool,
 }
 
 struct Row {
@@ -106,22 +112,37 @@ impl Session {
         }
     }
 
-    fn with_picked<R>(&self, cx: &App, build: impl FnOnce(&[&Entry]) -> R) -> Option<R> {
-        if self.picks.is_empty() {
+    fn with_picked<R>(
+        &self,
+        cx: &App,
+        deferred: Option<&DeferredAccept>,
+        build: impl FnOnce(&[&Entry]) -> R,
+    ) -> Option<R> {
+        if deferred.is_none() && self.picks.is_empty() {
             return None;
         }
         clipboard_history::read(cx, |model| {
             let history: HashMap<_, _> = model
                 .entries()
-                .filter(|entry| self.picks.contains(entry.id))
+                .filter(|entry| deferred.is_some() || self.picks.contains(entry.id))
                 .map(|entry| (entry.id, entry))
                 .collect();
-            let entries: Option<Vec<_>> = self
-                .picks
-                .picked(&self.shown)
-                .map(|id| history.get(&id).copied())
-                .collect();
-            entries.map(|entries| build(&entries))
+            if deferred.is_some_and(|accept| accept.ids.iter().any(|id| !history.contains_key(id)))
+            {
+                return None;
+            }
+            let lookup = |id| history.get(&id).copied();
+            // When the query itself was edited, the visible rows still belong
+            // to the previous query. Use the new results once they are ready.
+            let entries: Option<Vec<_>> = match deferred {
+                Some(accept) if !accept.use_filtered_picks => {
+                    accept.ids.iter().copied().map(lookup).collect()
+                }
+                _ => self.picks.picked(&self.shown).map(lookup).collect(),
+            };
+            entries
+                .filter(|entries| !entries.is_empty())
+                .map(|entries| build(&entries))
         })
         .flatten()
     }
@@ -169,7 +190,8 @@ impl Foundation {
             query: None,
             request: Arc::default(),
             filtering: false,
-            accept_when_filtered: false,
+            filtering_new_query: false,
+            accept_when_filtered: None,
             entries: Arc::default(),
             shown: Vec::new(),
             rows: HashMap::new(),
@@ -209,11 +231,13 @@ impl Foundation {
         let revision = session.request.fetch_add(1, Ordering::Relaxed) + 1;
         session.query = Some(query.clone());
         if query_changed {
-            session.accept_when_filtered = false;
+            session.filtering_new_query = true;
+            session.accept_when_filtered = None;
         }
         session.filtering = !query.is_empty() && !session.rows.is_empty();
         if !session.filtering {
-            session.accept_when_filtered = false;
+            session.filtering_new_query = false;
+            session.accept_when_filtered = None;
             session.show(session.entries.iter().map(|entry| entry.id).collect());
             self.update_paste_history_preview(cx);
             return;
@@ -249,11 +273,14 @@ impl Foundation {
                             return;
                         }
                         session.filtering = false;
+                        session.filtering_new_query = false;
                         session.show(shown);
-                        let accept = std::mem::take(&mut session.accept_when_filtered);
+                        let accept = session.accept_when_filtered.take();
                         this.update_paste_history_preview(cx);
-                        if accept && this.composition().is_none() {
-                            this.accept_paste_history(window, cx);
+                        if let Some(accept) = accept
+                            && this.composition().is_none()
+                        {
+                            this.paste_history_picks(Some(&accept), window, cx);
                         }
                     });
                 });
@@ -268,7 +295,7 @@ impl Foundation {
     fn update_paste_history_preview(&mut self, cx: &mut Context<Self>) {
         let session = self.paste_history.as_mut().unwrap();
         let max = preview_lines(cx.global::<ThemeAdapter>());
-        let preview = session.with_picked(cx, |entries| join_preview(entries, max));
+        let preview = session.with_picked(cx, None, |entries| join_preview(entries, max));
         session.preview = Buffer::new(preview.as_deref().unwrap_or_default());
         if let Some(row) = session.picks.cursor() {
             self.popup
@@ -283,6 +310,7 @@ impl Foundation {
     fn pick_paste_history_row(&mut self, row: usize, modifiers: Modifiers, cx: &mut Context<Self>) {
         let session = self.paste_history.as_mut().unwrap();
         let id = session.shown[row];
+        session.filtering_new_query = false;
         if modifiers.shift {
             session.picks.extend(row, &session.shown);
         } else if modifiers.platform {
@@ -326,15 +354,28 @@ impl Foundation {
     fn accept_paste_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.paste_history.as_mut().unwrap();
         if session.filtering {
-            session.accept_when_filtered = true;
+            session.accept_when_filtered = Some(DeferredAccept {
+                ids: session.picks.picked(&session.shown).collect(),
+                use_filtered_picks: session.filtering_new_query,
+            });
             return;
         }
+        self.paste_history_picks(None, window, cx);
+    }
+
+    fn paste_history_picks(
+        &mut self,
+        deferred: Option<&DeferredAccept>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.paste_history().unwrap();
         if self.documents.active != Some(session.origin) || !self.action_context().document_writable
         {
             self.close_popup(window, cx);
             return;
         }
-        let Some((text, metadata)) = self.paste_history().unwrap().with_picked(cx, join) else {
+        let Some((text, metadata)) = session.with_picked(cx, deferred, join) else {
             return;
         };
         let item = match metadata {

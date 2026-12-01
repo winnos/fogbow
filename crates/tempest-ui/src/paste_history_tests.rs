@@ -763,3 +763,51 @@ fn joining_whole_line_picks_pastes_above_the_landing_line(cx: &mut TestAppContex
     work.assert_closed();
     work.assert_text("first\nsecond\nsecond\nfirst\ntarget");
 }
+
+#[gpui::test]
+fn paste_history_cancels_deferred_enter_when_any_pick_is_evicted(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["miss", "older match", "newer match"]);
+    work.visual.update(|_, cx| {
+        crate::clipboard_history::apply_settings(
+            &Settings {
+                clipboard_history_size: 3,
+                ..Settings::default()
+            },
+            cx,
+        );
+    });
+    work.open();
+    work.visual.simulate_input("match");
+    work.press("shift-down");
+    work.session(|session| assert_eq!(session.picks.picked(&session.shown).count(), 2));
+
+    work.visual.update(|_, cx| {
+        write(ClipboardItem::new_string("latest match".into()), cx);
+    });
+    work.visual.update(|window, app| {
+        work.owner.update(app, |view, cx| {
+            let enter = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(view.paste_history_key(&enter, window, cx));
+            assert!(
+                view.paste_history().is_some(),
+                "Enter did not wait for filtering"
+            );
+        });
+        crate::clipboard_history::apply_settings(
+            &Settings {
+                clipboard_history_size: 2,
+                ..Settings::default()
+            },
+            app,
+        );
+    });
+    work.visual.run_until_parked();
+    work.assert_text("");
+    work.session(|session| assert_eq!(session.shown.len(), 2));
+    work.press("enter");
+    work.assert_text("newer match");
+}
