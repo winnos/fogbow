@@ -297,6 +297,7 @@
     "settings-dialog.page-list.width": 184,
     "refactor-gen.popup.width": 280,
     "refactor-gen.popup.mnemonic.width": 24,
-    "settings-postfix.key.width": 100
+    "settings-postfix.key.width": 100,
+    "refactor-gen.checklist.width": 320
   }
 }

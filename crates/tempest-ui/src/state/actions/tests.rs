@@ -1219,7 +1219,10 @@ fn enabled_rule_table() {
                 script_document: true,
                 ..ready()
             },
-            live.iter().copied().chain([SurroundWith]).collect(),
+            live.iter()
+                .copied()
+                .chain([SurroundWith, Generate])
+                .collect(),
         ),
     ];
     assert_eq!(
@@ -1370,6 +1373,7 @@ fn enabled_rule_table() {
             TypeScriptServerMenu,
             RestartServerWithMoreMemory,
             SurroundWith,
+            Generate,
         ]))
         .copied()
         .collect()
@@ -1736,6 +1740,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CodeStyleSettings,
         SurroundWith,
         PostfixTemplateSettings,
+        Generate,
     ]
     .into_iter()
     .collect();
@@ -2234,4 +2239,22 @@ fn postfix_template_settings_is_an_unbound_palette_action() {
     assert!(spec.is_built() && spec.palette_listable);
     assert!(spec.shortcut.is_none());
     assert!(spec.enabled(&ActionContext::default(), true));
+}
+
+#[test]
+fn generate_requires_a_writable_script_editor_without_a_popup() {
+    let spec = ActionId::Generate.spec();
+    let mut context = ActionContext {
+        script_document: true,
+        ..ready()
+    };
+    assert!(spec.enabled(&context, true));
+    context.editor_region = false;
+    assert!(!spec.enabled(&context, true));
+    context.editor_region = true;
+    context.popup_open = true;
+    assert!(!spec.enabled(&context, true));
+    context.popup_open = false;
+    context.read_only = true;
+    assert!(!spec.enabled(&context, true));
 }

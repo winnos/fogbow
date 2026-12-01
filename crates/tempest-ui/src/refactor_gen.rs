@@ -49,6 +49,15 @@ pub(crate) fn register(
             this.open_generate(window, cx);
         }))
     })
+    .when(context.popup_open, |el| {
+        // Select All is dispatched before raw popup keys.
+        el.capture_action(cx.listener(|this, _: &actions::SelectAll, _, cx| {
+            if this.owned_popup() == Some(&crate::owned_popup::Owned::GenerateMembers) {
+                this.set_all_generate_members(true, cx);
+                cx.stop_propagation();
+            }
+        }))
+    })
 }
 
 pub(crate) struct List {

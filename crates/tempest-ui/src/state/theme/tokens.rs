@@ -424,6 +424,7 @@ tokens!(Metric {
     refactor_gen_popup_width: f32 => "refactor-gen.popup.width",
     refactor_gen_popup_mnemonic_width: f32 => "refactor-gen.popup.mnemonic.width",
     settings_postfix_key_width: f32 => "settings-postfix.key.width",
+    refactor_gen_checklist_width: f32 => "refactor-gen.checklist.width",
 });
 
 tokens!(UiFont {

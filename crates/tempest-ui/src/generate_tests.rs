@@ -30,9 +30,10 @@ fn generate_rows_follow_the_class_body_and_test_path(cx: &mut TestAppContext) {
     work.read(|view, _| {
         let items = &view.popup.as_ref().unwrap().state.items;
         assert_eq!(items.len(), Command::ALL.len());
-        for (item, command) in items.iter().zip(Command::ALL) {
+        for (index, (item, command)) in items.iter().zip(Command::ALL).enumerate() {
             assert!(item.text.starts_with(command.title()));
-            assert!(!item.enabled && item.text.contains(" · "));
+            assert_eq!(item.enabled, index < 3);
+            assert_eq!(item.text.contains(" · "), !item.enabled);
         }
     });
     work.keys("escape");
@@ -52,8 +53,11 @@ fn generate_filter_paints_marked_text_and_keeps_composition_keys_in_the_query(
 ) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
-    let file = work.write("account.ts", "class Account {}");
+    let source = "class Account { _id: number; }";
+    let file = work.write("account.ts", source);
     let id = work.open(&file);
+    work.update(|view, _, cx| view.select_at(source.find("_id").unwrap(), false, false, cx));
+    work.settle();
     work.keys("cmd-n");
     work.mark("tiếng");
     work.update(|view, window, cx| {
@@ -83,14 +87,19 @@ fn generate_filter_paints_marked_text_and_keeps_composition_keys_in_the_query(
         assert!(view.input_composition().is_none());
         assert!(view.line_input.as_ref().unwrap().text().is_empty());
     });
-    work.mark("Test");
+    work.mark("Constructor");
     work.keys("enter");
     work.read(|view, _| {
         assert_eq!(view.owned_popup(), Some(&Owned::Generate));
         assert!(view.input_composition().is_none());
-        assert_eq!(view.line_input.as_ref().unwrap().buffer.serialize(), "Test");
+        assert_eq!(
+            view.line_input.as_ref().unwrap().buffer.serialize(),
+            "Constructor"
+        );
     });
-    assert_eq!(work.text(id), "class Account {}");
+    assert_eq!(work.text(id), source);
+    work.keys("enter");
+    assert!(work.bounds("generate-checklist").is_some());
 }
 
 #[gpui::test]
@@ -117,4 +126,114 @@ fn generate_popup_flips_above_a_caret_at_the_bottom(cx: &mut TestAppContext) {
         f32::from(panel.bottom()) <= anchor.y,
         "{panel:?}, {anchor:?}"
     );
+}
+#[gpui::test]
+fn generate_checklist_has_no_text_field_and_inserts_only_checked_members(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let source = "class Account extends Base {\n    id: number;\n    name: string;\n}\n";
+    let file = work.write("account.ts", source);
+    let id = work.open(&file);
+    work.update(|view, _, cx| view.select_at(source.find("id").unwrap(), false, false, cx));
+    work.settle();
+    work.keys("cmd-n enter");
+    assert!(work.bounds("generate-checklist").is_some());
+    work.read(|view, _| {
+        assert_eq!(view.owned_popup(), Some(&Owned::GenerateMembers));
+        assert!(view.line_input.is_none());
+    });
+    work.keys("a");
+    work.read(|view, _| {
+        let state = &view.popup.as_ref().unwrap().state;
+        assert!(state.query().is_empty());
+        assert_eq!(state.filtered.len(), 2);
+    });
+    work.keys("escape");
+    assert!(work.bounds("generate-popup").is_some());
+    work.keys("enter shift-cmd-a enter");
+    assert_eq!(work.text(id), source);
+    assert!(work.bounds("generate-checklist").is_some());
+    work.keys("cmd-a down space enter");
+    assert_eq!(
+        work.text(id),
+        "class Account extends Base {\n    id: number;\n    name: string;\n    constructor(id: number) {\n        super();\n        this.id = id;\n    }\n}\n"
+    );
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        let byte = doc.selections.selections[0].head;
+        assert_eq!(
+            doc.buffer
+                .as_ref()
+                .unwrap()
+                .slice(byte - 1..byte + 1)
+                .unwrap()
+                .to_string(),
+            "()"
+        );
+        assert!(doc.snippet.is_some());
+    });
+    work.keys("tab cmd-z");
+    assert_eq!(work.text(id), source);
+    assert!(!work.read(|view, _| view.documents.active().unwrap().history.can_undo()));
+}
+
+#[gpui::test]
+fn generate_checklist_virtualizes_wide_classes_and_reveals_the_cursor(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let fields = (0..80)
+        .map(|index| format!("    field{index}: number;\n"))
+        .collect::<String>();
+    let source = format!("class Wide {{\n{fields}}}\n");
+    let file = work.write("wide.ts", &source);
+    work.open(&file);
+    work.update(|view, _, cx| view.select_at(source.find("field0").unwrap(), false, false, cx));
+    work.settle();
+    work.keys("cmd-n enter");
+    assert!(work.bounds("generate-member-0").is_some());
+    assert!(work.bounds("generate-member-79").is_none());
+    work.keys("up");
+    assert!(work.bounds("generate-member-79").is_some());
+    assert!(work.bounds("generate-member-0").is_none());
+}
+
+#[gpui::test]
+fn generate_setter_uses_the_hover_type_in_one_editor_undo(cx: &mut TestAppContext) {
+    use crate::refactor_test_support::with_server_capabilities;
+
+    let script = r#"
+    if method == 'textDocument/hover':
+        send(dict(id=message['id'], result=dict(contents=dict(
+            language='typescript', value='(property) Account._id: number'))))
+"#;
+    with_server_capabilities(cx, script, "hoverProvider=True", |work, fixture| {
+        let source = "class Account {\n    _id = 1;\n}\n";
+        let path = work.write("account.ts", source);
+        let id = work.open(&path);
+        work.until("server did not acknowledge the editor version", |work| {
+            work.read(|view, _| {
+                let doc = view.documents.active().unwrap();
+                view.language_server_ready()
+                    && view.lsp_versions.iter().any(|((_, key), (version, _))| {
+                        doc.key() == Some(key) && *version == doc.version
+                    })
+            })
+        });
+        work.update(|view, _, cx| view.select_at(source.find("_id").unwrap(), false, false, cx));
+        work.settle();
+        work.keys("cmd-n down enter enter");
+        work.until("setter was not generated", |work| work.text(id) != source);
+        assert!(
+            fixture
+                .messages()
+                .iter()
+                .any(|frame| frame["method"] == "textDocument/hover")
+        );
+        assert!(
+            work.text(id)
+                .contains("set id(value: number) {\n        this._id = value;")
+        );
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), source);
+    });
 }

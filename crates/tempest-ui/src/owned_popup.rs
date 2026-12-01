@@ -4,7 +4,11 @@ use gpui::{prelude::*, *};
 use crate::{
     foundation::Foundation,
     popup::{QueryPaint, Session, paint_query_with_ellipsis},
-    state::{documents::DocumentId, measurement::Target, popup::Popup},
+    state::{
+        documents::DocumentId,
+        measurement::Target,
+        popup::{Mode, Popup},
+    },
     theme_adapter::ThemeAdapter,
 };
 
@@ -17,6 +21,7 @@ pub(crate) enum Owned {
     SurroundWith,
     PostfixExpression,
     Generate,
+    GenerateMembers,
 }
 
 impl Foundation {
@@ -34,7 +39,7 @@ impl Foundation {
         self.close_completion();
         // The editor's Escape handler runs before the popup's key handler.
         self.end_snippet(cx);
-        self.begin_popup(kind != Owned::PostfixExpression, window, cx);
+        self.begin_popup(state.mode != Mode::ListOnly, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(Session {
             state,
@@ -77,6 +82,7 @@ impl Foundation {
             Some(Owned::SurroundWith) => self.surround_with_key(event, window, cx),
             Some(Owned::PostfixExpression) => self.postfix_expression_key(event, window, cx),
             Some(Owned::Generate) => self.generate_key(key, window, cx),
+            Some(Owned::GenerateMembers) => self.generate_members_key(event, window, cx),
             None => false,
         }
     }
@@ -88,6 +94,7 @@ impl Foundation {
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
             Some(Owned::SurroundWith) => self.sync_surround_with(),
             Some(Owned::PostfixExpression) => {}
+            Some(Owned::GenerateMembers) => {}
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -110,6 +117,7 @@ impl Foundation {
             Owned::SurroundWith => self.render_surround_with(a, window, cx),
             Owned::PostfixExpression => self.render_postfix_expression(a, window, cx),
             Owned::Generate => self.render_generate(a, window, cx),
+            Owned::GenerateMembers => self.render_generate_members(a, window, cx),
         }
     }
 

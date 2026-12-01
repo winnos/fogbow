@@ -1,21 +1,53 @@
-//! Caret-anchored Generate picker.
-use gpui::*;
-use tempest_syntax::{SyntaxState, class_shape::in_class_body};
+//! Caret-anchored Generate picker and member checklist.
+use std::{collections::HashMap, ops::Range};
+
+use gpui::{prelude::*, *};
+use tempest_syntax::{
+    SyntaxState,
+    class_shape::{ClassShape, class_at, in_class_body},
+};
+use tempest_text::{EditKind, SelectionSet};
+use tokio::sync::oneshot;
 
 use crate::{
+    anchored::AnchoredLayer,
+    commit_panel::{Check, button, checkbox},
     foundation::Foundation,
     owned_popup::Owned,
     refactor_gen::{List, script_language},
     state::{
-        generate::rows,
-        popup::{Effect, Popup},
+        anchored::{Side, room},
+        documents::{Document, DocumentId},
+        generate::{Checklist, Command, generate, hover_type, rows},
+        lsp::{Answer, Command as LspCommand, Query},
+        popup::{Effect, Item, Popup},
+        snippet::SnippetSession,
         test_subject::is_test_path,
     },
-    theme_adapter::ThemeAdapter,
+    theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 
 pub(crate) struct Session {
+    document: DocumentId,
+    version: u64,
+    selections: SelectionSet,
     anchor: usize,
+    typescript: bool,
+    shape: Option<ClassShape>,
+    commands: Vec<Option<Command>>,
+    rows: Vec<Item>,
+    checklist: Option<Checklist>,
+}
+
+impl Session {
+    fn current<'a>(&self, view: &'a Foundation) -> Option<&'a Document> {
+        view.documents.active().filter(|doc| {
+            doc.id == self.document
+                && doc.version == self.version
+                && doc.selections == self.selections
+                && view.action_context().document_writable
+        })
+    }
 }
 
 impl Foundation {
@@ -32,19 +64,61 @@ impl Foundation {
             return;
         };
         let anchor = selection.head;
-        let in_class = if let Some(tree) = doc.syntax.tree(doc.version) {
-            in_class_body(tree, anchor)
-        } else if doc.mode.language_features_enabled() {
+        let tree = doc.syntax.tree(doc.version).cloned().or_else(|| {
+            if !doc.mode.language_features_enabled() {
+                return None;
+            }
             SyntaxState::new(language, buffer)
-                .is_ok_and(|syntax| in_class_body(&syntax.snapshot(), anchor))
-        } else {
-            false
-        };
-        let rows = rows(in_class, is_test_path(&doc.path));
-        self.refactor_gen.generate = Some(Session { anchor });
+                .ok()
+                .map(|syntax| syntax.snapshot())
+        });
+        let in_class = tree
+            .as_ref()
+            .is_some_and(|tree| in_class_body(tree, anchor));
+        let shape = tree
+            .as_ref()
+            .filter(|_| in_class)
+            .and_then(|tree| class_at(tree, buffer, anchor));
+        let typescript = language.id != "javascript";
+        let declaration_file = doc
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                [".d.ts", ".d.mts", ".d.cts"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+            });
+        let (commands, rows) = rows(
+            in_class,
+            shape.as_ref(),
+            is_test_path(&doc.path),
+            declaration_file,
+            typescript,
+        )
+        .into_iter()
+        .unzip();
+        self.refactor_gen.generate = Some(Session {
+            document: doc.id,
+            version: doc.version,
+            selections: doc.selections.clone(),
+            anchor,
+            typescript,
+            shape,
+            commands,
+            rows,
+            checklist: None,
+        });
+        self.show_generate_menu(window, cx);
+    }
+
+    fn show_generate_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.refactor_gen.generate.as_mut().unwrap();
+        session.checklist = None;
+        let items = session.rows.clone();
         self.refactor_gen.list_bounds.set(Default::default());
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
-        self.open_owned_popup(Owned::Generate, Popup::new(rows, max), window, cx);
+        self.open_owned_popup(Owned::Generate, Popup::new(items, max), window, cx);
     }
 
     pub(crate) fn generate_key(
@@ -60,30 +134,205 @@ impl Foundation {
             return false;
         }
         self.sync_owned_popup(cx);
-        let popup = self.popup.as_mut().unwrap();
-        match popup.state.key(key) {
-            Effect::Move => {
-                popup
-                    .scroll
-                    .scroll_to_item(popup.state.selected.unwrap(), ScrollStrategy::Nearest);
-            }
+        match self.generate_list_key(key) {
             Effect::Accept(index) => self.accept_generate(index, window, cx),
             Effect::Close => self.close_popup(window, cx),
-            Effect::None => {}
+            _ => {}
         }
         cx.notify();
         true
     }
 
-    fn accept_generate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .popup
-            .as_ref()
-            .and_then(|popup| popup.state.items.get(index))
-            .is_some_and(|row| row.enabled)
-        {
-            self.close_popup(window, cx);
+    fn generate_list_key(&mut self, key: &str) -> Effect {
+        let popup = self.popup.as_mut().unwrap();
+        let effect = popup.state.key(key);
+        if effect == Effect::Move {
+            popup
+                .scroll
+                .scroll_to_item(popup.state.selected.unwrap(), ScrollStrategy::Nearest);
         }
+        effect
+    }
+
+    fn accept_generate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.refactor_gen.generate.as_mut() else {
+            return;
+        };
+        if !session.rows.get(index).is_some_and(|row| row.enabled) {
+            return;
+        }
+        let Some((command, shape)) = session.commands[index].zip(session.shape.as_ref()) else {
+            return;
+        };
+        let checklist = Checklist::new(command, shape, session.typescript);
+        let items = checklist.items(shape);
+        session.checklist = Some(checklist);
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        self.open_owned_popup(
+            Owned::GenerateMembers,
+            Popup::list_only(items, max),
+            window,
+            cx,
+        );
+    }
+
+    fn generate_checklist(&self) -> Option<&Checklist> {
+        self.refactor_gen.generate.as_ref()?.checklist.as_ref()
+    }
+
+    fn generate_checklist_mut(&mut self) -> Option<&mut Checklist> {
+        self.refactor_gen.generate.as_mut()?.checklist.as_mut()
+    }
+
+    pub(crate) fn generate_members_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let modifiers = key.modifiers;
+        if modifiers.platform && !modifiers.alt && !modifiers.control && key.key == "a" {
+            self.set_all_generate_members(!modifiers.shift, cx);
+        } else if modifiers == Modifiers::default() {
+            match key.key.as_str() {
+                "space" => {
+                    if let Some(row) = self.popup.as_ref().unwrap().state.selected {
+                        self.toggle_generate_member(row, cx);
+                    }
+                }
+                "enter" => self.insert_generate_members(window, cx),
+                "escape" => self.show_generate_menu(window, cx),
+                key => {
+                    self.generate_list_key(key);
+                }
+            }
+        } else if key.key_char.is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn set_all_generate_members(&mut self, checked: bool, cx: &mut Context<Self>) {
+        if let Some(checklist) = self.generate_checklist_mut() {
+            checklist.set_all(checked);
+            cx.notify();
+        }
+    }
+
+    fn toggle_generate_member(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.popup.as_mut().unwrap().state.select(row);
+        self.generate_checklist_mut().unwrap().toggle(row);
+        cx.notify();
+    }
+
+    fn insert_generate_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .generate_checklist()
+            .is_some_and(|list| list.selected().next().is_some())
+        {
+            return;
+        }
+        let session = self.refactor_gen.generate.take().unwrap();
+        self.close_popup(window, cx);
+        let Some(doc) = session.current(self) else {
+            return;
+        };
+        let checklist = session.checklist.as_ref().unwrap();
+        let shape = session.shape.as_ref().unwrap();
+        let requests = if checklist.command == Command::Setter && session.typescript {
+            checklist
+                .selected()
+                .filter_map(|index| {
+                    let member = &shape.members[index];
+                    let name = member.name.as_ref()?;
+                    if member.annotation.is_some() {
+                        return None;
+                    }
+                    let reply = self.generate_request(
+                        doc,
+                        Query::Hover {
+                            byte: name.range.start,
+                        },
+                    )?;
+                    Some((index, name.text.clone(), reply))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if requests.is_empty() {
+            self.apply_generate(&session, &HashMap::new(), window, cx);
+            return;
+        }
+        let epoch = self.lsp_epoch;
+        let generation = self.popup_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut types = HashMap::new();
+            for (index, field, incoming) in requests {
+                if let Ok(Ok(Answer::Hover(Some(answer)))) = incoming.await
+                    && let Some(annotation) = hover_type(&answer, &field)
+                {
+                    types.insert(index, annotation);
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.lsp_epoch == epoch && this.popup_generation == generation {
+                    this.apply_generate(&session, &types, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn generate_request(
+        &self,
+        doc: &Document,
+        query: Query,
+    ) -> Option<oneshot::Receiver<Result<Answer, tempest_lsp::rpc::Error>>> {
+        if self.server_trust() != Some(true) {
+            return None;
+        }
+        let (reply, incoming) = oneshot::channel();
+        self.lsp_session.as_ref()?.send(LspCommand::Request {
+            key: Some(self.lsp_attached.get(&doc.id)?.clone()),
+            version: doc.version,
+            generation: self.lsp_status.connection.as_ref()?.generation,
+            query,
+            reply,
+        });
+        Some(incoming)
+    }
+
+    fn apply_generate(
+        &mut self,
+        session: &Session,
+        types: &HashMap<usize, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = session.current(self) else {
+            return;
+        };
+        let Some(plan) = generate(
+            doc.buffer.as_ref().unwrap(),
+            &doc.selections,
+            session.shape.as_ref().unwrap(),
+            session.checklist.as_ref().unwrap(),
+            doc.indentation(&self.settings),
+            session.typescript,
+            types,
+        ) else {
+            return;
+        };
+        self.apply_editor_transaction(plan.transaction, EditKind::Isolated, cx);
+        if let Some(doc) = self.documents.get_mut(session.document)
+            && doc.version != session.version
+        {
+            doc.snippet = SnippetSession::start(plan.stops, &doc.selections);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
     }
 
     pub(crate) fn render_generate(
@@ -104,5 +353,169 @@ impl Foundation {
             window,
             cx,
         )
+    }
+
+    pub(crate) fn render_generate_members(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let session = self.refactor_gen.generate.as_ref()?;
+        let checklist = session.checklist.as_ref()?;
+        let popup = self.popup.as_ref()?;
+        let (anchor, area) = self.caret_anchor_rect(session.anchor, window, cx)?;
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let ring = a.theme.shadow.popover.ring;
+        let count = popup.state.items.len();
+        let width = s
+            .metric
+            .refactor_gen_checklist_width
+            .min(area.width - 2. * s.space.step_2);
+        let room = [Side::Above, Side::Below]
+            .map(|side| room(anchor, area, side, s.metric.anchored_gap, s.space.step_2));
+        let controls = s.metric.toolbar_button_height + 2. * s.space.step_2 + s.border.hairline;
+        let heading = s.metric.picker_row_height;
+        let fits =
+            ((room[0].max(room[1]) - controls - heading) / s.metric.picker_row_height) as usize;
+        let height = count
+            .min(fits.max(1))
+            .min(s.metric.picker_max_rows as usize) as f32
+            * s.metric.picker_row_height;
+        let enabled = checklist.selected().next().is_some();
+        let list = uniform_list(
+            "generate-members-list",
+            count,
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                range
+                    .map(|row| this.render_generate_member(row, cx))
+                    .collect()
+            }),
+        )
+        .w_full()
+        .h(length(height))
+        .track_scroll(&popup.scroll);
+        let panel = div()
+            .id("generate-checklist")
+            .debug_selector(|| "generate-checklist".into())
+            .w(length(width.max(0.)))
+            .rounded(length(s.radius.md))
+            .bg(color(c.surface_raised))
+            .shadow(shadow(a.theme.shadow.popover))
+            .border(length(ring.width))
+            .border_color(color(ring.color))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(length(s.space.step_2))
+                    .h(length(heading))
+                    .flex()
+                    .items_center()
+                    .text_color(color(c.text_primary))
+                    .child(checklist.command.title()),
+            )
+            .child(list)
+            .child(
+                div()
+                    .p(length(s.space.step_2))
+                    .border_t(length(s.border.hairline))
+                    .border_color(color(c.border_subtle))
+                    .flex()
+                    .gap(length(s.space.step_1))
+                    .child(
+                        button("generate-all", "Select all", true, false, a).on_click(
+                            cx.listener(|this, _, _, cx| this.set_all_generate_members(true, cx)),
+                        ),
+                    )
+                    .child(
+                        button("generate-none", "Select none", enabled, false, a).on_click(
+                            cx.listener(|this, _, _, cx| this.set_all_generate_members(false, cx)),
+                        ),
+                    )
+                    .child(div().flex_1())
+                    .child(button("generate-ok", "OK", enabled, false, a).on_click(
+                        cx.listener(|this, _, window, cx| this.insert_generate_members(window, cx)),
+                    )),
+            );
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(Self::dismiss_generate_members),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(Self::dismiss_generate_members),
+                )
+                .child(AnchoredLayer {
+                    anchor,
+                    area,
+                    prefer: Side::Below,
+                    gap: s.metric.anchored_gap,
+                    margin: s.space.step_2,
+                    bounds: self.refactor_gen.list_bounds.clone(),
+                    child: panel.into_any_element(),
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn dismiss_generate_members(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.close_popup(window, cx);
+    }
+
+    fn render_generate_member(&self, row: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let popup = &self.popup.as_ref().unwrap().state;
+        let item = &popup.items[row];
+        let checked = self.generate_checklist().unwrap().checked(row);
+        div()
+            .id(("generate-member", row))
+            .debug_selector(move || format!("generate-member-{row}"))
+            .w_full()
+            .h(length(s.metric.picker_row_height))
+            .px(length(s.space.step_2))
+            .flex()
+            .items_center()
+            .gap(length(s.space.step_1))
+            .text_size(length(s.typography.ui_sm.size))
+            .text_color(color(if item.enabled {
+                c.text_primary
+            } else {
+                c.text_disabled
+            }))
+            .when(popup.selected == Some(row), |el| {
+                el.bg(color(c.fill_selected))
+            })
+            .when(item.enabled, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_generate_member(row, cx);
+                    }))
+            })
+            .child(checkbox(
+                "generate-member-checkbox",
+                if checked { Check::On } else { Check::Off },
+                item.enabled,
+                a,
+            ))
+            .child(
+                div()
+                    .min_w(Pixels::ZERO)
+                    .truncate()
+                    .child(item.text.clone()),
+            )
     }
 }
