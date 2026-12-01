@@ -108,7 +108,7 @@ async fn paste_history(view: &Entity<Foundation>, cx: &mut AsyncWindowContext) {
                 window.on_next_frame(move |window, cx| {
                     require_foreground(window);
                     let requested = measurement::now();
-                    owner.update(cx, |view, cx| view.scroll_perf_history(step * 6, cx));
+                    owner.update(cx, |view, cx| view.scroll_perf_paste_history(step * 6, cx));
                     update_readings(|run| {
                         run.expect_frame(Sample::HistoryScroll, requested, measurement::now())
                     });

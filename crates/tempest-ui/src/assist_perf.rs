@@ -137,7 +137,7 @@ impl Foundation {
             .then(|| state.base_handle.offset().y)
     }
 
-    pub fn scroll_perf_history(&self, row: usize, cx: &mut Context<Self>) {
+    pub fn scroll_perf_paste_history(&self, row: usize, cx: &mut Context<Self>) {
         self.popup
             .as_ref()
             .unwrap()
@@ -220,7 +220,9 @@ mod tests {
         };
         let before = offset(&visual);
         assert!(visual.debug_bounds("paste-history-row-1800").is_none());
-        owner.update(&mut visual, |view, cx| view.scroll_perf_history(1_800, cx));
+        owner.update(&mut visual, |view, cx| {
+            view.scroll_perf_paste_history(1_800, cx)
+        });
         visual.run_until_parked();
         assert!(offset(&visual) < before);
         assert!(visual.debug_bounds("paste-history-row-1800").is_some());
