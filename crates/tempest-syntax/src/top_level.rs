@@ -81,6 +81,23 @@ pub fn scan(tree: &TreeSnapshot, buffer: &Buffer) -> Module {
     module
 }
 
+/// Module specifiers of static imports, including side-effect-only imports.
+pub fn static_imports(tree: &TreeSnapshot, buffer: &Buffer) -> Vec<String> {
+    let root = tree.0.root_node();
+    root.named_children(&mut root.walk())
+        .filter(|statement| statement.kind() == "import_statement")
+        .filter_map(|statement| {
+            let source = statement.child_by_field_name("source").or_else(|| {
+                statement
+                    .named_children(&mut statement.walk())
+                    .find(|child| child.kind() == "import_require_clause")?
+                    .child_by_field_name("source")
+            })?;
+            Some(property_text(buffer, source))
+        })
+        .collect()
+}
+
 /// Whether the selected statements contain JSX, including when the request is at a caret.
 pub fn contains_jsx(tree: &TreeSnapshot, range: Range<usize>) -> bool {
     let root = tree.0.root_node();

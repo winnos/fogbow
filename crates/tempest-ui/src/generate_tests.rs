@@ -398,3 +398,57 @@ fn override_members_shortcut_inserts_a_forwarder_with_one_undo(cx: &mut TestAppC
         },
     );
 }
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn generate_test_file_opens_the_created_file_and_undo_trashes_it(cx: &mut TestAppContext) {
+    use crate::state::refactor::Direction;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let stem = format!(
+        "account-{}",
+        root.path().file_name().unwrap().to_str().unwrap()
+    );
+    work.write("package.json", r#"{"devDependencies":{"vitest":"1.0.0"}}"#);
+    let source = work.write(&format!("{stem}.ts"), "export const account = 0;\n");
+    work.open(&source);
+    work.keys("cmd-n enter");
+    let created = work.root.join(format!("{stem}.test.ts"));
+    work.until("the coordinator did not open the generated test", |work| {
+        work.read(|view, _| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.matches_file_path(&created) && doc.buffer.is_some())
+                && !view.file_operation
+        })
+    });
+    assert!(created.is_file());
+    work.keys("cmd-z");
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "Undo Create Test File (1 file)?"
+        );
+    });
+    work.keys("tab enter");
+    work.until("workspace Undo did not trash the generated test", |work| {
+        !created.exists() && work.read(|view, _| !view.file_operation)
+    });
+    work.read(|view, _| {
+        assert!(
+            view.documents
+                .tabs
+                .iter()
+                .all(|doc| !doc.matches_file_path(&created))
+        );
+        assert_eq!(
+            view.workspace_history
+                .newest(Direction::Redo)
+                .unwrap()
+                .label,
+            "Create Test File"
+        );
+    });
+    assert!(source.is_file());
+}

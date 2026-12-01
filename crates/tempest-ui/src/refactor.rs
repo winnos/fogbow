@@ -116,6 +116,7 @@ pub(crate) struct Origin {
     pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
     pub(crate) warn_copy_imports: bool,
     pub(crate) history: HistoryMark,
+    pub(crate) open_created: Option<(DocumentId, PathBuf)>,
 }
 
 pub(crate) enum HistoryMark {
@@ -156,6 +157,7 @@ impl Origin {
             tree_rename: None,
             warn_copy_imports: false,
             history: HistoryMark::Refactor,
+            open_created: None,
         }
     }
 
@@ -717,6 +719,11 @@ impl Foundation {
                             && let Some(continuation) = origin.continuation.take()
                         {
                             continuation.begin(this, from_preview, cx);
+                        }
+                        if let Some((source, path)) = origin.open_created.take()
+                            && this.documents.active == Some(source)
+                        {
+                            this.open_document(path, cx);
                         }
                     }
                     Err(error) => {

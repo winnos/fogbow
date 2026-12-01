@@ -25,6 +25,7 @@ use crate::{
             hover_type,
             implement::{Implementations, implementations},
             rows,
+            test_file::{self, TestFile},
         },
         lsp::{Answer, Command as LspCommand, Query},
         override_members::{self, Base, Override, Source, UNRESOLVED_BASE},
@@ -99,6 +100,7 @@ impl Foundation {
                     .iter()
                     .any(|suffix| name.ends_with(suffix))
             });
+        let test_file = TestFile::find(self.project_root.as_deref(), &doc.path);
         let (commands, rows) = rows(
             in_class,
             shape.as_ref(),
@@ -106,6 +108,7 @@ impl Foundation {
             declaration_file,
             typescript,
             self.intentions_target().is_some(),
+            test_file.as_ref().err().copied(),
         )
         .into_iter()
         .unzip();
@@ -192,7 +195,14 @@ impl Foundation {
         if !session.rows.get(index).is_some_and(|row| row.enabled) {
             return;
         }
-        let Some((command, shape)) = session.commands[index].zip(session.shape.as_ref()) else {
+        let Some(command) = session.commands[index] else {
+            return;
+        };
+        if command == Command::TestFile {
+            self.create_or_open_test_file(window, cx);
+            return;
+        }
+        let Some(shape) = session.shape.as_ref() else {
             return;
         };
         if command == Command::Implement {
@@ -224,6 +234,36 @@ impl Foundation {
             window,
             cx,
         );
+    }
+
+    fn create_or_open_test_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.refactor_gen.generate.take().unwrap();
+        self.close_popup(window, cx);
+        let (Some(doc), Some(root)) = (session.current(self), self.project_root.as_deref()) else {
+            return;
+        };
+        match TestFile::find(Some(root), &doc.path) {
+            Ok(TestFile::Open(path)) => self.open_document(path, cx),
+            Ok(TestFile::Create { path, runner }) => {
+                let sources = self.refactor_sources();
+                let result = test_file::plan(
+                    root,
+                    &path,
+                    runner,
+                    &doc.path,
+                    doc.syntax.tree(doc.version),
+                    doc.buffer.as_ref().unwrap(),
+                    &sources,
+                );
+                let mut origin = Origin::new("Create Test File");
+                origin.open_created = Some((doc.id, path));
+                match result {
+                    Ok(plan) => self.start_refactor(plan, origin, cx),
+                    Err(error) => self.generate_failed(Command::TestFile, error, cx),
+                }
+            }
+            Err(reason) => self.generate_failed(Command::TestFile, reason.into(), cx),
+        }
     }
 
     fn generate_checklist(&self) -> Option<&Checklist> {
@@ -672,10 +712,10 @@ impl Foundation {
     }
 
     fn generate_failed(&mut self, command: Command, message: String, cx: &mut Context<Self>) {
-        let operation = if command == Command::Accessors {
-            "generate accessors".into()
-        } else {
-            command.title().to_lowercase()
+        let operation = match command {
+            Command::Accessors => "generate accessors".into(),
+            Command::TestFile => "open test file".into(),
+            _ => command.title().to_lowercase(),
         };
         self.replace_dialog(Some(Dialog::notice(format!("Cannot {operation}"), message)));
         cx.notify();

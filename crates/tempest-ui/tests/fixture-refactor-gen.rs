@@ -414,3 +414,87 @@ fn accessors_for_adjacent_fields_use_one_workspace_plan_and_undo() {
         assert_eq!(fs::read_to_string(client.key.path()).unwrap(), SOURCE);
     });
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_file_uses_the_coordinator_and_preserves_the_relative_import_ending() {
+    use tempest_ui::state::generate::test_file::{self, TestFile};
+
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let stem = format!("sample #{}", root.file_name().unwrap().to_str().unwrap());
+    let source = root.join(format!("{stem}.ts"));
+    fs::write(
+        root.join("package.json"),
+        r#"{"type":"module","devDependencies":{"vitest":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &source,
+        "import \"./helper.js\";\nexport const example = 42;\n",
+    )
+    .unwrap();
+    let opened = open_file(&source).unwrap();
+    let syntax = SyntaxState::new(language_for_path(&source).unwrap(), &opened.buffer).unwrap();
+    let TestFile::Create { path, runner } = TestFile::find(Some(&root), &source).unwrap() else {
+        panic!("expected a new test file");
+    };
+    assert_eq!(path, root.join(format!("{stem}.test.ts")));
+    let mut documents = Documents::default();
+    let plan = test_file::plan(
+        &root,
+        &path,
+        runner,
+        &source,
+        Some(&syntax.snapshot()),
+        &opened.buffer,
+        &Sources::capture(&documents, |_| None),
+    )
+    .unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    assert!(
+        matches!(plan.ops.as_slice(), [tempest_ui::state::refactor::FsOp::Create { path: created }] if created == &path)
+    );
+    assert!(!path.exists());
+    let mut history = WorkspaceHistory::default();
+    history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("import { test } from \"vitest\";"), "{text}");
+    assert!(text.contains(&format!("import \"./{stem}.js\";")), "{text}");
+    assert!(text.contains(&format!("test.todo(\"{stem}\");")), "{text}");
+    assert!(
+        history
+            .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!path.exists());
+    assert!(source.exists());
+}
+
+#[test]
+fn test_file_finds_an_existing_spec_through_a_symlinked_project_root() {
+    use std::os::unix::fs::symlink;
+    use tempest_ui::state::generate::test_file::TestFile;
+
+    let project = tempfile::tempdir().unwrap();
+    let real = project.path().join("real");
+    let linked = project.path().join("link");
+    fs::create_dir_all(real.join("src")).unwrap();
+    symlink(&real, &linked).unwrap();
+    let source = real.join("src/account.ts");
+    fs::write(&source, "export const account = 0;").unwrap();
+    assert!(matches!(
+        TestFile::find(Some(&linked), &source),
+        Err("No test runner detected")
+    ));
+    let test = real.join("src/account.spec.ts");
+    fs::write(&test, "test.todo(\"account\");").unwrap();
+    for path in [&source, &linked.join("src/account.ts")] {
+        match TestFile::find(Some(&linked), path).unwrap() {
+            TestFile::Open(path) => assert_eq!(path, test.canonicalize().unwrap()),
+            TestFile::Create { .. } => panic!("would create a duplicate test"),
+        }
+    }
+    assert!(!real.join("src/account.test.ts").exists());
+}

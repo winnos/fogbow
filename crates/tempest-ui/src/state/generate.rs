@@ -12,6 +12,7 @@ use tempest_text::{Buffer, Change, SelectionSet, Transaction};
 use super::{documents::Indentation, lsp::HoverAnswer, popup::Item};
 
 pub mod implement;
+pub mod test_file;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
@@ -55,6 +56,7 @@ pub fn rows(
     declaration_file: bool,
     typescript: bool,
     accessor_server: bool,
+    test_file_reason: Option<&str>,
 ) -> Vec<(Option<Command>, Item)> {
     let mut rows = Command::ALL
         .into_iter()
@@ -90,7 +92,7 @@ pub fn rows(
                         None
                     }
                 }),
-                Command::TestFile => Some("Test file creation unavailable"),
+                Command::TestFile => test_file_reason,
                 _ => shape.map_or(Some("Incomplete class body"), |shape| {
                     if declaration_file || shape.ambient {
                         Some("Declaration only")
@@ -688,7 +690,15 @@ mod tests {
             "account.ts",
             "class Account { _name = ''; name() {} constructor() {} }",
         );
-        let rows = rows(true, Some(&class), false, false, true, false);
+        let rows = rows(
+            true,
+            Some(&class),
+            false,
+            false,
+            true,
+            false,
+            Some("No test runner detected"),
+        );
         assert_eq!(rows[0].1.text, "Constructor · Already declared");
         assert_eq!(rows[1].1.text, "Getter · Accessor name already used");
         assert!(!rows[1].1.enabled);
