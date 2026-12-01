@@ -18,7 +18,10 @@ impl WorkSpan {
         Self {
             scope,
             started: with_session(|session| {
-                (session.detailed || scope.starts_with("shell.") || scope.starts_with("startup."))
+                (session.detailed
+                    || scope.starts_with("shell.")
+                    || scope.starts_with("startup.")
+                    || (session.large_untracked && scope == "git.status"))
                     .then(|| (Instant::now(), thread_cpu_ms()))
             })
             .flatten(),
@@ -171,6 +174,7 @@ struct Session {
     start: Instant,
     state: Mutex<Measurement>,
     detailed: bool,
+    large_untracked: bool,
 }
 static SESSION: OnceLock<Option<Session>> = OnceLock::new();
 static SNIPPET_MEASUREMENT: OnceLock<bool> = OnceLock::new();
@@ -218,10 +222,15 @@ pub fn init(_entry: Instant) {
                     )
                 })
                 .unwrap_or_default();
+            let large_untracked =
+                std::env::var("TEMPEST_SCENE").as_deref() == Ok("perf-large-untracked");
+            let mut measurement = Measurement::default();
+            measurement.large_untracked = large_untracked.then(Default::default);
             Session {
                 start: Instant::now().checked_sub(offset).unwrap(),
-                state: Mutex::new(Measurement::default()),
+                state: Mutex::new(measurement),
                 detailed: std::env::var("TEMPEST_PROFILE").as_deref() == Ok("1"),
+                large_untracked,
             }
         })
     });
@@ -427,6 +436,10 @@ pub fn report() {
         return;
     }
     memory("exit");
+    if with_session(|session| session.large_untracked).unwrap_or(false) {
+        let peak = peak_footprint_mb().expect("macOS peak physical footprint reading");
+        record(|m| m.large_untracked.as_mut().unwrap().peak_footprint_mb = Some(peak));
+    }
     record(|m| {
         eprintln!(
             "tempest-measure block=1 {}",
@@ -471,6 +484,29 @@ pub fn report() {
         );
         eprintln!("tempest-measure-json {}", serde_json::to_string(m).unwrap());
     });
+}
+
+#[cfg(target_os = "macos")]
+fn peak_footprint_mb() -> std::io::Result<f64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
+    // libproc fills the V4 record on success, including the kernel's lifetime peak.
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            info.as_mut_ptr().cast(),
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let peak = unsafe { info.assume_init() }.ri_lifetime_max_phys_footprint;
+    Ok(peak as f64 / 1_000_000.)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn peak_footprint_mb() -> std::io::Result<f64> {
+    Err(std::io::Error::other("physical footprint requires macOS"))
 }
 
 pub struct GitProbe {
@@ -1209,6 +1245,7 @@ pub(crate) mod tests {
                     start: Instant::now(),
                     state: Mutex::default(),
                     detailed: true,
+                    large_untracked: false,
                 })
             });
             Self
@@ -3670,5 +3707,57 @@ impl HistoryPerfFixture {
             Ok(())
         };
         snapshot().map_err(|error| error.to_string())
+    }
+}
+
+/// Use the same isolated trust and per-project dock files that a normal launch reads.
+pub fn seed_large_untracked(
+    directory: &std::path::Path,
+    root: &std::path::Path,
+) -> std::io::Result<()> {
+    let root = root.canonicalize()?;
+    tempest_project::TrustStore::load(directory).trust(&root)?;
+    let layouts = directory.join("layout/v1");
+    std::fs::create_dir_all(&layouts)?;
+    let layout = serde_json::json!({
+        "version": 1,
+        "root": root,
+        "docks": { "bottom": { "visible": true, "active": "commit" } },
+    });
+    std::fs::write(
+        layouts.join(format!("{}.json", tempest_project::path_key(&root))),
+        layout.to_string(),
+    )
+}
+
+impl crate::foundation::Foundation {
+    pub fn open_perf_large_untracked(&mut self, cx: &mut gpui::Context<Self>) {
+        let root = self
+            .project_root
+            .as_ref()
+            .expect("large untracked fixture root");
+        self.open_document(root.join("plans/README.md"), cx);
+    }
+
+    pub fn perf_large_untracked_commit_visible(&self) -> bool {
+        self.dock.showing(crate::state::dock::ToolWindowId::Commit)
+    }
+
+    pub fn refresh_perf_large_untracked(&self) -> bool {
+        if self.git.session.is_none() {
+            return false;
+        }
+        self.request_git_status();
+        true
+    }
+
+    pub fn finish_perf_large_untracked(&self) -> bool {
+        let Some(count) = self.adopted_untracked_count() else {
+            return false;
+        };
+        if !self.perf_large_untracked_commit_visible() {
+            return false;
+        }
+        record(|m| m.large_untracked.as_mut().unwrap().untracked_count = Some(count)).is_some()
     }
 }

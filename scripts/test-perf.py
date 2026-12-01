@@ -2562,6 +2562,121 @@ class EditAssistTests(unittest.TestCase):
             self.assertIn('paste_history_scroll_frame_p95 | informational | 4.000 ms', table)
 
 
+class LargeUntrackedTests(unittest.TestCase):
+    def record(self):
+        edits = [[445 + i * 30, 450 + i * 30, 460 + i * 30] for i in range(100)]
+        edits[0] = [420, 450, 470]
+        edits[20][2] = 1074  # 24 ms draw, after the scan ended
+        return {
+            'interactive': 400,
+            'peak_resident_mb': 300,
+            'work_profiles': [{'scope': 'git.status', 'start': 405, 'wall_ms': 635}],
+            'large_untracked': {
+                'untracked_count': 27_600, 'peak_footprint_mb': 300, 'typing_edits': edits,
+            },
+        }
+
+    def test_targets_parse_and_enforce_inclusive_limits(self):
+        workload_limits = {
+            'large_untracked_interactive': (400, 'ms'),
+            'large_untracked_peak_footprint': (300, 'MB'),
+            'large_untracked_typing_frame_p95': (10, 'ms'),
+            'large_untracked_typing_frame_max': (20, 'ms'),
+            'large_untracked_typing_latency_max': (50, 'ms'),
+            'large_untracked_peak_resident': (300, 'MB'),
+        }
+        limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        self.assertEqual(list(limits.items())[-len(workload_limits):], list(workload_limits.items()))
+        self.assertEqual(limits['folder_interactive'], limits['large_untracked_interactive'])
+        values = perf.large_untracked_readings(self.record())
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed)
+        for name, (limit, unit) in workload_limits.items():
+            with self.subTest(name=name):
+                self.assertIn(f'{name} | {limit:g} {unit} | {limit:.3f} {unit} | met', rows)
+                above = limit + 0.125
+                failing, missed = perf.compare(limits, {**values, name: above})
+                self.assertTrue(missed)
+                self.assertIn(f'{name} | {limit:g} {unit} | {above:.3f} {unit} | missed', failing)
+        omitted, missed = perf.compare(limits, {})
+        self.assertFalse(missed)
+        self.assertIn('large_untracked_peak_footprint | 300 MB | n/a | NOT MEASURED', omitted)
+
+    def test_rejects_missing_scan_overlap_or_incomplete_workload(self):
+        for mutate, reason in [
+            (lambda r: r['work_profiles'][0].update(start=4000), 'overlapping'),
+            (lambda r: r['large_untracked'].update(untracked_count=10_000), '27,600'),
+            (lambda r: r['large_untracked'].update(peak_footprint_mb=None), 'physical footprint'),
+            (lambda r: r.pop('peak_resident_mb'), 'peak resident memory'),
+            (lambda r: r['large_untracked']['typing_edits'].pop(), '100 distinct'),
+        ]:
+            with self.subTest(reason=reason):
+                record = self.record()
+                mutate(record)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    perf.large_untracked_readings(record)
+
+    def test_only_frames_overlapping_a_scan_are_scored(self):
+        record = self.record()
+        # Edit 20 is dispatched at 1045 and drawn at 1050.
+        record['work_profiles'][0]['wall_ms'] = 645
+        self.assertEqual(perf.large_untracked_readings(record)['large_untracked_typing_frame_max'], 20)
+        record['work_profiles'][0]['wall_ms'] = 646
+        self.assertEqual(perf.large_untracked_readings(record)['large_untracked_typing_frame_max'], 24)
+
+    def test_requires_ten_overlapping_edits(self):
+        record = self.record()
+        scan = record['work_profiles'][0]
+        scan['wall_ms'] = 310  # Ends at edit 9's dispatch.
+        with self.assertRaisesRegex(RuntimeError, 'at least 10 typing edits'):
+            perf.large_untracked_readings(record)
+        scan['wall_ms'] += 1
+        perf.large_untracked_readings(record)
+
+    def test_latency_catches_a_pre_draw_stall_during_status(self):
+        record = self.record()
+        record['large_untracked']['typing_edits'][0][0] = 410
+        record['work_profiles'] = [
+            {'scope': 'git.status', 'start': 415, 'wall_ms': 15},
+            {'scope': 'git.status', 'start': 475, 'wall_ms': 565},
+        ]
+        readings = perf.large_untracked_readings(record)
+        self.assertEqual(readings['large_untracked_typing_latency_max'], 60)
+        self.assertEqual(readings['large_untracked_typing_frame_max'], 10)
+        targets = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        rows, missed = perf.compare(targets, readings)
+        self.assertTrue(missed)
+        self.assertIn('large_untracked_typing_latency_max | 50 ms | 60.000 ms | missed', rows)
+
+    def test_manifest_rejects_same_count_with_different_paths_or_sizes(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / perf.LARGE_UNTRACKED_MANIFEST
+            manifest.parent.mkdir()
+            first, second = root / 'log.txt', root / 'image.png'
+            first.write_bytes(b'abc')
+            with second.open('wb') as image:
+                image.truncate(1_000_000)
+            manifest.write_text(perf.large_untracked_manifest(root) + '\n')
+            perf.verify_large_untracked_manifest(root)
+            renamed = first.rename(root / 'other.txt')
+            with self.assertRaisesRegex(perf.NotRun, 'manifest mismatch'):
+                perf.verify_large_untracked_manifest(root)
+            renamed.rename(first)
+            second.write_bytes(b'placeholder')
+            with self.assertRaisesRegex(perf.NotRun, 'manifest mismatch'):
+                perf.verify_large_untracked_manifest(root)
+
+    def test_scenario_is_opt_in(self):
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'untracked', 'perf-large-untracked']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-large-untracked'])
+        self.assertNotIn('perf-large-untracked', perf.SCENARIOS)
+
+
 if __name__ == '__main__':
     import sys
 

@@ -981,6 +981,7 @@ fn arrange(
             Step::HistoryRun(_) => {}
             Step::About => view.request_about(cx),
             Step::Assist(_) => {}
+            Step::UntrackedStatusNote => view.arrange_untracked_status_scene(cx),
         }
     }
 }

@@ -20,7 +20,7 @@ use futures::{
 };
 use gpui::{Context, Div, InteractiveElement as _, Stateful, Task};
 use tempest_git::{
-    Cancel, GitError, GitWatcher, Progress, Repository, Revision, Sequence, discover,
+    Cancel, Entry, GitError, GitWatcher, Progress, Repository, Revision, Sequence, discover,
 };
 use tempest_history::{HistoryStore, Retention};
 use tempest_project::{ProjectWatcher, TrustStore};
@@ -52,6 +52,9 @@ pub(crate) struct Host {
     trust_directory: Option<PathBuf>,
     opening_task: Option<Task<()>>,
     pending_trust_prompt: Option<PathBuf>,
+    pub(crate) status_generation: u64,
+    pub(crate) untracked_count: usize,
+    conflicts: bool,
     pub(crate) marker_epoch: u64,
     marker_task: Option<Task<()>>,
     marker_timer: Option<Task<()>>,
@@ -68,6 +71,10 @@ pub(crate) struct Host {
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
 
 impl Host {
+    pub(crate) fn has_conflicts(&self) -> bool {
+        matches!(self.state.repo, Repo::Ready(_)) && self.conflicts
+    }
+
     pub(crate) fn trust_directory(&self) -> Option<&Path> {
         self.trust_directory.as_deref()
     }
@@ -225,6 +232,7 @@ impl GitSession {
         thread::Builder::new()
             .name("git-write".into())
             .spawn(move || {
+                tempest_project::set_current_thread_utility_qos();
                 worker.run(queue);
                 let _ = exit.send(());
             })
@@ -331,7 +339,10 @@ impl Worker {
     }
 
     fn snapshot(&self) -> Result<Ready, GitError> {
-        let status = self.repo.status()?;
+        let status = {
+            let _span = crate::measurement::WorkSpan::new("git.status");
+            self.repo.status()?
+        };
         let sequence = match self.repo.sequence() {
             Ok(sequence) => sequence,
             Err(error @ (GitError::Untrusted | GitError::UntrustedWorktree(_))) => {
@@ -549,6 +560,11 @@ impl Foundation {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_apply_git_status(&mut self, ready: Ready, cx: &mut Context<Self>) {
+        self.apply_git_event(Event::Status(Ok(ready)), cx);
+    }
+
     fn apply_git_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Started(id, title, cancellable) => {
@@ -567,6 +583,7 @@ impl Foundation {
                 self.git.state.result_line = done.error;
                 self.apply_git_snapshot(snapshot);
                 (done.callback)(self, cx);
+                self.sync_commit_after_write(cx);
                 self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
@@ -584,7 +601,7 @@ impl Foundation {
         cx.notify();
     }
 
-    fn apply_git_snapshot(&mut self, snapshot: Result<Ready, GitError>) -> bool {
+    pub(crate) fn apply_git_snapshot(&mut self, snapshot: Result<Ready, GitError>) -> bool {
         let repo = match snapshot {
             Ok(ready) => Repo::Ready(ready),
             Err(error) => {
@@ -594,9 +611,22 @@ impl Foundation {
                 Repo::Off(error.into())
             }
         };
-        let changed = self.git.state.repo != repo;
+        if self.git.state.repo == repo {
+            return false;
+        }
+        self.git.conflicts = matches!(&repo, Repo::Ready(ready)
+            if ready.entries.iter().any(|entry| matches!(entry, Entry::Conflicted { .. })));
+        self.git.untracked_count = match &repo {
+            Repo::Ready(ready) => ready
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Untracked { .. }))
+                .count(),
+            _ => 0,
+        };
         self.git.state.repo = repo;
-        changed
+        self.git.status_generation += 1;
+        true
     }
 
     pub(crate) fn sync_git_markers(&mut self, cx: &mut Context<Self>) {

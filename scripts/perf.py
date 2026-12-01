@@ -15,11 +15,15 @@ import argparse
 import fcntl
 import queue
 import signal
+import stat
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
 LARGE = ROOT / 'fixtures/large/TypeScript'
+LARGE_UNTRACKED = ROOT / 'fixtures/large-untracked'
+LARGE_UNTRACKED_FILE_COUNT = 27_600
+LARGE_UNTRACKED_MANIFEST = '.git/tempest-fixture.sha256'
 
 
 def binary_digest(path):
@@ -728,6 +732,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             value = json.loads(lines[0])
             if value['submission_errors']:
                 raise RuntimeError(f'submission failed: {value["submission_errors"]}')
+            if scenario == 'perf-large-untracked':
+                large_untracked_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -1638,11 +1644,19 @@ def run_snippet_invocation(destination, identity, window, display):
     return values, status, exit_status
 
 
+def load_targets(path):
+    return {name: (float(value), unit) for name, value, unit in
+            (line.split() for line in path.read_text().splitlines())}
+
+
 def compare(limits, values, snippet=None):
     rows, missed = [], False
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
+            if name.startswith('large_untracked_'):
+                rows.append(f'{name} | {limit:g} {unit} | n/a | NOT MEASURED')
+                continue
             status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95', 'completion_keystroke_p95', 'completion_filter_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
             rows.append(f'{name} | {limit:g} {unit} | n/a | {status}')
             continue
@@ -1752,7 +1766,8 @@ def arguments():
                                       'perf-json-validate',
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
-                                      'perf-editor-view', 'perf-history', 'perf-edit-assist'}:
+                                      'perf-editor-view', 'perf-history', 'perf-edit-assist',
+                                      'perf-large-untracked'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1855,6 +1870,8 @@ def run_diagnostic(destination, fixture, identity, window, options, display):
     path = fixture if memory == 'sample' or (file and file.startswith('perf/')) else LARGE
     if scenario == 'perf-edit-assist':
         path = fixture / 'stress'
+    if scenario == 'perf-large-untracked':
+        path = LARGE_UNTRACKED
     record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
                                              display=display, window=window, fresh_since=fresh, diagnostic=options),
                       destination, scenario, window)
@@ -1880,12 +1897,18 @@ def run_set(destination, scenarios, identity, window, options):
         raise NotRun('display', 'perf-search-everywhere requires a main display with a known refresh rate')
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
-    if not LARGE.is_dir():
-        raise NotRun('fixture', f'large fixture is missing: {LARGE}')
-    if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
-        raise RuntimeError('large fixture commit mismatch')
-    if command('git', '-C', str(LARGE), 'status', '--porcelain'):
-        raise RuntimeError('large fixture is modified')
+    needs_typescript = options.snippet_only or any(scenario != 'perf-large-untracked' for scenario in scenarios)
+    if needs_typescript:
+        if not LARGE.is_dir():
+            raise NotRun('fixture', f'large fixture is missing: {LARGE}')
+        if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
+            raise RuntimeError('large fixture commit mismatch')
+        if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+            raise RuntimeError('large fixture is modified')
+    if 'perf-large-untracked' in scenarios:
+        if not (LARGE_UNTRACKED / '.git').is_dir() or not (LARGE_UNTRACKED / 'plans/README.md').is_file():
+            raise NotRun('fixture', 'run sh scripts/prepare-large-untracked.sh')
+        verify_large_untracked_manifest(LARGE_UNTRACKED)
     if options.snippet_only:
         result = run_snippet_invocation(destination, identity, window, display)
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -1902,14 +1925,16 @@ def run_set(destination, scenarios, identity, window, options):
     editor_view = None
     history = None
     edit_assist = None
+    large_untracked = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
         fixture = Path(copy, 'ts-sample')
-        shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        if needs_typescript:
+            shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
         if options.diagnostic:
             diagnostic = run_diagnostic(destination, fixture, identity, window, options, display)
-            if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+            if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
                 raise RuntimeError('large fixture changed during scenario')
             return diagnostic
         for scenario in scenarios:
@@ -1925,6 +1950,8 @@ def run_set(destination, scenarios, identity, window, options):
                     files.append((name, result))
                 continue
             projects = [('large', LARGE)] if scenario != 'perf-structure-nav' else []
+            if scenario == 'perf-large-untracked':
+                projects = [('untracked', LARGE_UNTRACKED)]
             if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
@@ -1963,11 +1990,11 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-editor-view': editor_view = result
                 elif scenario == 'perf-history': history = result
                 elif scenario == 'perf-edit-assist': edit_assist = result
+                elif scenario == 'perf-large-untracked': large_untracked = result
                 else: tree = result
-    if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+    if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
-    limits = {name: (float(value), unit) for name, value, unit in
-              (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
+    limits = load_targets(ROOT / 'scripts/perf-targets.txt')
     values = readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (),
                       busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
     values.update(fold_readings(fold))
@@ -1989,6 +2016,8 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(editor_view_readings(editor_view))
     values.update(history_readings(history))
     values.update(edit_assist_readings(edit_assist))
+    if large_untracked is not None:
+        values.update(large_untracked_readings(large_untracked))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
@@ -2022,6 +2051,86 @@ def problems_tree_readings(record):
         raise RuntimeError('perf-problems-tree has invalid timings')
     return {'problems_tree_scroll_frame_p95': sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1],
             'problems_tree_update_ms': update}
+
+
+def large_untracked_manifest(root):
+    def fail_walk(error):
+        raise error
+
+    entries = []
+    for directory, dirs, files in os.walk(root, onerror=fail_walk):
+        if Path(directory) == root and '.git' in dirs:
+            dirs.remove('.git')
+        for name in dirs:
+            if (Path(directory) / name).is_symlink():
+                raise ValueError('fixture contains a symlinked directory')
+        for name in files:
+            path = Path(directory) / name
+            metadata = path.lstat()
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError('fixture contains a non-regular file')
+            entries.append((os.fsencode(path.relative_to(root)), metadata.st_size))
+
+    digest = hashlib.sha256()
+    for path, size in sorted(entries):
+        digest.update(path + b'\0' + str(size).encode('ascii') + b'\0')
+    return digest.hexdigest()
+
+
+def verify_large_untracked_manifest(root):
+    try:
+        expected = (root / LARGE_UNTRACKED_MANIFEST).read_text().strip()
+        if large_untracked_manifest(root) == expected:
+            return
+    except (OSError, ValueError) as error:
+        raise NotRun('fixture', f'cannot verify the large untracked manifest ({error})') from error
+    raise NotRun('fixture', 'large untracked manifest mismatch; move the fixture aside and regenerate it')
+
+
+def large_untracked_readings(record):
+    workload = record.get('large_untracked')
+    count = workload.get('untracked_count') if isinstance(workload, dict) else None
+    if type(count) is not int or count != LARGE_UNTRACKED_FILE_COUNT:
+        raise RuntimeError('perf-large-untracked requires an adopted status with '
+                           f'{LARGE_UNTRACKED_FILE_COUNT:,} untracked entries')
+    interactive = record.get('interactive')
+    peak = workload.get('peak_footprint_mb')
+    if not all(search_timing(value) and value > 0 for value in (interactive, peak)):
+        raise RuntimeError('perf-large-untracked requires interactive timing and peak physical footprint')
+    resident = record.get('peak_resident_mb')
+    if not search_timing(resident) or resident <= 0:
+        raise RuntimeError('perf-large-untracked requires peak resident memory')
+    edits = workload.get('typing_edits')
+    if (not isinstance(edits, list) or len(edits) != 100
+            or not all(isinstance(edit, list) and len(edit) == 3
+                       and all(map(search_timing, edit)) and interactive <= edit[0] <= edit[1] < edit[2]
+                       for edit in edits)
+            or any(left[2] > right[0] for left, right in zip(edits, edits[1:]))):
+        raise RuntimeError('perf-large-untracked requires 100 distinct presented typing edits')
+    scans = []
+    for span in record.get('work_profiles', []):
+        if span.get('scope') == 'git.status':
+            start, duration = span.get('start'), span.get('wall_ms')
+            if not all(map(search_timing, (start, duration))) or duration == 0:
+                raise RuntimeError('perf-large-untracked has an invalid Git status interval')
+            scans.append((start, start + duration))
+    def overlaps_scan(start, end):
+        return any(start < scan_end and scan_start < end for scan_start, scan_end in scans)
+
+    latencies = [end - dispatch for dispatch, _, end in edits if overlaps_scan(dispatch, end)]
+    if len(latencies) < 10:
+        raise RuntimeError('perf-large-untracked requires at least 10 typing edits overlapping a Git status scan')
+    frames = sorted(end - draw for _, draw, end in edits if overlaps_scan(draw, end))
+    if not frames:
+        raise RuntimeError('perf-large-untracked requires submitted typing frames overlapping a Git status scan')
+    return {
+        'large_untracked_interactive': interactive,
+        'large_untracked_peak_footprint': peak,
+        'large_untracked_typing_frame_p95': frames[(len(frames) * 95 + 99) // 100 - 1],
+        'large_untracked_typing_frame_max': frames[-1],
+        'large_untracked_typing_latency_max': max(latencies),
+        'large_untracked_peak_resident': resident,
+    }
 
 
 if __name__ == '__main__':

@@ -261,8 +261,7 @@ impl Foundation {
     }
 
     pub(crate) fn merge_action_context(&self, context: &mut ActionContext) {
-        context.git_conflicts = matches!(&self.git.state.repo, Repo::Ready(repo)
-            if repo.entries.iter().any(|entry| matches!(entry, Entry::Conflicted { .. })));
+        context.git_conflicts = self.git.has_conflicts();
         let Some(doc) = self.documents.active() else {
             return;
         };

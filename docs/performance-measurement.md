@@ -1,8 +1,8 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-edit-assist]`. The script requires the pinned,
-clean TypeScript fixture. It records the current MAIN display and checks each
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-edit-assist perf-large-untracked]`. The TypeScript workloads require the pinned,
+clean TypeScript fixture. The runner records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
 twice, reports the second run, and preserves both raw logs under
@@ -1687,3 +1687,34 @@ checks each entry's bounded search prefix. The first query warms the search keys
 before sampling. The scenario uses the fixed pasteboard probe and leaves the
 system clipboard and history store untouched. All five readings are
 informational and appear as `NOT MEASURED` when the scenario is omitted.
+
+## Large untracked folder
+
+Run `sh scripts/prepare-large-untracked.sh`, then run
+`scripts/perf.sh <label> perf-large-untracked` with the frozen release binary.
+The generator works offline and creates `fixtures/large-untracked` with 27,600
+untracked files, including logs and sparse binaries with format signatures.
+The fixture has one empty Git commit and no `.gitignore`. The generator stores
+a SHA-256 digest of sorted relative file paths and apparent sizes under
+`.git/`. The runner recomputes it before launch. Move an older or drifted
+fixture aside and rerun the generator to prepare a fresh copy.
+
+The app starts with an isolated trust store and the Commit dock visible. It opens
+`plans/README.md` and sends 100 keystrokes, alternating insertion and Backspace.
+Edits stay in memory.
+The driver requests background status refreshes during typing to cover short
+scans on a warm cache.
+The record requires the adopted 27,600-entry status and 100 submitted editor
+edits, at least 10 of which must overlap a measured background Git status scan
+between dispatch and presentation. Frame timings use overlap with the
+draw-to-submission interval. Both app memory readings exclude the Git child
+process, whose measured peak RSS was 18 MB.
+
+| Reading | Measurement | Limit |
+|---|---|---|
+| `large_untracked_interactive` | Launch to handled input after the first submitted Project tree frame, as in `perf-open` | 400 ms |
+| `large_untracked_peak_footprint` | macOS lifetime peak physical footprint of the app process, in decimal MB | 300 MB |
+| `large_untracked_typing_frame_p95` | Draw start to submission for typing frames during Git status, nearest-rank p95 | 10 ms |
+| `large_untracked_typing_frame_max` | Draw start to submission for the slowest typing frame during Git status | 20 ms |
+| `large_untracked_typing_latency_max` | Key dispatch to presentation of the edited frame, slowest edit overlapping Git status | 50 ms |
+| `large_untracked_peak_resident` | macOS lifetime peak resident memory of the app process, in decimal MB | 300 MB |
