@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-power-save]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1612,3 +1612,23 @@ informational and appear as `NOT MEASURED` when the scenario is omitted.
 
 The readings cover layout, paint and edit-driven hint shifts. Server response
 time and the cost of applying asynchronous replies fall outside this workload.
+
+## Power Save typing
+
+Run `scripts/perf.sh <label> perf-power-save` with the frozen binary. The
+opt-in workload opens a generated 20,000-call TypeScript buffer and seeds
+parameter hints, diagnostics and usage highlights. It alternates an insert
+and Backspace for 100 keystrokes with Power Save off, then repeats the same
+edits with Power Save on. Each sample runs from key dispatch to the first
+submitted frame that painted the edited buffer revision.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `power_save_off_keystroke_p95` | Typing with parameter hints, TypeScript diagnostics and usage highlights visible | 10 ms |
+| `power_save_on_keystroke_p95` | Typing with TypeScript diagnostics held and hints and usage highlights cleared | 10 ms |
+
+Both readings are informational and show `NOT MEASURED` when the workload
+is omitted. The harness requires a completed record with 100 valid samples
+in each phase. This workload uses in-memory data and measures editor input
+and rendering with each mode active. Server response times and Power Save
+transition time are outside the measured phases.

@@ -11,10 +11,12 @@ fn trust_folder_for_scene(scene: &str) -> bool {
 }
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
-    view.update(cx, |view, _| view.disable_inlay_hints_for_driver());
     view.update(cx, |view, _| view.freeze_server_memory_for_driver());
     if scene != "perf-power-save" {
-        view.update(cx, |view, _| view.hide_highlighting_widget_for_driver());
+        view.update(cx, |view, _| {
+            view.disable_inlay_hints_for_driver();
+            view.hide_highlighting_widget_for_driver();
+        });
     }
     window
         .spawn(cx, async move |cx| {
@@ -1891,6 +1893,20 @@ mod tests {
                 .any(|queries| queries == ["t", "ts", "tsc"])
         );
     }
+
+    #[test]
+    fn the_in_memory_driver_routes_perf_power_save_to_its_workload() {
+        use super::{InMemoryWorkload, in_memory_workload, run_power_save};
+
+        let scene = tempest_ui::state::scenes::find("perf-power-save").unwrap();
+        assert_eq!(scene.steps, &[tempest_ui::state::scenes::Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
+        let run = in_memory_workload(scene.name).expect("in-memory Power Save driver");
+        assert!(std::ptr::fn_addr_eq(
+            run,
+            run_power_save as InMemoryWorkload
+        ));
+    }
 }
 
 async fn run_carets(
@@ -3501,6 +3517,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-debug-attach-picker" => Some(run_debug_attach_picker),
         "perf-structure-nav" => Some(run_structure_nav),
         "perf-inlay" => Some(run_inlay),
+        "perf-power-save" => Some(run_power_save),
         _ => None,
     }
 }
@@ -4649,4 +4666,79 @@ fn scroll_inlay(window: &mut Window, view: Entity<Foundation>) {
         scroll_inlay(window, view);
     });
     window.refresh();
+}
+
+fn run_power_save<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::PowerSaveReadings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_power_save(window, cx))
+                .unwrap_or_else(|| fail("the in-memory Power Save fixture"));
+        })
+        .expect("the Power Save perf window");
+
+        for on in [false, true] {
+            if on {
+                cx.update(|window, cx| {
+                    require_foreground(window);
+                    view.update(cx, |view, cx| view.start_perf_power_save_on(cx))
+                        .unwrap_or_else(|| fail("100 submitted keystrokes with Power Save off"));
+                })
+                .expect("the Power Save transition window");
+            }
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(5),
+                |view| view.perf_power_save_ready(on),
+                "the submitted Power Save phase fixture",
+            )
+            .await;
+
+            for index in 0..PowerSaveReadings::KEY_SAMPLES {
+                let owner = view.clone();
+                cx.update(|window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        require_foreground(window);
+                        owner
+                            .read(cx)
+                            .type_perf_power_save()
+                            .unwrap_or_else(|| fail("Power Save input preparation"));
+                        let key = if index % 2 == 0 { "9" } else { "backspace" };
+                        window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                    });
+                    window.refresh();
+                })
+                .expect("the Power Save input window");
+                language_wait(
+                    view,
+                    cx,
+                    Instant::now() + Duration::from_secs(2),
+                    |_| {
+                        measurement::record(|m| {
+                            m.power_save
+                                .as_ref()
+                                .is_some_and(|run| run.sample_count() > index)
+                        })
+                        .unwrap_or(false)
+                    },
+                    "a submitted Power Save keystroke",
+                )
+                .await;
+            }
+        }
+
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_power_save()
+                .unwrap_or_else(|| fail("100 submitted keystrokes in each Power Save phase"));
+            cx.quit();
+        })
+        .expect("Power Save perf shutdown");
+    })
 }

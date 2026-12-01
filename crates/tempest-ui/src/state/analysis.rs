@@ -86,6 +86,8 @@ impl AnalysisPolicy {
     }
 
     pub fn level(&self, relative: &str) -> Level {
+        #[cfg(test)]
+        POLICY_LEVEL_LOOKUPS.set(POLICY_LEVEL_LOOKUPS.get() + 1);
         self.levels
             .get(relative)
             .map_or(Level::All, |&(level, _)| level)
@@ -146,6 +148,16 @@ impl AnalysisPolicy {
             .map(|(path, &(level, _))| (path.clone(), level))
             .collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static POLICY_LEVEL_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn policy_level_lookups() -> usize {
+    POLICY_LEVEL_LOOKUPS.get()
 }
 
 pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {

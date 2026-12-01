@@ -1904,6 +1904,8 @@ pub struct Measurement {
     pub structure_nav: Option<StructureNavReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inlay: Option<InlayReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_save: Option<PowerSaveReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2186,6 +2188,9 @@ impl Measurement {
         if let Some(run) = &mut self.inlay {
             run.painted(target, at);
         }
+        if let Some(run) = &mut self.power_save {
+            run.painted(target, at);
+        }
         for key in &mut self.completion_keys {
             if key.target == target && key.start <= at {
                 key.painted.push(at);
@@ -2372,6 +2377,9 @@ impl Measurement {
             run.submitted(draw_start, submitted);
         }
         if let Some(run) = &mut self.inlay {
+            run.submitted(draw_start, submitted);
+        }
+        if let Some(run) = &mut self.power_save {
             run.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
@@ -4394,4 +4402,135 @@ impl InlayReadings {
         self.complete = true;
         Ok(())
     }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PowerSaveReadings {
+    pub off_keystrokes: Vec<f64>,
+    pub on_keystrokes: Vec<f64>,
+    pub complete: bool,
+    #[serde(skip)]
+    document: u64,
+    #[serde(skip)]
+    phase_started: f64,
+    #[serde(skip)]
+    on: bool,
+    #[serde(skip)]
+    ready: bool,
+    #[serde(skip)]
+    key: Option<(u64, f64)>,
+    #[serde(skip)]
+    paint: Option<(u64, f64)>,
+}
+
+impl PowerSaveReadings {
+    pub const KEY_SAMPLES: usize = 100;
+
+    pub(crate) fn new(document: u64, at: f64) -> Self {
+        Self {
+            off_keystrokes: Vec::with_capacity(Self::KEY_SAMPLES),
+            on_keystrokes: Vec::with_capacity(Self::KEY_SAMPLES),
+            complete: false,
+            document,
+            phase_started: at,
+            on: false,
+            ready: false,
+            key: None,
+            paint: None,
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    pub fn sample_count(&self) -> usize {
+        if self.on {
+            self.on_keystrokes.len()
+        } else {
+            self.off_keystrokes.len()
+        }
+    }
+
+    pub(crate) fn start_on(&mut self, at: f64) -> Option<()> {
+        if self.on || self.off_keystrokes.len() != Self::KEY_SAMPLES || self.key.is_some() {
+            return None;
+        }
+        self.on = true;
+        self.phase_started = at;
+        self.ready = false;
+        self.paint = None;
+        Some(())
+    }
+
+    pub(crate) fn request_key(&mut self, document: u64, version: u64, at: f64) -> Option<()> {
+        if document != self.document
+            || !self.ready
+            || self.key.is_some()
+            || self.sample_count() == Self::KEY_SAMPLES
+        {
+            return None;
+        }
+        self.key = Some((version, at));
+        Some(())
+    }
+
+    fn painted(&mut self, target: Target, at: f64) {
+        if let Target::Document(doc, version, _) = target
+            && doc == self.document
+            && at >= self.phase_started
+            && self.key.is_none_or(|(_, requested)| at >= requested)
+        {
+            self.paint = Some((version, at));
+        }
+    }
+
+    fn submitted(&mut self, start: f64, end: f64) {
+        let Some(version) = submitted_paint(&mut self.paint, start, end) else {
+            return;
+        };
+        self.ready = true;
+        if let Some((expected, at)) = self.key
+            && version == expected
+        {
+            self.key = None;
+            let samples = if self.on {
+                &mut self.on_keystrokes
+            } else {
+                &mut self.off_keystrokes
+            };
+            samples.push(end - at);
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> Option<()> {
+        if self.off_keystrokes.len() != Self::KEY_SAMPLES
+            || self.on_keystrokes.len() != Self::KEY_SAMPLES
+        {
+            return None;
+        }
+        self.complete = true;
+        Some(())
+    }
+}
+
+#[test]
+fn power_save_samples_require_the_edited_revision_in_a_submitted_frame() {
+    let mut run = PowerSaveReadings::new(1, 0.);
+    run.painted(Target::Document(1, 0, 0), 1.);
+    run.submitted(0., 2.);
+    assert!(run.ready());
+    assert_eq!(run.request_key(1, 1, 2.), Some(()));
+    run.painted(Target::Document(1, 0, 0), 3.);
+    run.submitted(3., 4.);
+    run.painted(Target::Document(2, 1, 0), 5.);
+    run.submitted(5., 6.);
+    assert_eq!(run.sample_count(), 0);
+    run.painted(Target::Document(1, 1, 0), 7.);
+    run.submitted(6., 6.5);
+    assert_eq!(run.sample_count(), 0);
+    run.submitted(7., 8.);
+    assert_eq!(run.off_keystrokes, [6.]);
+    assert_eq!(run.start_on(8.), None);
+    assert_eq!(run.finish(), None);
 }

@@ -3415,3 +3415,207 @@ impl crate::foundation::Foundation {
         .size_full()
     }
 }
+
+const POWER_SAVE_CALL: &str = "consume(123);\n";
+const POWER_SAVE_MARKED_ROWS: usize = 128;
+const POWER_SAVE_SERVER: tempest_lsp::lifecycle::ServerId = tempest_lsp::lifecycle::ServerId(1);
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_power_save(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::{
+            analysis::SYNTAX_SERVER,
+            diagnostics::{Diagnostic, Severity},
+            lsp::InlayHint,
+            measurement::PowerSaveReadings,
+        };
+        use tempest_lsp::{
+            capabilities::ServerCapabilities,
+            highlight, inlay_hints,
+            lifecycle::{Connection, Encoding},
+            rpc::Router,
+        };
+
+        self.set_power_save(false, cx);
+        self.settings.inlay_enabled = true;
+        self.settings.inlay_parameter_names = true;
+        self.settings.usage_highlight = true;
+        self.settings.eslint_enabled = false;
+        self.settings.project_errors = false;
+
+        // Keep the normal usage painter enabled with a closed in-memory
+        // transport. The generated document has no disk identity or server session.
+        let router = {
+            let runtime = tokio::runtime::Builder::new_current_thread().build().ok()?;
+            let _entered = runtime.enter();
+            Router::start(tokio::io::empty(), tokio::io::sink(), None).0
+        };
+        self.lsp_status.connection = Some(Connection {
+            router,
+            encoding: Encoding::Utf8,
+            capabilities: std::sync::Arc::new(ServerCapabilities {
+                document_highlight: true,
+                ..Default::default()
+            }),
+            generation: 1,
+            process_id: 0,
+        });
+
+        let file = self.project_root.as_ref()?.join("perf-power-save.ts");
+        let id = self.documents.request_open(file, None)?.id;
+        let mut text = POWER_SAVE_CALL.repeat(20_000);
+        text.push_str("const invalid = ;\n");
+        let doc = self.documents.get_mut(id)?;
+        doc.buffer = Some(tempest_text::Buffer::new(&text));
+        doc.typescript_published = Some(1);
+        self.sync_analysis(cx);
+
+        let doc = self.documents.get_mut(id)?;
+        let rows = || (0..POWER_SAVE_MARKED_ROWS).map(|row| row * POWER_SAVE_CALL.len());
+        doc.inlay_hints.replace(
+            0..text.len(),
+            rows()
+                .map(|start| InlayHint {
+                    byte: start + "consume(".len(),
+                    label: "value:".into(),
+                    kind: inlay_hints::Kind::Parameter,
+                    padding_left: false,
+                    padding_right: true,
+                })
+                .collect(),
+        );
+        doc.usages.replace(
+            rows()
+                .map(|start| (start..start + "consume".len(), highlight::Kind::Read))
+                .collect(),
+        );
+        let server = POWER_SAVE_SERVER;
+        let version = doc.version;
+        let visible = rows()
+            .map(|start| {
+                Diagnostic::local(
+                    server,
+                    start..start + "consume".len(),
+                    Severity::Error,
+                    "typescript",
+                    None,
+                    "Cannot find name 'consume'.".into(),
+                )
+            })
+            .collect();
+        doc.diagnostic_store(server)
+            .receive_local(server, visible, version, version);
+        let syntax_byte = text.len() - 2;
+        let syntax = Diagnostic::local(
+            SYNTAX_SERVER,
+            syntax_byte..syntax_byte + 1,
+            Severity::Error,
+            "syntax",
+            None,
+            "Unexpected `;`".into(),
+        );
+        doc.diagnostic_store(SYNTAX_SERVER).receive_local(
+            SYNTAX_SERVER,
+            vec![syntax],
+            version,
+            version,
+        );
+
+        record(|m| m.power_save = Some(PowerSaveReadings::new(id, now())))?;
+        self.place_navigation(id, "consume".len(), cx);
+        self.focus_editor(window, cx);
+        Some(())
+    }
+
+    pub fn start_perf_power_save_on(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
+        record(|m| m.power_save.as_mut()?.start_on(now())).flatten()?;
+        self.set_power_save(true, cx);
+        // The seeded hints have no live request owner. Remove them at the
+        // same phase boundary at which Power Save retires live hints.
+        self.disable_inlay_hints_for_driver();
+        Some(())
+    }
+
+    pub fn perf_power_save_ready(&self, on: bool) -> bool {
+        use crate::state::measurement::PowerSaveReadings;
+
+        self.power_save() == on
+            && self.active_syntax_ready()
+            && self.documents.active().is_some_and(|doc| {
+                let (typescript, other) = if on {
+                    (&doc.held, &doc.diagnostics)
+                } else {
+                    (&doc.diagnostics, &doc.held)
+                };
+                typescript
+                    .entries
+                    .iter()
+                    .any(|row| row.server == POWER_SAVE_SERVER)
+                    && !other
+                        .entries
+                        .iter()
+                        .any(|row| row.server == POWER_SAVE_SERVER)
+                    && doc.inlay_hints.snapshot().is_empty() == on
+                    && doc.usages.ranges.is_empty() == on
+            })
+            && record(|m| m.power_save.as_ref().is_some_and(PowerSaveReadings::ready)) == Some(true)
+    }
+
+    pub fn type_perf_power_save(&self) -> Option<()> {
+        let doc = self.documents.active()?;
+        record(|m| {
+            m.power_save
+                .as_mut()?
+                .request_key(doc.id, doc.version + 1, now())
+        })
+        .flatten()
+    }
+
+    pub fn finish_perf_power_save(&self) -> Option<()> {
+        record(|m| m.power_save.as_mut()?.finish()).flatten()
+    }
+}
+
+#[gpui::test]
+fn power_save_workload_samples_typing_with_both_settings(cx: &mut gpui::TestAppContext) {
+    use crate::{refactor_test_support::Workbench, state::measurement::PowerSaveReadings};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let _session = tests::SessionGuard::new();
+    let submit = |work: &mut Workbench| {
+        work.visual.update(|window, app| {
+            let started = now();
+            window.refresh();
+            window.draw(app).clear(app);
+            record(|m| m.submitted(started, now(), None, None));
+        });
+        work.settle();
+    };
+    work.update(|view, window, cx| {
+        window.activate_window();
+        view.begin_perf_power_save(window, cx).unwrap();
+    });
+    submit(&mut work);
+
+    for on in [false, true] {
+        if on {
+            work.update(|view, _, cx| view.start_perf_power_save_on(cx).unwrap());
+            submit(&mut work);
+        }
+        assert!(work.read(|view, _| view.perf_power_save_ready(on)));
+        for index in 0..PowerSaveReadings::KEY_SAMPLES {
+            work.read(|view, _| view.type_perf_power_save().unwrap());
+            work.keys(if index % 2 == 0 { "9" } else { "backspace" });
+            submit(&mut work);
+            assert_eq!(
+                record(|m| m.power_save.as_ref().unwrap().sample_count()),
+                Some(index + 1)
+            );
+        }
+    }
+    work.read(|view, _| view.finish_perf_power_save().unwrap());
+}

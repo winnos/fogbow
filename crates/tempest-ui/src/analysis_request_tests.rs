@@ -618,3 +618,31 @@ fn leaving_power_save_requests_hints_usages_the_bulb_and_auto_completion_again(
         assert_absent(server, from, "resume.ts", &[OPEN]);
     });
 }
+
+#[gpui::test]
+fn the_gate_reads_only_cached_fields_on_the_keystroke_path(cx: &mut TestAppContext) {
+    use crate::state::analysis::{Passive, policy_level_lookups};
+
+    fixture(cx, |work, _| {
+        let id = open(work, "cached.ts");
+        work.update(|view, _, cx| {
+            // The status widget reads the own level for its label. Test the
+            // passive producers independently of that status presentation.
+            view.hide_highlighting_widget_for_driver();
+            cx.notify();
+        });
+        for on in [false, true] {
+            power_save(work, on);
+            let before = policy_level_lookups();
+            let version = work.read(|view, _| view.documents.get(id).unwrap().version);
+            work.keys("9 backspace");
+            draw(work);
+            work.read(|view, _| {
+                let doc = view.documents.get(id).unwrap();
+                assert_eq!(doc.version, version + 2);
+                assert_eq!(view.analysis_allows(Passive::InlayHints, doc), !on);
+            });
+            assert_eq!(policy_level_lookups() - before, 0, "Power Save {on}");
+        }
+    });
+}

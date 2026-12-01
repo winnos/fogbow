@@ -2802,6 +2802,12 @@ pub const SCENES: &[Scene] = &[
             Step::Analysis(AnalysisScene::CodeStyleUnread),
         ],
     },
+    Scene {
+        name: "perf-power-save",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

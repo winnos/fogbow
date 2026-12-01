@@ -2278,6 +2278,56 @@ class InlayTests(unittest.TestCase):
         ])
 
 
+
+class PowerSaveTests(unittest.TestCase):
+    def record(self):
+        return {"power_save": {
+            "complete": True,
+            "off_keystrokes": [18] * 5 + [12] + [8] * 94,
+            "on_keystrokes": [15] * 5 + [9] + [7] * 94,
+        }}
+
+    def test_opt_in(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn("perf-power-save", perf.SCENARIOS)
+        with patch.object(sys, "argv", ["perf.sh", "debug", "perf-power-save"]):
+            self.assertEqual(perf.arguments().scenarios, ["perf-power-save"])
+
+    def test_readings_are_informational(self):
+        values = perf.power_save_readings(self.record())
+        self.assertEqual(values, {
+            "power_save_off_keystroke_p95": 12, "power_save_on_keystroke_p95": 9,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith("power_save_")], [
+            "power_save_off_keystroke_p95 | informational | 12.000 ms | informational; above report threshold 10 ms",
+            "power_save_on_keystroke_p95 | informational | 9.000 ms | informational; report above 10 ms",
+        ])
+
+    def test_incomplete_or_invalid_workload_is_rejected(self):
+        for field, value, error in [
+            ("complete", False, "completed workload"),
+            ("off_keystrokes", [1] * 99, "exactly 100"),
+            ("on_keystrokes", [1] * 101, "exactly 100"),
+            ("on_keystrokes", [1] * 99 + [float("nan")], "invalid timing"),
+        ]:
+            with self.subTest(field=field, error=error):
+                record = self.record()
+                record["power_save"][field] = value
+                with self.assertRaisesRegex(RuntimeError, error):
+                    perf.power_save_readings(record)
+
+    def test_omitted_workload_reports_both_unmeasured_rows(self):
+        rows, missed = perf.compare({}, perf.power_save_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith("power_save_")], [
+            "power_save_off_keystroke_p95 | informational | n/a | NOT MEASURED",
+            "power_save_on_keystroke_p95 | informational | n/a | NOT MEASURED",
+        ])
+
 if __name__ == '__main__':
     import sys
 
