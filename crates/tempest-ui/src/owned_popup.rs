@@ -15,6 +15,7 @@ pub(crate) enum Owned {
     HistoryFilter(DocumentId),
     Tsconfig(Vec<std::path::PathBuf>),
     SurroundWith,
+    PostfixExpression,
 }
 
 impl Foundation {
@@ -32,7 +33,7 @@ impl Foundation {
         self.close_completion();
         // The editor's Escape handler runs before the popup's key handler.
         self.end_snippet(cx);
-        self.begin_popup(true, window, cx);
+        self.begin_popup(kind != Owned::PostfixExpression, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(Session {
             state,
@@ -73,6 +74,7 @@ impl Foundation {
             Some(Owned::HistoryFilter(id)) => self.history_filter_key(*id, key, window, cx),
             Some(Owned::Tsconfig(_)) => self.tsconfig_chooser_key(key, window, cx),
             Some(Owned::SurroundWith) => self.surround_with_key(event, window, cx),
+            Some(Owned::PostfixExpression) => self.postfix_expression_key(event, window, cx),
             None => false,
         }
     }
@@ -83,6 +85,7 @@ impl Foundation {
             Some(Owned::HistoryFilter(id)) => self.sync_history_filter_input(*id, cx),
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
             Some(Owned::SurroundWith) => self.sync_surround_with(),
+            Some(Owned::PostfixExpression) => {}
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -103,6 +106,7 @@ impl Foundation {
             Owned::HistoryFilter(_) => None,
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
             Owned::SurroundWith => self.render_surround_with(a, window, cx),
+            Owned::PostfixExpression => self.render_postfix_expression(a, window, cx),
         }
     }
 

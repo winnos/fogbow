@@ -207,3 +207,54 @@ fn typing_after_the_dot_filters_the_merged_reply(cx: &mut TestAppContext) {
     assert_eq!(h.requests(), 1);
     h.shutdown();
 }
+
+#[gpui::test]
+fn chooser_selects_the_outer_expression_at_each_matching_caret(cx: &mut TestAppContext) {
+    let source = "a.b + c.d.not;\na.b + c.d.not;";
+    let mut h = setup(cx, source, &[]);
+    let carets: Vec<_> = source
+        .match_indices(".not")
+        .map(|(start, key)| Selection::caret(start + key.len()))
+        .collect();
+    h.owner.update(&mut h.v, |view, _| {
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .selections = SelectionSet {
+            selections: carets.clone(),
+        };
+    });
+    h.open();
+    wait(&mut h, ".not");
+    h.v.simulate_keystrokes("tab");
+    h.until(|view| view.owned_popup() == Some(&crate::owned_popup::Owned::PostfixExpression));
+    h.owner.read_with(&h.v, |view, _| {
+        assert!(view.line_input.is_none());
+        assert_eq!(
+            view.popup
+                .as_ref()
+                .unwrap()
+                .state
+                .items
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            ["c.d", "a.b + c.d"]
+        );
+        assert_eq!(
+            view.postfix_expression_highlight(view.documents.active().unwrap()),
+            Some(6..9)
+        );
+    });
+    h.v.simulate_keystrokes("z down");
+    h.owner.read_with(&h.v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(view.postfix_expression_highlight(doc), Some(0..9));
+    });
+    assert_eq!(h.text(), source);
+    h.v.simulate_keystrokes("enter");
+    assert_eq!(h.text(), "!(a.b + c.d);\n!(a.b + c.d);");
+    h.v.simulate_keystrokes("cmd-z");
+    assert_eq!(h.text(), source);
+    h.shutdown();
+}

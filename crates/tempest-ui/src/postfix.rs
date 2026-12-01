@@ -10,15 +10,18 @@ use tempest_text::{Buffer, Change, EditKind, Selection, SelectionSet, Transactio
 
 use crate::{
     foundation::Foundation,
-    refactor_gen::script_language,
+    owned_popup::Owned,
+    refactor_gen::{List as PickerList, script_language},
     state::{
         completion::{self, List, Requesting},
         completion_accept::{AcceptItem, map_selection},
         documents::{Document, DocumentId, Indentation},
         lsp::{CompletionAnswer, ItemAnswer, edits_conflict},
+        popup::{Effect, Item, Popup},
         postfix::{self, Template},
         snippet::{self, SnippetSession},
     },
+    theme_adapter::ThemeAdapter,
 };
 
 pub(crate) struct Input {
@@ -234,7 +237,12 @@ impl Foundation {
         let Some(session) = self.postfix_session(template) else {
             return false;
         };
-        self.apply_postfix(&session, 0, window, cx)
+        if session.choices.len() > 1 {
+            self.open_postfix_expression(session, window, cx);
+            true
+        } else {
+            self.apply_postfix(&session, 0, window, cx)
+        }
     }
 
     fn postfix_session(&self, template: &'static Template) -> Option<Session> {
@@ -313,9 +321,119 @@ impl Foundation {
         window.notify_text_input_changed(&self.focus_handle);
         true
     }
+
+    fn open_postfix_expression(
+        &mut self,
+        session: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
+        let labels = session
+            .choices
+            .iter()
+            .map(|candidate| Item {
+                text: buffer
+                    .slice(candidate.range.clone())
+                    .unwrap()
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                enabled: true,
+            })
+            .collect();
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        self.open_owned_popup(
+            Owned::PostfixExpression,
+            Popup::list_only(labels, max),
+            window,
+            cx,
+        );
+        self.refactor_gen.postfix_expression = Some(session);
+    }
+
+    pub(crate) fn postfix_expression_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let popup = self.popup.as_mut().unwrap();
+        match popup
+            .state
+            .key(if key.key == "tab" { "enter" } else { &key.key })
+        {
+            Effect::Move => {
+                popup
+                    .scroll
+                    .scroll_to_item(popup.state.selected.unwrap(), ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            Effect::Accept(index) => self.accept_postfix_expression(index, window, cx),
+            Effect::Close => self.close_popup(window, cx),
+            Effect::None => return !key.modifiers.platform && !key.modifiers.control,
+        }
+        true
+    }
+
+    pub(crate) fn clear_postfix_expression(&mut self) {
+        self.refactor_gen.postfix_expression = None;
+    }
+
+    fn accept_postfix_expression(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.owned_popup() != Some(&Owned::PostfixExpression) {
+            return;
+        }
+        let Some(session) = self.refactor_gen.postfix_expression.take() else {
+            return;
+        };
+        self.close_popup(window, cx);
+        self.apply_postfix(&session, index, window, cx);
+    }
+
+    pub(crate) fn postfix_expression_highlight(&self, doc: &Document) -> Option<Range<usize>> {
+        if self.owned_popup() != Some(&Owned::PostfixExpression) {
+            return None;
+        }
+        let session = self.refactor_gen.postfix_expression.as_ref()?;
+        if doc.id != session.document || doc.version != session.version {
+            return None;
+        }
+        let state = &self.popup.as_ref()?.state;
+        let index = state.filtered.get(state.selected?)?.index;
+        Some(session.choices.get(index)?.range.clone())
+    }
+
+    pub(crate) fn render_postfix_expression(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let session = self.refactor_gen.postfix_expression.as_ref()?;
+        self.render_refactor_gen_list(
+            PickerList {
+                id: "postfix-expression-popup",
+                anchor: session.selections.selections[0].head,
+                placeholder: "",
+                mnemonic: |_| None,
+                accept: Self::accept_postfix_expression,
+            },
+            a,
+            window,
+            cx,
+        )
+    }
 }
 
-struct Session {
+pub(crate) struct Session {
     document: DocumentId,
     version: u64,
     selections: SelectionSet,
@@ -471,5 +589,43 @@ impl Session {
             transaction: Transaction::new(changes, self.selections.clone(), after),
             stops,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        refactor_test_support::Workbench, state::postfix::TEMPLATES, theme_adapter::length,
+    };
+    use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn chooser_flips_at_the_bottom_edge(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let mut work = Workbench::new(root.path(), cx);
+        work.visual
+            .simulate_resize(size(length(850.), length(570.)));
+        let source = "read();\n".repeat(60) + "a.b + c.d.not";
+        let file = work.write("sample.ts", &source);
+        work.open(&file);
+        work.update(|view, _, cx| view.select_at(source.len(), false, false, cx));
+        work.settle();
+        work.update(|view, window, cx| {
+            let template = TEMPLATES
+                .iter()
+                .find(|template| template.key == "not")
+                .unwrap();
+            let session = view.postfix_session(template).unwrap();
+            view.open_postfix_expression(session, window, cx);
+        });
+        work.settle();
+        let panel = work.bounds("postfix-expression-popup").unwrap();
+        let (anchor, area) = work
+            .update(|view, window, cx| view.caret_anchor_rect(source.len(), window, cx).unwrap());
+        assert!(anchor.y + anchor.height > area.y + area.height - f32::from(panel.size.height));
+        assert!(
+            f32::from(panel.bottom()) <= anchor.y,
+            "{panel:?}, {anchor:?}"
+        );
     }
 }
