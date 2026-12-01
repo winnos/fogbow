@@ -12,7 +12,10 @@ use tempest_project::{DocumentKey, open_file};
 use tempest_syntax::{SyntaxState, class_shape::class_at, language_for_path};
 use tempest_ui::state::{
     documents::Documents,
-    generate::{AccessorTarget, Checklist, Command as Generate, accessor_plan},
+    generate::{
+        AccessorTarget, Checklist, Command as Generate, accessor_plan,
+        implement::{implementations, is_implementation_fix},
+    },
     lsp::{Answer, Command, Environment, Event, Query, Session},
     refactor::{Application, Direction, Sources, WorkspaceHistory},
 };
@@ -23,7 +26,9 @@ struct Client<'a> {
     connection: Connection,
     key: &'a DocumentKey,
     version: u64,
+    protocol: i32,
     root: &'a Path,
+    diagnostics: Vec<tempest_lsp::diagnostics::Diagnostic>,
 }
 
 impl Client<'_> {
@@ -84,7 +89,8 @@ fn with_typescript(source: &str, exercise: impl AsyncFnOnce(&Client<'_>, Documen
             });
             let result = AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(60), async {
                 let mut ready = None;
-                let connection = loop {
+                let mut protocol = None;
+                let (connection, diagnostics) = loop {
                     match events.recv().await.expect("server session ended") {
                         Event::State {
                             connection: Some(connection),
@@ -95,8 +101,20 @@ fn with_typescript(source: &str, exercise: impl AsyncFnOnce(&Client<'_>, Documen
                             ..
                         }
                         | Event::Error(reason) => panic!("{reason}"),
-                        Event::Diagnostics { key: published, .. } if published == key => {
-                            break ready.expect("diagnostics before Ready");
+                        Event::Synced {
+                            key: synced,
+                            local,
+                            protocol: acknowledged,
+                            ..
+                        } if synced == key && local == version => {
+                            protocol = Some(acknowledged);
+                        }
+                        Event::Diagnostics {
+                            key: published,
+                            batch,
+                            ..
+                        } if published == key => {
+                            break (ready.expect("diagnostics before Ready"), batch.diagnostics);
                         }
                         _ => {}
                     }
@@ -108,7 +126,9 @@ fn with_typescript(source: &str, exercise: impl AsyncFnOnce(&Client<'_>, Documen
                         connection,
                         key: &key,
                         version,
+                        protocol: protocol.expect("diagnostics before document synchronization"),
                         root: &root,
+                        diagnostics,
                     },
                     documents,
                 )
@@ -128,6 +148,94 @@ fn with_typescript(source: &str, exercise: impl AsyncFnOnce(&Client<'_>, Documen
                 .expect("pinned Generate requests timed out");
             assert_eq!(pids, [pid], "the warm launcher ran once");
         });
+}
+
+#[test]
+fn implement_requests_a_code_fix_without_published_diagnostics() {
+    const SOURCE: &str =
+        "// @ts-nocheck\ninterface Named { label(): string }\nclass Account implements Named {}\n";
+    with_typescript(SOURCE, async |client, _| {
+        assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+        let start = SOURCE.find("Account").unwrap();
+        let range = start..start + "Account".len();
+        let Answer::CodeActions(actions) = client
+            .request(Query::CodeFixes {
+                range,
+                codes: vec![2420],
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected TypeScript code actions");
+        };
+        assert!(actions.iter().any(is_implementation_fix), "{actions:?}");
+    });
+}
+
+#[test]
+fn implement_applies_only_checked_interface_and_abstract_members() {
+    const SOURCE: &str = "// @ts-nocheck
+interface Named { label(): string; code(): number; }
+abstract class Base { protected abstract reset(): void; }
+class Account extends Base implements Named {
+    balance = 0;
+}
+";
+    with_typescript(SOURCE, async |client, mut documents| {
+        let doc = documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), buffer).unwrap();
+        let class = class_at(&syntax.snapshot(), buffer, SOURCE.find("Account").unwrap()).unwrap();
+        let sources = Sources::capture(&documents, |key| {
+            (key == client.key).then_some((client.version, client.protocol))
+        });
+        let target = || AccessorTarget {
+            key: client.key,
+            version: client.version,
+            encoding: client.connection.encoding,
+            sources: &sources,
+            root: client.root,
+        };
+        let candidates =
+            implementations(target(), &class, async |query| client.request(query).await)
+                .await
+                .unwrap();
+        assert_eq!(candidates.names().len(), 3, "{:?}", candidates.names());
+        let selected = candidates
+            .names()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, name)| (name != "code").then_some(index));
+        let plan = candidates.plan(target(), selected).unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        let doc = documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let text = buffer.serialize();
+        assert!(text.contains("protected reset(): void {"), "{text}");
+        assert!(text.contains("label(): string {"), "{text}");
+        assert!(!text.contains("code(): number {"), "{text}");
+        assert_eq!(text.matches("Method not implemented.").count(), 2, "{text}");
+        let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), buffer).unwrap();
+        assert!(!syntax.tree().root_node().has_error(), "{text}");
+        assert!(
+            history
+                .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            SOURCE
+        );
+    });
 }
 
 #[test]

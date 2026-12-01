@@ -20,7 +20,11 @@ use crate::{
         anchored::{Side, room},
         dialog::Dialog,
         documents::{Document, DocumentId},
-        generate::{AccessorTarget, Checklist, Command, accessor_plan, generate, hover_type, rows},
+        generate::{
+            AccessorTarget, Checklist, Command, accessor_plan, generate, hover_type,
+            implement::{Implementations, implementations},
+            rows,
+        },
         lsp::{Answer, Command as LspCommand, Query},
         popup::{Effect, Item, Popup},
         snippet::SnippetSession,
@@ -39,6 +43,7 @@ pub(crate) struct Session {
     commands: Vec<Option<Command>>,
     rows: Vec<Item>,
     checklist: Option<Checklist>,
+    implementations: Option<Implementations>,
 }
 
 impl Session {
@@ -111,8 +116,26 @@ impl Foundation {
             commands,
             rows,
             checklist: None,
+            implementations: None,
         });
         self.show_generate_menu(window, cx);
+    }
+
+    pub(crate) fn open_generate_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_generate(window, cx);
+        if let Some(index) = self.refactor_gen.generate.as_ref().and_then(|session| {
+            session
+                .commands
+                .iter()
+                .position(|row| *row == Some(command))
+        }) {
+            self.accept_generate(index, window, cx);
+        }
     }
 
     fn show_generate_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -158,7 +181,7 @@ impl Foundation {
     }
 
     fn accept_generate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.refactor_gen.generate.as_mut() else {
+        let Some(session) = self.refactor_gen.generate.as_ref() else {
             return;
         };
         if !session.rows.get(index).is_some_and(|row| row.enabled) {
@@ -167,9 +190,23 @@ impl Foundation {
         let Some((command, shape)) = session.commands[index].zip(session.shape.as_ref()) else {
             return;
         };
+        if command == Command::Implement {
+            let shape = shape.clone();
+            self.load_implementations(shape, window, cx);
+            return;
+        }
         let checklist = Checklist::new(command, shape, session.typescript);
-        let items = checklist.items(shape);
-        session.checklist = Some(checklist);
+        self.show_generate_checklist(checklist, window, cx);
+    }
+
+    fn show_generate_checklist(
+        &mut self,
+        checklist: Checklist,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = checklist.items();
+        self.refactor_gen.generate.as_mut().unwrap().checklist = Some(checklist);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.open_owned_popup(
             Owned::GenerateMembers,
@@ -245,6 +282,30 @@ impl Foundation {
         let checklist = session.checklist.as_ref().unwrap();
         if checklist.command == Command::Accessors {
             self.start_generate_accessors(session, window, cx);
+            return;
+        }
+        if checklist.command == Command::Implement {
+            if let (Some(key), Some(root), Some(connection)) = (
+                doc.key(),
+                self.project_root.as_ref(),
+                self.lsp_status.connection.as_ref(),
+            ) {
+                let sources = self.refactor_sources();
+                let result = session.implementations.as_ref().unwrap().plan(
+                    AccessorTarget {
+                        key,
+                        version: session.version,
+                        encoding: connection.encoding,
+                        sources: &sources,
+                        root,
+                    },
+                    checklist.selected(),
+                );
+                match result {
+                    Ok(plan) => self.start_refactor(plan, Origin::new("Implement Members"), cx),
+                    Err(error) => self.generate_failed(Command::Implement, error, cx),
+                }
+            }
             return;
         }
         let shape = session.shape.as_ref().unwrap();
@@ -323,7 +384,11 @@ impl Foundation {
             self.lsp_status.connection.as_ref(),
             self.project_root.clone(),
         ) else {
-            self.generate_failed("TypeScript server unavailable".into(), cx);
+            self.generate_failed(
+                Command::Accessors,
+                "TypeScript server unavailable".into(),
+                cx,
+            );
             return;
         };
         let encoding = connection.encoding;
@@ -378,18 +443,106 @@ impl Foundation {
                 }
                 match result {
                     Ok(plan) => view.start_refactor(plan, Origin::new("Generate Accessors"), cx),
-                    Err(error) => view.generate_failed(error, cx),
+                    Err(error) => view.generate_failed(Command::Accessors, error, cx),
                 }
             });
         })
         .detach();
     }
 
-    fn generate_failed(&mut self, message: String, cx: &mut Context<Self>) {
-        self.replace_dialog(Some(Dialog::notice(
-            "Cannot generate accessors".into(),
-            message,
-        )));
+    fn load_implementations(
+        &mut self,
+        shape: ClassShape,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(target), Some(connection), Some(root)) = (
+            self.intentions_target(),
+            self.lsp_status.connection.as_ref(),
+            self.project_root.clone(),
+        ) else {
+            return;
+        };
+        let encoding = connection.encoding;
+        let generation = self.popup_generation;
+        let sources = self.refactor_sources();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = implementations(
+                AccessorTarget {
+                    key: &target.key,
+                    version: target.version,
+                    encoding,
+                    sources: &sources,
+                    root: &root,
+                },
+                &shape,
+                async |query| {
+                    let incoming = this
+                        .update_in(cx, |view, _, _| {
+                            if view.generate_lookup_is_current(generation, &target) {
+                                view.intentions_request(&target, query)
+                            } else {
+                                None
+                            }
+                        })
+                        .ok()
+                        .flatten()
+                        .ok_or("The document changed")?;
+                    incoming
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                if !view.generate_lookup_is_current(generation, &target) {
+                    return;
+                }
+                match result {
+                    Ok(members) if !members.names().is_empty() => {
+                        let checklist =
+                            Checklist::members(Command::Implement, members.names().iter().cloned());
+                        view.refactor_gen.generate.as_mut().unwrap().implementations =
+                            Some(members);
+                        view.show_generate_checklist(checklist, window, cx);
+                    }
+                    Ok(_) => {
+                        view.close_popup(window, cx);
+                        view.generate_failed(Command::Implement, "No missing members".into(), cx);
+                    }
+                    Err(error) => {
+                        view.close_popup(window, cx);
+                        view.generate_failed(Command::Implement, error, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn generate_lookup_is_current(
+        &self,
+        generation: u64,
+        target: &crate::state::intention_bulb::Target,
+    ) -> bool {
+        self.popup_generation == generation
+            && self.owned_popup() == Some(&Owned::Generate)
+            && self.intentions_target().as_ref() == Some(target)
+            && self
+                .refactor_gen
+                .generate
+                .as_ref()
+                .is_some_and(|session| session.current(self).is_some())
+    }
+
+    fn generate_failed(&mut self, command: Command, message: String, cx: &mut Context<Self>) {
+        let operation = if command == Command::Accessors {
+            "generate accessors".into()
+        } else {
+            command.title().to_lowercase()
+        };
+        self.replace_dialog(Some(Dialog::notice(format!("Cannot {operation}"), message)));
         cx.notify();
     }
 

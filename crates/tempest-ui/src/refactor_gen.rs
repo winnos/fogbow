@@ -58,6 +58,20 @@ pub(crate) fn register(
             }
         }))
     })
+    .when(
+        ActionId::ImplementMembers.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ImplementMembers, window, cx| {
+                    this.open_generate_command(
+                        crate::state::generate::Command::Implement,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+        },
+    )
 }
 
 pub(crate) struct List {

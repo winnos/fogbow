@@ -460,6 +460,10 @@ pub enum Query {
     Definitions {
         byte: usize,
     },
+    CodeFixes {
+        range: std::ops::Range<usize>,
+        codes: Vec<i64>,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -1636,6 +1640,35 @@ async fn request_at_version(
                 })
                 .collect(),
         ),
+        Query::CodeFixes { range, codes } => {
+            let range = Range {
+                start: position(range.start),
+                end: position(range.end),
+            };
+            let diagnostics = codes
+                .into_iter()
+                .map(|code| Diagnostic {
+                    range,
+                    severity: Some(1),
+                    code: Some(code.into()),
+                    source: Some("ts".into()),
+                    message: String::new(),
+                    tags: Vec::new(),
+                    data: None,
+                })
+                .collect::<Vec<_>>();
+            Answer::CodeActions(
+                code_action::request(
+                    connection,
+                    &uri,
+                    range,
+                    &diagnostics,
+                    &["quickfix"],
+                    code_action::Trigger::Invoked,
+                )
+                .await?,
+            )
+        }
     })
 }
 

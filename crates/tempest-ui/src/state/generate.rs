@@ -11,6 +11,8 @@ use tempest_text::{Buffer, Change, SelectionSet, Transaction};
 
 use super::{documents::Indentation, lsp::HoverAnswer, popup::Item};
 
+pub mod implement;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
     Constructor,
@@ -62,7 +64,20 @@ pub fn rows(
         })
         .map(|command| {
             let reason = match command {
-                Command::Implement | Command::Override => Some("Member lookup unavailable"),
+                Command::Implement => shape.map_or(Some("Incomplete class body"), |shape| {
+                    if declaration_file || shape.ambient {
+                        Some("Declaration only")
+                    } else if shape.name.is_none() {
+                        Some("Class name required")
+                    } else if shape.implements.is_empty() && shape.extends.is_empty() {
+                        Some("No interface or base class")
+                    } else if !accessor_server {
+                        Some("TypeScript server unavailable")
+                    } else {
+                        None
+                    }
+                }),
+                Command::Override => Some("Member lookup unavailable"),
                 Command::TestFile => Some("Test file creation unavailable"),
                 _ => shape.map_or(Some("Incomplete class body"), |shape| {
                     if declaration_file || shape.ambient {
@@ -206,29 +221,42 @@ fn accessor_name(name: &str) -> Option<&str> {
 
 pub struct Checklist {
     pub command: Command,
-    fields: Vec<Field>,
+    choices: Vec<(usize, Item)>,
     checked: Vec<bool>,
 }
 
 impl Checklist {
     pub fn new(command: Command, shape: &ClassShape, typescript: bool) -> Self {
-        let fields = fields(shape, command, typescript);
-        let checked = fields.iter().map(|field| field.reason.is_none()).collect();
+        let choices = fields(shape, command, typescript)
+            .into_iter()
+            .map(|field| {
+                let name = shape.members[field.member].name.as_ref().unwrap();
+                (field.member, item(&name.text, field.reason))
+            })
+            .collect();
+        Self::from_choices(command, choices)
+    }
+
+    pub fn members(command: Command, names: impl IntoIterator<Item = String>) -> Self {
+        let choices = names
+            .into_iter()
+            .map(|name| item(&name, None))
+            .enumerate()
+            .collect();
+        Self::from_choices(command, choices)
+    }
+
+    fn from_choices(command: Command, choices: Vec<(usize, Item)>) -> Self {
+        let checked = choices.iter().map(|(_, item)| item.enabled).collect();
         Self {
             command,
-            fields,
+            choices,
             checked,
         }
     }
 
-    pub fn items(&self, shape: &ClassShape) -> Vec<Item> {
-        self.fields
-            .iter()
-            .map(|field| {
-                let name = shape.members[field.member].name.as_ref().unwrap();
-                item(&name.text, field.reason)
-            })
-            .collect()
+    pub fn items(&self) -> Vec<Item> {
+        self.choices.iter().map(|(_, item)| item.clone()).collect()
     }
 
     pub fn checked(&self, row: usize) -> bool {
@@ -236,22 +264,22 @@ impl Checklist {
     }
 
     pub fn set_all(&mut self, checked: bool) {
-        for (selected, field) in self.checked.iter_mut().zip(&self.fields) {
-            *selected = checked && field.reason.is_none();
+        for (selected, (_, item)) in self.checked.iter_mut().zip(&self.choices) {
+            *selected = checked && item.enabled;
         }
     }
 
     pub fn toggle(&mut self, row: usize) {
-        if self.fields[row].reason.is_none() {
+        if self.choices[row].1.enabled {
             self.checked[row] = !self.checked[row];
         }
     }
 
     pub fn selected(&self) -> impl Iterator<Item = usize> + '_ {
-        self.fields
+        self.choices
             .iter()
             .zip(&self.checked)
-            .filter_map(|(field, checked)| checked.then_some(field.member))
+            .filter_map(|((index, _), checked)| checked.then_some(*index))
     }
 }
 
@@ -571,7 +599,7 @@ mod tests {
         let source = "class Account { private _name: string = ''; #number = 1; readonly _id = 0; plain = 1; }";
         let (buffer, class) = shape("account.ts", source);
         let list = Checklist::new(Command::Setter, &class, true);
-        let items = list.items(&class);
+        let items = list.items();
         assert!(items[0].enabled);
         assert!(items[1].enabled);
         assert_eq!(items[2].text, "_id · Readonly field");

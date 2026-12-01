@@ -270,5 +270,6 @@ fn style_sensitive(query: &Query) -> bool {
             | Query::ApplyAction { .. }
             | Query::Followup { .. }
             | Query::Formatting { .. }
+            | Query::CodeFixes { .. }
     )
 }

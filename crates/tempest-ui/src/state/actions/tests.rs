@@ -1222,6 +1222,7 @@ fn enabled_rule_table() {
             live.iter()
                 .copied()
                 .chain([SurroundWith, Generate])
+                .chain([ImplementMembers])
                 .collect(),
         ),
     ];
@@ -1374,6 +1375,7 @@ fn enabled_rule_table() {
             RestartServerWithMoreMemory,
             SurroundWith,
             Generate,
+            ImplementMembers,
         ]))
         .copied()
         .collect()
@@ -1741,6 +1743,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SurroundWith,
         PostfixTemplateSettings,
         Generate,
+        ImplementMembers,
     ]
     .into_iter()
     .collect();

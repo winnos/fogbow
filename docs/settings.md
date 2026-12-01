@@ -527,6 +527,7 @@ expanded when recent projects are available.
 | `SurroundWith` | Surround With… | `alt-cmd-t` | Built |
 | `PostfixTemplateSettings` | Postfix Templates… | Unbound | Built |
 | `Generate` | Generate… | Unbound | Built |
+| `ImplementMembers` | Implement Members… | `ctrl-i` | Built |
 
 <!-- /actions -->
 

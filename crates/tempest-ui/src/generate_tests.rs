@@ -296,3 +296,61 @@ fn generate_accessors_confirm_applies_both_field_edits_with_one_command_z(cx: &m
         });
     });
 }
+
+#[gpui::test]
+fn implement_members_shortcut_selects_and_undoes_the_code_fix(cx: &mut TestAppContext) {
+    use crate::refactor_test_support::with_server_capabilities;
+
+    let script = r#"
+    if method == 'textDocument/codeAction':
+        params = message['params']
+        if params['context'].get('only') == ['quickfix']:
+            assert [d['code'] for d in params['context']['diagnostics']] == [2420]
+            pos = dict(line=2, character=0)
+            edit = dict(range=dict(start=pos, end=pos),
+                        newText='    one() { throw new Error("Method not implemented."); }\n'
+                                '    two() { throw new Error("Method not implemented."); }\n')
+            command = dict(title='', command='_typescript.applyCodeActionCommand',
+                           arguments=[dict(action=dict(fixName='fixClassIncorrectlyImplementsInterface'))])
+            send(dict(id=message['id'], result=[dict(title='Implement interface',
+                 kind='quickfix', command=command,
+                 edit=dict(changes={params['textDocument']['uri']: [edit]}))]))
+"#;
+    with_server_capabilities(
+        cx,
+        script,
+        "codeActionProvider=True, executeCommandProvider=dict(commands=['_typescript.applyCodeActionCommand'])",
+        |work, _| {
+            let source = "interface Named { one(): void; two(): void; }\nclass Account implements Named {\n    _id = 0;\n}\n";
+            let path = work.write("account.ts", source);
+            let id = work.open(&path);
+            work.until("server did not acknowledge the editor version", |work| {
+                work.read(|view, _| {
+                    let doc = view.documents.active().unwrap();
+                    view.language_server_ready()
+                        && view.lsp_versions.iter().any(|((_, key), (version, _))| {
+                            doc.key() == Some(key) && *version == doc.version
+                        })
+                })
+            });
+            work.update(|view, _, cx| {
+                view.select_at(source.find("_id").unwrap(), false, false, cx)
+            });
+            work.settle();
+            work.keys("ctrl-i");
+            work.until("Implement Members did not show its checklist", |work| {
+                work.read(|view, _| view.owned_popup() == Some(&Owned::GenerateMembers))
+            });
+            work.keys("down space enter");
+            work.until("selected implementation was not applied", |work| {
+                work.text(id) != source && !work.read(|view, _| view.file_operation)
+            });
+            assert!(work.text(id).contains("one() {"));
+            assert!(!work.text(id).contains("two() {"));
+            work.keys("cmd-z");
+            work.until("workspace undo did not finish", |work| {
+                work.text(id) == source
+            });
+        },
+    );
+}
