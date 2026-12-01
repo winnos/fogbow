@@ -1,4 +1,5 @@
 //! Context action ordering and selection, independent of the workbench.
+use super::actions::ActionId;
 use super::popup::{Effect, Item, Popup};
 use std::collections::HashSet;
 use tempest_format::TextEdit;
@@ -23,6 +24,7 @@ pub(crate) enum Section {
     Rename,
     Project,
     Eslint,
+    MoreRefactorings,
 }
 
 impl Section {
@@ -38,6 +40,7 @@ impl Section {
             Self::Rename => "Rename",
             Self::Project => "Project",
             Self::Eslint => "ESLint",
+            Self::MoreRefactorings => "More Refactorings",
         }
     }
 
@@ -80,11 +83,14 @@ pub(crate) struct Entry {
     pub section: Section,
     pub choices: Vec<Action>,
     pub eslint: Option<EslintAction>,
+    pub local: Option<ActionId>,
 }
 
 impl Entry {
     fn kind(&self) -> Option<&str> {
-        if let Some(action) = &self.eslint {
+        if let Some(action) = self.local {
+            Some(action.spec().identifier)
+        } else if let Some(action) = &self.eslint {
             Some(&action.identity)
         } else {
             self.choices
@@ -151,6 +157,7 @@ fn entries(actions: &[Action], collapse: bool, label_families: bool) -> Vec<Entr
             section: Section::of(action),
             choices: vec![action.clone()],
             eslint: None,
+            local: None,
         });
     }
     entries
@@ -173,6 +180,7 @@ pub(crate) struct ActionList {
     pub(crate) refactor_families: bool,
     pub(crate) project_file: bool,
     pub(crate) eslint_loading: bool,
+    pub(crate) local: Vec<ActionId>,
 }
 
 impl ActionList {
@@ -188,6 +196,7 @@ impl ActionList {
             refactor_families: false,
             project_file: false,
             eslint_loading: false,
+            local: Vec::new(),
         }
     }
 
@@ -201,6 +210,7 @@ impl ActionList {
                 section: Section::Rename,
                 choices: Vec::new(),
                 eslint: None,
+                local: None,
             });
         }
         if self.project_file {
@@ -211,8 +221,16 @@ impl ActionList {
                     section: Section::Project,
                     choices: Vec::new(),
                     eslint: None,
+                    local: None,
                 }));
         }
+        self.entries.extend(self.local.iter().map(|&action| Entry {
+            title: action.spec().title.into(),
+            section: Section::MoreRefactorings,
+            choices: Vec::new(),
+            eslint: None,
+            local: Some(action),
+        }));
         self.entries.extend(eslint);
         let preserve = self.loaded || self.lost_selection || selected.is_some();
         self.update_items(query, selected, preserve);
@@ -233,6 +251,7 @@ impl ActionList {
             section: Section::Eslint,
             choices: Vec::new(),
             eslint: Some(action),
+            local: None,
         }));
         self.update_items(
             query,

@@ -335,6 +335,11 @@ impl Foundation {
                 .canonical_file_operation_root
                 .as_ref()
                 .is_some_and(|root| target.key.path().starts_with(root));
+        if mode == Mode::Refactor
+            && crate::refactor_gen::script_language(target.key.path()).is_some()
+        {
+            popup.list.local.push(ActionId::IntroduceField);
+        }
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)
         {
@@ -858,7 +863,13 @@ impl Foundation {
         let Some(entry) = popup.list.selected() else {
             return;
         };
-        if entry.choices.is_empty() && entry.eslint.is_none() {
+        if entry.section == Section::MoreRefactorings {
+            let action = entry.local;
+            self.close_intentions(cx);
+            self.popup_action = action;
+            return;
+        }
+        if entry.section == Section::Rename {
             let byte = popup.anchor;
             self.close_intentions(cx);
             self.begin_symbol_rename(byte, None, cx);

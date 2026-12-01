@@ -245,6 +245,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         OpenInOtherSplit,
         MoveSymbol,
         TypeScriptServerMenu,
+        IntroduceField,
     ]
     .into_iter()
     .collect();
@@ -1378,6 +1379,7 @@ fn enabled_rule_table() {
             Generate,
             ImplementMembers,
             OverrideMethods,
+            IntroduceField,
         ]))
         .copied()
         .collect()
@@ -1747,6 +1749,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Generate,
         ImplementMembers,
         OverrideMethods,
+        IntroduceField,
     ]
     .into_iter()
     .collect();
@@ -2262,5 +2265,22 @@ fn generate_requires_a_writable_script_editor_without_a_popup() {
     assert!(!spec.enabled(&context, true));
     context.popup_open = false;
     context.read_only = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn introduce_field_uses_a_separate_shortcut_from_replace() {
+    let spec = ActionId::IntroduceField.spec();
+    assert_eq!(spec.shortcut, key("f", ALT | CTRL));
+    assert_eq!(ActionId::Replace.spec().shortcut, key("f", ALT | CMD));
+    let mut context = ActionContext {
+        can_code_action: true,
+        server_ready: true,
+        ..ready()
+    };
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.symbol_rename_active = true;
     assert!(!spec.enabled(&context, true));
 }

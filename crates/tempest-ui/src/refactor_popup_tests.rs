@@ -4,7 +4,7 @@ use crate::{
     state::{
         actions::ActionId,
         documents::DocumentId,
-        intentions::Row,
+        intentions::{ActionList, EslintAction, Row, Section},
         lsp::tests::Fixture,
         refactor_scenes::RefactorScene,
         scenes::{Step, find},
@@ -258,6 +258,7 @@ fn ctrl_t_groups_scopes_and_requests_invoked_refactorings_only(cx: &mut TestAppC
                 "Rename Symbol…",
                 "Move File…",
                 "Copy File…",
+                "Introduce Field…",
             ]
         );
         assert!(work.bounds("refactor-picker-heading").is_some());
@@ -575,7 +576,8 @@ fn the_list_refresh_preserves_action_identity_and_leaves_a_vanished_selection_in
                 "Selected",
                 "Rename Symbol…",
                 "Move File…",
-                "Copy File…"
+                "Copy File…",
+                "Introduce Field…",
             ]
         );
         assert!(work.read(|view, _| !view.intentions.as_ref().unwrap().numbered()));
@@ -807,4 +809,71 @@ fn convert_arrow_to_function_applies_a_server_edit_from_refactor_this(cx: &mut T
         "const area = function () { return 6; };",
         None,
     );
+}
+
+#[test]
+fn local_refactoring_survives_eslint_reload_and_late_server_rows() {
+    let mut list = ActionList::new(12, false);
+    let local = ActionId::IntroduceField;
+    let eslint = || EslintAction {
+        identity: "eslint:semi".into(),
+        title: "Add semicolon".into(),
+        fix: tempest_format::TextEdit {
+            range: 0..0,
+            text: ";".into(),
+        },
+    };
+    list.local.push(local);
+    list.replace(Vec::new(), "");
+    assert_eq!(list.selected().unwrap().local, Some(local));
+    assert!(!list.replace_eslint(vec![eslint()], ""));
+    list.replace(
+        vec![tempest_lsp::code_action::Action {
+            title: "Server extract".into(),
+            kind: Some("refactor.extract.type".into()),
+            preferred: false,
+            edit: Some(tempest_lsp::workspace_edit::parse(&json!({"changes": {}})).unwrap()),
+            command: None,
+            raw: json!({"edit": {"changes": {}}}).into(),
+        }],
+        "",
+    );
+    let sections: Vec<_> = list
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Section(section) => Some(*section),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sections,
+        [Section::Extract, Section::MoreRefactorings, Section::Eslint]
+    );
+    assert_eq!(list.selected().unwrap().local, Some(local));
+    assert!(!list.replace_eslint(vec![eslint()], ""));
+    assert_eq!(list.selected().unwrap().local, Some(local));
+}
+
+#[gpui::test]
+fn accepting_a_local_refactoring_during_preview_dispatches_its_action(cx: &mut TestAppContext) {
+    run(cx, SOURCE, |work, fixture, _, id, _| {
+        open(work);
+        work.keys("i n t r o d u c e");
+        assert_eq!(titles(work), ["Introduce Field…"]);
+        work.update(|view, window, cx| {
+            view.intentions.as_mut().unwrap().preview = crate::intentions::PreviewState::Loading;
+            let enter = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(view.intentions_key(&enter, window, cx));
+            assert!(view.intentions.is_none());
+            assert_eq!(view.popup_action, Some(ActionId::IntroduceField));
+            assert!(!view.rename.holds(id));
+        });
+        assert!(wire(fixture, PREPARE).is_empty());
+        assert!(wire(fixture, RENAME).is_empty());
+    });
 }

@@ -810,3 +810,7 @@ fn surround_with(c: &ActionContext) -> bool {
 fn generate(c: &ActionContext) -> bool {
     text_command(c) && c.editor_region && c.script_document
 }
+
+fn script_refactor(c: &ActionContext) -> bool {
+    refactor_this(c) && c.script_document
+}
