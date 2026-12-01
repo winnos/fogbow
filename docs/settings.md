@@ -525,6 +525,7 @@ expanded when recent projects are available.
 | `GitShowHistory` | Git: Show History | Unbound | Built |
 | `GitShowHistoryForSelection` | Git: Show History for Selection | Unbound | Built |
 | `StashChanges` | Stash Changes… | Unbound | Built |
+| `Annotate` | Annotate with Git Blame | Unbound | Built |
 
 <!-- /actions -->
 

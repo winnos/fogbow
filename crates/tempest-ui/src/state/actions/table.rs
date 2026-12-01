@@ -287,6 +287,8 @@ macro_rules! action_table {
             GitShowHistoryForSelection, "GitShowHistoryForSelection", "Git: Show History for Selection", Some("Show History for Selection"), None, 4, Some(git_history_selection), true;
 
             StashChanges, "StashChanges", "Stash Changes…", None, None, 4, Some(git_idle), true;
+
+            Annotate, "Annotate", "Annotate with Git Blame", None, None, 4, Some(git_file), true;
         }
     };
 }

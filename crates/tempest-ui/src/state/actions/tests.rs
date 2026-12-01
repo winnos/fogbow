@@ -830,6 +830,7 @@ fn enabled_rule_table() {
                     Commit,
                     Git,
                     StashChanges,
+                    Annotate,
                 ])
                 .collect(),
         ),
@@ -1370,6 +1371,7 @@ fn enabled_rule_table() {
             GitShowHistory,
             GitShowHistoryForSelection,
             StashChanges,
+            Annotate,
         ]))
         .copied()
         .collect()
@@ -1743,6 +1745,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         GitShowHistory,
         GitShowHistoryForSelection,
         StashChanges,
+        Annotate,
     ]
     .into_iter()
     .collect();

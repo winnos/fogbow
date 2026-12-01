@@ -203,7 +203,10 @@ impl Foundation {
         rows.extend(crate::state::history_run_menu::editor_extra(
             &context, file_name,
         ));
-        rows.extend(crate::state::history_run_menu::git_editor_rows(&context));
+        rows.extend(crate::state::history_run_menu::git_editor_rows(
+            &context,
+            self.documents.active().is_some_and(|doc| doc.annotate.on),
+        ));
         self.menu = Some(Session {
             state: MenuState::new(rows),
             anchor: Rect {
@@ -420,6 +423,11 @@ impl Foundation {
             ActionId::GitShowHistory | ActionId::GitShowHistoryForSelection
         ) {
             self.run_git_history_action(id == ActionId::GitShowHistoryForSelection, window, cx);
+            return;
+        }
+        if id == ActionId::Annotate {
+            self.clear_menu(cx);
+            self.toggle_annotate(cx);
             return;
         }
         if id == ActionId::New {

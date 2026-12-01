@@ -322,7 +322,12 @@ impl Foundation {
 
     pub(crate) fn select_git_log_commit(&mut self, oid: String, cx: &mut Context<Self>) {
         let log = &mut self.git.log;
-        if log.refs.is_some() && log.model.rows.is_empty() && log.model.cursor.is_none() {
+        if log.refs.is_some()
+            && log.model.rows.is_empty()
+            && log.model.cursor.is_none()
+            && !log.model.loading
+            && !log.refresh
+        {
             return;
         }
         log.model.select_when_loaded(oid.clone());
@@ -347,7 +352,11 @@ impl Foundation {
 
     fn load_git_log_details(&mut self, cx: &mut Context<Self>) {
         let log = &mut self.git.log;
-        let selected = log.model.selected_oid();
+        let selected = log
+            .model
+            .pending
+            .as_deref()
+            .or_else(|| log.model.selected_oid());
         if log.details.oid.as_deref() != selected {
             if let Some(cancel) = log.details_read.take() {
                 cancel.cancel();

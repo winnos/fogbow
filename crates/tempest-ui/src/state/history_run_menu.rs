@@ -70,14 +70,24 @@ pub(crate) fn install_tree_row(
     Some(Row::action(ActionId::RunInstall, context, true))
 }
 
-pub(crate) fn git_editor_rows(context: &ActionContext) -> Vec<Row> {
-    git_rows(
+pub(crate) fn git_editor_rows(context: &ActionContext, annotated: bool) -> Vec<Row> {
+    let mut rows = git_rows(
         context,
         &[
             ActionId::GitShowHistory,
             ActionId::GitShowHistoryForSelection,
         ],
-    )
+    );
+    if let Some(submenu) = rows.last_mut()
+        && ActionId::Annotate.spec().enabled(context, true)
+    {
+        let mut row = Row::action(ActionId::Annotate, context, true);
+        if annotated {
+            row.label = Some("Close Annotations".into());
+        }
+        submenu.children.push(row);
+    }
+    rows
 }
 
 pub(crate) fn git_tree_rows(context: &ActionContext) -> Vec<Row> {
@@ -124,7 +134,7 @@ mod tests {
             git_history_selection: true,
             ..Default::default()
         };
-        assert!(git_editor_rows(&context).is_empty());
+        assert!(git_editor_rows(&context, false).is_empty());
         assert!(git_tree_rows(&context).is_empty());
     }
 }

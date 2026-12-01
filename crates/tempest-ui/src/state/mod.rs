@@ -205,3 +205,6 @@ pub mod git_log;
 pub mod git_history;
 
 pub mod stash;
+
+pub mod annotate;
+pub mod git_dates;

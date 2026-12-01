@@ -71,6 +71,8 @@ pub(crate) struct Host {
     pub(crate) log: crate::git_log::Host,
     pub(crate) history: crate::git_history::Host,
     pub(crate) stash: crate::stash_view::Host,
+    #[cfg(test)]
+    pub(crate) before_blame: Option<Box<dyn FnOnce() + Send>>,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -480,6 +482,9 @@ impl Foundation {
         {
             self.replace_dialog(None);
         }
+        for doc in &mut self.documents.tabs {
+            doc.annotate = Default::default();
+        }
     }
 
     pub(crate) fn begin_git_trust(&mut self, directory: PathBuf) {
@@ -638,6 +643,7 @@ impl Foundation {
                 self.sync_git_markers(cx);
                 self.sync_git_log(true, cx);
                 self.load_stashes(cx);
+                self.sync_annotations(cx);
             }
             Event::Status(snapshot) => {
                 let changed = self.apply_git_snapshot(snapshot);
@@ -646,6 +652,7 @@ impl Foundation {
                 self.sync_git_markers(cx);
                 self.sync_git_log(false, cx);
                 self.load_stashes(cx);
+                self.sync_annotations(cx);
                 if !changed && !self.documents.active().is_some_and(|doc| doc.is_diff()) {
                     return;
                 }

@@ -1941,6 +1941,7 @@ impl Render for Foundation {
         self.sync_breakpoints_list();
         self.load_git_log(cx);
         self.sync_stash_visibility(cx);
+        self.sync_annotations(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -2652,6 +2653,11 @@ impl Render for Foundation {
                     }))
                 },
             )
+            .when(ActionId::Annotate.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Annotate, _, cx| {
+                    this.toggle_annotate(cx);
+                }))
+            })
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3127,6 +3133,7 @@ impl Render for Foundation {
                 breakpoint_popover.and_then(|anchor| self.render_breakpoint_popover(anchor, a, cx)),
             )
             .children(hover_panel)
+            .children(self.render_annotation_hover(a))
             .children(self.render_type_info(a, window, cx))
             .children(self.render_quick_definition(a, window, cx))
             .children(self.render_evaluate_panel(a, cx))

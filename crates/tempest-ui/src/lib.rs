@@ -480,3 +480,7 @@ mod git_history_tests;
 mod stash_view;
 #[cfg(test)]
 mod stash_view_tests;
+
+pub use git_scenes::prepare_git_annotate_fixture;
+#[cfg(test)]
+mod annotate_tests;

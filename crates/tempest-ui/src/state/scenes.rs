@@ -137,6 +137,8 @@ pub enum GitScene {
     StashList,
     StashDialog,
     StashDropConfirm,
+    Annotate,
+    AnnotateHover,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3366,6 +3368,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::StashDropConfirm)],
     },
+    Scene {
+        name: "git-annotate",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::Annotate)],
+    },
+    Scene {
+        name: "git-annotate-hover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::AnnotateHover)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4191,6 +4205,20 @@ fn stash_scenes_are_registered() {
         ("git-stash-list", GitScene::StashList),
         ("git-stash-dialog", GitScene::StashDialog),
         ("git-stash-drop-confirm", GitScene::StashDropConfirm),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn annotate_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-annotate", GitScene::Annotate),
+        ("git-annotate-hover", GitScene::AnnotateHover),
     ] {
         let scene = find(name).unwrap();
         assert!(!scene.tree_required);

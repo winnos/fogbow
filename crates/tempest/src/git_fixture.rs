@@ -188,6 +188,9 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             git(&root, &["stash", "push", "-u", "-m", "Adjust cache expiry"])?;
             root.canonicalize()
         }
+        GitScene::Annotate | GitScene::AnnotateHover => {
+            tempest_ui::prepare_git_annotate_fixture(directory)
+        }
     }
 }
 

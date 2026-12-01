@@ -1788,3 +1788,14 @@ Re-capture the full non-perf scene set in both Squall themes with
 | `git-stash-dialog` | Squall Light | The message is visible above Keep index and Include untracked. The dialog states the worktree scope. | pending-manager |
 | `git-stash-drop-confirm` | Squall Dark | The confirmation identifies the stash and focuses Cancel. | pending-manager |
 | `git-stash-drop-confirm` | Squall Light | The confirmation identifies the stash and focuses Cancel. | pending-manager |
+
+### Annotate
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-annotate` | Squall Dark | Five age tints show dates and authors. The caret row shows **Not Committed Yet**. Gutter lanes align to the right of the strip. | pending-manager |
+| `git-annotate` | Squall Light | Five age tints show dates and authors. The caret row shows **Not Committed Yet**. Gutter lanes align to the right of the strip. | pending-manager |
+| `git-annotate-hover` | Squall Dark | The card shows the short commit ID, author, date, subject and full message. | pending-manager |
+| `git-annotate-hover` | Squall Light | The card shows the short commit ID, author, date, subject and full message. | pending-manager |
+
+The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as the last Git row.

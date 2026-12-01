@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let annotate_scenes = b"git-annotate\ngit-annotate-hover\n";
+    assert!(output.stdout.ends_with(annotate_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - annotate_scenes.len());
+
     let stash_scenes = b"git-stash-list\ngit-stash-dialog\ngit-stash-drop-confirm\n";
     assert!(output.stdout.ends_with(stash_scenes));
     output

@@ -92,6 +92,7 @@ pub struct Document {
     pub(crate) typescript_published: Option<u64>,
     pub(crate) typescript_diagnostics_revision: u64,
     pub(crate) code_style: Option<std::sync::Arc<super::code_style::CodeStyle>>,
+    pub annotate: super::annotate::AnnotateState,
 }
 pub struct Indentation {
     pub size: usize,
@@ -385,6 +386,11 @@ impl Document {
             {
                 self.syntax.edited(&records);
             }
+            if self.annotate.on && self.analysis.power_save {
+                self.annotate.pause_after_edit();
+            } else {
+                self.annotate.edited(&records, self.version);
+            }
         }
         Ok(records)
     }
@@ -630,6 +636,7 @@ impl Documents {
             typescript_published: None,
             typescript_diagnostics_revision: 0,
             code_style: None,
+            annotate: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -892,6 +899,7 @@ impl Documents {
                 doc.saved_history_version = history_version;
                 doc.dirty = doc.history.version() != history_version;
                 let clean = !doc.dirty;
+                doc.annotate.saves += 1;
                 self.successful_save_revision += 1;
                 Ok(clean)
             }

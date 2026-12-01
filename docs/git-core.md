@@ -168,6 +168,8 @@ so cancellation and shutdown reap their Git processes.
 
 `blame_cancellable` accepts the same options and a `Cancel`. Cancellation reaps the Git child and returns an interrupted I/O error.
 
+In the editor, choose **Git → Annotate with Git Blame** to show the date and author at the left edge of the gutter. Hover a committed line for the message, or click it to reveal the commit in Git Log. Edits mark new and changed lines as **Not Committed Yet**. Annotations refresh on save or a repository change. Power Save pauses these refreshes and clears the lane after an edit until Power Save ends. Use **Git → Close Annotations** to hide the lane.
+
 ## Stashes
 
 The stack is shared across the repository's worktrees. `stash_save` saves changes across the entire worktree, including outside the opened project folder. With `include_untracked`, Git removes the saved untracked files and can remove directories that become empty. If this removes the opened project directory, the next trust check fails. Open the containing worktree to list and restore the saved entry. Concurrent saves can cause the returned entry to refer to another session's save.

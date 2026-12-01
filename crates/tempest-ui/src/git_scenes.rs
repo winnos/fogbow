@@ -80,6 +80,10 @@ impl Foundation {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
+            GitScene::Annotate | GitScene::AnnotateHover => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
         }
     }
 
@@ -136,6 +140,10 @@ impl Foundation {
             GitScene::StashList | GitScene::StashDialog | GitScene::StashDropConfirm
         ) {
             self.advance_stash_scene(kind, window, cx);
+            return;
+        }
+        if matches!(kind, GitScene::Annotate | GitScene::AnnotateHover) {
+            self.advance_annotate_scene(kind, fixture, cx);
             return;
         }
         if kind == GitScene::SyncProgress {
@@ -436,6 +444,7 @@ impl Foundation {
             GitScene::StashDialog => self.git.stash.form.is_some() && self.input.line_bounds.is_some(),
             GitScene::StashDropConfirm => self.stash_list_scene_ready()
                 && self.dialog.as_ref().is_some_and(Dialog::is_stash_drop),
+            GitScene::Annotate | GitScene::AnnotateHover => self.annotations_scene_ready(kind),
         }
     }
 
@@ -610,5 +619,101 @@ impl Foundation {
             ),
             _ => unreachable!(),
         }
+    }
+}
+
+pub fn prepare_git_annotate_fixture(directory: &Path) -> std::io::Result<std::path::PathBuf> {
+    use std::fs;
+    use tempest_git::fixture::git;
+
+    let root = directory.join("annotate-repository");
+    fs::create_dir_all(root.join("src"))?;
+    git(&root, &["init", "-b", "main"])?;
+    let file = root.join("src/cache.ts");
+    let mut source = String::new();
+    for (index, (setting, value, author)) in [
+        ("capacity", 64, "An Nguyen"),
+        ("timeout", 100, "Sam Rivera"),
+        ("retries", 3, "Jo Park"),
+        ("warmup", 12, "Priya Shah"),
+        ("buckets", 8, "An Nguyen"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.push_str(&format!("export const {setting} = {value};\n"));
+        fs::write(&file, &source)?;
+        git(&root, &["add", "--", "src/cache.ts"])?;
+        git(
+            &root,
+            &[
+                "commit",
+                "--author",
+                &format!("{author} <tempest@example.invalid>"),
+                "--date",
+                &format!("2024-0{}-15T12:00:00+07:00", index + 1),
+                "-m",
+                &format!("Configure cache {setting}"),
+                "-m",
+                "Keep cache defaults predictable during the rollout.",
+            ],
+        )?;
+    }
+    source.push_str("// Tune this profile before rollout.\n");
+    fs::write(&file, source)?;
+    root.canonicalize()
+}
+
+impl Foundation {
+    fn advance_annotate_scene(&mut self, kind: GitScene, fixture: &Path, cx: &mut Context<Self>) {
+        let path = fixture.join("src/cache.ts");
+        let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+            self.open_document(path, cx);
+            return;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return;
+        };
+        if !doc.annotate.on {
+            let id = doc.id;
+            let line = buffer.line_count().saturating_sub(2);
+            let byte = buffer.line_to_byte(line);
+            self.documents.get_mut(id).unwrap().selections =
+                tempest_text::SelectionSet::caret(byte);
+            self.toggle_annotate(cx);
+        } else if kind == GitScene::AnnotateHover
+            && doc.annotate.ready().is_some()
+            && doc.annotate.hover.is_none()
+            && let Some((id, bounds)) = self.input.bounds.filter(|(id, _)| *id == doc.id)
+        {
+            let scales = &cx.global::<crate::theme_adapter::ThemeAdapter>().scales;
+            let anchor = crate::state::tooltip::Rect {
+                x: bounds.origin.x.into(),
+                y: f32::from(bounds.origin.y) + scales.space.step_1,
+                width: 0.,
+                height: scales.typography.code_md.line,
+            };
+            self.hover_annotation(id, Some((0, anchor)), cx);
+        }
+    }
+
+    fn annotations_scene_ready(&self, kind: GitScene) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            doc.annotate.read.is_none()
+                && doc
+                    .annotate
+                    .ready()
+                    .is_some_and(|rows| rows.version == doc.version)
+                && (kind == GitScene::Annotate
+                    || (doc.annotate.detail_read.is_none()
+                        && doc.annotate.hover.is_some_and(|(line, _)| {
+                            doc.annotate
+                                .ready()
+                                .and_then(|rows| rows.commit(line))
+                                .is_some_and(|(commit, _)| {
+                                    doc.annotate.details.contains_key(&commit.oid)
+                                })
+                        })))
+        })
     }
 }
