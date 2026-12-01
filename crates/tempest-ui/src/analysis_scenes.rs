@@ -12,7 +12,7 @@ use crate::{
         documents::Document,
         lsp::InlayHint,
         problems_window::Tab,
-        project_problems::Status,
+        project_problems::{ProjectProblems, Status},
         scenes::AnalysisScene,
         server_memory::DEFAULT_MB,
         settings::Settings,
@@ -142,8 +142,10 @@ impl Foundation {
                         message: "Type 'string' is not assignable to type 'number'.".into(),
                     }];
                     let project = &mut self.code_quality.project;
-                    project.problems.replace(report.clone());
-                    project.raw_problems = report;
+                    project.raw_problems = ProjectProblems::group(report);
+                    project
+                        .problems
+                        .replace_grouped(project.raw_problems.clone());
                     project.problems.status = Status::Done;
                     self.problems_window.model.tab = Tab::Project;
                     if !self.problems_window_showing() {

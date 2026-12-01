@@ -110,16 +110,15 @@ impl Host {
 
     pub(crate) fn visible_project_problems(
         &self,
-        rows: &[tempest_format::TscDiagnostic],
+        rows: &crate::state::project_problems::DiagnosticGroups,
         root: Option<&Path>,
-    ) -> Vec<tempest_format::TscDiagnostic> {
+    ) -> crate::state::project_problems::DiagnosticGroups {
         rows.iter()
-            .filter(|row| {
-                row.location.as_ref().is_none_or(|location| {
-                    self.policy.level(&policy_key(root, &location.path)) == Level::All
-                })
+            .filter(|(path, _)| {
+                path.as_ref()
+                    .is_none_or(|path| self.policy.level(&policy_key(root, path)) == Level::All)
             })
-            .cloned()
+            .map(|(path, rows)| (path.clone(), rows.clone()))
             .collect()
     }
 }
@@ -157,7 +156,7 @@ impl Foundation {
             self.analysis.problems_policy_revision = revision;
             let project = &mut self.code_quality.project;
             if !project.raw_problems.is_empty() {
-                project.problems.replace(
+                project.problems.replace_grouped(
                     self.analysis
                         .visible_project_problems(&project.raw_problems, root),
                 );

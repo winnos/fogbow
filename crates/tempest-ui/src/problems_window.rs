@@ -58,7 +58,7 @@ impl Foundation {
 
     pub(crate) fn problems_window_action_context(&self, context: &mut ActionContext) {
         context.problems_window_focused = self.tool_window_focused(ToolWindowId::Problems);
-        context.project_errors_available = self.project_errors_available();
+        context.project_errors_available = self.can_refresh_project_errors();
     }
 
     fn problems_server_generation(&self) -> ServerGeneration {
@@ -313,10 +313,15 @@ impl Foundation {
                             header.child(
                                 header_button("refresh-project-errors", false, a)
                                     .child("Refresh")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.focus_problems_window(window, cx);
-                                        this.refresh_project_errors(cx);
-                                    })),
+                                    .when(self.can_refresh_project_errors(), |button| {
+                                        button.on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus_problems_window(window, cx);
+                                            this.refresh_project_errors(cx);
+                                        }))
+                                    })
+                                    .when(!self.can_refresh_project_errors(), |button| {
+                                        button.cursor_default().text_color(color(c.text_disabled))
+                                    }),
                             )
                         },
                     )

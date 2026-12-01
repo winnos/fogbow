@@ -19,7 +19,7 @@ use crate::{
         analysis::Passive,
         dialog::Dialog,
         documents::DocumentId,
-        project_problems::{ProjectProblems, Source, Status},
+        project_problems::{DiagnosticGroups, ProjectProblems, Source, Status},
         typescript::expand_tsdk,
     },
 };
@@ -46,7 +46,7 @@ pub(crate) struct ProjectCheck {
     timed_out: bool,
     #[cfg(test)]
     pub(crate) timeout: Option<Duration>,
-    pub(crate) raw_problems: Vec<TscDiagnostic>,
+    pub(crate) raw_problems: DiagnosticGroups,
     refresh_pending: bool,
 }
 
@@ -75,6 +75,10 @@ impl Foundation {
             && self.settings.project_errors
             && self.server_trust() == Some(true)
             && !self.code_quality.is_shutting_down()
+    }
+
+    pub(crate) fn can_refresh_project_errors(&self) -> bool {
+        self.project_errors_available() && self.runs.hooks.active_compile.is_none()
     }
 
     pub(crate) fn sync_project_errors(&mut self, cx: &mut Context<Self>) {
@@ -186,7 +190,7 @@ impl Foundation {
     }
 
     pub(crate) fn refresh_project_errors(&mut self, cx: &mut Context<Self>) {
-        if !self.project_errors_available() {
+        if !self.can_refresh_project_errors() {
             return;
         }
         self.update_project_errors(true, cx);
@@ -257,16 +261,16 @@ impl Foundation {
         let check = &mut self.code_quality.project;
         check.running = None;
         if !cancel.load(Ordering::Relaxed) {
-            check.problems.source = Source::Check;
             check.problems.status = match outcome {
                 Ok(rows) => {
+                    check.problems.source = Source::Check;
+                    check.raw_problems = ProjectProblems::group(rows);
                     check
                         .problems
-                        .replace(self.analysis.visible_project_problems(
-                            &rows,
+                        .replace_grouped(self.analysis.visible_project_problems(
+                            &check.raw_problems,
                             self.canonical_file_operation_root.as_deref(),
                         ));
-                    check.raw_problems = rows;
                     Status::Done
                 }
                 Err(TscError::Untrusted) => Status::Untrusted,

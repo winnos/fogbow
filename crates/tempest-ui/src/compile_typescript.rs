@@ -142,8 +142,10 @@ impl Foundation {
                             }
                             error => error.to_string(),
                         };
-                        let problems = &mut this.code_quality.project.problems;
+                        let project = &mut this.code_quality.project;
+                        let problems = &mut project.problems;
                         if matches!(problems.source, Source::Compile(_)) {
+                            project.raw_problems.clear();
                             problems.clear();
                             problems.source = Source::Check;
                         }
@@ -181,7 +183,9 @@ impl Foundation {
             State::Exited(status) => *status,
             State::Failed(message) => {
                 self.runs.hooks.active_compile = None;
-                let problems = &mut self.code_quality.project.problems;
+                let project = &mut self.code_quality.project;
+                project.raw_problems.clear();
+                let problems = &mut project.problems;
                 problems.clear();
                 problems.source = Source::Compile(config);
                 problems.status = Status::Failed(message.clone());
@@ -222,7 +226,8 @@ impl Foundation {
                     {
                         return;
                     }
-                    let problems = &mut this.code_quality.project.problems;
+                    let project = &mut this.code_quality.project;
+                    let problems = &mut project.problems;
                     problems.status = match status {
                         ExitStatus::Code(0) => Status::Done,
                         _ if !rows.is_empty() => Status::Done,
@@ -235,7 +240,11 @@ impl Foundation {
                     };
                     problems.source = Source::Compile(config);
                     let has_errors = !rows.is_empty();
-                    problems.replace_grouped(rows);
+                    project.raw_problems = rows;
+                    problems.replace_grouped(
+                        this.analysis
+                            .visible_project_problems(&project.raw_problems, Some(&root)),
+                    );
                     this.problems_window.model.tab = Tab::Project;
                     if has_errors {
                         this.show_tool_window(ToolWindowId::Problems, window, cx);
