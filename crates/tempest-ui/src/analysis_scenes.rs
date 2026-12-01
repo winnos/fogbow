@@ -263,6 +263,7 @@ impl Foundation {
                             && menu.state.levels[0].rows.iter().map(|row| row.action).eq([
                                 Some(ActionId::RestartServerWithMoreMemory),
                                 Some(ActionId::RestartLanguageServer),
+                                Some(ActionId::TypeScriptServerSettings),
                             ])
                     })
             }
@@ -464,12 +465,14 @@ mod tests {
                     if kind == AnalysisScene::OutOfMemoryMenu {
                         assert!(work.bounds("menu-row-0-0").is_some());
                         assert!(work.bounds("menu-row-0-1").is_some());
+                        assert!(work.bounds("menu-row-0-2").is_some());
                     }
                 }
                 AnalysisScene::OutOfMemoryLargest => {
                     assert!(work.bounds("typescript-out-of-memory").is_some());
                     assert!(work.bounds("typescript-memory-at-cap").is_some());
                     assert!(work.bounds("restart-server-with-more-memory").is_none());
+                    assert!(work.bounds("typescript-memory-settings").is_some());
                 }
                 _ => {}
             }

@@ -406,6 +406,9 @@ tokens!(Metric {
     quick_definition_width: f32 => "quick-definition.width",
     quick_definition_max_rows: f32 => "quick-definition.max-rows",
 
+    settings_dialog_width: f32 => "settings-dialog.width",
+    settings_dialog_height: f32 => "settings-dialog.height",
+    settings_dialog_page_list_width: f32 => "settings-dialog.page-list.width",
 });
 
 tokens!(UiFont {

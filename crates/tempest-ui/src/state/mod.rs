@@ -159,3 +159,5 @@ pub mod server_memory;
 pub mod code_style;
 
 mod style_sync;
+
+pub mod settings_dialog;

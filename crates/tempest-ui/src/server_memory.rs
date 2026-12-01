@@ -182,6 +182,11 @@ impl Foundation {
             rows.push(more);
         }
         rows.push(Row::action(ActionId::RestartLanguageServer, &context, true));
+        rows.push(Row::action(
+            ActionId::TypeScriptServerSettings,
+            &context,
+            true,
+        ));
         self.open_choice_menu(rows, anchor, cx);
         self.server_memory.menu_generation = Some(self.menu_generation);
     }
@@ -407,6 +412,26 @@ impl Foundation {
             div()
                 .debug_selector(move || selector.into())
                 .child(text)
+                .when(selector == "typescript-memory-at-cap", |el| {
+                    el.flex()
+                        .items_center()
+                        .gap(length(a.scales.space.step_2))
+                        .child(
+                            div()
+                                .id("typescript-memory-settings")
+                                .debug_selector(|| "typescript-memory-settings".into())
+                                .text_color(color(a.theme.color.accent_fg))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(actions::TypeScriptServerSettings),
+                                        cx,
+                                    )
+                                })
+                                .child("Settings…"),
+                        )
+                })
                 .into_any_element(),
         )
     }

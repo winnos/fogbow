@@ -479,6 +479,7 @@ expanded when recent projects are available.
 | `HighlightingLevel` | Highlighting Level… | `alt-shift-cmd-h` | Built |
 | `RestartServerWithMoreMemory` | Restart TypeScript Server with More Memory | Unbound | Built |
 | `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
+| `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -740,3 +741,15 @@ For an ESLint style rule, an active `@stylistic` rule takes precedence over the
 matching core rule. In untrusted folders, Tempest uses EditorConfig and
 settings. A sourced value from the settings registry shows **Tempest settings**
 when it differs from the registry default and **default** when it matches.
+
+## Settings dialog
+
+Open **TypeScript Server Settings…** from the Command Palette or the TypeScript
+status menu. The dialog lists **Editor → Code Style** and
+**Languages → TypeScript Server**. The TypeScript page shows the server's memory
+usage when available and the running heap limit. If you save a different limit
+in `settings.json`, the page prompts you to restart. **Restart TypeScript
+Server** closes the dialog and applies the saved limit.
+
+Press Escape or click **Close** to dismiss the dialog. Click **Open settings.json**
+or press ⌘, to open the editable settings file.

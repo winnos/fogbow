@@ -286,6 +286,9 @@
     "inlay-hint.gap": 2,
     "quick-definition.width": 680,
     "quick-definition.max-rows": 16,
+    "settings-dialog.width": 680,
+    "settings-dialog.height": 360,
+    "settings-dialog.page-list.width": 184,
     "recent-locations.snippet.lines": 4
   }
 }

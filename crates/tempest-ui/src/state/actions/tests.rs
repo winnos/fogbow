@@ -402,6 +402,7 @@ fn enabled_rule_table() {
         SelectToBlockStart,
         SelectToBlockEnd,
         CompleteStatement,
+        TypeScriptServerSettings,
     ]
     .into_iter()
     .collect();
@@ -446,6 +447,7 @@ fn enabled_rule_table() {
         CallHierarchyWindow,
         Structure,
         RecentLocations,
+        TypeScriptServerSettings,
     ]
     .into_iter()
     .collect();
@@ -1609,6 +1611,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         HighlightingLevel,
         TypeScriptServerMenu,
         RestartServerWithMoreMemory,
+        TypeScriptServerSettings,
     ]
     .into_iter()
     .collect();

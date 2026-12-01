@@ -253,6 +253,7 @@ macro_rules! action_table {
             HighlightingLevel, "HighlightingLevel", "Highlighting Level…", None, key("h", ALT | SHIFT | CMD), 3, Some(visible_highlighting_level), true;
             TypeScriptServerMenu, "TypeScriptServerMenu", "TypeScript Server…", None, None, 3, Some(|context| context.has_project), false;
             RestartServerWithMoreMemory, "RestartServerWithMoreMemory", "Restart TypeScript Server with More Memory", None, None, 3, Some(server_out_of_memory), true;
+            TypeScriptServerSettings, "TypeScriptServerSettings", "TypeScript Server Settings…", None, None, 3, Some(always), true;
         }
     };
 }

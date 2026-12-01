@@ -249,6 +249,7 @@ pub struct Foundation {
     pub(crate) analysis_status: crate::analysis_status::Status,
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
+    pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
 }
 
 impl Foundation {
@@ -460,6 +461,7 @@ impl Foundation {
             analysis_status: Default::default(),
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
+            settings_dialog: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1626,6 +1628,7 @@ impl Foundation {
                 || self.save_batch.is_some()
                 || self.rename.dialog_open()
                 || self.move_dialog.is_some()
+                || self.settings_dialog.is_some()
                 || self.quit_started,
             run_dialog_text: self.run_dialog.is_some()
                 && self.dialog.is_none()
@@ -1904,6 +1907,7 @@ impl Render for Foundation {
             self.commit_run_dialog_mark(window, cx);
         }
         self.sync_run_dialog_text();
+        self.sync_settings_dialog(window, cx);
         self.sync_clone_dialog();
         self.sync_commit(cx);
         self.sync_commit_preview(cx);
@@ -2044,6 +2048,7 @@ impl Render for Foundation {
             .map(|el| crate::quick_definition::register(el, &context, cx))
             .map(|el| crate::analysis::register(el, &context, cx))
             .map(|el| crate::analysis_status::register(el, &context, cx))
+            .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2966,6 +2971,7 @@ impl Render for Foundation {
                 self.line_input.is_some()
                     && self.popup.is_none()
                     && self.tree_edit.is_none()
+                    && self.settings_dialog.is_none()
                     && self.run_dialog.is_none(),
                 |el| el.child(self.line_input_element(cx)),
             )
@@ -2982,6 +2988,7 @@ impl Render for Foundation {
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))
+            .children(self.render_settings_dialog(a, cx))
             .children(self.render_menu(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),

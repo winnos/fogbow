@@ -365,3 +365,7 @@ mod server_memory;
 mod code_style;
 #[cfg(test)]
 mod code_style_tests;
+
+mod settings_dialog;
+#[cfg(test)]
+mod settings_dialog_tests;
