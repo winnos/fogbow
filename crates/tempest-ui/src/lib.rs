@@ -469,3 +469,5 @@ pub mod web_perf;
 mod web_scenes;
 #[cfg(test)]
 mod web_scenes_tests;
+
+mod web_lsp;

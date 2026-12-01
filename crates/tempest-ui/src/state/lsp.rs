@@ -651,6 +651,12 @@ pub struct Session {
     finished: oneshot::Receiver<()>,
     shutdown: oneshot::Sender<()>,
 }
+
+enum Launch {
+    TypeScript(Option<PathBuf>),
+    Web(tempest_lsp::web::ServerKind),
+}
+
 impl Session {
     pub fn start(
         root: PathBuf,
@@ -665,6 +671,15 @@ impl Session {
         environment: Environment,
         tsdk: Option<PathBuf>,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::spawn(root, trusted, environment, Launch::TypeScript(tsdk))
+    }
+
+    fn spawn(
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+        launch: Launch,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (commands, rx) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::unbounded_channel();
         let (done, finished) = oneshot::channel();
@@ -675,7 +690,7 @@ impl Session {
                 .build();
             match result {
                 Ok(runtime) => {
-                    runtime.block_on(run(root, trusted, environment, tsdk, rx, events, quit))
+                    runtime.block_on(run(root, trusted, environment, launch, rx, events, quit))
                 }
                 Err(error) => {
                     let _ = events.send(Event::Error(error.to_string()));
@@ -699,6 +714,15 @@ impl Session {
         drop(self.commands);
         let _ = self.shutdown.send(());
         let _ = self.finished.await;
+    }
+
+    pub(crate) fn start_web(
+        kind: tempest_lsp::web::ServerKind,
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::spawn(root, trusted, environment, Launch::Web(kind))
     }
 }
 fn trace(path: Option<PathBuf>) -> std::io::Result<Option<TraceSink>> {
@@ -728,7 +752,7 @@ async fn run(
     root: PathBuf,
     trusted: bool,
     mut environment: Environment,
-    tsdk: Option<PathBuf>,
+    launch: Launch,
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
     quit: oneshot::Receiver<()>,
@@ -740,7 +764,22 @@ async fn run(
             return;
         }
     };
-    let mut options = Options::new(root.clone(), uri);
+    let (discovery, mut options, warning) = match launch {
+        Launch::TypeScript(tsdk) => {
+            let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
+                &root,
+                trusted,
+                &environment.path,
+                tsdk.as_deref(),
+            );
+            (discovery, Options::new(root, uri), warning)
+        }
+        Launch::Web(kind) => {
+            let discovery = tempest_lsp::web::discover(kind, &root, trusted, &environment.path);
+            let options = tempest_lsp::web::options(kind, root, uri, trusted);
+            (discovery, options, None)
+        }
+    };
     options.memory_limit_mb = environment.memory_mb;
     options.path = environment.path.clone();
     match trace(environment.log.take()) {
@@ -759,12 +798,6 @@ async fn run(
             sink(record);
         }
     }));
-    let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
-        &root,
-        trusted,
-        &environment.path,
-        tsdk.as_deref(),
-    );
     if let Some(warning) = warning {
         let _ = events.send(Event::TsdkWarning(warning));
     }

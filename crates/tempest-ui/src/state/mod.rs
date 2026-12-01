@@ -199,3 +199,5 @@ mod style_sync;
 pub mod settings_dialog;
 
 pub mod web_scenes;
+
+pub(crate) mod web_lsp;

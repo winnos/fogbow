@@ -116,6 +116,9 @@ impl RenameSession {
         if let Some(edits) = &mut doc.lsp_edits {
             edits.clear();
         }
+        if let Some(edits) = &mut doc.web_edits {
+            edits.clear();
+        }
         true
     }
 }

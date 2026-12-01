@@ -92,6 +92,7 @@ pub struct Document {
     pub(crate) typescript_published: Option<u64>,
     pub(crate) typescript_diagnostics_revision: u64,
     pub(crate) code_style: Option<std::sync::Arc<super::code_style::CodeStyle>>,
+    pub(crate) web_edits: Option<Vec<AppliedTransaction>>,
 }
 pub struct Indentation {
     pub size: usize,
@@ -370,7 +371,10 @@ impl Document {
                     });
                 }
             }
-            if let Some(pending) = &mut self.lsp_edits {
+            for pending in [&mut self.lsp_edits, &mut self.web_edits]
+                .into_iter()
+                .flatten()
+            {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
                 // An ending-only edit still advances the version of the document.
                 if text_changes == 0 {
@@ -627,6 +631,7 @@ impl Documents {
             typescript_published: None,
             typescript_diagnostics_revision: 0,
             code_style: None,
+            web_edits: None,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

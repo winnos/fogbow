@@ -258,6 +258,7 @@ pub struct Foundation {
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
+    pub(crate) web_lsp: crate::web_lsp::Host,
 }
 
 impl Foundation {
@@ -302,6 +303,11 @@ impl Foundation {
             if let Some(session) = this.take_language_server_for_shutdown() {
                 exits.push(Box::pin(session.shutdown()));
             }
+            exits.extend(
+                this.take_web_language_servers_for_shutdown()
+                    .into_iter()
+                    .map(|session| Box::pin(session.shutdown()) as _),
+            );
             crate::project_switch::block_on_exits(exits, crate::project_switch::EXIT_LIMIT);
             async {}
         });
@@ -491,6 +497,7 @@ impl Foundation {
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
             settings_dialog: None,
+            web_lsp: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {

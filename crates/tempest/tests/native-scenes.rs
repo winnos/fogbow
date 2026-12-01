@@ -660,3 +660,97 @@ fn debug_console_and_attach_scene_roots_outlive_the_ready_line() {
         assert!(!root.exists(), "{name}: debug fixture survived quit");
     }
 }
+// The existing CSS workload opens a real editor document while leaving the
+// folder untrusted. Put the fixture server on PATH, outside the staged root.
+#[test]
+fn signal_quit_reaps_the_css_language_server_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("web-project");
+    let bin = fixture.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(root.join("perf")).unwrap();
+    fs::write(
+        root.join("perf/large.css"),
+        ".card { color: red; }\n".repeat(1500),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", bin.join("node")).unwrap();
+    let server = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tempest-ui/src/web_lsp/fake-web-server.py")
+        .canonicalize()
+        .unwrap();
+    // Copy the fixture so its external-launch working directory is test-owned.
+    fs::copy(server, bin.join("vscode-css-language-server")).unwrap();
+    let runtime = fixture.path().join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    let log = fixture.path().join("scene.log");
+    let output = File::create(&log).unwrap();
+    let window = SCENE_WINDOW
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let child = Command::new(env!("CARGO_BIN_EXE_tempest"))
+        .arg(root)
+        .env("TEMPEST_SCENE", "perf-web")
+        .env("TEMPEST_MEASURE", "1")
+        .env("TMPDIR", &runtime)
+        .env(
+            "PATH",
+            std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .unwrap(),
+        )
+        .process_group(0)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let mut scene = Scene {
+        child,
+        groups: BTreeSet::new(),
+        log,
+        runtime,
+        _temp: fixture,
+        _window: window,
+    };
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let group = loop {
+        let opened = fs::read_dir(&bin).unwrap().find_map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let pid = name
+                .to_str()?
+                .strip_prefix("web-lsp-")?
+                .strip_suffix(".jsonl")?;
+            let messages = fs::read_to_string(entry.path()).unwrap();
+            (messages.contains("\"textDocument/didOpen\"") && messages.contains("perf/large.css"))
+                .then(|| pid.parse::<i32>().unwrap())
+        });
+        if let Some(group) = opened {
+            break group;
+        }
+        assert!(
+            scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "CSS server did not open the native editor document\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    scene.record_groups();
+    assert!(scene.groups.contains(&group));
+    assert_eq!(unsafe { libc::getpgid(group) }, group);
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "{status}\n{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "CSS server group {group} survived SIGTERM"
+    );
+}

@@ -32,6 +32,7 @@ impl Foundation {
         let Some(trusted) = self.server_trust() else {
             return;
         };
+        self.sync_web_language_servers(trusted, cx);
         if self.lsp_session.is_none() {
             if !self
                 .documents
@@ -226,6 +227,7 @@ impl Foundation {
         self.lsp_status.connection = None;
         for doc in &mut self.documents.tabs {
             doc.lsp_edits = None;
+            doc.web_edits = None;
         }
         self.lsp_session.take()
     }

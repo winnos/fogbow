@@ -77,6 +77,7 @@ impl Foundation {
             doc.held.clear();
             doc.typescript_published = None;
             doc.lsp_edits = None;
+            doc.web_edits = None;
         }
         self.lsp_restart_running = true;
         let style_exits = self.restart_code_style();
