@@ -93,6 +93,8 @@ pub fn start(
                 | tempest_ui::state::scenes::GitScene::CommitWindow
                 | tempest_ui::state::scenes::GitScene::CommitComposing
                 | tempest_ui::state::scenes::GitScene::CommitAmend
+                | tempest_ui::state::scenes::GitScene::Log
+                | tempest_ui::state::scenes::GitScene::RevisionDiff
         ));
         let git_fixture = if let Some(kind) = git_scene {
             let directory = trust_directory.clone();

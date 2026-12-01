@@ -125,6 +125,8 @@ pub enum GitScene {
     CommitWindow,
     CommitComposing,
     CommitAmend,
+    Log,
+    RevisionDiff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3272,6 +3274,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "git-log",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::Log)],
+    },
+    Scene {
+        name: "git-revision-diff",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::RevisionDiff)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4029,4 +4043,17 @@ pub enum AnalysisScene {
     ServerSettingsTelex,
     CodeStyle,
     CodeStyleUnread,
+}
+
+#[cfg(test)]
+#[test]
+fn log_scenes_are_registered_with_steps() {
+    for (name, kind) in [
+        ("git-log", GitScene::Log),
+        ("git-revision-diff", GitScene::RevisionDiff),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
 }

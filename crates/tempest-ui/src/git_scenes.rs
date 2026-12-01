@@ -8,8 +8,10 @@ use crate::{
         actions::ActionId,
         diagnostics::{Diagnostic, Severity},
         dialog::Dialog,
+        dock::ToolWindowId,
         git::{Off, Repo},
         git_view::{DiffBase, DiffMode},
+        git_window::Tab,
         merge::{Choice, PaneSide},
         scenes::GitScene,
         vcs::{Page, Row, SyncOperation, Target},
@@ -49,6 +51,10 @@ impl Foundation {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
+            GitScene::Log | GitScene::RevisionDiff => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
         }
     }
 
@@ -70,6 +76,10 @@ impl Foundation {
             return;
         }
         if kind == GitScene::WorktreeTrust || !matches!(self.git.state.repo, Repo::Ready(_)) {
+            return;
+        }
+        if matches!(kind, GitScene::Log | GitScene::RevisionDiff) {
+            self.advance_git_log_scene(kind, window, cx);
             return;
         }
         if matches!(
@@ -335,6 +345,53 @@ impl Foundation {
             GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend => {
                 self.commit_scene_ready(kind)
             }
+            GitScene::Log => self.git_tab_showing(Tab::Log)
+                && self.git.log.idle()
+                && matches!(&self.git.log.details.content, Some(Ok(details)) if details.summary.parents.len() > 1 && !details.files.is_empty()),
+            GitScene::RevisionDiff => self.documents.active().and_then(|doc| doc.diff()).is_some_and(|tab| {
+                matches!(tab.base, DiffBase::Revisions(_))
+                    && matches!(&tab.content, Some(Ok(rows)) if rows.hunks > 0)
+            }) && self.git.log.idle(),
+        }
+    }
+
+    fn advance_git_log_scene(
+        &mut self,
+        kind: GitScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == GitScene::RevisionDiff
+            && self
+                .documents
+                .active()
+                .and_then(|doc| doc.diff())
+                .is_some_and(|tab| matches!(tab.base, DiffBase::Revisions(_)))
+        {
+            return;
+        }
+        if !self.git_tab_showing(Tab::Log) {
+            self.show_git_tab(Tab::Log, window, cx);
+        }
+        if self.git.log.model.selected.is_none()
+            && let Some(row) = self
+                .git
+                .log
+                .model
+                .rows
+                .iter()
+                .find(|row| row.commit.parents.len() > 1)
+        {
+            self.select_git_log_commit(row.commit.oid.clone(), cx);
+        }
+        if kind == GitScene::RevisionDiff
+            && self.git_scene_ready(GitScene::Log)
+            && let Some(Ok(details)) = &self.git.log.details.content
+            && let Some(file) = details.files.first().cloned()
+            && self.open_revision_diff(&file, cx).is_some()
+        {
+            self.hide_dock_side(self.dock.side_of(ToolWindowId::Git), window, cx);
+            self.focus_editor(window, cx);
         }
     }
 }

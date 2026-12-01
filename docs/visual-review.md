@@ -1744,3 +1744,12 @@ Re-capture the full non-perf scene set in both Squall themes with
 |---|---|
 | All workbench scenes | The Git stripe button moves from the upper group to the end of the bottom group. |
 | Dock, Run, Debug, Tests, Find, Problems, Services and Commit scenes with the bottom dock visible | Git appears at the end of the bottom dock tab strip. |
+
+### Git Log and revision diff
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-log` | Squall Dark | The selected merge has a connected graph, HEAD and ref chips, author and date. The details pane shows its message and changed file. | pending-manager |
+| `git-log` | Squall Light | The selected merge has a connected graph, HEAD and ref chips, author and date. The details pane shows its message and changed file. | pending-manager |
+| `git-revision-diff` | Squall Dark | The side-by-side diff shows two short commit IDs and the cache change from the merge's first parent. | pending-manager |
+| `git-revision-diff` | Squall Light | The side-by-side diff shows two short commit IDs and the cache change from the merge's first parent. | pending-manager |

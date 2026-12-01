@@ -110,11 +110,20 @@ impl Repository {
 
     /// Read a blob at a full commit ID. A path absent from the commit returns `None`.
     pub fn read_commit_blob(&self, oid: &str, path: &Path) -> Result<Option<Vec<u8>>, GitError> {
+        self.read_commit_blob_cancellable(oid, path, &Cancel::default())
+    }
+
+    /// Read a revision blob without leaving its Git children running after cancellation.
+    pub fn read_commit_blob_cancellable(
+        &self,
+        oid: &str,
+        path: &Path,
+        cancel: &Cancel,
+    ) -> Result<Option<Vec<u8>>, GitError> {
         if !valid_oid(oid) {
             return Err(commit_id_error());
         }
         let path = self.blob_path(path)?;
-        let cancel = &Cancel::default();
         let commit = self
             .resolve_commit_with_cancel(oid, Some(cancel))?
             .filter(|resolved| resolved.eq_ignore_ascii_case(oid))

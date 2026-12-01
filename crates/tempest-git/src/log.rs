@@ -69,6 +69,12 @@ pub struct LogPage {
 }
 
 impl Repository {
+    /// Compare the names, targets and symbolic destinations of refs shown in the Log.
+    /// The caller also tracks HEAD, which can change independently of these refs.
+    pub fn log_refs_fingerprint(&self, cancel: &Cancel) -> Result<Vec<u8>, GitError> {
+        self.read_log_refs("--format=%(refname) %(objectname) %(symref)", cancel)
+    }
+
     pub fn log(&self, query: &LogQuery) -> Result<LogPage, GitError> {
         self.log_filtered(query, &LogFilter::default(), &Cancel::new())
     }
@@ -201,15 +207,10 @@ impl Repository {
     }
 
     fn all_log_starts(&self, cancel: &Cancel) -> Result<Vec<String>, GitError> {
-        let args = [
-            "for-each-ref",
+        let output = self.read_log_refs(
             "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype)",
-            "refs/heads/",
-            "refs/remotes/",
-            "refs/tags/",
-        ]
-        .map(OsString::from);
-        let output = self.git.invoke_read(&args, &[], None, cancel)?;
+            cancel,
+        )?;
         let text = String::from_utf8_lossy(&output);
         let mut starts = Vec::new();
         for line in text.lines() {
@@ -228,6 +229,18 @@ impl Repository {
         starts.sort_unstable();
         starts.dedup();
         Ok(starts)
+    }
+
+    fn read_log_refs(&self, format: &str, cancel: &Cancel) -> Result<Vec<u8>, GitError> {
+        let args = [
+            "for-each-ref",
+            format,
+            "refs/heads/",
+            "refs/remotes/",
+            "refs/tags/",
+        ]
+        .map(OsString::from);
+        self.git.invoke_read(&args, &[], None, cancel)
     }
 
     pub(crate) fn resolve_commit(&self, name: &str) -> Result<Option<String>, GitError> {

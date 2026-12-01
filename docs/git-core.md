@@ -128,6 +128,18 @@ text or a dialog. It offers Update Project for push rejections and Resolve Confl
 update stops in a merge. It displays the paths that block an update and the sync core’s redacted
 error text. A first push with one configured remote selects that remote and Git sets the upstream.
 
+The Git Log uses `log_filtered` and `log_more_cancellable` to load up to 2,000 rows at a time.
+For status refreshes, compare `log_refs_fingerprint` and HEAD before reloading the loaded range.
+Recheck after a completed write as well. The UI anchors the replacement to the top visible commit
+and retains a selected commit that still exists. In Power Save Mode the Refresh button can reload
+the Log on request.
+
+Use `commit_details` for the message and files changed relative to the first parent. Read the two
+commit and path pairs with `read_commit_blob_cancellable`, using the earlier path for a rename.
+An absent path has an empty side. Both sides come from Git objects, so editor and worktree edits
+leave a revision diff unchanged. Route Log, details and revision diff reads through the Git session
+so cancellation and shutdown reap their Git processes.
+
 ## Conflict views
 
 `conflict_regions(path)` parses complete conflict blocks from the working file, so it reflects manual edits and partial resolutions. `parse_conflict_markers` recognizes merge, diff3 and zdiff3 markers, keeps LF and CRLF in the content, and returns unfinished blocks as common text. Conflict payloads omit the marker lines. For the working file, `conflict-marker-size` comes from Git attributes and defaults to seven.

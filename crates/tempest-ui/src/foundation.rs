@@ -1927,6 +1927,7 @@ impl Render for Foundation {
         let breakpoint_popover = self.sync_breakpoint_popover(window, cx);
         self.sync_json(cx);
         self.sync_breakpoints_list();
+        self.load_git_log(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),

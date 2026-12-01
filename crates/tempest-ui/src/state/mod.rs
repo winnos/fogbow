@@ -199,3 +199,5 @@ mod style_sync;
 pub mod settings_dialog;
 
 pub mod git_window;
+
+pub mod git_log;

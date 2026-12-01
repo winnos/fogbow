@@ -468,3 +468,7 @@ mod settings_dialog_tests;
 mod git_window;
 #[cfg(test)]
 mod git_window_tests;
+
+mod git_log;
+#[cfg(test)]
+mod git_log_tests;

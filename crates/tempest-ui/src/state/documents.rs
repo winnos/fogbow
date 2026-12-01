@@ -158,6 +158,9 @@ impl Document {
         self.tab_label(&name)
     }
     pub(crate) fn tab_label(&self, label: &str) -> String {
+        if let Some(revision) = self.diff().and_then(|tab| tab.revision_label.as_deref()) {
+            return format!("{label} ({revision})");
+        }
         match &self.view {
             Some(super::git_view::GitView::Diff(_)) => format!("{label} (Diff)"),
             Some(super::git_view::GitView::Merge(_)) => format!("{label} (Merge)"),

@@ -169,7 +169,169 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             fs::write(worktree.join("notes.md"), "# Cache rollout\n")?;
             worktree.canonicalize()
         }
+        GitScene::Log | GitScene::RevisionDiff => build_log_repository(directory),
     }
+}
+
+pub fn build_log_repository(directory: &Path) -> io::Result<PathBuf> {
+    let root = directory.join("log-repository");
+    if root.join(".git").is_dir() {
+        return root.canonicalize();
+    }
+    fs::create_dir_all(root.join("src/session"))?;
+    git(&root, &["init", "-b", "main"])?;
+    let authors = [
+        "An Nguyen <an@example.invalid>",
+        "Sam Rivera <sam@example.invalid>",
+        "Jo Park <jo@example.invalid>",
+    ];
+    let commit = |month: usize, subject: &str, body: &str| {
+        let date = format!(
+            "{:04}-{:02}-15T12:00:00Z",
+            2023 + month / 12,
+            month % 12 + 1
+        );
+        git(
+            &root,
+            &[
+                "commit",
+                "--author",
+                authors[month % authors.len()],
+                "--date",
+                &date,
+                "-m",
+                subject,
+                "-m",
+                body,
+            ],
+        )
+    };
+    let cache = root.join("src/cache.ts");
+    let store = root.join("src/session/store.ts");
+    let mut lines = [
+        "export const capacity = 64;".to_owned(),
+        "export const timeout = 100;".to_owned(),
+        "export const retries = 1;".to_owned(),
+        "export const warmup = 0;".to_owned(),
+        "export const buckets = 2;".to_owned(),
+    ];
+    let settings = ["capacity", "timeout", "retries", "warmup", "buckets"];
+    fs::write(
+        &store,
+        "export const session = new Map<string, string>();\n",
+    )?;
+    fs::write(
+        root.join("src/session/read.ts"),
+        "export const read = (key: string) => key;\n",
+    )?;
+    fs::write(&cache, format!("{}\n", lines.join("\n")))?;
+    git(&root, &["add", "--", "src"])?;
+    commit(
+        0,
+        "Add the session cache",
+        "Store session entries in memory.",
+    )?;
+    for month in 1..=24 {
+        let slot = month % settings.len();
+        let setting = settings[slot];
+        lines[slot] = format!("export const {setting} = {};", month + 20);
+        fs::write(&cache, format!("{}\n", lines.join("\n")))?;
+        git(&root, &["add", "--", "src/cache.ts"])?;
+        commit(
+            month,
+            &format!("Tune cache {setting}"),
+            "Adjust the default for the session workload.",
+        )?;
+    }
+    git(
+        &root,
+        &["mv", "--", "src/session/read.ts", "src/session/lookup.ts"],
+    )?;
+    commit(
+        25,
+        "Rename the session lookup",
+        "Use a name that matches the store API.",
+    )?;
+    git(&root, &["switch", "-c", "cache-warmup"])?;
+    lines[3] = "export const warmup = 12;".to_owned();
+    fs::write(&cache, format!("{}\n", lines.join("\n")))?;
+    git(&root, &["add", "--", "src/cache.ts"])?;
+    commit(
+        26,
+        "Warm the cache at startup",
+        "Keep the first session lookup fast.",
+    )?;
+    git(&root, &["switch", "main"])?;
+    fs::write(
+        &store,
+        "export const session = new Map<string, Uint8Array>();\n",
+    )?;
+    git(&root, &["add", "--", "src/session/store.ts"])?;
+    commit(
+        27,
+        "Store encoded sessions",
+        "Keep the cache entry size predictable.",
+    )?;
+    git(&root, &["merge", "--no-ff", "--no-commit", "cache-warmup"])?;
+    commit(
+        28,
+        "Merge cache warmup",
+        "Warm the session cache before serving the first request.",
+    )?;
+    git(&root, &["tag", "v1.4.0"])?;
+
+    fs::write(
+        &cache,
+        format!("{}\n// Trial cache policy\n", lines.join("\n")),
+    )?;
+    fs::write(root.join("cache-notes.md"), "# Trial rollout\n")?;
+    git(
+        &root,
+        &[
+            "stash",
+            "push",
+            "--include-untracked",
+            "-m",
+            "Trial cache policy",
+        ],
+    )?;
+    fs::write(
+        &cache,
+        format!("{}\n// Tune before rollout\n", lines.join("\n")),
+    )?;
+    root.canonicalize()
+}
+
+#[test]
+fn log_repository_fixture_is_deterministic() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let left = build(GitScene::Log, first.path()).unwrap();
+    let right = build(GitScene::RevisionDiff, second.path()).unwrap();
+    let history = git(&left, &["log", "--all", "--format=%H"]).unwrap();
+    assert_eq!(
+        history,
+        git(&right, &["log", "--all", "--format=%H"]).unwrap()
+    );
+    assert_eq!(
+        git(&left, &["show", "-s", "--format=%P", "HEAD"])
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        2
+    );
+    assert_eq!(
+        git(&left, &["tag", "--points-at", "HEAD"]).unwrap(),
+        "v1.4.0"
+    );
+    assert_eq!(
+        git(&left, &["status", "--short"]).unwrap(),
+        " M src/cache.ts"
+    );
+    assert_eq!(
+        git(&left, &["show", "stash@{0}^3:cache-notes.md"]).unwrap(),
+        "# Trial rollout"
+    );
 }
 
 #[test]

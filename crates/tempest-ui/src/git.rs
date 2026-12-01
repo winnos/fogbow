@@ -68,6 +68,7 @@ pub(crate) struct Host {
     pub(crate) watch_native: bool,
     history_refresh: Option<(Retention, Task<()>)>,
     pub(crate) window: crate::state::git_window::GitWindow,
+    pub(crate) log: crate::git_log::Host,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -588,6 +589,7 @@ impl Foundation {
         } = started;
         self.git.state = GitState::default();
         self.git.state.repo = Repo::Opening;
+        self.git.log = Default::default();
         self.git.marker_root = Some(session.repo.worktree().to_owned());
         self.git.session = Some(session);
         self.git.event_task = Some(cx.spawn(async move |this, cx| {
@@ -630,12 +632,14 @@ impl Foundation {
                 self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
+                self.sync_git_log(true, cx);
             }
             Event::Status(snapshot) => {
                 let changed = self.apply_git_snapshot(snapshot);
                 self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
+                self.sync_git_log(false, cx);
                 if !changed && !self.documents.active().is_some_and(|doc| doc.is_diff()) {
                     return;
                 }
