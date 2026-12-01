@@ -107,7 +107,9 @@ impl EventEmitter<ProjectFilesChanged> for ProjectTree {}
 
 impl EventEmitter<StyleConfigChanged> for ProjectTree {}
 
-pub(crate) struct StyleConfigChanged;
+pub(crate) struct StyleConfigChanged {
+    pub eslint: bool,
+}
 
 impl ProjectTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -370,12 +372,19 @@ impl ProjectTree {
         {
             cx.emit(PackageManifestChanged);
         }
-        if matches!(&event, Ok(ProjectEvent::Rescan))
-            || matches!(&event, Ok(ProjectEvent::Changes(changes))
-                if changes.iter().any(|change| change.path.file_name()
-                    .and_then(|name| name.to_str()).is_some_and(crate::code_style::is_style_config)))
-        {
-            cx.emit(StyleConfigChanged);
+        match &event {
+            Ok(ProjectEvent::Rescan) => cx.emit(StyleConfigChanged { eslint: true }),
+            Ok(ProjectEvent::Changes(changes)) => {
+                let names = changes
+                    .iter()
+                    .filter_map(|change| change.path.file_name()?.to_str());
+                if names.clone().any(crate::code_style::is_style_config) {
+                    cx.emit(StyleConfigChanged {
+                        eslint: names.into_iter().any(crate::eslint::is_eslint_config),
+                    });
+                }
+            }
+            _ => {}
         }
         match event {
             Ok(ProjectEvent::Changes(changes)) if changes.is_empty() => {

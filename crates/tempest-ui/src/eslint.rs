@@ -42,6 +42,12 @@ pub(crate) const FIX_LIMIT: Duration = Duration::from_secs(10);
 const UNTRUSTED: &str = "This folder is not trusted. Reopen it and choose Trust to run ESLint.";
 const NOT_CONFIGURED: &str = "ESLint is not configured";
 
+pub(crate) fn is_eslint_config(filename: &str) -> bool {
+    matches!(filename, "package.json" | ".eslintrc")
+        || filename.starts_with("eslint.config.")
+        || filename.starts_with(".eslintrc.")
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
     root: PathBuf,
@@ -256,7 +262,7 @@ impl Foundation {
 
     fn start_eslint_lint(&mut self, scope: Scope, snapshot: Snapshot, cx: &mut Context<Self>) {
         let generation = self.code_quality.eslint.generation;
-        let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
+        let ready = self.eslint_worker(&scope, snapshot.key.clone(), false, cx);
         cx.spawn(async move |this, cx| {
             let buffer = snapshot.buffer.snapshot();
             let key = snapshot.key.clone();
@@ -417,16 +423,8 @@ impl Foundation {
         if !key.path().starts_with(&scope.root) {
             return;
         }
-        if filename == "package.json"
-            || filename == ".eslintrc"
-            || filename.starts_with("eslint.config.")
-            || filename.starts_with(".eslintrc.")
-        {
-            if self.analysis_allows_project(Passive::EslintConfigReload) {
-                self.reload_eslint_config(cx);
-            } else {
-                self.code_quality.eslint.deferred_config = true;
-            }
+        if is_eslint_config(filename) {
+            self.eslint_config_changed(cx);
         } else if self.analysis_allows(Passive::EslintLint, doc) {
             self.code_quality
                 .eslint
@@ -434,6 +432,16 @@ impl Foundation {
                 .saved(id, cx.background_executor().now());
         }
         self.sync_eslint(cx);
+    }
+
+    pub(crate) fn eslint_config_changed(&mut self, cx: &mut Context<Self>) {
+        if self.eslint_scope().is_some() {
+            if self.analysis_allows_project(Passive::EslintConfigReload) {
+                self.reload_eslint_config(cx);
+            } else {
+                self.code_quality.eslint.deferred_config = true;
+            }
+        }
     }
 
     fn reload_eslint_config(&mut self, cx: &mut Context<Self>) {
@@ -455,6 +463,7 @@ impl Foundation {
         &mut self,
         scope: &Scope,
         key: DocumentKey,
+        background_style: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<std::sync::Arc<Worker>, StepFailure>> {
         let eslint = &self.code_quality.eslint;
@@ -493,6 +502,7 @@ impl Foundation {
                 .update(cx, |this, cx| {
                     if this.code_quality.eslint.generation != generation
                         || this.eslint_scope().as_ref() != Some(&scope)
+                        || (background_style && !this.analysis_allows_project(Passive::CodeStyle))
                     {
                         return Err(StepFailure::Stale);
                     }
@@ -579,7 +589,7 @@ impl Foundation {
     ) -> Option<Task<Option<eslint_actions::Actions>>> {
         let scope = self.eslint_scope()?;
         let snapshot = Snapshot::new(self.documents.get(id)?)?;
-        let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
+        let ready = self.eslint_worker(&scope, snapshot.key.clone(), false, cx);
         Some(cx.spawn(async move |_, _| {
             let worker = ready.await.ok()?;
             worker
@@ -616,7 +626,7 @@ impl Foundation {
                 "ESLint is not configured for this file".into(),
             )));
         };
-        let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
+        let ready = self.eslint_worker(&scope, snapshot.key.clone(), false, cx);
         cx.spawn(async move |_, _| {
             let worker = ready.await?;
             worker
@@ -771,8 +781,9 @@ impl Foundation {
             }
             let worker = this
                 .update(cx, |this, cx| {
-                    (this.eslint_scope().as_ref() == Some(&scope))
-                        .then(|| this.eslint_worker(&scope, key, cx))
+                    (this.eslint_scope().as_ref() == Some(&scope)
+                        && this.analysis_allows_project(Passive::CodeStyle))
+                    .then(|| this.eslint_worker(&scope, key, true, cx))
                 })
                 .ok()
                 .flatten()?;

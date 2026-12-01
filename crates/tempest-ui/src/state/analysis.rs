@@ -38,6 +38,7 @@ pub enum Passive {
     ProjectErrors,
     EslintConfigReload,
     FileWatchers,
+    CodeStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +174,8 @@ pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {
         | Passive::OutlineOnEdit
         | Passive::ProjectErrors
         | Passive::EslintConfigReload
-        | Passive::FileWatchers => !power_save,
+        | Passive::FileWatchers
+        | Passive::CodeStyle => !power_save,
     }
 }
 
@@ -242,6 +244,7 @@ mod tests {
             (ProjectErrors, [true, true, true, false, false, false]),
             (EslintConfigReload, [true, true, true, false, false, false]),
             (FileWatchers, [true, true, true, false, false, false]),
+            (CodeStyle, [true, true, true, false, false, false]),
         ];
         for (producer, expected) in table {
             for ((level, power_save), allowed) in states.into_iter().zip(expected) {

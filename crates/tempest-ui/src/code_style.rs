@@ -24,6 +24,7 @@ use crate::{
     eslint::StyleWorker,
     foundation::Foundation,
     state::{
+        analysis::Passive,
         code_style::{self, CodeStyle, EslintInput, Inputs, Origin, PrettierInput, PrettierValues},
         documents::{Document, DocumentId},
         lsp::{Command, Session},
@@ -224,6 +225,7 @@ impl Foundation {
         {
             return;
         }
+        let allows_reads = self.analysis_allows_project(Passive::CodeStyle);
         let trusted = self.server_trust() == Some(true);
         let prettier = trusted && self.settings.prettier_enabled;
         let eslint = trusted && self.settings.eslint_enabled;
@@ -260,8 +262,6 @@ impl Foundation {
             host.last_page_styles
                 .retain(|id, _| self.documents.get(*id).is_some());
         }
-        let mut formatting_request = None;
-        let mut eslint_request = None;
         if let Some(PendingRead::Reading(read)) = &host.formatting
             && !self
                 .documents
@@ -270,6 +270,22 @@ impl Foundation {
         {
             read.cancel();
         }
+        if !allows_reads {
+            for doc in &mut self.documents.tabs {
+                if !same_project
+                    || host
+                        .last_page_styles
+                        .get(&doc.id)
+                        .is_some_and(|(path, _)| *path != doc.path)
+                {
+                    doc.code_style = None;
+                }
+            }
+            self.sync_server_styles();
+            return;
+        }
+        let mut formatting_request = None;
+        let mut eslint_request = None;
         let formatting_busy = host.formatting.is_some();
         let eslint_busy = host.eslint.is_some();
         let generation = host.generation;
@@ -423,10 +439,12 @@ impl Foundation {
                 if this.style_target_current(&target) {
                     let entry = this.code_style.entry(&target.path);
                     entry.editorconfig = Some(config);
-                    if let Some((root, path_env)) = tool {
-                        this.read_prettier_style(target, root, path_env, cx);
-                    } else if prettier {
-                        entry.prettier = Some(None);
+                    if this.analysis_allows_project(Passive::CodeStyle) {
+                        if let Some((root, path_env)) = tool {
+                            this.read_prettier_style(target, root, path_env, cx);
+                        } else if prettier {
+                            this.code_style.entry(&target.path).prettier = Some(None);
+                        }
                     }
                 }
                 this.sync_code_style(cx);
@@ -485,7 +503,9 @@ impl Foundation {
                 None => None,
             };
             let _ = this.update(cx, |this, cx| {
-                if !this.style_target_current(&target) {
+                if !this.style_target_current(&target)
+                    || !this.analysis_allows_project(Passive::CodeStyle)
+                {
                     this.code_style.eslint = None;
                     this.sync_code_style(cx);
                     cx.notify();

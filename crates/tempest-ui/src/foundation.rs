@@ -879,8 +879,11 @@ impl Foundation {
         self.reset_git_project();
         cx.subscribe(
             &project,
-            |this, project, _: &crate::tree::StyleConfigChanged, cx| {
+            |this, project, event: &crate::tree::StyleConfigChanged, cx| {
                 if this.project.as_ref() == Some(&project) {
+                    if event.eslint {
+                        this.eslint_config_changed(cx);
+                    }
                     this.code_style_config_changed(cx);
                 }
             },

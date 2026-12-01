@@ -1,6 +1,6 @@
 use std::{
     fs,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -346,6 +346,120 @@ fn a_settings_change_reresolves(cx: &mut TestAppContext) {
             crate::state::code_style::Quotes::Single
         );
     });
+}
+
+#[gpui::test]
+fn power_save_defers_automatic_style_reads_until_resume(cx: &mut TestAppContext) {
+    let prettier_module =
+        format!("{SLOW_PRETTIER}\nfs.appendFileSync('prettier-starts', process.pid + '\\n');");
+    let (_fixture, mut work) = project(cx, Some(&prettier_module), true, true);
+    let prettier = work.root.join("node_modules/.bin/prettier");
+    fs::remove_file(&prettier).unwrap();
+    fs::write(
+        &prettier,
+        "#!/bin/sh\nprintf 'export const formatted = 1;\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&prettier, fs::Permissions::from_mode(0o755)).unwrap();
+    let eslint = work.root.join("node_modules/eslint/index.js");
+    let eslint_module = ESLINT.replace(
+        "async calculateConfigForFile(file) {",
+        "async calculateConfigForFile(file) {\n    fs.appendFileSync('eslint-styles', file + '\\n');",
+    );
+    fs::write(
+        eslint,
+        format!("{eslint_module}\nfs.appendFileSync('eslint-starts', process.pid + '\\n');"),
+    )
+    .unwrap();
+    work.write("eslint.config.mjs", "6");
+    work.write("deferred.release", "5");
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    let (_, id) = open_slow(&mut work, "deferred");
+    work.until("no style read left in flight", |work| {
+        work.read(|view, _| view.code_style_settled())
+    });
+    assert!(
+        ["prettier-starts", "eslint-starts", "eslint-styles"]
+            .iter()
+            .all(|log| !work.root.join(log).exists()),
+        "background readers started during Power Save"
+    );
+    work.until("Reformat is available in Power Save", |work| {
+        work.read(|view, _| view.action_context().can_reformat)
+    });
+    work.keys("alt-cmd-l");
+    work.until("explicit Reformat completes in Power Save", |work| {
+        work.text(id) == "export const formatted = 1;\n"
+    });
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    wait_indent(&mut work, id, (5, 2, true));
+    for log in ["prettier-starts", "eslint-starts", "eslint-styles"] {
+        assert_eq!(
+            fs::read_to_string(work.root.join(log))
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "{log}"
+        );
+    }
+}
+
+#[gpui::test]
+fn eslint_style_uses_fresh_rules_after_a_config_save_in_power_save(cx: &mut TestAppContext) {
+    let (_fixture, mut work) = project(cx, None, true, true);
+    let config = cached_eslint_config(&mut work);
+    let path = work.write("a.ts", "");
+    let id = work.open(&path);
+    wait_indent(&mut work, id, (6, 2, true));
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    save_config(&mut work, &config, "8");
+    work.open(&path);
+    assert_eq!(indent(&work, id), (6, 2, true));
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    wait_indent(&mut work, id, (8, 2, true));
+}
+
+#[gpui::test]
+fn eslint_style_uses_fresh_rules_after_an_external_config_change(cx: &mut TestAppContext) {
+    use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
+
+    let (_fixture, mut work) = project(cx, None, true, true);
+    let config = cached_eslint_config(&mut work);
+    let path = work.write("a.ts", "");
+    let id = work.open(&path);
+    wait_indent(&mut work, id, (6, 2, true));
+    let modified = fs::metadata(&config).unwrap().modified().unwrap();
+    work.update(|view, _, cx| {
+        fs::write(&config, "8").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&config)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(
+                Ok(ProjectEvent::Changes(vec![ProjectChange {
+                    path: "eslint.config.mjs".into(),
+                    kind: ChangeKind::Changed,
+                }])),
+                cx,
+            );
+        });
+    });
+    wait_indent(&mut work, id, (8, 2, true));
+}
+
+fn cached_eslint_config(work: &mut Workbench) -> PathBuf {
+    let module = ESLINT
+        .replace("async calculateConfigForFile(file) {", "constructor() {")
+        .replace(
+            "return {rules: {indent: [2, indent]}};",
+            "this.rules = {indent: [2, indent]};\n  }\n  async calculateConfigForFile() { return {rules: this.rules};",
+        );
+    work.write("node_modules/eslint/index.js", &module);
+    work.write("eslint.config.mjs", "6")
 }
 
 fn open_slow(work: &mut Workbench, folder: &str) -> (PathBuf, DocumentId) {
