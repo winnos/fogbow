@@ -134,6 +134,9 @@ pub enum GitScene {
     HistorySelection,
     EditorMenuGit,
     TreeMenuGit,
+    StashList,
+    StashDialog,
+    StashDropConfirm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3345,6 +3348,24 @@ pub const SCENES: &[Scene] = &[
             Step::Git(GitScene::TreeMenuGit),
         ],
     },
+    Scene {
+        name: "git-stash-list",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::StashList)],
+    },
+    Scene {
+        name: "git-stash-dialog",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::StashDialog)],
+    },
+    Scene {
+        name: "git-stash-drop-confirm",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::StashDropConfirm)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4160,5 +4181,20 @@ fn history_scenes_are_registered() {
             assert!(!scene.tree_required);
             assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stash_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-stash-list", GitScene::StashList),
+        ("git-stash-dialog", GitScene::StashDialog),
+        ("git-stash-drop-confirm", GitScene::StashDropConfirm),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
     }
 }

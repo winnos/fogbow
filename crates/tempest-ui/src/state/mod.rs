@@ -203,3 +203,5 @@ pub mod git_window;
 pub mod git_log;
 
 pub mod git_history;
+
+pub mod stash;

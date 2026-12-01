@@ -524,6 +524,7 @@ expanded when recent projects are available.
 | `CodeStyleSettings` | Code Style… | Unbound | Built |
 | `GitShowHistory` | Git: Show History | Unbound | Built |
 | `GitShowHistoryForSelection` | Git: Show History for Selection | Unbound | Built |
+| `StashChanges` | Stash Changes… | Unbound | Built |
 
 <!-- /actions -->
 

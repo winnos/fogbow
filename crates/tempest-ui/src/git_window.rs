@@ -87,15 +87,7 @@ impl Foundation {
             .child(match self.git.window.tab {
                 Tab::Log => self.git_log_view(a, cx),
                 Tab::History => self.git_history_view(a, cx),
-                Tab::Stash => div()
-                    .debug_selector(|| "git-empty-No stashes".into())
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .text_color(color(c.text_muted))
-                    .child("No stashes")
-                    .into_any_element(),
+                Tab::Stash => self.git_stash_view(a, cx),
             })
             .into_any_element()
     }

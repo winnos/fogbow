@@ -285,6 +285,8 @@ macro_rules! action_table {
 
             GitShowHistory, "GitShowHistory", "Git: Show History", Some("Show History"), None, 4, Some(git_history_target), true;
             GitShowHistoryForSelection, "GitShowHistoryForSelection", "Git: Show History for Selection", Some("Show History for Selection"), None, 4, Some(git_history_selection), true;
+
+            StashChanges, "StashChanges", "Stash Changes…", None, None, 4, Some(git_idle), true;
         }
     };
 }

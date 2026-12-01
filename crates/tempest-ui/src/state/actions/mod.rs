@@ -199,6 +199,7 @@ pub struct ActionContext {
 
     pub git_history_target: bool,
     pub git_history_selection: bool,
+    pub stash_dialog_text: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -248,6 +249,7 @@ impl ActionSpec {
             || (context.run_dialog_text
                 || context.clone_dialog_text
                 || context.rename_dialog_text
+                || context.stash_dialog_text
                 || context.move_dialog_text)
                 && line_edit)
             && (!context.popup_open

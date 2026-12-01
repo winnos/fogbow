@@ -53,8 +53,12 @@ struct StashRecord {
 impl Repository {
     /// The stash stack is shared across the repository's worktrees.
     pub fn stash_list(&self) -> Result<Vec<Stash>, GitError> {
+        self.stash_list_cancellable(&Cancel::default())
+    }
+
+    pub fn stash_list_cancellable(&self, cancel: &Cancel) -> Result<Vec<Stash>, GitError> {
         Ok(self
-            .stash_records()?
+            .stash_records_cancellable(cancel)?
             .into_iter()
             .map(|record| record.stash)
             .collect())
@@ -106,7 +110,25 @@ impl Repository {
         message: &str,
         options: StashSaveOptions,
     ) -> Result<Option<Stash>, GitError> {
-        let before = self.resolve_commit("refs/stash")?;
+        self.stash_push_with_cancel(message, options, None)
+    }
+
+    pub fn stash_push_cancellable(
+        &self,
+        message: &str,
+        options: StashSaveOptions,
+        cancel: &Cancel,
+    ) -> Result<Option<Stash>, GitError> {
+        self.stash_push_with_cancel(message, options, Some(cancel))
+    }
+
+    fn stash_push_with_cancel(
+        &self,
+        message: &str,
+        options: StashSaveOptions,
+        cancel: Option<&Cancel>,
+    ) -> Result<Option<Stash>, GitError> {
+        let before = self.resolve_commit_with_cancel("refs/stash", cancel)?;
         // Stash's internal clean uses Git's root pathspec. This command
         // takes a message and no caller-supplied pathspecs.
         let mut args = ["--no-literal-pathspecs", "stash", "push"]
@@ -119,7 +141,7 @@ impl Repository {
             args.push("--keep-index".into());
         }
         args.extend(["-m".into(), message.into()]);
-        self.git.invoke(&args, &[], Mode::Write, None)?;
+        self.git.invoke_write(&args, &[], None, cancel)?;
         let after = self.resolve_commit("refs/stash")?;
         if before == after {
             return Ok(None);

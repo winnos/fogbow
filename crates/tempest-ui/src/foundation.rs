@@ -1385,6 +1385,9 @@ impl Foundation {
         if self.intentions_input_focused() {
             return self.intentions.as_ref().map(|popup| &popup.input);
         }
+        if self.git.stash.form.is_some() {
+            return self.stash_text();
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
@@ -1442,6 +1445,11 @@ impl Foundation {
                 .welcome
                 .as_mut()
                 .map(|welcome| &mut welcome.state.query);
+        }
+        if let Some(form) = &mut self.git.stash.form {
+            return (self.dialog.is_none()
+                && form.model.focus == crate::state::stash::FormFocus::Message)
+                .then_some(&mut form.model.message);
         }
         crate::state::find::line_target_mut(
             &mut self.line_input,
@@ -1537,6 +1545,7 @@ impl Foundation {
             && self.run_dialog.is_none()
             && self.clone_dialog.is_none()
             && self.menu.is_none()
+            && self.git.stash.form.is_none()
     }
     pub(crate) fn find_focused(&self) -> bool {
         self.focus.owns(FocusRegion::Find) && self.line_input.is_none()
@@ -1846,6 +1855,8 @@ impl Foundation {
             .active()
             .is_some_and(crate::soft_wrap::can_wrap);
         self.git_history_action_context(&mut context);
+        context.dialog_open |= self.git.stash.form.is_some();
+        context.stash_dialog_text = self.stash_text().is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1929,6 +1940,7 @@ impl Render for Foundation {
         self.sync_json(cx);
         self.sync_breakpoints_list();
         self.load_git_log(cx);
+        self.sync_stash_visibility(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -2632,6 +2644,14 @@ impl Render for Foundation {
                     ))
                 },
             )
+            .when(
+                ActionId::StashChanges.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::StashChanges, window, cx| {
+                        this.open_stash_dialog(window, cx);
+                    }))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2710,6 +2730,9 @@ impl Render for Foundation {
                 }
                 if this.dialog.is_some() || this.run_dialog.is_some() || this.clone_dialog.is_some()
                 {
+                    return;
+                }
+                if this.git.stash.form.is_some() {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left)
@@ -2821,6 +2844,12 @@ impl Render for Foundation {
                 }
                 if this.run_dialog.is_some() {
                     if this.run_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if this.git.stash.form.is_some() {
+                    if this.stash_dialog_key(event, window, cx) {
                         cx.stop_propagation();
                     }
                     return;
@@ -3128,6 +3157,7 @@ impl Render for Foundation {
             .children(self.render_symbol_rename_dialog(a, cx))
             .children(self.render_move_dialog(a, cx))
             .children(self.render_install_notice(a, cx))
+            .children(self.render_stash_dialog(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }

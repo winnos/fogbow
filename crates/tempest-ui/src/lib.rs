@@ -476,3 +476,7 @@ mod git_log_tests;
 mod git_history;
 #[cfg(test)]
 mod git_history_tests;
+
+mod stash_view;
+#[cfg(test)]
+mod stash_view_tests;

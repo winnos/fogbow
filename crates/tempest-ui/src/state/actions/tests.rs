@@ -808,6 +808,7 @@ fn enabled_rule_table() {
                     Fetch,
                     Commit,
                     Git,
+                    StashChanges,
                 ])
                 .collect(),
         ),
@@ -828,6 +829,7 @@ fn enabled_rule_table() {
                     Fetch,
                     Commit,
                     Git,
+                    StashChanges,
                 ])
                 .collect(),
         ),
@@ -1367,6 +1369,7 @@ fn enabled_rule_table() {
             // Git History
             GitShowHistory,
             GitShowHistoryForSelection,
+            StashChanges,
         ]))
         .copied()
         .collect()
@@ -1739,6 +1742,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         // Git History
         GitShowHistory,
         GitShowHistoryForSelection,
+        StashChanges,
     ]
     .into_iter()
     .collect();

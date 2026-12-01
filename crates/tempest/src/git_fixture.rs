@@ -177,6 +177,17 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
         | GitScene::HistorySelection
         | GitScene::EditorMenuGit
         | GitScene::TreeMenuGit => build_log_repository(directory),
+        GitScene::StashList | GitScene::StashDialog | GitScene::StashDropConfirm => {
+            let root = directory.join("stash-repository");
+            build_header(&root, "main")?;
+            fs::write(
+                root.join("README.md"),
+                "# Atlas Web\n\nCache changes in progress.\n",
+            )?;
+            fs::write(root.join("cache-notes.txt"), "Check cache expiry.\n")?;
+            git(&root, &["stash", "push", "-u", "-m", "Adjust cache expiry"])?;
+            root.canonicalize()
+        }
     }
 }
 

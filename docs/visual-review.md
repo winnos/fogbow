@@ -1777,3 +1777,14 @@ Re-capture the full non-perf scene set in both Squall themes with
 | `git-editor-menu-git` | Squall Light | The editor's Git submenu shows Show History and Show History for Selection. | pending-manager |
 | `git-tree-menu-git` | Squall Dark | The Project tree's Git submenu shows Show History for the clicked file. | pending-manager |
 | `git-tree-menu-git` | Squall Light | The Project tree's Git submenu shows Show History for the clicked file. | pending-manager |
+
+### Stash
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-stash-list` | Squall Dark | The selected stash shows its tracked changes and the Untracked badge on the added note. | pending-manager |
+| `git-stash-list` | Squall Light | The selected stash shows its tracked changes and the Untracked badge on the added note. | pending-manager |
+| `git-stash-dialog` | Squall Dark | The message is visible above Keep index and Include untracked. The dialog states the worktree scope. | pending-manager |
+| `git-stash-dialog` | Squall Light | The message is visible above Keep index and Include untracked. The dialog states the worktree scope. | pending-manager |
+| `git-stash-drop-confirm` | Squall Dark | The confirmation identifies the stash and focuses Cancel. | pending-manager |
+| `git-stash-drop-confirm` | Squall Light | The confirmation identifies the stash and focuses Cancel. | pending-manager |

@@ -76,6 +76,10 @@ impl Foundation {
                     self.arrange_tree(crate::tree::TreeScene::Main, cx);
                 }
             }
+            GitScene::StashList | GitScene::StashDialog | GitScene::StashDropConfirm => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
         }
     }
 
@@ -125,6 +129,13 @@ impl Foundation {
             GitScene::CommitWindow | GitScene::CommitComposing | GitScene::CommitAmend
         ) {
             self.advance_commit_scene(kind, window, cx);
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::StashList | GitScene::StashDialog | GitScene::StashDropConfirm
+        ) {
+            self.advance_stash_scene(kind, window, cx);
             return;
         }
         if kind == GitScene::SyncProgress {
@@ -421,6 +432,37 @@ impl Foundation {
             }
             GitScene::EditorMenuGit => self.editor_menu_visible() && self.git_submenu_painted(),
             GitScene::TreeMenuGit => self.menu_target.is_some() && self.git_submenu_painted(),
+            GitScene::StashList => self.stash_list_scene_ready(),
+            GitScene::StashDialog => self.git.stash.form.is_some() && self.input.line_bounds.is_some(),
+            GitScene::StashDropConfirm => self.stash_list_scene_ready()
+                && self.dialog.as_ref().is_some_and(Dialog::is_stash_drop),
+        }
+    }
+
+    fn stash_list_scene_ready(&self) -> bool {
+        let stash = &self.git.stash;
+        self.git_tab_showing(Tab::Stash)
+            && stash.list_read.is_none()
+            && stash.file_read.is_none()
+            && stash.list.selected().is_some()
+            && matches!(&stash.list.changes, Some((_, Ok(files))) if files.iter().any(|file| file.left.is_none()))
+    }
+
+    fn advance_stash_scene(&mut self, kind: GitScene, window: &mut Window, cx: &mut Context<Self>) {
+        if kind == GitScene::StashDialog {
+            if self.git.stash.form.is_none() {
+                self.open_stash_dialog(window, cx);
+                if self.git.stash.form.is_some() {
+                    self.replace_text_in_range(None, "Cache work in progress", window, cx);
+                }
+            }
+        } else if !self.git_tab_showing(Tab::Stash) {
+            self.show_git_tab(Tab::Stash, window, cx);
+        } else if kind == GitScene::StashDropConfirm
+            && self.stash_list_scene_ready()
+            && self.dialog.is_none()
+        {
+            self.request_drop_stash(cx);
         }
     }
 

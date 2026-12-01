@@ -70,6 +70,7 @@ pub(crate) struct Host {
     pub(crate) window: crate::state::git_window::GitWindow,
     pub(crate) log: crate::git_log::Host,
     pub(crate) history: crate::git_history::Host,
+    pub(crate) stash: crate::stash_view::Host,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -636,6 +637,7 @@ impl Foundation {
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
                 self.sync_git_log(true, cx);
+                self.load_stashes(cx);
             }
             Event::Status(snapshot) => {
                 let changed = self.apply_git_snapshot(snapshot);
@@ -643,6 +645,7 @@ impl Foundation {
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
                 self.sync_git_log(false, cx);
+                self.load_stashes(cx);
                 if !changed && !self.documents.active().is_some_and(|doc| doc.is_diff()) {
                     return;
                 }
@@ -829,6 +832,15 @@ impl Foundation {
                 this.sync_git_markers(cx);
             });
         }));
+    }
+
+    pub(crate) fn git_write_pending(&self) -> bool {
+        self.git.state.activity.is_some()
+            || self
+                .git
+                .session
+                .as_ref()
+                .is_some_and(|session| session.control.lock().unwrap().outstanding > 0)
     }
 
     pub(crate) fn git_write<T, E>(

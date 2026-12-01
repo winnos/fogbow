@@ -101,6 +101,9 @@ pub fn start(
                 | tempest_ui::state::scenes::GitScene::HistoryFile
                 | tempest_ui::state::scenes::GitScene::HistorySelection
                 | tempest_ui::state::scenes::GitScene::TreeMenuGit
+                | tempest_ui::state::scenes::GitScene::StashList
+                | tempest_ui::state::scenes::GitScene::StashDialog
+                | tempest_ui::state::scenes::GitScene::StashDropConfirm
         ));
         let git_fixture = if let Some(kind) = git_scene {
             let directory = trust_directory.clone();
