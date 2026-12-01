@@ -79,8 +79,6 @@ impl Session {
         let mut rings: Vec<Ring> = Vec::new();
         let mut groups = Vec::new();
         let mut members = Vec::new();
-        let phase_budget =
-            std::array::from_fn(|phase| limits.bytes / 3 + usize::from(phase < limits.bytes % 3));
         for &selection in &selections.selections {
             let group = (|| {
                 let caret = selection.head;
@@ -106,7 +104,7 @@ impl Session {
                     groups.push(Scan {
                         source: 0,
                         offset: start,
-                        bytes_left: phase_budget,
+                        bytes_left: [0; 3],
                         words: Vec::new(),
                         seen: HashSet::new(),
                     });
@@ -119,6 +117,16 @@ impl Session {
         }
         for ring in &mut rings {
             ring.carets.sort_unstable();
+        }
+        let phases = groups.len() * 3;
+        // At the normal limit, even the maximum caret count gets over one
+        // scan page per group and phase. Divide the remainder without exceeding the cap.
+        for (phase, bytes) in groups
+            .iter_mut()
+            .flat_map(|scan| &mut scan.bytes_left)
+            .enumerate()
+        {
+            *bytes = limits.bytes / phases + usize::from(phase < limits.bytes % phases);
         }
         (!rings.is_empty()).then(|| Self {
             stamp: None,
@@ -577,6 +585,34 @@ mod tests {
         );
         assert!(
             Session::start(&run.0, &SelectionSet::caret(11), vec![], Limits::default()).is_none()
+        );
+    }
+
+    #[test]
+    fn word_expansion_shares_the_scan_cap_across_many_prefixes() {
+        let limits = Limits {
+            bytes: 24 * 1024,
+            candidates: 10,
+        };
+        let padding = " ".repeat(limits.bytes);
+        let prefixes = (0..24).map(|i| format!("p{i:02}|\n")).collect::<String>();
+        let (buffer, selections, _) = start(&format!("{padding}{prefixes}"), &[], limits);
+        let session = Session::start(&buffer, &selections, vec![], limits).unwrap();
+        let remaining = || {
+            session
+                .scans
+                .borrow()
+                .iter()
+                .flat_map(|scan| scan.bytes_left)
+                .sum::<usize>()
+        };
+        let before = remaining();
+        assert!(session.next(&selections, Direction::Forward).is_none());
+        let scanned = before - remaining();
+        assert!(
+            (1..=limits.bytes).contains(&scanned),
+            "scanned {scanned} bytes with a {}-byte cap",
+            limits.bytes
         );
     }
 
