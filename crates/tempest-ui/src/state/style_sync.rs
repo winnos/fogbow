@@ -211,9 +211,8 @@ impl StyleRequest {
     async fn ensure(&mut self, deadline: Instant, trace: Option<&TraceSink>) -> Result<(), Error> {
         if let Some(primer) = self.primer.take() {
             let result = tokio::time::timeout_at(deadline, primer.response).await;
-            self.ensured = true;
             match result {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => self.ensured = true,
                 Ok(Err(error)) => trace_failure(trace, &primer.traced_failure, &error),
                 Err(_) => {
                     let error = Error::Protocol(LANGUAGE_REQUEST_TIMEOUT.into());

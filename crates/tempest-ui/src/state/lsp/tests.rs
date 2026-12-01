@@ -2922,7 +2922,7 @@ fn a_failed_primer_is_traced_once_per_push_and_does_not_block_queries() {
                 .iter()
                 .filter(|frame| frame["method"] == PRIMER)
                 .count(),
-            4
+            6
         );
         let trace = std::fs::read_to_string(fixture.environment.log.as_ref().unwrap()).unwrap();
         let failures: Vec<_> = trace
@@ -2943,7 +2943,9 @@ fn a_failed_primer_is_traced_once_per_push_and_does_not_block_queries() {
 #[test]
 fn a_primer_that_uses_the_timeout_budget_leaves_no_time_to_send_the_query() {
     runtime().block_on(async {
-        let mut fixture = style_fixture("pass");
+        let mut fixture = style_fixture(
+            "if globals().setdefault('seen_primer', False): send(dict(id=message['id'], result=[]))\n        seen_primer = True",
+        );
         fixture.environment.request_timeout = Duration::from_millis(100);
         let (session, key, generation) = open_request_session(&fixture, "").await;
         set_style(&session, &key, 2);
@@ -2959,7 +2961,7 @@ fn a_primer_that_uses_the_timeout_budget_leaves_no_time_to_send_the_query() {
         session.shutdown().await;
         assert_style_frames(
             &style_frames(&fixture),
-            &[CONFIGURATION, CONFIGURATION, PRIMER, RESOLVE],
+            &[CONFIGURATION, CONFIGURATION, PRIMER, PRIMER, RESOLVE],
         );
     });
 }
