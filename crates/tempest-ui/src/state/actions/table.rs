@@ -286,6 +286,7 @@ macro_rules! action_table {
             PostfixTemplateSettings, "PostfixTemplateSettings", "Postfix Templates…", None, None, 6, Some(always), true;
             Generate, "Generate", "Generate…", None, None, 6, Some(generate), true;
             ImplementMembers, "ImplementMembers", "Implement Members…", None, key("i", CTRL), 6, Some(generate), true;
+            OverrideMethods, "OverrideMethods", "Override Methods…", None, key("o", CTRL), 6, Some(generate), true;
         }
     };
 }

@@ -7371,6 +7371,7 @@ dependencies = [
  "tempest-lsp",
  "tempest-process",
  "tempest-project",
+ "tempest-resolve",
  "tempest-run",
  "tempest-runany",
  "tempest-syntax",

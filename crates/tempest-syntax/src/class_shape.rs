@@ -77,6 +77,7 @@ pub struct Parameter {
     pub optional: bool,
     pub rest: bool,
     pub modifiers: Modifiers,
+    pub binding: Range<usize>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -353,7 +354,7 @@ fn parameter(node: Node<'_>, buffer: &Buffer) -> Parameter {
     Parameter {
         range: node.byte_range(),
         name: identifier
-            .filter(|node| node.kind() == "identifier")
+            .filter(|node| matches!(node.kind(), "identifier" | "this"))
             .and_then(|node| name(buffer, node)),
         annotation: annotation(node, "type"),
         initializer: node
@@ -363,6 +364,7 @@ fn parameter(node: Node<'_>, buffer: &Buffer) -> Parameter {
         optional: node.kind() == "optional_parameter",
         rest,
         modifiers: modifiers(node, pattern.start_byte()),
+        binding: pattern.byte_range(),
     }
 }
 
@@ -479,6 +481,14 @@ fn super_call(body: Node<'_>) -> Option<Range<usize>> {
                     .is_some_and(|function| function.kind() == "super")
         })
         .map(|node| node.byte_range())
+}
+
+pub fn type_identifiers_at(tree: &TreeSnapshot, range: Range<usize>) -> Vec<Range<usize>> {
+    tree.0
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)
+        .map(|node| signature_types(node, range.end))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

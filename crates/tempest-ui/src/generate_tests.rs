@@ -354,3 +354,47 @@ fn implement_members_shortcut_selects_and_undoes_the_code_fix(cx: &mut TestAppCo
         },
     );
 }
+
+#[gpui::test]
+fn override_members_shortcut_inserts_a_forwarder_with_one_undo(cx: &mut TestAppContext) {
+    use crate::refactor_test_support::with_server_capabilities;
+
+    let script = r#"
+    if method == 'workspace/executeCommand' and message['params']['command'] == 'typescript.tsserverRequest':
+        name, args = message['params']['arguments']
+        assert name == 'definition'
+        location = dict(file=args['file'], start=dict(line=1, offset=7), end=dict(line=1, offset=11))
+        send(dict(id=message['id'], result=dict(type='response', success=True, body=[location])))
+"#;
+    with_server_capabilities(
+        cx,
+        script,
+        "codeActionProvider=True, executeCommandProvider=dict(commands=['typescript.tsserverRequest'])",
+        |work, _| {
+            let source = "class Base { greet(name: string) { return name; } }\nclass Child extends Base {\n    value = 0;\n}\n";
+            let path = work.write("child.ts", source);
+            let id = work.open(&path);
+            work.until("server did not acknowledge the editor version", |work| {
+                work.read(|view, _| {
+                    let doc = view.documents.active().unwrap();
+                    view.language_server_ready()
+                        && view.lsp_versions.iter().any(|((_, key), (version, _))| {
+                            doc.key() == Some(key) && *version == doc.version
+                        })
+                })
+            });
+            work.update(|view, _, cx| {
+                view.select_at(source.find("value").unwrap(), false, false, cx)
+            });
+            work.settle();
+            work.keys("ctrl-o");
+            work.until("Override Methods did not show its checklist", |work| {
+                work.read(|view, _| view.owned_popup() == Some(&Owned::GenerateMembers))
+            });
+            work.keys("enter");
+            assert!(work.text(id).contains("return super.greet(name);"));
+            work.keys("cmd-z");
+            assert_eq!(work.text(id), source);
+        },
+    );
+}

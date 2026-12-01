@@ -4,7 +4,9 @@ mod pinned_typescript;
 #[path = "support/process_groups.rs"]
 mod process_groups;
 
-use std::{fs, panic::AssertUnwindSafe, path::Path, time::Duration};
+use std::{
+    collections::HashMap, fs, panic::AssertUnwindSafe, path::Path, sync::Arc, time::Duration,
+};
 
 use futures::FutureExt;
 use tempest_lsp::lifecycle::{Connection, State};
@@ -13,10 +15,11 @@ use tempest_syntax::{SyntaxState, class_shape::class_at, language_for_path};
 use tempest_ui::state::{
     documents::Documents,
     generate::{
-        AccessorTarget, Checklist, Command as Generate, accessor_plan,
+        AccessorTarget, Checklist, Command as Generate, accessor_plan, generate_overrides,
         implement::{implementations, is_implementation_fix},
     },
     lsp::{Answer, Command, Environment, Event, Query, Session},
+    override_members::{Base, Source, definition_query, inherited_methods, read_definitions},
     refactor::{Application, Direction, Sources, WorkspaceHistory},
 };
 use tokio::sync::oneshot;
@@ -49,16 +52,36 @@ impl Client<'_> {
 }
 
 fn with_typescript(source: &str, exercise: impl AsyncFnOnce(&Client<'_>, Documents)) {
+    with_typescript_project(source, &[], false, exercise);
+}
+
+fn with_typescript_project(
+    source: &str,
+    additional_files: &[(&str, &str)],
+    no_implicit_override: bool,
+    exercise: impl AsyncFnOnce(&Client<'_>, Documents),
+) {
     let fixture = pinned_typescript::Fixture::new(false);
     let root = fixture.0.path().canonicalize().unwrap();
     let log = root.join("lsp.jsonl");
     fs::write(
         root.join("tsconfig.json"),
-        r#"{"compilerOptions":{"types":[],"strict":true},"typeAcquisition":{"enable":false}}"#,
+        serde_json::json!({
+            "compilerOptions": {
+                "types": [],
+                "strict": true,
+                "noImplicitOverride": no_implicit_override,
+            },
+            "typeAcquisition": { "enable": false },
+        })
+        .to_string(),
     )
     .unwrap();
     let path = root.join("account.ts");
     fs::write(&path, source).unwrap();
+    for (name, contents) in additional_files {
+        fs::write(root.join(name), contents).unwrap();
+    }
     let mut documents = Documents::default();
     let open = documents.request_open(path.clone(), None).unwrap();
     documents.complete_open(open.id, Ok(open_file(&path).unwrap()));
@@ -148,6 +171,84 @@ fn with_typescript(source: &str, exercise: impl AsyncFnOnce(&Client<'_>, Documen
                 .expect("pinned Generate requests timed out");
             assert_eq!(pids, [pid], "the warm launcher ran once");
         });
+}
+
+#[test]
+fn override_members_follows_a_three_level_chain_with_an_unopened_middle_class() {
+    const SOURCE: &str = r#"import { Middle } from "./middle";
+type User = { name: string };
+class Account extends Middle<User> {
+    id = 1;
+}
+"#;
+    const MIDDLE: &str = r#"import { AccountBase } from "./account-base";
+export class Middle<T> extends AccountBase<T> {
+    override status(): string { return "middle"; }
+}
+"#;
+    const BASE: &str = include_str!("../../../fixtures/ts-sample/src/refactor-gen/account-base.ts");
+    with_typescript_project(
+        SOURCE,
+        &[("middle.ts", MIDDLE), ("account-base.ts", BASE)],
+        true,
+        async |client, documents| {
+            assert_eq!(documents.tabs.len(), 1);
+            let doc = documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            let source = Arc::new(Source::parse(doc.path.clone(), buffer.snapshot()).unwrap());
+            let shape = source.declaration(SOURCE.find("Account").unwrap()).unwrap();
+            let no_implicit_override =
+                tempest_resolve::no_implicit_override(client.root, &doc.path, true);
+            assert!(no_implicit_override);
+            let mut visited_middle = false;
+            let methods = inherited_methods(
+                Base {
+                    source,
+                    shape: shape.clone(),
+                },
+                true,
+                no_implicit_override,
+                async |source, heritage| {
+                    visited_middle |= source.path.ends_with("middle.ts");
+                    let Answer::Definitions(definitions) =
+                        client.request(definition_query(source, heritage)).await?
+                    else {
+                        panic!("expected definitions");
+                    };
+                    Ok(read_definitions(definitions, &HashMap::new()))
+                },
+            )
+            .await
+            .unwrap();
+            assert!(visited_middle);
+            assert_eq!(
+                methods.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+                ["status", "save"]
+            );
+            let mut output = buffer.snapshot();
+            let mut selections = doc.selections.clone();
+            let indentation = tempest_ui::state::documents::Indentation {
+                size: 4,
+                tab_width: 4,
+                insert_spaces: true,
+            };
+            generate_overrides(buffer, &selections, &shape, indentation, &methods)
+                .unwrap()
+                .apply(&mut output, &mut selections)
+                .unwrap();
+            let text = output.serialize();
+            assert!(
+                text.contains("protected override save(value: User, ...others: User[]): string"),
+                "{text}"
+            );
+            assert!(
+                text.contains("return super.save(value, ...others);"),
+                "{text}"
+            );
+            assert_eq!(text.matches("override status()").count(), 1, "{text}");
+            assert!(text.contains("return super.status();"), "{text}");
+        },
+    );
 }
 
 #[test]

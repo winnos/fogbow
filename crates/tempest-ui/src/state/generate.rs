@@ -77,7 +77,19 @@ pub fn rows(
                         None
                     }
                 }),
-                Command::Override => Some("Member lookup unavailable"),
+                Command::Override => shape.map_or(Some("Incomplete class body"), |shape| {
+                    if declaration_file || shape.ambient {
+                        Some("Declaration only")
+                    } else if shape.extends.is_empty() {
+                        Some("No base class")
+                    } else if shape.extends.iter().any(|base| base.computed) {
+                        Some(super::override_members::UNRESOLVED_BASE)
+                    } else if !accessor_server {
+                        Some("TypeScript server unavailable")
+                    } else {
+                        None
+                    }
+                }),
                 Command::TestFile => Some("Test file creation unavailable"),
                 _ => shape.map_or(Some("Incomplete class body"), |shape| {
                     if declaration_file || shape.ambient {
@@ -310,16 +322,19 @@ pub struct Generation {
     pub stops: Vec<Vec<Range<usize>>>,
 }
 
-pub fn generate(
+struct MemberInsertion {
+    range: Range<usize>,
+    prefix: String,
+    suffix: String,
+    indent: String,
+    body_indent: String,
+}
+
+fn member_insertion(
     buffer: &Buffer,
-    selections: &SelectionSet,
     shape: &ClassShape,
-    checklist: &Checklist,
     indentation: Indentation,
-    typescript: bool,
-    inferred: &HashMap<usize, String>,
-) -> Option<Generation> {
-    checklist.selected().next()?;
+) -> Option<MemberInsertion> {
     let close_start = buffer.line_to_byte(buffer.byte_to_line(shape.body_end));
     let close_prefix = buffer.slice(close_start..shape.body_end).ok()?.to_string();
     let own_line = close_prefix.chars().all(|ch| matches!(ch, ' ' | '\t'));
@@ -343,7 +358,37 @@ pub fn generate(
     } else {
         close_start + close_prefix.trim_end_matches([' ', '\t']).len()
     };
-    let mut text = if own_line { String::new() } else { "\n".into() };
+    Some(MemberInsertion {
+        range: start..if own_line { start } else { shape.body_end },
+        prefix: if own_line { String::new() } else { "\n".into() },
+        suffix: if own_line {
+            "\n".into()
+        } else {
+            format!("\n{base}")
+        },
+        indent: member_indent,
+        body_indent: statement_indent,
+    })
+}
+
+pub fn generate(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    shape: &ClassShape,
+    checklist: &Checklist,
+    indentation: Indentation,
+    typescript: bool,
+    inferred: &HashMap<usize, String>,
+) -> Option<Generation> {
+    checklist.selected().next()?;
+    let MemberInsertion {
+        range,
+        prefix: mut text,
+        suffix,
+        indent: member_indent,
+        body_indent: statement_indent,
+    } = member_insertion(buffer, shape, indentation)?;
+    let start = range.start;
     let mut super_stop = None;
     match checklist.command {
         Command::Constructor => {
@@ -447,10 +492,7 @@ pub fn generate(
         _ => return None,
     }
     let end = start + text.len();
-    text.push('\n');
-    if !own_line {
-        text.push_str(base);
-    }
+    text.push_str(&suffix);
     let mut stops = Vec::new();
     if let Some(super_stop) = super_stop {
         stops.push(vec![super_stop..super_stop]);
@@ -458,15 +500,41 @@ pub fn generate(
     stops.push(vec![end..end]);
     Some(Generation {
         transaction: Transaction::new(
-            vec![Change::new(
-                start..if own_line { start } else { shape.body_end },
-                text,
-            )],
+            vec![Change::new(range, text)],
             selections.clone(),
             SelectionSet::caret(super_stop.unwrap_or(end)),
         ),
         stops,
     })
+}
+
+pub fn generate_overrides<'a>(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    shape: &ClassShape,
+    indentation: Indentation,
+    methods: impl IntoIterator<Item = &'a super::override_members::Override>,
+) -> Option<Transaction> {
+    let MemberInsertion {
+        range,
+        prefix: mut text,
+        suffix,
+        indent,
+        body_indent,
+    } = member_insertion(buffer, shape, indentation)?;
+    for (index, method) in methods.into_iter().enumerate() {
+        if index > 0 {
+            text.push_str("\n\n");
+        }
+        method.write(&mut text, &indent, &body_indent);
+    }
+    let end = range.start + text.len();
+    text.push_str(&suffix);
+    Some(Transaction::new(
+        vec![Change::new(range, text)],
+        selections.clone(),
+        SelectionSet::caret(end),
+    ))
 }
 
 fn reserved_parameter(name: &str) -> bool {

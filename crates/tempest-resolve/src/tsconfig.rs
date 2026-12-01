@@ -18,6 +18,7 @@ const MAX_CONFIG_FILES: usize = 16;
 pub(crate) struct Options {
     paths: Option<Rc<Paths>>,
     base_url: Option<BaseUrl>,
+    no_implicit_override: Option<bool>,
 }
 
 struct Paths {
@@ -38,6 +39,9 @@ impl Options {
         }
         if other.base_url.is_some() {
             self.base_url = other.base_url;
+        }
+        if other.no_implicit_override.is_some() {
+            self.no_implicit_override = other.no_implicit_override;
         }
     }
 
@@ -194,7 +198,18 @@ impl Loader<'_> {
                 config: config.to_owned(),
                 directory: directory.join(base.value.as_ref()),
             });
-            options.overlay(Options { paths, base_url });
+            let no_implicit_override =
+                compiler
+                    .get("noImplicitOverride")
+                    .and_then(|entry| match &entry.value {
+                        Value::BooleanLit(value) => Some(value.value),
+                        _ => None,
+                    });
+            options.overlay(Options {
+                paths,
+                base_url,
+                no_implicit_override,
+            });
         }
         if follow_references
             && !options.has_resolution_rules()
@@ -285,6 +300,19 @@ impl Loader<'_> {
         }
         config_file(self.root, &package.join("tsconfig.json"))
     }
+}
+
+pub fn no_implicit_override(root: &Path, file: &Path, trusted: bool) -> bool {
+    if !trusted {
+        return false;
+    }
+    let (Ok(root), Ok(file)) = (root.canonicalize(), file.canonicalize()) else {
+        return false;
+    };
+    file.parent()
+        .and_then(|directory| discover(&root, directory).ok())
+        .and_then(|options| options.no_implicit_override)
+        .unwrap_or_default()
 }
 
 fn string<'a>(value: &'a Value<'_>) -> Option<&'a str> {

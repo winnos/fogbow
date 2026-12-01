@@ -1,5 +1,5 @@
 //! Caret-anchored Generate picker and member checklist.
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use gpui::{prelude::*, *};
 use tempest_syntax::{
@@ -21,11 +21,13 @@ use crate::{
         dialog::Dialog,
         documents::{Document, DocumentId},
         generate::{
-            AccessorTarget, Checklist, Command, accessor_plan, generate, hover_type,
+            AccessorTarget, Checklist, Command, accessor_plan, generate, generate_overrides,
+            hover_type,
             implement::{Implementations, implementations},
             rows,
         },
         lsp::{Answer, Command as LspCommand, Query},
+        override_members::{self, Base, Override, Source, UNRESOLVED_BASE},
         popup::{Effect, Item, Popup},
         snippet::SnippetSession,
         test_subject::is_test_path,
@@ -44,6 +46,7 @@ pub(crate) struct Session {
     rows: Vec<Item>,
     checklist: Option<Checklist>,
     implementations: Option<Implementations>,
+    overrides: Vec<Override>,
 }
 
 impl Session {
@@ -117,6 +120,7 @@ impl Foundation {
             rows,
             checklist: None,
             implementations: None,
+            overrides: Vec::new(),
         });
         self.show_generate_menu(window, cx);
     }
@@ -134,6 +138,7 @@ impl Foundation {
                 .iter()
                 .position(|row| *row == Some(command))
         }) {
+            self.popup.as_mut().unwrap().state.select(index);
             self.accept_generate(index, window, cx);
         }
     }
@@ -193,6 +198,11 @@ impl Foundation {
         if command == Command::Implement {
             let shape = shape.clone();
             self.load_implementations(shape, window, cx);
+            return;
+        }
+        if command == Command::Override {
+            let shape = shape.clone();
+            self.load_overrides(shape, window, cx);
             return;
         }
         let checklist = Checklist::new(command, shape, session.typescript);
@@ -305,6 +315,19 @@ impl Foundation {
                     Ok(plan) => self.start_refactor(plan, Origin::new("Implement Members"), cx),
                     Err(error) => self.generate_failed(Command::Implement, error, cx),
                 }
+            }
+            return;
+        }
+        if checklist.command == Command::Override {
+            if let Some(transaction) = generate_overrides(
+                doc.buffer.as_ref().unwrap(),
+                &doc.selections,
+                session.shape.as_ref().unwrap(),
+                doc.indentation(&self.settings),
+                checklist.selected().map(|index| &session.overrides[index]),
+            ) {
+                self.apply_editor_transaction(transaction, EditKind::Isolated, cx);
+                window.notify_text_input_changed(&self.focus_handle);
             }
             return;
         }
@@ -534,6 +557,118 @@ impl Foundation {
                 .generate
                 .as_ref()
                 .is_some_and(|session| session.current(self).is_some())
+    }
+
+    fn load_overrides(&mut self, shape: ClassShape, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(target), Some(root), Some(session)) = (
+            self.intentions_target(),
+            self.project_root.clone(),
+            self.refactor_gen.generate.as_ref(),
+        ) else {
+            return;
+        };
+        let generation = self.popup_generation;
+        let typescript = session.typescript;
+        let Some(buffer) = session.current(self).and_then(|doc| doc.buffer.as_ref()) else {
+            return;
+        };
+        let buffer = buffer.snapshot();
+        let path = target.key.path().to_owned();
+        let open = Arc::new(
+            self.documents
+                .tabs
+                .iter()
+                .filter_map(|doc| {
+                    Some((
+                        doc.key()?.path().to_owned(),
+                        doc.buffer.as_ref()?.snapshot(),
+                    ))
+                })
+                .collect::<HashMap<_, _>>(),
+        );
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (source, no_implicit_override) = executor
+                .spawn(async move {
+                    let flag =
+                        typescript && tempest_resolve::no_implicit_override(&root, &path, true);
+                    (Source::parse(path, buffer), flag)
+                })
+                .await;
+            let Some(source) = source else { return };
+            let result = override_members::inherited_methods(
+                Base {
+                    source: Arc::new(source),
+                    shape,
+                },
+                typescript,
+                no_implicit_override,
+                async |source, heritage| {
+                    let query = override_members::definition_query(source, heritage);
+                    let incoming = this
+                        .update_in(cx, |view, _, _| {
+                            if view.generate_lookup_is_current(generation, &target) {
+                                view.intentions_request(&target, query)
+                            } else {
+                                None
+                            }
+                        })
+                        .ok()
+                        .flatten()
+                        .ok_or("The document changed")?;
+                    let Answer::Definitions(definitions) = incoming
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .map_err(|error| error.to_string())?
+                    else {
+                        return Err(UNRESOLVED_BASE.into());
+                    };
+                    let open = open.clone();
+                    Ok(executor
+                        .spawn(
+                            async move { override_members::read_definitions(definitions, &open) },
+                        )
+                        .await)
+                },
+            )
+            .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                if !view.generate_lookup_is_current(generation, &target) {
+                    return;
+                }
+                match result {
+                    Ok(methods) if !methods.is_empty() => {
+                        let checklist = Checklist::members(
+                            Command::Override,
+                            methods.iter().map(|method| method.name.clone()),
+                        );
+                        view.refactor_gen.generate.as_mut().unwrap().overrides = methods;
+                        view.show_generate_checklist(checklist, window, cx);
+                    }
+                    Err(reason) if reason == UNRESOLVED_BASE => {
+                        let session = view.refactor_gen.generate.as_mut().unwrap();
+                        let index = session
+                            .commands
+                            .iter()
+                            .position(|row| *row == Some(Command::Override))
+                            .unwrap();
+                        session.rows[index] = Item {
+                            text: format!("{} · {reason}", Command::Override.title()),
+                            enabled: false,
+                        };
+                        view.show_generate_menu(window, cx);
+                    }
+                    result => {
+                        let reason = result
+                            .err()
+                            .unwrap_or_else(|| "No inherited methods to override".into());
+                        view.close_popup(window, cx);
+                        view.generate_failed(Command::Override, reason, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn generate_failed(&mut self, command: Command, message: String, cx: &mut Context<Self>) {

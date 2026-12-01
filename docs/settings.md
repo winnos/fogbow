@@ -528,6 +528,7 @@ expanded when recent projects are available.
 | `PostfixTemplateSettings` | Postfix Templates… | Unbound | Built |
 | `Generate` | Generate… | Unbound | Built |
 | `ImplementMembers` | Implement Members… | `ctrl-i` | Built |
+| `OverrideMethods` | Override Methods… | `ctrl-o` | Built |
 
 <!-- /actions -->
 

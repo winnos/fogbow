@@ -464,6 +464,10 @@ pub enum Query {
         range: std::ops::Range<usize>,
         codes: Vec<i64>,
     },
+    OverrideDefinitions {
+        path: PathBuf,
+        position: tempest_lsp::sync::Position,
+    },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -1669,6 +1673,22 @@ async fn request_at_version(
                 .await?,
             )
         }
+        Query::OverrideDefinitions { path, position } => Answer::Definitions(
+            tempest_lsp::definition::request_tsserver(connection, &path, position)
+                .await?
+                .into_iter()
+                .filter_map(|location| {
+                    Some(Definition {
+                        target: DefinitionTarget {
+                            key: uri_to_key(&location.uri).ok()?,
+                            position: location.range.start,
+                            encoding: Encoding::Utf16,
+                        },
+                        end: location.range.end,
+                    })
+                })
+                .collect(),
+        ),
     })
 }
 
