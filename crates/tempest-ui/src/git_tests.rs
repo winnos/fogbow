@@ -39,7 +39,7 @@ fn window(cx: &mut TestAppContext) -> Entity<Foundation> {
     cx.add_window(Foundation::new).root(cx).unwrap()
 }
 
-fn mount(fixture: &Fixture, cx: &mut TestAppContext) -> Entity<Foundation> {
+pub(crate) fn mount(fixture: &Fixture, cx: &mut TestAppContext) -> Entity<Foundation> {
     let owner = window(cx);
     let git_dir = discover(&fixture.root).unwrap().git_dir;
     let started = GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap();
@@ -855,4 +855,158 @@ fn close_project_waits_for_a_held_git_write_to_exit(cx: &mut TestAppContext) {
     crate::git_test_support::wait_for_welcome(&mut visual);
     assert_eq!(exited.try_recv(), Ok(true));
     assert_eq!(socket.read(&mut [0]).unwrap(), 0, "the Git hook survived");
+}
+
+#[gpui::test]
+fn a_cancelled_read_is_not_adopted(cx: &mut TestAppContext) {
+    use crate::git::ReadOutcome;
+
+    let fixture = Fixture::new();
+    let owner = mount(&fixture, cx);
+    let (report, outcome) = mpsc::channel();
+    owner.update(cx, |view, cx| {
+        let cancel = view
+            .git_read_cancellable(
+                |repo, cancel| {
+                    repo.log_filtered(
+                        &tempest_git::LogQuery {
+                            refs: tempest_git::LogRefs::Head,
+                            limit: 10,
+                        },
+                        &tempest_git::LogFilter::default(),
+                        cancel,
+                    )
+                },
+                move |_, result, _| report.send(result).unwrap(),
+                cx,
+            )
+            .unwrap();
+        cancel.cancel();
+    });
+    cx.run_until_parked();
+    assert!(matches!(
+        outcome.try_recv().unwrap(),
+        ReadOutcome::Cancelled
+    ));
+}
+
+#[gpui::test]
+fn a_cancellable_read_invalidated_by_a_write_reports_dropped(cx: &mut TestAppContext) {
+    use crate::git::ReadOutcome;
+
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("file.txt"), "contents").unwrap();
+    let owner = mount(&fixture, cx);
+    let (started, reading) = mpsc::channel();
+    let (finished, written) = mpsc::channel();
+    let (report, outcome) = mpsc::channel();
+    owner.update(cx, |view, cx| {
+        view.git_read_cancellable(
+            move |repo, _| {
+                let status = repo.status().unwrap();
+                started.send(()).unwrap();
+                written.recv_timeout(WAIT).unwrap();
+                status
+            },
+            move |_, result, _| report.send(result).unwrap(),
+            cx,
+        )
+        .unwrap();
+        assert!(view.git_write(
+            "Stage",
+            false,
+            move |repo, _, _| {
+                reading.recv_timeout(WAIT).unwrap();
+                repo.stage(&[Path::new("file.txt")])
+            },
+            |_, result, _| result.unwrap(),
+        ));
+        assert!(view.git_write(
+            "Check the index",
+            false,
+            move |repo, _, _| {
+                // The worker's write epoch advanced before this command started.
+                finished.send(()).unwrap();
+                repo.status()
+            },
+            |_, result, _| {
+                result.unwrap();
+            },
+        ));
+    });
+    cx.run_until_parked();
+    drain(&owner, cx);
+    assert!(matches!(outcome.try_recv().unwrap(), ReadOutcome::Dropped));
+
+    let (report, outcome) = mpsc::channel();
+    owner.update(cx, |view, cx| {
+        view.git_read_cancellable(
+            |repo, _| repo.status().unwrap().entries.len(),
+            move |_, result, _| report.send(result).unwrap(),
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(outcome.try_recv().unwrap(), ReadOutcome::Done(1));
+}
+
+#[gpui::test]
+fn dropping_the_session_cancels_registered_reads(cx: &mut TestAppContext) {
+    use crate::git::ReadOutcome;
+
+    let fixture = Fixture::new();
+    let owner = mount(&fixture, cx);
+    let (report, outcomes) = mpsc::channel();
+    owner.update(cx, |view, cx| {
+        let handles = [report.clone(), report].map(|report| {
+            view.git_read_cancellable(
+                |_, cancel| assert!(cancel.is_cancelled()),
+                move |_, result, _| report.send(result).unwrap(),
+                cx,
+            )
+            .unwrap()
+        });
+        drop(view.git.session.take());
+        assert!(handles.iter().all(tempest_git::Cancel::is_cancelled));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        outcomes.try_iter().collect::<Vec<_>>(),
+        [ReadOutcome::Cancelled, ReadOutcome::Cancelled]
+    );
+}
+
+#[gpui::test]
+fn shutdown_waits_for_in_flight_reads(cx: &mut TestAppContext) {
+    use futures::{FutureExt, future::BoxFuture};
+
+    let fixture = Fixture::new();
+    let owner = mount(&fixture, cx);
+    let (send_shutdown, shutdown) = mpsc::channel::<BoxFuture<'static, ()>>();
+    let (return_shutdown, reaped) = mpsc::channel();
+    let (worker, exit) = owner.update(cx, |view, cx| {
+        let worker = view.git.session.as_ref().unwrap().worker_exit();
+        view.git_read_cancellable(
+            move |_, cancel| {
+                assert!(cancel.is_cancelled());
+                let mut exit = shutdown.recv_timeout(WAIT).unwrap();
+                assert!(
+                    exit.as_mut().now_or_never().is_none(),
+                    "shutdown completed before the read returned"
+                );
+                return_shutdown.send(exit).unwrap();
+            },
+            |_, _, _| {},
+            cx,
+        )
+        .unwrap();
+        (worker, view.shutdown_git().unwrap())
+    });
+    // The write worker cannot be the reason that shutdown is still pending.
+    futures::executor::block_on(worker).unwrap();
+    send_shutdown.send(exit).unwrap();
+    cx.run_until_parked();
+    let exit = reaped.try_recv().unwrap();
+    assert_eq!(exit.now_or_never(), Some(()));
 }

@@ -1732,3 +1732,15 @@ the candidate window follows the active field.
 | `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
 | `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
 | `settings-code-style-unread` | Squall Light | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+
+## M6 VCS UI review
+
+### Existing scene baselines
+
+Re-capture the full non-perf scene set in both Squall themes with
+`scripts/shots.sh <label>`.
+
+| Existing captures | Change to check |
+|---|---|
+| All workbench scenes | The Git stripe button moves from the upper group to the end of the bottom group. |
+| Dock, Run, Debug, Tests, Find, Problems, Services and Commit scenes with the bottom dock visible | Git appears at the end of the bottom dock tab strip. |

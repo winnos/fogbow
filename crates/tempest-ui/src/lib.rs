@@ -464,3 +464,7 @@ mod code_style_tests;
 mod settings_dialog;
 #[cfg(test)]
 mod settings_dialog_tests;
+
+mod git_window;
+#[cfg(test)]
+mod git_window_tests;

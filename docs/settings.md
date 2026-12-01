@@ -325,7 +325,7 @@ expanded when recent projects are available.
 | `UnfoldAll` | Unfold All | `alt-cmd-}` | Built |
 | `Project` | Project | `cmd-1` | Built |
 | `Structure` | Structure | `cmd-7` | Built |
-| `Git` | Git | `cmd-9` | Not built |
+| `Git` | Git | `cmd-9` | Built |
 | `Problems` | Problems | `cmd-6` | Built |
 | `Terminal` | Terminal | `alt-f12` | Built |
 | `Run` | Run | `cmd-4` | Built |

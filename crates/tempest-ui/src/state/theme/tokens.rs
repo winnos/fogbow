@@ -138,6 +138,21 @@ tokens!(Colors {
     editor_sticky_separator: Color => "editor.sticky-separator",
     status_power_save: Color => "status.power-save",
     status_memory_warning: Color => "status.memory-warning",
+    git_graph_lane_1: Color => "git.graph.lane-1",
+    git_graph_lane_2: Color => "git.graph.lane-2",
+    git_graph_lane_3: Color => "git.graph.lane-3",
+    git_graph_lane_4: Color => "git.graph.lane-4",
+    git_graph_lane_5: Color => "git.graph.lane-5",
+    git_graph_lane_6: Color => "git.graph.lane-6",
+    git_ref_head: Color => "git.ref.head",
+    git_ref_branch: Color => "git.ref.branch",
+    git_ref_remote: Color => "git.ref.remote",
+    git_ref_tag: Color => "git.ref.tag",
+    annotate_age_1: Color => "annotate.age-1",
+    annotate_age_2: Color => "annotate.age-2",
+    annotate_age_3: Color => "annotate.age-3",
+    annotate_age_4: Color => "annotate.age-4",
+    annotate_age_5: Color => "annotate.age-5",
 });
 
 tokens!(Syntax {
@@ -421,6 +436,11 @@ tokens!(Metric {
     settings_dialog_width: f32 => "settings-dialog.width",
     settings_dialog_height: f32 => "settings-dialog.height",
     settings_dialog_page_list_width: f32 => "settings-dialog.page-list.width",
+    git_log_lane_width: f32 => "git-log.lane-width",
+    git_log_dot_radius: f32 => "git-log.dot-radius",
+    git_log_lane_cap: f32 => "git-log.lane-cap",
+    gutter_annotate_author_chars: f32 => "gutter.annotate-author-chars",
+    gutter_annotate_pad: f32 => "gutter.annotate-pad",
 });
 
 tokens!(UiFont {

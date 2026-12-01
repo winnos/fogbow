@@ -128,6 +128,22 @@
     "editor.sticky-separator": "#AEB7C6",
     "status.power-save": "#2B633D",
     "status.memory-warning": "#8B4810"
+    ,
+    "git.graph.lane-1": "#365FAB",
+    "git.graph.lane-2": "#754485",
+    "git.graph.lane-3": "#32633C",
+    "git.graph.lane-4": "#865F12",
+    "git.graph.lane-5": "#AC283D",
+    "git.graph.lane-6": "#1A7475",
+    "git.ref.head": "#785107",
+    "git.ref.branch": "#276B33",
+    "git.ref.remote": "#1D5FB0",
+    "git.ref.tag": "#6B3FD1",
+    "annotate.age-1": "#255681",
+    "annotate.age-2": "#355E86",
+    "annotate.age-3": "#406487",
+    "annotate.age-4": "#47688A",
+    "annotate.age-5": "#4D6C8D"
   },
   "syntax": {
     "keyword": {

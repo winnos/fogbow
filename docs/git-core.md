@@ -278,3 +278,17 @@ amend is allowed. `head_message()` returns the full message, including embedded
 newlines and lines beginning with `#`, or `None` before the first commit.
 `merge_message()` reads the per-worktree `MERGE_MSG` for use with a merge
 sequence.
+
+## Calling from the UI
+
+Use `git_read_cancellable` for a cancellable background read and pass its
+`Cancel` signal into the repository call. The function returns `None` when
+there is no Git session. While the workbench exists, a registered read's
+completion callback receives `ReadOutcome::Done`, `Dropped` or `Cancelled`.
+Only `Done` carries a result. A write completing during the read can invalidate
+the result. The caller clears its in-flight state for the completed request
+and retries an invalidated read if the view still needs it.
+
+Session teardown cancels registered reads. The shutdown future waits for the
+write worker and the in-flight read guards for up to two seconds. Cmd-Q,
+project switch and SIGTERM use this shutdown path.
