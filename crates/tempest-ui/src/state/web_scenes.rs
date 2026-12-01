@@ -4,6 +4,10 @@ pub enum WebScene {
     ScssHighlight,
     LessHighlight,
     HtmlHighlight,
+    CssDiagnostics,
+    CssStatusReady,
+    StatusNotInstalled,
+    SettingsLanguages,
 }
 
 impl WebScene {
@@ -13,6 +17,10 @@ impl WebScene {
             Self::ScssHighlight => "styles/theme.scss",
             Self::LessHighlight => "styles/legacy.less",
             Self::HtmlHighlight => "index.html",
+            Self::CssDiagnostics
+            | Self::CssStatusReady
+            | Self::StatusNotInstalled
+            | Self::SettingsLanguages => "styles/app.css",
         }
     }
 }

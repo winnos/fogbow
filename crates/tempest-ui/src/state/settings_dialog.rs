@@ -8,6 +8,13 @@ const INVALID_MEMORY: &str = "Enter a whole number of megabytes";
 pub enum Page {
     TypeScriptServer,
     CodeStyle,
+    WebLanguages,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Group {
+    Editor,
+    Languages,
 }
 
 pub struct SettingsDialog {
@@ -69,17 +76,17 @@ impl SettingsDialog {
             .ok_or(INVALID_MEMORY)
     }
 
-    pub(crate) fn group_expanded(&self, page: Page) -> bool {
-        match page {
-            Page::CodeStyle => self.editor_expanded,
-            Page::TypeScriptServer => self.languages_expanded,
+    pub(crate) fn group_expanded(&self, group: Group) -> bool {
+        match group {
+            Group::Editor => self.editor_expanded,
+            Group::Languages => self.languages_expanded,
         }
     }
 
-    pub(crate) fn toggle_group(&mut self, page: Page) {
-        let expanded = match page {
-            Page::CodeStyle => &mut self.editor_expanded,
-            Page::TypeScriptServer => &mut self.languages_expanded,
+    pub(crate) fn toggle_group(&mut self, group: Group) {
+        let expanded = match group {
+            Group::Editor => &mut self.editor_expanded,
+            Group::Languages => &mut self.languages_expanded,
         };
         *expanded = !*expanded;
     }

@@ -196,6 +196,8 @@ pub struct ActionContext {
     pub project_errors_available: bool,
     pub highlighting_status_hidden: bool,
     pub server_out_of_memory: bool,
+    pub web_language_document: bool,
+    pub web_servers_restartable: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;

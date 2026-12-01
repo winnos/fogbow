@@ -522,6 +522,9 @@ expanded when recent projects are available.
 | `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
 | `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
 | `CodeStyleSettings` | Code Style… | Unbound | Built |
+| `WebLanguageServerMenu` | Web Language Servers… | Unbound | Built |
+| `RestartWebLanguageServers` | Restart Web Language Servers | Unbound | Built |
+| `WebLanguageSettings` | Web Languages Settings… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -954,3 +957,10 @@ values and their sources. The read-only page is also available under
 **Editor → Code Style** in the Settings dialog. See the
 [Code Style page](format-and-lint.md#code-style-page) for project defaults and
 configuration changes.
+
+Open **Web Languages Settings…** from the Command Palette or the web
+language server status menu. **Languages → Web Languages** shows the status
+of CSS, HTML, Tailwind CSS and Stylelint. **Restart Web Language Servers**
+restarts the web language sessions for open files. The status rows show any
+discovery reason, including the CSS and HTML install command when the server
+is missing. See [CSS and HTML language servers](language-features.md#css-and-html-language-servers).

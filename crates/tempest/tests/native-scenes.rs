@@ -269,6 +269,10 @@ fn web_scene_roots_outlive_the_ready_line() {
         ("web-scss-highlight", "styles/theme.scss"),
         ("web-less-highlight", "styles/legacy.less"),
         ("web-html-highlight", "index.html"),
+        ("web-css-diagnostics", "styles/app.css"),
+        ("web-status-css-ready", "styles/app.css"),
+        ("web-status-not-installed", "styles/app.css"),
+        ("web-settings-languages", "styles/app.css"),
     ];
     for (_, file) in cases {
         fs::copy(source.join(file), fixture.join(file)).unwrap();

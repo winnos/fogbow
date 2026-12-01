@@ -495,3 +495,86 @@ fn switching_projects_waits_for_web_server_exit(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn the_web_status_menu_restarts_and_reaps_both_servers(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx, true);
+    for file in ["index.html", "style.css"] {
+        workbench.open(file, cx);
+        workbench.ready(cx);
+    }
+    let kinds = [ServerKind::Html, ServerKind::Css];
+    let before = kinds.map(|kind| workbench.pid(kind, cx));
+    let mut visual = VisualTestContext::from_window(workbench.window.into(), cx);
+    visual.run_until_parked();
+    let status = visual.debug_bounds("web-server-status").unwrap().center();
+    crate::git_gutter_tests::click(&mut visual, status);
+    visual.run_until_parked();
+    workbench.owner.read_with(cx, |view, _| {
+        assert!(view.web_language_server_menu_visible());
+        assert_eq!(view.web_server_status_label().as_deref(), Some("CSS"));
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(rows[0].title(), "CSS · Running");
+        assert!(rows[2].enabled);
+    });
+    let restart = visual.debug_bounds("menu-row-0-2").unwrap().center();
+    crate::git_gutter_tests::click(&mut visual, restart);
+    wait(cx, |cx| {
+        workbench.owner.read_with(cx, |view, _| {
+            view.web_lsp_settled()
+                && kinds.into_iter().zip(before).all(|(kind, old)| {
+                    view.web_lsp
+                        .sessions
+                        .get(&kind)
+                        .filter(|web| !web.published.is_empty())
+                        .and_then(|web| web.status.connection.as_ref())
+                        .is_some_and(|connection| connection.process_id as i32 != old)
+                })
+        })
+    });
+    for old in before {
+        assert!(!process_group_alive(old));
+    }
+    for kind in kinds {
+        assert!(
+            workbench
+                .messages(workbench.pid(kind, cx))
+                .iter()
+                .any(|message| message["method"] == "textDocument/didOpen")
+        );
+    }
+    cx.quit();
+}
+
+#[gpui::test]
+fn a_project_switch_joins_an_in_progress_web_restart(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx, true);
+    workbench.open("style.css", cx);
+    workbench.ready(cx);
+    let old = workbench.pid(ServerKind::Css, cx);
+    assert_eq!(unsafe { libc::killpg(old, libc::SIGSTOP) }, 0);
+    let next = workbench
+        .fixture
+        .root
+        .canonicalize()
+        .unwrap()
+        .with_file_name("next");
+    fs::create_dir(&next).unwrap();
+    let mut visual = VisualTestContext::from_window(workbench.window.into(), cx);
+    visual.update(|window, cx| {
+        workbench.owner.update(cx, |view, cx| {
+            view.restart_web_language_servers(cx);
+            assert!(view.web_language_restart_running());
+            view.request_project_switch(next.clone(), window, cx);
+            assert!(view.documents.tabs.is_empty());
+            view.sync_project_switch(window, cx);
+            assert!(view.pending_project.is_some());
+        });
+    });
+    wait(cx, |cx| {
+        foundation(workbench.window, cx).read_with(cx, |view, _| {
+            view.project_root.as_deref() == Some(next.as_path())
+        })
+    });
+    assert!(!process_group_alive(old));
+}

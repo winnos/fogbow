@@ -1417,6 +1417,9 @@ fn advance_web_scene(
     if !view.tree_scene_ready(cx) {
         return false;
     }
+    if view.web_scene_ready(kind) {
+        return true;
+    }
     view.arrange_web_scene(kind, window, cx);
     view.web_scene_ready(kind)
 }

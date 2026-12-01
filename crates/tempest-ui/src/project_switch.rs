@@ -323,6 +323,7 @@ impl Foundation {
             || self.close_targets.is_some()
             || self.lsp_restart_running
             || self.quit_started
+            || self.web_language_restart_running()
         {
             return;
         }

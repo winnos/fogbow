@@ -471,3 +471,5 @@ mod web_scenes;
 mod web_scenes_tests;
 
 mod web_lsp;
+mod web_settings_page;
+mod web_status;

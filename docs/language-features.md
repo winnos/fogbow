@@ -32,6 +32,7 @@ tooltips show the effective bindings.
 | `InlineSymbol` | ⌥⌘N | Inline a variable when TypeScript offers the edit |
 | `MoveFile` | F6 in Project Tree | Move the selected file or folder |
 | `CopyFile` | F5 in Project Tree | Copy the selected file or folder |
+| `RestartWebLanguageServers` | Unbound | Restart web servers from the status menu or Command Palette (⇧⌘P) |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -474,3 +475,32 @@ properties, values, and at-rules, including SCSS and Less variables. HTML
 highlights tags, attributes, attribute values, and comments.
 
 The editor's line and block comment commands support SCSS and Less.
+
+## CSS and HTML language servers
+
+Install both servers with one npm command.
+
+```sh
+npm i -g vscode-langservers-extracted
+```
+
+For a reproducible install, use `npm i -g vscode-langservers-extracted@4.10.0`.
+The package provides `vscode-css-language-server` for CSS, SCSS and Less,
+and `vscode-html-language-server` for HTML.
+
+In a trusted folder, Tempest first checks the project's `node_modules/.bin`
+for the matching server, then checks the app's PATH. In an untrusted folder,
+it uses a PATH executable and Node.js from outside the project. It also
+removes project directories from PATH and clears `NODE_OPTIONS` and
+`NODE_PATH` before launching the server. Finder and Dock launches have a
+shorter PATH. See the [Tempest.app setup note](../README.md#tempestapp) for
+launching with your terminal's PATH.
+
+Syntax highlighting and editing work without a server, including the line
+and block comment commands in SCSS and Less. When the CSS server is running,
+diagnostics such as unknown properties appear in the editor and Problems.
+
+Click the **CSS** or **HTML** status segment to see the server's state and any
+discovery reason. After installing a server, use **Restart Web Language
+Servers** to check again. **Web Languages Settings…** opens the status
+overview under **Languages → Web Languages**.

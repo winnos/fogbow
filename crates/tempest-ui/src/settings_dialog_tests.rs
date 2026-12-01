@@ -710,3 +710,33 @@ fn ime_text_goes_to_the_memory_field_even_with_the_debug_console_focused_behind_
         );
     });
 }
+
+#[gpui::test]
+fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+    let group = work.bounds("settings-languages-group").unwrap();
+    let typescript = work.bounds("settings-typescript-server").unwrap();
+    let web = work.bounds("settings-web-languages").unwrap();
+    assert_eq!(group.bottom(), typescript.top());
+    assert_eq!(typescript.bottom(), web.top());
+    let editor = work.bounds("settings-editor-group").unwrap();
+    let code_style = work.bounds("settings-code-style").unwrap();
+    assert_eq!(editor.bottom(), code_style.top());
+    assert_eq!(code_style.bottom(), group.top());
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-typescript-server").is_none());
+    assert!(work.bounds("settings-web-languages").is_none());
+    assert!(work.bounds("settings-code-style").is_some());
+    work.click("settings-languages-group");
+    work.click("settings-web-languages");
+    assert!(work.bounds("settings-web-languages-page").is_some());
+    work.read(|view, _| {
+        assert_eq!(
+            view.settings_dialog.as_ref().unwrap().page,
+            Page::WebLanguages
+        );
+        assert!(view.text_target().is_none());
+    });
+}

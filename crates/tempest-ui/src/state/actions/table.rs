@@ -282,6 +282,9 @@ macro_rules! action_table {
             RestartServerWithMoreMemory, "RestartServerWithMoreMemory", "Restart TypeScript Server with More Memory", None, None, 3, Some(server_out_of_memory), true;
             TypeScriptServerSettings, "TypeScriptServerSettings", "TypeScript Server Settings…", None, None, 3, Some(always), true;
             CodeStyleSettings, "CodeStyleSettings", "Code Style…", None, None, 3, Some(always), true;
+            WebLanguageServerMenu, "WebLanguageServerMenu", "Web Language Servers…", None, None, 3, Some(|context| context.web_language_document), false;
+            RestartWebLanguageServers, "RestartWebLanguageServers", "Restart Web Language Servers", None, None, 3, Some(|context| context.web_servers_restartable), true;
+            WebLanguageSettings, "WebLanguageSettings", "Web Languages Settings…", None, None, 3, Some(always), true;
         }
     };
 }

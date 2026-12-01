@@ -38,3 +38,75 @@ fn web_scenes_open_highlighted_fixtures_without_the_typescript_server(cx: &mut T
         });
     }
 }
+
+#[gpui::test]
+fn web_language_server_scenes_paint_their_ready_surfaces_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use std::time::{Duration, Instant};
+
+    cx.executor().allow_parking();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        for (scene, selectors) in [
+            (
+                WebScene::CssDiagnostics,
+                &[
+                    "web-server-status",
+                    "problems-detail-css · unknownProperties",
+                ][..],
+            ),
+            (
+                WebScene::CssStatusReady,
+                &["web-server-status", "menu-row-title-0-0", "menu-row-0-2"][..],
+            ),
+            (
+                WebScene::StatusNotInstalled,
+                &["web-server-status", "menu-row-title-0-1", "menu-row-0-3"][..],
+            ),
+            (
+                WebScene::SettingsLanguages,
+                &[
+                    "settings-web-languages-page",
+                    "settings-web-restart",
+                    "settings-languages-group",
+                    "settings-typescript-server",
+                    "settings-web-languages",
+                    "settings-web-server-CSS",
+                    "settings-web-server-HTML",
+                    "settings-web-server-Tailwind CSS",
+                    "settings-web-server-Stylelint",
+                ][..],
+            ),
+        ] {
+            let mut work = Workbench::new(&root, cx);
+            work.visual
+                .update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+            work.update(|view, _, _| view.prepare_web_scene_driver());
+            assert!(!work.read(|view, _| view.web_scene_ready(scene)));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                work.update(|view, window, cx| view.arrange_web_scene(scene, window, cx));
+                work.settle();
+                if work.read(|view, _| view.web_scene_ready(scene)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{appearance:?} {scene:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            for &selector in selectors {
+                assert!(
+                    work.bounds(selector).is_some(),
+                    "{appearance:?} {scene:?}: missing {selector}"
+                );
+            }
+            work.read(|view, _| {
+                assert!(view.lsp_session.is_none());
+                assert!(!view.web_lsp_settled());
+                if let WebScene::StatusNotInstalled = scene {
+                    let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+                    assert_eq!(rows[1].title(), "npm i -g vscode-langservers-extracted");
+                }
+            });
+        }
+    }
+}

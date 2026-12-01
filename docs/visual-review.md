@@ -1745,3 +1745,11 @@ the candidate window follows the active field.
 | `web-less-highlight` | Squall Light | `styles/legacy.less` shows the `@brand` declaration and reference, and the nested selector. | pending-manager |
 | `web-html-highlight` | Squall Dark | `index.html` distinguishes the doctype, tag names, attribute names and quoted values. | pending-manager |
 | `web-html-highlight` | Squall Light | `index.html` distinguishes the doctype, tag names, attribute names and quoted values. | pending-manager |
+| `web-css-diagnostics` | Squall Dark | The unknown CSS property is underlined in the editor and appears in Problems. | pending-manager |
+| `web-css-diagnostics` | Squall Light | The unknown CSS property is underlined in the editor and appears in Problems. | pending-manager |
+| `web-status-css-ready` | Squall Dark | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
+| `web-status-css-ready` | Squall Light | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
+| `web-status-not-installed` | Squall Dark | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
+| `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
+| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. **Web Languages** shows four status rows and Restart. | pending-manager |
+| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. **Web Languages** shows four status rows and Restart. | pending-manager |

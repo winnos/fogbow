@@ -18,6 +18,9 @@ use tempest_project::DocumentKey;
 #[derive(Default)]
 pub(crate) struct Host {
     sessions: HashMap<ServerKind, WebSession>,
+    restarting: Vec<ServerKind>,
+    pub(crate) widget: crate::web_status::Widget,
+    pub(crate) scene_status: Option<(ServerKind, State)>,
 }
 
 struct WebSession {
@@ -77,6 +80,9 @@ fn remove_diagnostics(doc: &mut Document, server: ServerId) {
 
 impl Foundation {
     pub(crate) fn sync_web_language_servers(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        if self.web_language_restart_running() || self.project_switch_waiting {
+            return;
+        }
         let Some(root) = &self.project_root else {
             return;
         };
@@ -228,5 +234,73 @@ impl Foundation {
                 web.session
             })
             .collect()
+    }
+}
+
+impl Foundation {
+    pub(crate) fn web_server_state(&self, kind: ServerKind) -> Option<&State> {
+        if let Some((scene_kind, state)) = &self.web_lsp.scene_status
+            && *scene_kind == kind
+        {
+            return Some(state);
+        }
+        if self.web_lsp.restarting.contains(&kind) {
+            static STARTING: State = State::Starting;
+            return Some(&STARTING);
+        }
+        self.web_lsp.sessions.get(&kind)?.status.state.as_ref()
+    }
+
+    pub(crate) fn web_language_restart_running(&self) -> bool {
+        !self.web_lsp.restarting.is_empty()
+    }
+
+    pub(crate) fn web_servers_restartable(&self) -> bool {
+        !self.lsp_shutdown_started
+            && !self.quit_started
+            && self.pending_project.is_none()
+            && !self.project_switch_waiting
+            && self.server_trust().is_some()
+            && !self.web_lsp.sessions.is_empty()
+    }
+
+    pub(crate) fn restart_web_language_servers(&mut self, cx: &mut Context<Self>) {
+        if !self.web_servers_restartable() {
+            return;
+        }
+        self.commit_composition();
+        self.web_lsp.restarting = self.web_lsp.sessions.keys().copied().collect();
+        for doc in &mut self.documents.tabs {
+            for server in self
+                .web_lsp
+                .sessions
+                .values()
+                .filter_map(|web| web.status.server)
+            {
+                remove_diagnostics(doc, server);
+            }
+            doc.web_edits = None;
+        }
+        let exits = self
+            .take_web_language_servers_for_shutdown()
+            .into_iter()
+            .map(|session| crate::project_switch::track_shutdown(session, cx))
+            .collect::<Vec<_>>();
+        self.sync_problems_window();
+        cx.spawn(async move |this, cx| {
+            futures::future::join_all(exits).await;
+            let _ = this.update(cx, |this, cx| {
+                this.web_lsp.restarting.clear();
+                if this.pending_project.is_none()
+                    && !this.project_switch_waiting
+                    && !this.quit_started
+                {
+                    this.sync_language_server(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }

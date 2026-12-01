@@ -245,6 +245,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         OpenInOtherSplit,
         MoveSymbol,
         TypeScriptServerMenu,
+        WebLanguageServerMenu,
     ]
     .into_iter()
     .collect();
@@ -412,6 +413,7 @@ fn enabled_rule_table() {
         PasteFromHistory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        WebLanguageSettings,
     ]
     .into_iter()
     .collect();
@@ -458,6 +460,7 @@ fn enabled_rule_table() {
         RecentLocations,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        WebLanguageSettings,
     ]
     .into_iter()
     .collect();
@@ -1360,6 +1363,8 @@ fn enabled_rule_table() {
             HighlightingLevel,
             TypeScriptServerMenu,
             RestartServerWithMoreMemory,
+            WebLanguageServerMenu,
+            RestartWebLanguageServers,
         ]))
         .copied()
         .collect()
@@ -1724,6 +1729,9 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RestartServerWithMoreMemory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        WebLanguageServerMenu,
+        RestartWebLanguageServers,
+        WebLanguageSettings,
     ]
     .into_iter()
     .collect();
@@ -2201,4 +2209,34 @@ fn a_more_memory_restart_is_unbound_and_requires_an_available_limit() {
     context.dialog_open = false;
     context.server_restartable = false;
     assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn the_web_language_actions_are_unbound_and_registered_in_order() {
+    use ActionId::*;
+    let ids = [
+        WebLanguageServerMenu,
+        RestartWebLanguageServers,
+        WebLanguageSettings,
+    ];
+    assert!(
+        ACTIONS
+            .windows(ids.len())
+            .any(|specs| specs.iter().map(|spec| spec.id).eq(ids))
+    );
+    let [menu, restart, settings] = ids.map(|id| id.spec());
+    assert!(
+        ids.into_iter()
+            .all(|id| id.spec().is_built() && id.spec().shortcut.is_none())
+    );
+    assert!(!menu.palette_listable);
+    assert!(restart.palette_listable && settings.palette_listable);
+    let mut context = ActionContext::default();
+    assert!(!menu.enabled(&context, true));
+    assert!(!restart.enabled(&context, true));
+    assert!(settings.enabled(&context, true));
+    context.web_language_document = true;
+    context.web_servers_restartable = true;
+    assert!(menu.enabled(&context, true));
+    assert!(restart.enabled(&context, true));
 }
