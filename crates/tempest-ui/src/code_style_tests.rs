@@ -945,3 +945,186 @@ fn an_import_path_change_discards_the_open_completion_list(cx: &mut TestAppConte
         },
     );
 }
+
+#[gpui::test]
+fn power_save_applies_quote_settings_to_the_page_and_server(cx: &mut TestAppContext) {
+    use crate::reformat_tests::{open, ready, requests, response, with_fake_formatters};
+    use crate::state::code_style::Quotes;
+
+    with_fake_formatters(cx, true, false, |work, fixture| {
+        let id = open(work, "a.ts", "export {};\n");
+        ready(work);
+        work.until("initial code style", |work| {
+            work.read(|view, _| view.documents.get(id).unwrap().code_style.is_some())
+        });
+        work.update(|view, _, cx| {
+            view.set_power_save(true, cx);
+            view.apply_settings(
+                Ok(Settings {
+                    code_style_quotes: Quotes::Single,
+                    ..view.settings.clone()
+                }),
+                cx,
+            );
+        });
+        response(fixture, Vec::new());
+        work.keys("alt-cmd-l");
+        work.until("format request sent during Power Save", |_| {
+            requests(fixture).len() == 1
+        });
+        let frames = fixture.messages();
+        let format = frames
+            .iter()
+            .position(|row| row["method"] == "textDocument/formatting")
+            .unwrap();
+        let quote = frames[..format]
+            .iter()
+            .rev()
+            .find_map(|row| row.pointer("/params/settings/typescript/inlayHints/quotePreference"));
+        let page = work.read(|view, _| view.code_style_page_data());
+        let row = page.rows.iter().find(|row| row.label == "Quotes").unwrap();
+        assert_eq!(
+            (
+                row.value.as_str(),
+                quote.and_then(serde_json::Value::as_str)
+            ),
+            ("Single", Some("single"))
+        );
+    });
+}
+
+#[gpui::test]
+fn power_save_applies_saved_editorconfig_to_the_open_document(cx: &mut TestAppContext) {
+    let (_fixture, mut work) = project(cx, None, false, true);
+    let config = work.write(".editorconfig", "[*]\nindent_size = 2\n");
+    let path = work.write("a.ts", "export {};\n");
+    let id = work.open(&path);
+    work.until("initial code style", |work| {
+        work.read(|view, _| view.documents.get(id).unwrap().code_style.is_some())
+    });
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    save_config(&mut work, &config, "[*]\nindent_size = 6\n");
+    work.open(&path);
+    work.until("EditorConfig refresh settles", |work| {
+        work.read(|view, _| view.code_style_settled())
+    });
+    assert_eq!(indent(&work, id), (6, 6, true));
+}
+
+#[gpui::test]
+fn power_save_switches_the_page_and_reformat_to_typescript_when_prettier_is_disabled(
+    cx: &mut TestAppContext,
+) {
+    use crate::reformat_tests::{open, ready, requests, response, with_fake_formatters};
+
+    with_fake_formatters(cx, true, true, |work, fixture| {
+        let bin = fixture.root.join("node_modules/.bin");
+        fs::remove_file(bin.join("node")).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        install_tool(&fixture.root, "prettier", PRETTIER);
+        work.write("package.json", r#"{"devDependencies":{"prettier":"3"}}"#);
+        work.write(".prettierrc.json", r#"{"tabWidth":6,"singleQuote":true}"#);
+        work.update(|view, _, _| view.lsp_environment.path = path);
+        open(work, "a.ts", "export {};\n");
+        ready(work);
+        work.until("initial Prettier style", |work| {
+            work.read(|view, _| {
+                let page = view.code_style_page_data();
+                page.header == "a.ts · formatted by Prettier" && page.rows[0].value == "6"
+            })
+        });
+        work.update(|view, _, cx| {
+            view.set_power_save(true, cx);
+            view.apply_settings(
+                Ok(Settings {
+                    prettier_enabled: false,
+                    ..view.settings.clone()
+                }),
+                cx,
+            );
+        });
+        response(fixture, Vec::new());
+        work.keys("alt-cmd-l");
+        work.until("TypeScript formats during Power Save", |_| {
+            requests(fixture).len() == 1
+        });
+        let page = work.read(|view, _| view.code_style_page_data());
+        assert_eq!(page.header, "a.ts · formatted by TypeScript");
+        assert_eq!(page.rows[0].value, Settings::default().tab_size.to_string());
+        let quotes = page.rows.iter().find(|row| row.label == "Quotes").unwrap();
+        assert_eq!(quotes.source, "default");
+        assert_eq!(
+            requests(fixture)[0]["params"]["options"]["indentSize"],
+            Settings::default().tab_size
+        );
+    });
+}
+
+#[gpui::test]
+fn power_save_does_not_show_a_refresh_when_tool_reads_are_deferred(cx: &mut TestAppContext) {
+    let (_fixture, mut work) = project(cx, Some(PRETTIER), false, true);
+    work.write(".prettierrc.json", r#"{"tabWidth":4}"#);
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    let path = work.write("a.ts", "export {};\n");
+    work.open(&path);
+    work.until("in-process style resolution settles", |work| {
+        work.read(|view, _| view.code_style_settled())
+    });
+    let page = work.read(|view, _| view.code_style_page_data());
+    assert!(!page.refreshing, "no tool read is in flight");
+    assert!(
+        page.deferred,
+        "Prettier has still to be read after Power Save"
+    );
+}
+
+#[gpui::test]
+fn power_save_updates_editorconfig_and_keeps_cached_prettier_options(cx: &mut TestAppContext) {
+    let prettier = r#"
+const fs = require('node:fs');
+exports.resolveConfig = async (file, options) => ({
+  singleQuote: true,
+  ...(options.editorconfig ? {
+    useTabs: false,
+    tabWidth: Number(fs.readFileSync('.editorconfig', 'utf8').match(/indent_size=(\d+)/)[1]),
+  } : {}),
+});
+exports.resolveConfigFile = () => {
+  fs.appendFileSync('style-reads', 'read\n');
+  return require('node:path').resolve('.prettierrc.json');
+};
+"#;
+    let (_fixture, mut work) = project(cx, Some(prettier), false, true);
+    let config = work.write(".editorconfig", "[*]\nindent_style=space\nindent_size=2\n");
+    let path = work.write("a.ts", "export {};\n");
+    let id = work.open(&path);
+    work.until("Prettier style has been read", |work| {
+        work.read(|view, _| view.code_style_for_page().formatter == Formatter::Prettier)
+    });
+    let reads = work.root.join("style-reads");
+    assert_eq!(fs::read_to_string(&reads).unwrap(), "read\n");
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    save_config(
+        &mut work,
+        &config,
+        "[*]\nindent_style=space\nindent_size=6\n",
+    );
+    work.open(&path);
+    work.until("EditorConfig refresh settles", |work| {
+        work.read(|view, _| view.code_style_settled())
+    });
+    assert_eq!(indent(&work, id), (6, 6, true));
+    let page = work.read(|view, _| view.code_style_page_data());
+    assert_eq!(page.rows[0].source, ".editorconfig:3");
+    assert_eq!(page.rows[2].value, "Single");
+    assert!(page.deferred);
+    assert_eq!(fs::read_to_string(&reads).unwrap(), "read\n");
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    work.until("deferred Prettier read completes", |work| {
+        work.read(|view, _| view.code_style_settled())
+            && fs::read_to_string(&reads).unwrap() == "read\nread\n"
+    });
+}

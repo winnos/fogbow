@@ -18,19 +18,22 @@ use futures::{
 use gpui::{Context, Task};
 use tempest_lsp::configuration::Style;
 use tempest_project::DocumentKey;
-use tempest_project::editorconfig::{EditorConfig, Sources, resolve_with_sources};
+use tempest_project::editorconfig::{EditorConfig, IndentSize, Sources, resolve_with_sources};
 
 use crate::{
     eslint::StyleWorker,
     foundation::Foundation,
     state::{
         analysis::Passive,
-        code_style::{self, CodeStyle, EslintInput, Inputs, Origin, PrettierInput, PrettierValues},
+        code_style::{
+            self, CodeStyle, EslintInput, Formatter, Inputs, Origin, PrettierInput, PrettierValues,
+        },
         documents::{Document, DocumentId},
         lsp::{Command, Session},
         settings::Settings,
         test_subject::is_script_path,
     },
+    tree::StyleConfigChanged,
 };
 
 const PRETTIER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,8 +97,17 @@ impl Read {
 }
 
 enum PendingRead {
-    Preparing(Task<()>),
+    Preparing { target: Target, task: Task<()> },
     Reading(Read),
+}
+
+impl PendingRead {
+    fn target(&self) -> &Target {
+        match self {
+            Self::Preparing { target, .. } => target,
+            Self::Reading(read) => &read.target,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -103,7 +115,52 @@ struct FileInputs {
     editorconfig: Option<(EditorConfig, Sources)>,
     prettier: Option<Option<PrettierInput>>,
     eslint: Option<Option<EslintInput>>,
+    prettier_stale: bool,
+    eslint_stale: bool,
     resolved: Option<Arc<CodeStyle>>,
+}
+
+impl FileInputs {
+    fn prettier_pending(&self) -> bool {
+        self.prettier_stale || self.prettier.is_none()
+    }
+
+    fn eslint_pending(&self) -> bool {
+        self.eslint_stale || self.eslint.is_none()
+    }
+
+    fn set_editorconfig(&mut self, config: (EditorConfig, Sources), tools_deferred: bool) {
+        if tools_deferred
+            && self.editorconfig.is_none()
+            && self.prettier_stale
+            && let Some(prettier) = self.prettier.as_mut().and_then(Option::as_mut)
+        {
+            // Refresh the cached indentation inherited from EditorConfig.
+            // The resolver still gives explicit Prettier options precedence.
+            let config = &config.0;
+            let use_tabs = config
+                .insert_spaces
+                .map(|spaces| !spaces)
+                .or((config.indent_size == Some(IndentSize::TabWidth)).then_some(true));
+            prettier.with_editorconfig.use_tabs = use_tabs;
+            prettier.with_editorconfig.tab_width = match (use_tabs, config.indent_size) {
+                (Some(false), Some(IndentSize::Columns(width))) => Some(width),
+                _ => config.tab_width,
+            };
+        }
+        self.editorconfig = Some(config);
+    }
+
+    fn resolve(&self, settings: &Settings, editorconfig: &(EditorConfig, Sources)) -> CodeStyle {
+        code_style::resolve(&Inputs {
+            settings,
+            editorconfig: Some(editorconfig),
+            tab_width: editorconfig.0.tab_width.unwrap_or(settings.tab_size),
+            prettier: self.prettier.as_ref().and_then(Option::as_ref),
+            eslint: self.eslint.as_ref().and_then(Option::as_ref),
+            trusted: true,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -125,12 +182,25 @@ impl Host {
         self.generation
     }
 
-    fn invalidate(&mut self) {
+    fn invalidate_reads(&mut self) {
         self.generation += 1;
-        self.directories.clear();
         if let Some(PendingRead::Reading(read)) = &self.formatting {
             read.cancel();
         }
+    }
+
+    fn inputs_mut(&mut self) -> impl Iterator<Item = &mut FileInputs> {
+        self.directories.values_mut().flat_map(HashMap::values_mut)
+    }
+
+    pub(crate) fn invalidate_settings(&mut self) {
+        for entry in self.inputs_mut() {
+            entry.resolved = None;
+        }
+    }
+
+    fn cached_inputs(&self, path: &Path) -> Option<&FileInputs> {
+        self.directories.get(path.parent()?)?.get(path)
     }
 
     fn entry(&mut self, path: &Path) -> &mut FileInputs {
@@ -198,6 +268,13 @@ fn script(doc: &Document) -> bool {
     doc.valid_utf8 && doc.mode.language_features_enabled() && is_script_path(&doc.path)
 }
 
+pub(crate) struct PageSnapshot {
+    pub(crate) style: CodeStyle,
+    pub(crate) formatter: Formatter,
+    pub(crate) refreshing: bool,
+    pub(crate) deferred: bool,
+}
+
 impl Foundation {
     pub(crate) fn seed_style_editorconfig(
         &mut self,
@@ -213,7 +290,10 @@ impl Foundation {
                 .as_ref()
                 .is_some_and(|root| doc.path.starts_with(root))
         {
-            self.code_style.entry(&doc.path).editorconfig = Some((config.clone(), sources));
+            let tools_deferred = !self.analysis_allows_project(Passive::CodeStyle);
+            self.code_style
+                .entry(&doc.path)
+                .set_editorconfig((config.clone(), sources), tools_deferred);
         }
     }
 
@@ -246,6 +326,28 @@ impl Foundation {
                 && scope.path_env == self.lsp_environment.path
         }) && (root.is_some() || host.scope.is_some())
         {
+            host.invalidate_reads();
+            if let Some(scope) = host
+                .scope
+                .as_ref()
+                .filter(|scope| same_project && scope.path_env == self.lsp_environment.path)
+            {
+                let prettier_changed = scope.prettier != prettier;
+                let eslint_changed = scope.eslint != eslint;
+                for entry in host.inputs_mut() {
+                    if prettier_changed {
+                        entry.prettier = None;
+                        entry.prettier_stale = false;
+                    }
+                    if eslint_changed {
+                        entry.eslint = None;
+                        entry.eslint_stale = false;
+                    }
+                    entry.resolved = None;
+                }
+            } else {
+                host.directories.clear();
+            }
             host.scope = root.map(|root| Scope {
                 root: root.clone(),
                 path_env: self.lsp_environment.path.clone(),
@@ -253,7 +355,6 @@ impl Foundation {
                 prettier,
                 eslint,
             });
-            host.invalidate();
         }
         let Some(root) = root else {
             return;
@@ -269,20 +370,6 @@ impl Foundation {
                 .is_some_and(|doc| doc.path == read.target.path)
         {
             read.cancel();
-        }
-        if !allows_reads {
-            for doc in &mut self.documents.tabs {
-                if !same_project
-                    || host
-                        .last_page_styles
-                        .get(&doc.id)
-                        .is_some_and(|(path, _)| *path != doc.path)
-                {
-                    doc.code_style = None;
-                }
-            }
-            self.sync_server_styles();
-            return;
         }
         let mut formatting_request = None;
         let mut eslint_request = None;
@@ -302,20 +389,16 @@ impl Foundation {
                 path: doc.path.clone(),
                 generation,
             };
+            let prettier_pending = prettier && script && entry.prettier_pending();
+            let eslint_pending = eslint && script && entry.eslint_pending();
+            let read_prettier = allows_reads && prettier_pending;
             if !formatting_busy
                 && formatting_request.is_none()
-                && (entry.editorconfig.is_none()
-                    || (prettier && script && entry.prettier.is_none()))
+                && (entry.editorconfig.is_none() || read_prettier)
             {
-                formatting_request =
-                    Some((target(), entry.editorconfig.clone(), prettier && script));
+                formatting_request = Some((target(), entry.editorconfig.clone(), read_prettier));
             }
-            if !eslint_busy
-                && eslint_request.is_none()
-                && eslint
-                && script
-                && entry.eslint.is_none()
-            {
+            if allows_reads && !eslint_busy && eslint_request.is_none() && eslint_pending {
                 eslint_request = Some(target());
             }
             if let Some(editorconfig) = &entry.editorconfig {
@@ -325,18 +408,10 @@ impl Foundation {
                 }
                 if trusted
                     && script
-                    && (!prettier || entry.prettier.is_some())
-                    && (!eslint || entry.eslint.is_some())
+                    && (!allows_reads || (!prettier_pending && !eslint_pending))
                     && entry.resolved.is_none()
                 {
-                    entry.resolved = Some(Arc::new(code_style::resolve(&Inputs {
-                        settings: &self.settings,
-                        editorconfig: Some(editorconfig),
-                        tab_width: config.tab_width.unwrap_or(self.settings.tab_size),
-                        prettier: entry.prettier.as_ref().and_then(Option::as_ref),
-                        eslint: entry.eslint.as_ref().and_then(Option::as_ref),
-                        trusted,
-                    })));
+                    entry.resolved = Some(Arc::new(entry.resolve(&self.settings, editorconfig)));
                 }
             }
             match (&doc.code_style, &entry.resolved) {
@@ -432,18 +507,22 @@ impl Foundation {
             };
             (config, tool)
         });
+        let pending = target.clone();
         let preparing = cx.spawn(async move |this, cx| {
             let (config, tool) = prepare.await;
             let _ = this.update(cx, |this, cx| {
                 this.code_style.formatting = None;
                 if this.style_target_current(&target) {
+                    let allows_reads = this.analysis_allows_project(Passive::CodeStyle);
                     let entry = this.code_style.entry(&target.path);
-                    entry.editorconfig = Some(config);
-                    if this.analysis_allows_project(Passive::CodeStyle) {
+                    entry.set_editorconfig(config, !allows_reads);
+                    if allows_reads {
                         if let Some((root, path_env)) = tool {
                             this.read_prettier_style(target, root, path_env, cx);
                         } else if prettier {
-                            this.code_style.entry(&target.path).prettier = Some(None);
+                            entry.prettier = Some(None);
+                            entry.prettier_stale = false;
+                            entry.resolved = None;
                         }
                     }
                 }
@@ -451,7 +530,10 @@ impl Foundation {
                 cx.notify();
             });
         });
-        self.code_style.formatting = Some(PendingRead::Preparing(preparing));
+        self.code_style.formatting = Some(PendingRead::Preparing {
+            target: pending,
+            task: preparing,
+        });
     }
 
     fn read_prettier_style(
@@ -485,7 +567,10 @@ impl Foundation {
                 let cancelled = matches!(this.code_style.formatting.take(), Some(PendingRead::Reading(read))
                     if read.cancelled.load(Ordering::Relaxed));
                 if !cancelled && this.style_target_current(&target) {
-                    this.code_style.entry(&target.path).prettier = Some(style);
+                    let entry = this.code_style.entry(&target.path);
+                    entry.prettier = Some(style);
+                    entry.prettier_stale = false;
+                    entry.resolved = None;
                 }
                 this.sync_code_style(cx);
                 cx.notify();
@@ -497,6 +582,7 @@ impl Foundation {
         // Worker acquisition can update the UI. Track the actual request separately
         // so shutdown can wait for it without needing the UI executor to run.
         let worker = self.eslint_style_worker(target.id, cx);
+        let pending = target.clone();
         let acquisition = cx.spawn(async move |this, cx| {
             let worker = match worker {
                 Some(worker) => worker.await,
@@ -516,7 +602,10 @@ impl Foundation {
                 }
             });
         });
-        self.code_style.eslint = Some(PendingRead::Preparing(acquisition));
+        self.code_style.eslint = Some(PendingRead::Preparing {
+            target: pending,
+            task: acquisition,
+        });
     }
 
     fn read_eslint_style(&mut self, target: Target, worker: StyleWorker, cx: &mut Context<Self>) {
@@ -543,14 +632,30 @@ impl Foundation {
         let cancelled = matches!(self.code_style.eslint.take(), Some(PendingRead::Reading(read))
             if read.cancelled.load(Ordering::Relaxed));
         if !cancelled && self.style_target_current(&target) {
-            self.code_style.entry(&target.path).eslint = Some(style);
+            let entry = self.code_style.entry(&target.path);
+            entry.eslint = Some(style);
+            entry.eslint_stale = false;
+            entry.resolved = None;
         }
         self.sync_code_style(cx);
         cx.notify();
     }
 
-    pub(crate) fn code_style_config_changed(&mut self, cx: &mut Context<Self>) {
-        self.code_style.invalidate();
+    pub(crate) fn code_style_config_changed(
+        &mut self,
+        changed: StyleConfigChanged,
+        cx: &mut Context<Self>,
+    ) {
+        self.code_style.invalidate_reads();
+        for entry in self.code_style.inputs_mut() {
+            if changed.editorconfig {
+                entry.editorconfig = None;
+            }
+            // Prettier also reads EditorConfig when resolving its merged options.
+            entry.prettier_stale |= changed.prettier || changed.editorconfig;
+            entry.eslint_stale |= changed.eslint;
+            entry.resolved = None;
+        }
         cx.notify();
     }
 
@@ -571,21 +676,24 @@ impl Foundation {
     }
 
     pub(crate) fn code_style_document_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self.documents.get(id).is_some_and(|doc| {
-            doc.path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_style_config)
-        }) {
-            self.code_style_config_changed(cx);
+        if let Some(name) = self
+            .documents
+            .get(id)
+            .and_then(|doc| doc.path.file_name()?.to_str())
+        {
+            let mut changed = StyleConfigChanged::default();
+            changed.include(name);
+            if changed.any() {
+                self.code_style_config_changed(changed, cx);
+            }
         }
     }
 
     pub(crate) fn shutdown_code_style(&mut self) -> Vec<BoxFuture<'static, ()>> {
         let mut exits = Vec::new();
         for pending in [&mut self.code_style.formatting, &mut self.code_style.eslint] {
-            if let Some(PendingRead::Preparing(task)) =
-                pending.take_if(|read| matches!(read, PendingRead::Preparing(_)))
+            if let Some(PendingRead::Preparing { task, .. }) =
+                pending.take_if(|read| matches!(read, PendingRead::Preparing { .. }))
             {
                 drop(task);
             }
@@ -638,25 +746,68 @@ impl Foundation {
         (*path == doc.path).then_some(style.as_ref())
     }
 
-    pub(crate) fn code_style_snapshot_for_page(&self) -> (CodeStyle, bool) {
-        if let Some(style) = self.previous_code_style_for_page() {
-            return (style.clone(), true);
+    pub(crate) fn code_style_snapshot_for_page(&self) -> PageSnapshot {
+        let active = self.code_style_document_for_page();
+        let mut style = self
+            .previous_code_style_for_page()
+            .cloned()
+            .unwrap_or_else(|| self.code_style_for_page());
+        if self.code_style.frozen_for_driver {
+            return PageSnapshot {
+                formatter: style.formatter,
+                style,
+                refreshing: false,
+                deferred: false,
+            };
         }
-        if !self.code_style.frozen_for_driver
+        let prettier = active.is_some_and(|doc| self.prettier_selected_for(doc));
+        let entry = active.and_then(|doc| self.code_style.cached_inputs(&doc.path));
+        if !prettier && style.formatter == Formatter::Prettier {
+            style = code_style::resolve(&Inputs {
+                settings: &self.settings,
+                editorconfig: entry.and_then(|entry| entry.editorconfig.as_ref()),
+                tab_width: active.map_or(self.settings.tab_size, |doc| {
+                    doc.indentation(&self.settings).tab_width as u32
+                }),
+                prettier: None,
+                eslint: self
+                    .settings
+                    .eslint_enabled
+                    .then_some(entry)
+                    .flatten()
+                    .and_then(|entry| entry.eslint.as_ref()?.as_ref()),
+                trusted: self.server_trust() == Some(true),
+            });
+        }
+        let refreshing = active.is_some_and(|doc| {
+            [&self.code_style.formatting, &self.code_style.eslint]
+                .into_iter()
+                .flatten()
+                .map(PendingRead::target)
+                .any(|target| target.id == doc.id && self.style_target_current(target))
+        });
+        let deferred = self.power_save()
             && self.server_trust() == Some(true)
-            && self.code_style_document_for_page().is_some_and(|doc| {
+            && active.is_some_and(|doc| {
                 doc.file.is_some()
                     && doc.view.is_none()
-                    && doc.code_style.is_none()
                     && self
                         .canonical_file_operation_root
                         .as_ref()
                         .is_some_and(|root| doc.path.starts_with(root))
             })
-        {
-            return (self.fallback_code_style_for_page(None), true);
+            && ((prettier && entry.is_none_or(FileInputs::prettier_pending))
+                || (self.settings.eslint_enabled && entry.is_none_or(FileInputs::eslint_pending)));
+        PageSnapshot {
+            style,
+            formatter: if prettier {
+                Formatter::Prettier
+            } else {
+                Formatter::TypeScript
+            },
+            refreshing,
+            deferred,
         }
-        (self.code_style_for_page(), false)
     }
 
     fn fallback_code_style_for_page(&self, active: Option<&Document>) -> CodeStyle {
@@ -666,9 +817,7 @@ impl Foundation {
         let config = active
             .and_then(|doc| {
                 self.code_style
-                    .directories
-                    .get(doc.path.parent()?)?
-                    .get(&doc.path)?
+                    .cached_inputs(&doc.path)?
                     .editorconfig
                     .as_ref()
             })
@@ -714,23 +863,29 @@ impl Foundation {
     }
 }
 
-pub(crate) fn is_style_config(name: &str) -> bool {
-    matches!(
-        name,
-        ".editorconfig" | ".prettierrc" | ".eslintrc" | "package.json"
-    ) || [
-        ".prettierrc.",
-        "prettier.config.",
-        ".eslintrc.",
-        "eslint.config.",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
+impl StyleConfigChanged {
+    pub(crate) fn include(&mut self, name: &str) {
+        self.editorconfig |= name == ".editorconfig";
+        self.prettier |= matches!(name, ".prettierrc" | "package.json")
+            || name.starts_with(".prettierrc.")
+            || name.starts_with("prettier.config.");
+        self.eslint |= crate::eslint::is_eslint_config(name);
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.editorconfig || self.prettier || self.eslint
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_style_config;
+    use super::StyleConfigChanged;
+
+    fn is_style_config(name: &str) -> bool {
+        let mut change = StyleConfigChanged::default();
+        change.include(name);
+        change.any()
+    }
 
     #[test]
     fn style_config_names_are_recognised() {

@@ -107,8 +107,19 @@ impl EventEmitter<ProjectFilesChanged> for ProjectTree {}
 
 impl EventEmitter<StyleConfigChanged> for ProjectTree {}
 
+#[derive(Clone, Copy, Default)]
 pub(crate) struct StyleConfigChanged {
+    pub editorconfig: bool,
+    pub prettier: bool,
     pub eslint: bool,
+}
+
+impl StyleConfigChanged {
+    pub(crate) const ALL: Self = Self {
+        editorconfig: true,
+        prettier: true,
+        eslint: true,
+    };
 }
 
 impl ProjectTree {
@@ -373,15 +384,17 @@ impl ProjectTree {
             cx.emit(PackageManifestChanged);
         }
         match &event {
-            Ok(ProjectEvent::Rescan) => cx.emit(StyleConfigChanged { eslint: true }),
+            Ok(ProjectEvent::Rescan) => cx.emit(StyleConfigChanged::ALL),
             Ok(ProjectEvent::Changes(changes)) => {
                 let names = changes
                     .iter()
                     .filter_map(|change| change.path.file_name()?.to_str());
-                if names.clone().any(crate::code_style::is_style_config) {
-                    cx.emit(StyleConfigChanged {
-                        eslint: names.into_iter().any(crate::eslint::is_eslint_config),
-                    });
+                let mut changed = StyleConfigChanged::default();
+                for name in names {
+                    changed.include(name);
+                }
+                if changed.any() {
+                    cx.emit(changed);
                 }
             }
             _ => {}

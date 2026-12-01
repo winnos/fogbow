@@ -670,7 +670,7 @@ impl Foundation {
                 crate::theme_adapter::apply_settings(&settings, cx);
                 crate::clipboard_history::apply_settings(&settings, cx);
                 if self.code_style_settings_changed(&settings) {
-                    self.code_style_config_changed(cx);
+                    self.code_style.invalidate_settings();
                 }
                 self.settings = settings;
                 self.settings_error = None;
@@ -886,7 +886,7 @@ impl Foundation {
                     if event.eslint {
                         this.eslint_config_changed(cx);
                     }
-                    this.code_style_config_changed(cx);
+                    this.code_style_config_changed(*event, cx);
                 }
             },
         )

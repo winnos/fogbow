@@ -20,6 +20,7 @@ pub(crate) struct CodeStylePage {
     pub(crate) rows: Vec<Row>,
     pub(crate) unread: bool,
     pub(crate) refreshing: bool,
+    pub(crate) deferred: bool,
     formatter: Formatter,
 }
 
@@ -519,6 +520,14 @@ impl Foundation {
                         .child("Refreshing code style…"),
                 )
             })
+            .when(page.deferred, |el| {
+                el.child(
+                    div()
+                        .text_color(muted)
+                        .debug_selector(|| "code-style-tool-values-deferred".into())
+                        .child("Tool values refresh when Power Save ends"),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -555,7 +564,12 @@ impl Foundation {
     }
 
     pub(crate) fn code_style_page_data(&self) -> CodeStylePage {
-        let (style, refreshing) = self.code_style_snapshot_for_page();
+        let crate::code_style::PageSnapshot {
+            style,
+            formatter,
+            refreshing,
+            deferred,
+        } = self.code_style_snapshot_for_page();
         let root = self.canonical_file_operation_root.as_deref();
         let header = self.code_style_document_for_page().map_or_else(
             || "Project default".into(),
@@ -565,17 +579,17 @@ impl Foundation {
                     .or_else(|| doc.path.file_name().map(std::path::Path::new));
                 let file =
                     path.map_or_else(|| "Untitled".into(), |path| path.display().to_string());
-                let formatter = match style.formatter {
-                    Formatter::Prettier => "formatted by Prettier",
-                    Formatter::TypeScript if self.prettier_selected_for(doc) && refreshing => {
+                let label = match (formatter, style.formatter) {
+                    (Formatter::TypeScript, _) => "formatted by TypeScript",
+                    (Formatter::Prettier, Formatter::Prettier) => "formatted by Prettier",
+                    (Formatter::Prettier, Formatter::TypeScript) if refreshing || deferred => {
                         "Prettier selected"
                     }
-                    Formatter::TypeScript if self.prettier_selected_for(doc) => {
+                    (Formatter::Prettier, Formatter::TypeScript) => {
                         "Prettier selected (unavailable)"
                     }
-                    Formatter::TypeScript => "formatted by TypeScript",
                 };
-                format!("{file} · {formatter}")
+                format!("{file} · {label}")
             },
         );
         CodeStylePage {
@@ -583,7 +597,8 @@ impl Foundation {
             rows: rows(&style, root),
             unread: style.unread.is_some() && self.server_trust() == Some(false),
             refreshing,
-            formatter: style.formatter,
+            deferred,
+            formatter,
         }
     }
 }

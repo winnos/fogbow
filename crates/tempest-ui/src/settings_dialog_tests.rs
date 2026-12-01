@@ -612,7 +612,7 @@ fn the_page_keeps_the_previous_style_during_refresh(cx: &mut TestAppContext) {
     wait_for_indent(&mut work, "5");
     work.write(".editorconfig", config.replace("= 5", "= 7"));
     work.update(|view, _, cx| {
-        view.code_style_config_changed(cx);
+        view.code_style_config_changed(crate::tree::StyleConfigChanged::ALL, cx);
         view.sync_code_style(cx);
         assert!(view.documents.active().unwrap().code_style.is_none());
         let page = view.code_style_page_data();
@@ -642,7 +642,7 @@ fn previous_style_is_scoped_to_the_file_root_and_trust(cx: &mut TestAppContext) 
     wait_for_indent(&mut work, "5");
     let other_root = tempfile::tempdir().unwrap();
     work.update(|view, _, cx| {
-        view.code_style_config_changed(cx);
+        view.code_style_config_changed(crate::tree::StyleConfigChanged::ALL, cx);
         view.sync_code_style(cx);
         assert_eq!(
             view.previous_code_style_for_page()
