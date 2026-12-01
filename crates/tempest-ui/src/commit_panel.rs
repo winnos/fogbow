@@ -1907,3 +1907,92 @@ mod preview_tests {
         assert!(binary_result.unwrap().contains(&0));
     }
 }
+
+#[cfg(test)]
+mod preview_boundary_tests {
+    use std::io::{Seek as _, Write as _};
+
+    use super::{BINARY_PREFIX_BYTES, PREVIEW_BYTE_LIMIT, read_preview_file};
+
+    fn file(bytes: &[u8]) -> std::fs::File {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        file.rewind().unwrap();
+        file
+    }
+
+    #[test]
+    fn untracked_preview_reads_a_file_of_exactly_the_limit() {
+        let text = vec![b'a'; PREVIEW_BYTE_LIMIT as usize];
+        assert_eq!(read_preview_file(&mut file(&text)).unwrap(), text);
+    }
+
+    #[test]
+    fn untracked_preview_rejects_one_byte_over_the_limit_without_reading() {
+        let mut over = file(&vec![b'a'; PREVIEW_BYTE_LIMIT as usize + 1]);
+        let error = read_preview_file(&mut over).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(over.stream_position().unwrap(), 0);
+    }
+
+    #[test]
+    fn untracked_preview_reads_an_empty_file() {
+        assert_eq!(read_preview_file(&mut file(b"")).unwrap(), b"");
+    }
+
+    #[test]
+    fn untracked_preview_stops_at_a_nul_inside_the_prefix() {
+        let mut bytes = vec![b'a'; 64 * 1024];
+        bytes[BINARY_PREFIX_BYTES as usize - 1] = 0;
+        let mut binary = file(&bytes);
+        let read = read_preview_file(&mut binary).unwrap();
+        assert_eq!(read, &bytes[..BINARY_PREFIX_BYTES as usize]);
+        assert_eq!(binary.stream_position().unwrap(), BINARY_PREFIX_BYTES);
+    }
+
+    #[test]
+    fn untracked_preview_reads_the_body_when_the_first_nul_follows_the_prefix() {
+        let mut bytes = vec![b'a'; 64 * 1024];
+        bytes[BINARY_PREFIX_BYTES as usize] = 0;
+        // The caller still classifies the whole read as binary.
+        assert_eq!(read_preview_file(&mut file(&bytes)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn untracked_preview_keeps_non_utf8_text_bytes() {
+        let latin1 = b"caf\xe9 cr\xe8me\n".repeat(2_000);
+        let read = read_preview_file(&mut file(&latin1)).unwrap();
+        assert_eq!(read, latin1);
+        assert!(!read.contains(&0));
+    }
+
+    #[test]
+    fn untracked_preview_names_an_oversize_file_and_diffs_non_utf8_text() {
+        use crate::state::commit::{FileRow, Group};
+
+        let fixture = crate::git_test_support::Fixture::new();
+        std::fs::write(fixture.root.join("big.log"), vec![b'a'; 1024 * 1024 + 1]).unwrap();
+        std::fs::write(fixture.root.join("latin.txt"), b"caf\xe9\ncr\xe8me\n").unwrap();
+        let repo = fixture.open();
+        let row = |path: &str| FileRow {
+            path: path.into(),
+            orig_path: None,
+            group: Group::Unversioned,
+            change: None,
+        };
+
+        let error = super::read_preview(&repo, &row("big.log"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Could not preview big.log") && error.contains("too large"),
+            "{error}"
+        );
+
+        let latin = super::read_preview(&repo, &row("latin.txt"))
+            .unwrap()
+            .unwrap();
+        assert!(!latin.binary);
+        assert_eq!(latin.hunks.len(), 1);
+    }
+}

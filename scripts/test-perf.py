@@ -2498,6 +2498,14 @@ class LargeUntrackedTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, reason):
                     perf.large_untracked_readings(record)
 
+    def test_only_frames_overlapping_a_scan_are_scored(self):
+        record = self.record()
+        # Frame 20 is [910, 934]: a scan ending at 910 only touches it.
+        record['work_profiles'][0]['wall_ms'] = 505
+        self.assertEqual(perf.large_untracked_readings(record)['large_untracked_typing_frame_max'], 20)
+        record['work_profiles'][0]['wall_ms'] = 506
+        self.assertEqual(perf.large_untracked_readings(record)['large_untracked_typing_frame_max'], 24)
+
     def test_scenario_is_opt_in(self):
         from unittest.mock import patch
 

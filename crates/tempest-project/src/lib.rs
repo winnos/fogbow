@@ -116,3 +116,24 @@ pub fn set_current_thread_utility_qos() {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod qos_tests {
+    #[test]
+    fn worker_threads_run_at_utility_qos() {
+        let class = std::thread::spawn(|| {
+            super::set_current_thread_utility_qos();
+            let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+            let mut relative = 0;
+            // SAFETY: both out-pointers are valid for the current thread's query.
+            let result = unsafe {
+                libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative)
+            };
+            assert_eq!(result, 0);
+            (class as u32, relative)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(class, (libc::qos_class_t::QOS_CLASS_UTILITY as u32, 0));
+    }
+}

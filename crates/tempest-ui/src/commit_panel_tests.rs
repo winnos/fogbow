@@ -1407,3 +1407,251 @@ fn commit_regression_reuses_model_when_status_is_unchanged(cx: &mut TestAppConte
     work.update(|view, _, cx| view.test_apply_git_status(original, cx));
     work.read(|view, _| assert!(!view.action_context().git_conflicts));
 }
+
+fn tracked(path: &str, index: tempest_git::Change, worktree: tempest_git::Change) -> Entry {
+    Entry::Tracked {
+        path: path.into(),
+        orig_path: None,
+        index,
+        worktree,
+    }
+}
+
+fn adopted(work: &Workbench, entries: Vec<Entry>) -> crate::state::git::Ready {
+    crate::state::git::Ready {
+        worktree: work.fixture.root.clone(),
+        head: tempest_git::Head {
+            branch: Some("main".into()),
+            oid: None,
+        },
+        entries,
+        sequence: Sequence::None,
+    }
+}
+
+fn adopt(work: &mut Workbench, entries: Vec<Entry>) {
+    let ready = adopted(work, entries);
+    work.update(|view, window, cx| {
+        view.test_apply_git_status(ready, cx);
+        if !view.dock.showing(ToolWindowId::Commit) {
+            view.toggle_tool_window(ToolWindowId::Commit, window, cx);
+        }
+    });
+    draw_workspace(work);
+}
+
+fn assert_row_visible(work: &mut Workbench, index: usize) {
+    let row = work
+        .visual
+        .debug_bounds(selector("commit-file", index))
+        .unwrap_or_else(|| panic!("commit-file-{index} is not painted"));
+    let list = work.visual.debug_bounds("commit-files").unwrap();
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "commit-file-{index} is clipped: {row:?} in {list:?}"
+    );
+}
+
+fn selected(work: &Workbench) -> Option<(Group, PathBuf)> {
+    work.read(|view, _| view.commit.model.as_ref().unwrap().selected.clone())
+}
+
+#[gpui::test]
+fn commit_arrow_keys_cross_group_headers_in_a_long_list(cx: &mut TestAppContext) {
+    use tempest_git::Change::{Modified, Unmodified};
+
+    let mut work = Workbench::new(cx, Fixture::new(), Appearance::Dark, false, false);
+    let entries = (0..1_000)
+        .map(|i| tracked(&format!("s-{i:04}"), Modified, Unmodified))
+        .chain((0..1_000).map(|i| tracked(&format!("u-{i:04}"), Unmodified, Modified)))
+        .chain((0..1_000).map(|i| Entry::Untracked {
+            path: format!("f-{i:04}").into(),
+        }))
+        .collect();
+    adopt(&mut work, entries);
+
+    // Up from the first Unversioned file, which is below the viewport, crosses
+    // the Unversioned header and must scroll the last Unstaged file into view.
+    work.update(|view, _, _| view.commit.model.as_mut().unwrap().select(2_000));
+    work.keys("up");
+    assert_eq!(selected(&work), Some((Group::Unstaged, "u-0999".into())));
+    assert_row_visible(&mut work, 1_999);
+
+    // Down crosses the header again; one header row separates the two groups.
+    work.keys("down");
+    assert_eq!(selected(&work), Some((Group::Unversioned, "f-0000".into())));
+    assert_row_visible(&mut work, 2_000);
+    let last = work.visual.debug_bounds("commit-file-1999").unwrap();
+    let first = work.visual.debug_bounds("commit-file-2000").unwrap();
+    assert_eq!(first.top() - last.bottom(), first.size.height);
+
+    // Down from the last Staged file, now above the viewport, reveals the first
+    // Unstaged file below two headers.
+    work.update(|view, _, _| view.commit.model.as_mut().unwrap().select(999));
+    work.keys("down");
+    assert_eq!(selected(&work), Some((Group::Unstaged, "u-0000".into())));
+    assert_row_visible(&mut work, 1_000);
+
+    // A click on a painted row after the headers selects that file, not a neighbour.
+    work.click(selector("commit-file", 1_001));
+    assert_eq!(selected(&work), Some((Group::Unstaged, "u-0001".into())));
+}
+
+#[gpui::test]
+fn commit_list_with_no_changes_is_empty_and_ignores_arrows(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx, Fixture::new(), Appearance::Dark, false, false);
+    adopt(&mut work, Vec::new());
+    assert!(work.visual.debug_bounds("commit-files").is_some());
+    assert!(work.visual.debug_bounds("commit-file-0").is_none());
+    work.keys("down");
+    work.keys("up");
+    assert_eq!(selected(&work), None);
+
+    adopt(
+        &mut work,
+        vec![Entry::Untracked {
+            path: "new.txt".into(),
+        }],
+    );
+    assert_row_visible(&mut work, 0);
+    assert_eq!(
+        selected(&work),
+        Some((Group::Unversioned, "new.txt".into()))
+    );
+}
+
+#[gpui::test]
+fn commit_model_follows_status_changes_that_keep_the_count(cx: &mut TestAppContext) {
+    use tempest_git::Change::{Modified, Renamed, Unmodified};
+
+    let mut work = Workbench::new(cx, Fixture::new(), Appearance::Dark, false, false);
+    let rows = |work: &Workbench| {
+        work.read(|view, _| {
+            view.commit
+                .model
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|row| (row.group, row.path.clone(), row.orig_path.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let builds = |work: &Workbench| work.read(|view, _| view.commit.model_builds);
+
+    adopt(&mut work, vec![tracked("a.txt", Modified, Unmodified)]);
+    assert_eq!(rows(&work), [(Group::Staged, "a.txt".into(), None)]);
+    let first = builds(&work);
+
+    // Staged to unstaged keeps the path and the count.
+    adopt(&mut work, vec![tracked("a.txt", Unmodified, Modified)]);
+    assert_eq!(rows(&work), [(Group::Unstaged, "a.txt".into(), None)]);
+    assert_eq!(builds(&work), first + 1);
+
+    // A rename keeps the count and changes the path.
+    adopt(
+        &mut work,
+        vec![Entry::Tracked {
+            path: "b.txt".into(),
+            orig_path: Some("a.txt".into()),
+            index: Renamed,
+            worktree: Unmodified,
+        }],
+    );
+    assert_eq!(
+        rows(&work),
+        [(Group::Staged, "b.txt".into(), Some("a.txt".into()))]
+    );
+    assert_eq!(builds(&work), first + 2);
+
+    // A status change while the panel is hidden is shown when it reopens.
+    work.update(|view, window, cx| view.toggle_tool_window(ToolWindowId::Commit, window, cx));
+    draw_workspace(&mut work);
+    work.read(|view, _| assert!(!view.dock.showing(ToolWindowId::Commit)));
+    let hidden = adopted(
+        &work,
+        vec![Entry::Untracked {
+            path: "c.txt".into(),
+        }],
+    );
+    work.update(|view, _, cx| view.test_apply_git_status(hidden, cx));
+    draw_workspace(&mut work);
+    work.update(|view, window, cx| view.toggle_tool_window(ToolWindowId::Commit, window, cx));
+    draw_workspace(&mut work);
+    assert_eq!(rows(&work), [(Group::Unversioned, "c.txt".into(), None)]);
+    assert_row_visible(&mut work, 0);
+}
+
+#[gpui::test]
+fn conflict_flag_follows_a_merge_starting_and_ending(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file(FILE, "base\n");
+    fixture.git(&["switch", "-c", "incoming"]);
+    fixture.commit_file(FILE, "theirs\n");
+    fixture.git(&["switch", "main"]);
+    fixture.commit_file(FILE, "ours\n");
+    let mut work = Workbench::open(cx, fixture);
+    let refresh = |work: &mut Workbench| {
+        work.read(|view, _| view.request_git_status());
+        work.visual.run_until_parked();
+        work.drain();
+    };
+    let conflicts = |work: &Workbench| work.read(|view, _| view.action_context().git_conflicts);
+    assert!(!conflicts(&work));
+
+    assert!(tempest_git::fixture::git(&work.fixture.root, &["merge", "incoming"]).is_err());
+    refresh(&mut work);
+    assert!(
+        conflicts(&work),
+        "a conflicted merge must enable conflict actions"
+    );
+    work.row(Group::Conflicted, FILE);
+
+    work.fixture.git(&["merge", "--abort"]);
+    refresh(&mut work);
+    assert!(
+        !conflicts(&work),
+        "an aborted merge must clear conflict actions"
+    );
+    work.read(|view, _| {
+        assert!(
+            view.commit
+                .model
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .all(|row| row.group != Group::Conflicted)
+        )
+    });
+}
+
+#[gpui::test]
+fn untracked_preview_reports_oversize_files_and_keeps_non_utf8_text(cx: &mut TestAppContext) {
+    let fixture = changed();
+    fs::write(fixture.root.join("big.log"), vec![b'a'; 1024 * 1024 + 1]).unwrap();
+    fs::write(fixture.root.join("latin.txt"), b"caf\xe9\ncr\xe8me\n").unwrap();
+    let mut work = Workbench::open(cx, fixture);
+
+    work.select_file(Group::Unversioned, "big.log");
+    work.drain();
+    work.read(|view, _| {
+        let model = view.commit.model.as_ref().unwrap();
+        assert!(model.preview.is_none());
+        assert_eq!(model.error, None, "a preview failure is not a commit error");
+    });
+
+    work.select_file(Group::Unversioned, "latin.txt");
+    work.drain();
+    work.read(|view, _| {
+        let preview = view.commit.model.as_ref().unwrap().preview.clone().unwrap();
+        assert!(!preview.file.binary);
+        assert_eq!(
+            preview.rows[0]
+                .iter()
+                .map(|row| row.text.clone())
+                .collect::<Vec<_>>(),
+            [b"caf\xe9\n".to_vec(), b"cr\xe8me\n".to_vec()]
+        );
+    });
+}
