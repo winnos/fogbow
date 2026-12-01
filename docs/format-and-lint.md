@@ -179,7 +179,8 @@ the next request without a restart.
 Import quotes follow the quote style through the server’s shared
 `quotePreference`. TypeScript Reformat uses the format options in the table.
 Quick fixes and refactors use the relevant options for generated code.
-Completion and import quick fixes use the import preferences.
+Completion and import quick fixes use the import preferences. Complete Current
+Statement uses the effective indentation and semicolon rule.
 
 The TypeScript formatter has no trailing-comma option. Prettier applies its
 own trailing-comma setting when it formats.

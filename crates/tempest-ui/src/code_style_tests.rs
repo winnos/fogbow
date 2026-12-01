@@ -516,6 +516,32 @@ exports.ESLint = class {
 }
 
 #[gpui::test]
+fn complete_statement_follows_the_resolved_semicolons(cx: &mut TestAppContext) {
+    use crate::state::code_style::Semicolons;
+
+    let (_fixture, mut work) = project(cx, Some(PRETTIER), false, true);
+    work.write(".prettierrc.json", r#"{"semi":false}"#);
+    let source = "start();\nfoo(a";
+    let path = work.write("a.ts", source);
+    let id = work.open(&path);
+    work.until("Prettier's semicolon setting", |work| {
+        work.read(|view, _| {
+            view.documents
+                .get(id)
+                .unwrap()
+                .code_style
+                .as_ref()
+                .is_some_and(|style| {
+                    style.semicolons.value == Semicolons::Remove
+                        && matches!(style.semicolons.origin, Origin::Prettier { .. })
+                })
+        })
+    });
+    command(&mut work, source.len(), ActionId::CompleteStatement);
+    assert_eq!(work.text(id), "start();\nfoo(a)\n");
+}
+
+#[gpui::test]
 fn each_open_document_sends_its_style_once_and_again_when_it_changes(cx: &mut TestAppContext) {
     use crate::reformat_tests::{open, ready, requests, response, with_fake_formatters};
 

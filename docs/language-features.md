@@ -375,8 +375,9 @@ available and a bounded text scan otherwise.
 ## Complete Current Statement
 
 Press **Shift+Command+Enter** in JavaScript or TypeScript to close missing
-parentheses, brackets, or braces. Tempest follows the file’s semicolon style
-and puts the caret on the next line, indented inside a newly opened block.
+parentheses, brackets, or braces. Tempest uses the file’s effective semicolon
+rule. In Auto, it detects the convention from existing statements. The caret
+moves to the next line, indented inside a newly opened block.
 One undo restores the changes at all carets.
 
 With the completion popup open, the same shortcut accepts the selected item

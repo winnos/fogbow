@@ -876,6 +876,16 @@ impl super::documents::Document {
             .ok();
         };
         let indentation = self.indentation(settings);
+        let semicolons = match self
+            .code_style
+            .as_ref()
+            .map_or(settings.code_style_semicolons, |style| {
+                style.semicolons.value
+            }) {
+            super::code_style::Semicolons::Auto => None,
+            super::code_style::Semicolons::Insert => Some(true),
+            super::code_style::Semicolons::Remove => Some(false),
+        };
         tempest_syntax::statement::complete_statements(
             tree?,
             buffer,
@@ -885,6 +895,7 @@ impl super::documents::Document {
                 size: indentation.size,
                 insert_spaces: indentation.insert_spaces,
             },
+            semicolons,
         )
     }
 }
