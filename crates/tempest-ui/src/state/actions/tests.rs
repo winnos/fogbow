@@ -31,6 +31,7 @@ fn ready() -> ActionContext {
         dirty_count: 2,
         tab_count: 2,
         project_visible: true,
+        editor_region: true,
         ..Default::default()
     }
 }
@@ -242,6 +243,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         MoveFile,
         CopyFile,
         OpenInOtherSplit,
+        MoveSymbol,
     ]
     .into_iter()
     .collect();
@@ -403,6 +405,10 @@ fn enabled_rule_table() {
         SelectToBlockEnd,
         CompleteStatement,
         ColumnSelectionMode,
+        PasteSimple,
+        CyclicExpandWord,
+        CyclicExpandWordBackward,
+        PasteFromHistory,
     ]
     .into_iter()
     .collect();
@@ -537,6 +543,10 @@ fn enabled_rule_table() {
                     InsertNewline,
                     Indent,
                     CompleteStatement,
+                    PasteSimple,
+                    CyclicExpandWord,
+                    CyclicExpandWordBackward,
+                    PasteFromHistory,
                 ]
                 .into_iter()
                 .collect(),
@@ -644,6 +654,10 @@ fn enabled_rule_table() {
                     SelectToBlockEnd,
                     CompleteStatement,
                     ColumnSelectionMode,
+                    PasteSimple,
+                    CyclicExpandWord,
+                    CyclicExpandWordBackward,
+                    PasteFromHistory,
                 ]
                 .into_iter()
                 .collect(),
@@ -1091,6 +1105,7 @@ fn enabled_rule_table() {
                     ConvertExport,
                     ConvertParametersToObject,
                     OptimizeImports,
+                    MoveSymbol,
                 ])
                 .collect(),
         ),
@@ -1295,6 +1310,7 @@ fn enabled_rule_table() {
             CompileTypeScript,
             RunInstall,
             DismissInstallNotice,
+            MoveSymbol,
         ]))
         .copied()
         .collect()
@@ -1644,6 +1660,11 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CompileTypeScript,
         RunInstall,
         DismissInstallNotice,
+        PasteSimple,
+        CyclicExpandWord,
+        CyclicExpandWordBackward,
+        PasteFromHistory,
+        MoveSymbol,
     ]
     .into_iter()
     .collect();
@@ -2046,5 +2067,63 @@ fn dismiss_install_notice_requires_an_offer_without_a_shortcut() {
             ..Default::default()
         },
         true,
+    ));
+}
+
+#[test]
+fn paste_simple_stays_enabled_for_text_fields_in_dialogs_and_popups() {
+    let spec = ActionId::PasteSimple.spec();
+    let text = ActionContext {
+        has_active_tab: true,
+        text_field_target: true,
+        ..Default::default()
+    };
+    for context in [
+        ActionContext {
+            dialog_open: true,
+            run_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            dialog_open: true,
+            clone_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            dialog_open: true,
+            rename_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            dialog_open: true,
+            move_dialog_text: true,
+            ..text
+        },
+        ActionContext {
+            popup_open: true,
+            ..text
+        },
+    ] {
+        assert!(spec.enabled(&context, true));
+        assert!(!spec.enabled(
+            &ActionContext {
+                text_field_target: false,
+                ..context
+            },
+            true
+        ));
+    }
+    let editor = ActionContext {
+        text_field_target: false,
+        editor_region: true,
+        ..text
+    };
+    assert!(spec.enabled(&editor, true));
+    assert!(!spec.enabled(
+        &ActionContext {
+            read_only: true,
+            ..editor
+        },
+        true
     ));
 }

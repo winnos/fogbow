@@ -11,16 +11,25 @@ fn leading(buffer: &Buffer, row: usize) -> String {
         .take_while(|c| matches!(c, ' ' | '\t'))
         .collect()
 }
+
+pub(super) fn newline_unit(indentation: &Indentation) -> String {
+    if indentation.insert_spaces {
+        " ".repeat(indentation.size)
+    } else {
+        "\t".into()
+    }
+}
+
+pub(super) fn opening_delimiter(last: Option<char>) -> Option<char> {
+    last.filter(|c| matches!(c, '(' | '[' | '{'))
+}
+
 pub fn newline(
     buffer: &Buffer,
     selections: &SelectionSet,
     indentation: &Indentation,
 ) -> Option<Transaction> {
-    let unit = if indentation.insert_spaces {
-        " ".repeat(indentation.size)
-    } else {
-        "\t".into()
-    };
+    let unit = newline_unit(indentation);
     let replacements: Vec<_> = selections
         .selections
         .iter()
@@ -32,11 +41,7 @@ pub fn newline(
                 .slice(buffer.line_to_byte(row)..range.start)
                 .unwrap()
                 .to_string();
-            let open = prefix
-                .trim_end()
-                .chars()
-                .next_back()
-                .filter(|c| matches!(c, '(' | '[' | '{'));
+            let open = opening_delimiter(prefix.trim_end().chars().next_back());
             let extra = if open.is_some() { unit.as_str() } else { "" };
             let mut text = format!("\n{indent}{extra}");
             let caret = text.len();

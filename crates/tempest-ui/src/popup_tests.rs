@@ -321,6 +321,7 @@ fn cmd_w_with_palette_open_leaves_the_tab_open(cx: &mut TestAppContext) {
                     | ActionId::SelectAll
                     | ActionId::GoToFile
                     | ActionId::CommandPalette
+                    | ActionId::PasteSimple
             );
             if !live {
                 assert!(!spec.enabled(&view.action_context(), true), "{:?}", spec.id);

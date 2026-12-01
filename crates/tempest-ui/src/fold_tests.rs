@@ -691,7 +691,7 @@ mod line_units {
         visual.simulate_keystrokes("cmd-v");
         assert_eq!(
             state(&owner, &visual).0,
-            format!("{BLOCK}function f() {{\naaa();\n  body();\nbbb();\n}}\nccc();\n")
+            format!("{BLOCK}function f() {{\naaa();\nbody();\nbbb();\n}}\nccc();\n")
         );
     }
 

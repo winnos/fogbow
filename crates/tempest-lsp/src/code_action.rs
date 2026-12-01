@@ -164,6 +164,7 @@ impl Delivered {
 }
 
 const APPLY_REFACTORING: &str = "_typescript.applyRefactoring";
+const MOVE_TO_FILE: &str = "refactor.move.file";
 
 fn is_refactor_kind(kind: &str) -> bool {
     matches!(
@@ -173,6 +174,8 @@ fn is_refactor_kind(kind: &str) -> bool {
             | "refactor.extract.type"
             | "refactor.extract.interface"
             | "refactor.inline.variable"
+            | MOVE_TO_FILE
+            | "refactor.move.newFile"
     ) || kind.starts_with("refactor.rewrite.")
 }
 
@@ -195,6 +198,9 @@ pub async fn deliver(
     purpose: Purpose,
 ) -> Result<Delivered, Error> {
     if !action.is_supported() {
+        return Err(Error::Unsupported);
+    }
+    if missing_move_target(action) {
         return Err(Error::Unsupported);
     }
     let resolved;
@@ -243,6 +249,9 @@ pub async fn deliver(
                     .and_then(|arguments| arguments.first())
                     .ok_or(Error::Unsupported)
                     .and_then(RefactorArgs::parse)?;
+                if missing_move_target(action) {
+                    return Err(Error::Unsupported);
+                }
                 if !advertised("typescript.tsserverRequest") {
                     return Err(Error::Unsupported);
                 }
@@ -301,6 +310,40 @@ fn existing_file_uri(path: &Path) -> Result<String, Error> {
         ));
     }
     path_to_uri(path)
+}
+
+fn missing_move_target(action: &Action) -> bool {
+    action.kind.as_deref() == Some(MOVE_TO_FILE)
+        && action
+            .command
+            .as_ref()
+            .filter(|command| command.command == APPLY_REFACTORING)
+            .and_then(|command| command.arguments.as_deref())
+            .and_then(|arguments| arguments.first())
+            .and_then(|args| args.pointer("/interactiveRefactorArguments/targetFile"))
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+}
+
+/// A copy of a move-to-file action whose request names the absolute destination.
+pub fn with_move_target(action: &Action, target: &Path) -> Option<Action> {
+    if action.kind.as_deref() != Some(MOVE_TO_FILE) || !target.is_absolute() {
+        return None;
+    }
+    let target = target.to_str()?;
+    let mut action = action.clone();
+    let command = action.command.as_mut()?;
+    if command.command != APPLY_REFACTORING {
+        return None;
+    }
+    let args = command.arguments.as_mut()?.first_mut()?.as_object_mut()?;
+    let raw_args = Arc::make_mut(&mut action.raw)
+        .pointer_mut("/command/arguments/0")?
+        .as_object_mut()?;
+    let interactive = json!({"targetFile":target});
+    args.insert("interactiveRefactorArguments".into(), interactive.clone());
+    raw_args.insert("interactiveRefactorArguments".into(), interactive);
+    Some(action)
 }
 
 #[cfg(test)]
@@ -701,7 +744,7 @@ mod tests {
         let mut disabled = refactor(Path::new("/project/source.ts"), "refactor.extract.constant");
         disabled["disabled"] = json!({"reason":"Selection changed"});
         let commands = [
-            refactor(Path::new("/project/source.ts"), "refactor.move.newFile"),
+            refactor(Path::new("/project/source.ts"), "refactor.move.file"),
             refactor(Path::new("/project/source.ts"), "refactor.inline.function"),
             disabled,
             json!({"title":"Generic","command":"typescript.tsserverRequest","arguments":["other"]}),
@@ -742,5 +785,170 @@ mod tests {
                 );
             },
         );
+    }
+
+    #[test]
+    fn move_to_file_without_a_target_is_refused_before_any_request() {
+        let raw = refactor(Path::new("/project/source.ts"), "refactor.move.file");
+        let mut unresolved = raw.clone();
+        unresolved["data"] = json!({"id":1});
+        let mut empty = raw.clone();
+        empty["command"]["arguments"][0]["interactiveRefactorArguments"] = json!({"targetFile":""});
+        exchange(
+            vec![
+                Expect(command_frame(
+                    1,
+                    "_typescript.applyFixAllCodeAction",
+                    &json!([7]),
+                )),
+                Send(reply(1, Value::Null)),
+            ],
+            async move |mut connection| {
+                let capabilities = Arc::make_mut(&mut connection.capabilities);
+                capabilities.code_action =
+                    Some(crate::capabilities::CodeActionOptions { resolve: true });
+                capabilities.execute_commands = vec![
+                    APPLY_REFACTORING.into(),
+                    "typescript.tsserverRequest".into(),
+                    "_typescript.applyFixAllCodeAction".into(),
+                ];
+                for raw in [raw, unresolved, empty] {
+                    let action = parse(raw).unwrap();
+                    assert!(action.is_supported());
+                    for purpose in [Purpose::Preview, Purpose::Apply] {
+                        assert_eq!(
+                            deliver(connection.clone(), URI, &action, purpose).await,
+                            Err(Error::Unsupported)
+                        );
+                    }
+                }
+                let fix_all = parse(json!({
+                    "title":"Fix all","command":"_typescript.applyFixAllCodeAction","arguments":[7]
+                }))
+                .unwrap();
+                assert_eq!(
+                    deliver(connection, URI, &fix_all, Purpose::Apply).await,
+                    Ok(Delivered::Held)
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn move_to_file_with_a_target_sends_the_interactive_arguments_verbatim() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.ts");
+        let target = directory.path().join("tiếng file.ts");
+        std::fs::write(&target, "").unwrap();
+        let raw = refactor(&source, "refactor.move.file");
+        let action = parse(raw.clone()).unwrap();
+        let moved = with_move_target(&action, &target).unwrap();
+        let mut expected = raw.clone();
+        expected["command"]["arguments"][0]["interactiveRefactorArguments"] =
+            json!({"targetFile":target});
+        assert_eq!(moved, parse(expected.clone()).unwrap());
+        assert_eq!(action, parse(raw).unwrap());
+        let args = json!(["getEditsForRefactor", expected["command"]["arguments"][0]]);
+        let response = json!({"edits":[{"fileName":target,"textChanges":[{
+            "start":{"line":1,"offset":1},"end":{"line":1,"offset":1},
+            "newText":"export const moved = 1;"
+        }]}]});
+        exchange(
+            vec![
+                Expect(command_frame(1, "typescript.tsserverRequest", &args)),
+                Send(reply(1, response)),
+                Expect(command_frame(2, "typescript.tsserverRequest", &args)),
+                Send(reply(2, json!({"edits":[]}))),
+            ],
+            async move |mut connection| {
+                Arc::make_mut(&mut connection.capabilities).execute_commands = vec![
+                    APPLY_REFACTORING.into(),
+                    "typescript.tsserverRequest".into(),
+                ];
+                let Delivered::Edit {
+                    edit,
+                    source: EditSource::TsserverRequest,
+                    rename: None,
+                } = deliver(connection.clone(), URI, &moved, Purpose::Apply)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("move must stage the target edit");
+                };
+                assert!(matches!(&edit.operations[..], [
+                    workspace_edit::Operation::Edit { uri, edits, .. }
+                ] if *uri == path_to_uri(&target).unwrap() && edits[0].new_text == "export const moved = 1;"));
+                assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+                assert_eq!(
+                    deliver(connection, URI, &moved, Purpose::Apply).await,
+                    Err(Error::Protocol(
+                        "tsserver returned no refactor edits".into()
+                    ))
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn move_to_a_new_file_is_delivered_as_a_staged_create() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.ts");
+        let target = directory.path().canonicalize().unwrap().join("moved.ts");
+        let raw = refactor(&source, "refactor.move.newFile");
+        let args = json!(["getEditsForRefactor", raw["command"]["arguments"][0]]);
+        let response = json!({"edits":[{"fileName":target,"textChanges":[{
+            "start":{"line":0,"offset":0},"end":{"line":0,"offset":0},
+            "newText":"export const moved = 1;"
+        }]}]});
+        exchange(
+            vec![
+                Expect(command_frame(1, "typescript.tsserverRequest", &args)),
+                Send(reply(1, response)),
+            ],
+            async move |mut connection| {
+                Arc::make_mut(&mut connection.capabilities).execute_commands = vec![
+                    APPLY_REFACTORING.into(),
+                    "typescript.tsserverRequest".into(),
+                ];
+                let action = parse(raw).unwrap();
+                let Delivered::Edit {
+                    edit,
+                    source: EditSource::TsserverRequest,
+                    rename: None,
+                } = deliver(connection, URI, &action, Purpose::Apply)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("new file must be staged");
+                };
+                assert!(matches!(&edit.operations[..], [
+                    workspace_edit::Operation::Create { uri: create, overwrite: false, ignore_if_exists: false },
+                    workspace_edit::Operation::Edit { uri, edits, .. }
+                ] if create == uri
+                    && *uri == url::Url::from_file_path(&target).unwrap().as_str()
+                    && edits[0].new_text == "export const moved = 1;"));
+                assert!(!target.exists());
+            },
+        );
+    }
+
+    #[test]
+    fn with_move_target_leaves_other_actions_alone() {
+        let source = Path::new("/project/source.ts");
+        let target = Path::new("/project/target.ts");
+        for kind in [
+            "refactor.move.newFile",
+            "refactor.extract.constant",
+            "quickfix",
+        ] {
+            let raw = refactor(source, kind);
+            let action = parse(raw.clone()).unwrap();
+            assert_eq!(with_move_target(&action, target), None);
+            assert_eq!(action, parse(raw).unwrap());
+        }
+        let action = parse(refactor(source, "refactor.move.file")).unwrap();
+        assert_eq!(with_move_target(&action, Path::new("relative.ts")), None);
+        let malformed = parse(json!({"title":"Move","kind":"refactor.move.file"})).unwrap();
+        assert_eq!(with_move_target(&malformed, target), None);
     }
 }

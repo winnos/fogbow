@@ -1840,7 +1840,7 @@ fn pinned_refactor_new_file_is_staged_until_confirmation() {
         let source = Source::read(&root, file);
         let mut probe = Probe::start(&root).await;
         probe.open(&source).await;
-        let mut row = action(
+        let row = action(
             probe.connection(),
             &source,
             &Case {
@@ -1868,9 +1868,6 @@ fn pinned_refactor_new_file_is_staged_until_confirmation() {
         assert!(path.starts_with(&root));
         assert!(!path.exists(), "pull request wrote the destination");
 
-        // Move-symbol stays outside the UI action allowlist. Send this real
-        // getEditsForRefactor payload through the supported delivery route.
-        row.kind = Some("refactor.rewrite.function.arrow".into());
         let connection = probe.connection();
         let uri = source.uri.clone();
         let mut delivery = tokio::spawn(async move {
@@ -1932,5 +1929,591 @@ fn pinned_refactor_new_file_is_staged_until_confirmation() {
         assert!(!path.exists());
         assert_eq!(fs::read_to_string(&source.path).unwrap(), source.text);
         probe.stop().await;
+    });
+}
+
+mod move_symbol {
+    use super::*;
+
+    const SOURCE: &str = "src/refactor/move-source.ts";
+    const USER: &str = "src/refactor/move-user.ts";
+    const STATEMENT: &str = "export function migrated() { return 42; }";
+    const TYPED: &str = "export function migrated(value: number): number { return value; }";
+    const MOVE_FILE: &str = "refactor.move.file";
+    const MOVE_NEW_FILE: &str = "refactor.move.newFile";
+    const EXISTING: &str = "src/refactor/moved-existing.ts";
+    const NEW: &str = "src/refactor/moved-new.ts";
+    const JS: &str = "src/util.js";
+
+    fn seed(root: &Path, statement: &str, call: &str) {
+        fs::write(root.join(SOURCE), format!("{statement}\n")).unwrap();
+        fs::write(
+            root.join(USER),
+            format!(
+                "import {{ migrated }} from './move-source.js';\nexport const result = {call};\n"
+            ),
+        )
+        .unwrap();
+        fs::write(root.join(EXISTING), "export const existing = 0;\n").unwrap();
+    }
+
+    async fn open(root: &Path, source: &Source, user: &Source) -> Probe {
+        let mut probe = Probe::start(root).await;
+        probe.open(source).await;
+        probe.open(user).await;
+        probe
+    }
+
+    async fn request(
+        probe: &Probe,
+        source: &Source,
+        needle: &str,
+        selection: bool,
+        only: &[&str],
+        trigger: Trigger,
+    ) -> Vec<Action> {
+        code_action::request(
+            probe.connection(),
+            &source.uri,
+            source.range(needle, selection),
+            &[],
+            only,
+            trigger,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn check_list(needle: &str, selection: bool, only: &[&str], trigger: Trigger) {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path();
+            seed(root, STATEMENT, "migrated()");
+            let source = Source::read(root, SOURCE);
+            let probe = open(root, &source, &Source::read(root, USER)).await;
+            let rows = request(&probe, &source, needle, selection, only, trigger).await;
+            let moves = rows
+                .iter()
+                .filter_map(|row| {
+                    row.kind
+                        .as_deref()
+                        .filter(|kind| kind.starts_with("refactor.move."))
+                        .map(|kind| (kind, row.is_supported()))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                moves,
+                [(MOVE_FILE, true), (MOVE_NEW_FILE, true)],
+                "{rows:?}"
+            );
+            probe.stop().await;
+        });
+    }
+
+    #[test]
+    fn a_selected_statement_lists_both_move_refactors() {
+        check_list(STATEMENT, true, &["refactor"], Trigger::Invoked);
+    }
+
+    #[test]
+    fn a_caret_on_the_name_lists_move_to_file() {
+        check_list("migrated", false, &["refactor"], Trigger::Invoked);
+    }
+
+    #[test]
+    fn the_automatic_request_at_a_caret_lists_move_refactors() {
+        check_list(
+            "migrated",
+            false,
+            &["quickfix", "refactor"],
+            Trigger::Automatic,
+        );
+    }
+
+    async fn target_action(
+        probe: &Probe,
+        source: &Source,
+        statement: &str,
+        target: &Path,
+    ) -> Action {
+        let rows = request(
+            probe,
+            source,
+            statement,
+            true,
+            &["refactor"],
+            Trigger::Invoked,
+        )
+        .await;
+        let row = rows
+            .iter()
+            .find(|row| row.kind.as_deref() == Some(MOVE_FILE))
+            .unwrap_or_else(|| panic!("move to file was not offered: {rows:?}"));
+        code_action::with_move_target(row, target).unwrap()
+    }
+
+    async fn check_move(root: &Path, target: &str, is_new: bool) {
+        seed(root, STATEMENT, "migrated()");
+        let source = Source::read(root, SOURCE);
+        let user = Source::read(root, USER);
+        let target_uri = format!("{}/{target}", path_to_uri(root).unwrap());
+        let target = root.canonicalize().unwrap().join(target);
+        assert_eq!(target.exists(), !is_new);
+        let original_target = target
+            .is_file()
+            .then(|| fs::read_to_string(&target).unwrap());
+        let probe = open(root, &source, &user).await;
+        let row = target_action(&probe, &source, STATEMENT, &target).await;
+        let result = code_action::deliver(probe.connection(), &source.uri, &row, Purpose::Apply)
+            .await
+            .unwrap();
+        let Delivered::Edit {
+            edit,
+            source: EditSource::TsserverRequest,
+            rename: None,
+        } = result
+        else {
+            panic!("move did not stage its edits: {result:?}");
+        };
+        assert_eq!(edit.operations.len(), if is_new { 4 } else { 3 });
+        if is_new {
+            assert!(matches!(&edit.operations[2..], [
+                Operation::Create { uri: create, overwrite: false, ignore_if_exists: false },
+                Operation::Edit { uri, .. },
+            ] if create == &target_uri && uri == create));
+        } else {
+            assert!(
+                edit.operations
+                    .iter()
+                    .all(|op| matches!(op, Operation::Edit { .. }))
+            );
+        }
+        let removed = document_edits(&edit, &source.uri);
+        assert!(
+            removed
+                .iter()
+                .any(|change| change.new_text.is_empty() && change.range.start != change.range.end)
+        );
+        let module = target.file_stem().unwrap().to_str().unwrap();
+        assert!(document_edits(&edit, &user.uri).iter().any(|change| {
+            change
+                .new_text
+                .contains(&format!("import {{ migrated }} from \"./{module}.js\""))
+        }));
+        assert!(
+            document_edits(&edit, &target_uri)
+                .iter()
+                .any(|change| change.new_text.contains(STATEMENT))
+        );
+        assert_eq!(fs::read_to_string(&source.path).unwrap(), source.text);
+        assert_eq!(fs::read_to_string(&user.path).unwrap(), user.text);
+        assert_eq!(target.exists(), !is_new);
+        if let Some(original_target) = original_target {
+            assert_eq!(fs::read_to_string(&target).unwrap(), original_target);
+        }
+        probe.stop().await;
+    }
+
+    #[test]
+    fn a_target_that_does_not_exist_is_created_by_the_move() {
+        run(async { check_move(copy_fixture().path(), NEW, true).await });
+    }
+
+    #[test]
+    fn an_existing_unopened_target_receives_the_declaration() {
+        run(async { check_move(copy_fixture().path(), EXISTING, false).await });
+    }
+
+    #[test]
+    fn a_typed_move_to_javascript_and_the_servers_target_suggestions() {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            seed(&root, TYPED, "migrated(42)");
+            let source = Source::read(&root, SOURCE);
+            let probe = open(&root, &source, &Source::read(&root, USER)).await;
+            let target = root.join(JS);
+            let row = target_action(&probe, &source, TYPED, &target).await;
+            let body = preview(probe.connection(), &row).await;
+            let target_edit = body["edits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|file| file["fileName"] == json!(target))
+                .unwrap_or_else(|| panic!("no JavaScript edit: {body}"));
+            assert!(
+                expected_text_edits(target_edit)
+                    .iter()
+                    .any(|edit| edit.new_text.contains(TYPED))
+            );
+
+            let args = arguments(&row);
+            let suggestions = probe.connection().router.request(
+                "workspace/executeCommand",
+                json!({"command":"typescript.tsserverRequest","arguments":["getMoveToRefactoringFileSuggestions",{
+                    "file":args["file"],"startLine":args["startLine"],"startOffset":args["startOffset"],
+                    "endLine":args["endLine"],"endOffset":args["endOffset"]
+                }]}),
+            ).await.unwrap();
+            assert_eq!(suggestions["success"], true, "{suggestions}");
+            let files = suggestions["body"]["files"].as_array().unwrap();
+            assert!(files.contains(&json!(root.join(EXISTING))), "{suggestions}");
+            assert!(
+                files
+                    .iter()
+                    .all(|path| path.as_str().is_some_and(|path| path.ends_with(".ts"))),
+                "{suggestions}"
+            );
+            probe.stop().await;
+        });
+    }
+
+    #[test]
+    fn an_existing_canonical_target_is_used_through_a_symlinked_root() {
+        run(async {
+            let copy = copy_fixture();
+            let parent = tempfile::tempdir().unwrap();
+            let root = parent.path().join("project");
+            std::os::unix::fs::symlink(copy.path(), &root).unwrap();
+            check_move(&root, EXISTING, false).await;
+        });
+    }
+
+    #[test]
+    fn a_symlink_spelled_document_is_refused_with_a_canonical_target() {
+        run(async {
+            let copy = copy_fixture();
+            let parent = tempfile::tempdir().unwrap();
+            let root = parent.path().join("project");
+            std::os::unix::fs::symlink(copy.path(), &root).unwrap();
+            seed(&root, STATEMENT, "migrated()");
+            let aliased = |file| {
+                let mut source = Source::read(&root, file);
+                source.uri = format!("{}/project/{file}", path_to_uri(parent.path()).unwrap());
+                source
+            };
+            let source = aliased(SOURCE);
+            let probe = open(&root, &source, &aliased(USER)).await;
+            let target = root.join(EXISTING).canonicalize().unwrap();
+            let row = target_action(&probe, &source, STATEMENT, &target).await;
+            assert_eq!(
+                code_action::deliver(probe.connection(), &source.uri, &row, Purpose::Apply).await,
+                Err(Error::Protocol(
+                    "Cannot move statements to the selected file".into()
+                ))
+            );
+            probe.stop().await;
+        });
+    }
+}
+
+mod move_symbol_workflow {
+    use super::*;
+    use tempest_ui::state::{
+        documents::Documents,
+        move_symbol::{Moved, conflict, prepare_delivery},
+        refactor::{
+            Application, Direction, FsOp, Preview, Sources, WorkspaceHistory, resolve_with_source,
+        },
+    };
+
+    const SHAPES: &str = "src/edit-assist/shapes.ts";
+    const GEOMETRY: &str = "src/edit-assist/geometry.ts";
+    const USAGE: &str = "src/edit-assist/usage.ts";
+    const DESTINATION: &str = "src/edit-assist/measurements.ts";
+    const EXISTING: &str = "export const measurementUnit = 'cm';\n";
+    const MOVED: &str =
+        "export function area(width: number, height: number) {\n    return width * height;\n}\n";
+
+    async fn open(root: &Path, source: &Source) -> Probe {
+        let mut probe = Probe::start(root).await;
+        probe.open(source).await;
+        probe
+    }
+
+    async fn action(probe: &Probe, source: &Source) -> Action {
+        code_action::request(
+            probe.connection(),
+            &source.uri,
+            source.range("area", false),
+            &[],
+            &["refactor"],
+            Trigger::Invoked,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind.as_deref() == Some("refactor.move.file"))
+        .unwrap()
+    }
+
+    async fn preview(root: &Path, probe: &Probe, source: &Source, target: &Path) -> Preview {
+        let action = code_action::with_move_target(&action(probe, source).await, target).unwrap();
+        let Delivered::Edit {
+            edit,
+            source: EditSource::TsserverRequest,
+            ..
+        } = prepare_delivery(
+            code_action::deliver(probe.connection(), &source.uri, &action, Purpose::Preview)
+                .await
+                .unwrap(),
+        )
+        else {
+            panic!("expected a pulled workspace edit");
+        };
+        let plan = resolve_with_source(
+            &edit,
+            Encoding::Utf16,
+            &Sources::default(),
+            root,
+            EditSource::TsserverRequest,
+        )
+        .unwrap_or_else(|error| panic!("{error}: {edit:#?}"));
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        let expected = [&source.path, &root.join(USAGE), &target.to_owned()];
+        assert_eq!(plan.files.len(), expected.len(), "{:?}", plan.files);
+        for path in expected {
+            assert!(
+                plan.files.iter().any(|file| file.key.path() == path),
+                "{path:?}"
+            );
+        }
+        let mut preview = Preview::new(plan);
+        for file in 0..expected.len() {
+            assert!(preview.diff(file).is_some());
+        }
+        preview
+    }
+
+    #[test]
+    fn moving_a_function_to_an_existing_file_updates_the_consumer_import() {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, SHAPES);
+            let destination = root.join(DESTINATION);
+            fs::write(&destination, EXISTING).unwrap();
+            let probe = open(&root, &source).await;
+            let preview = preview(&root, &probe, &source, &destination).await;
+            assert!(preview.plan().ops.is_empty());
+            assert_eq!(fs::read_to_string(&destination).unwrap(), EXISTING);
+            let consumer = Source::read(&root, USAGE);
+            let changes = preview
+                .plan()
+                .files
+                .into_iter()
+                .find(|file| file.key.path() == consumer.path)
+                .unwrap()
+                .changes;
+            assert!(
+                changes
+                    .iter()
+                    .any(|change| change.text().contains("./measurements.js")),
+                "{changes:?}"
+            );
+            assert!(consumer.text.contains("./shapes.js"));
+            probe.stop().await;
+        });
+    }
+
+    async fn apply_and_undo(create: bool) {
+        let copy = copy_fixture();
+        let root = copy.path().canonicalize().unwrap();
+        let source = Source::read(&root, SHAPES);
+        let consumer = Source::read(&root, USAGE);
+        let destination = root.join(DESTINATION);
+        if !create {
+            fs::write(&destination, EXISTING).unwrap();
+        }
+        let probe = open(&root, &source).await;
+        let preview = preview(&root, &probe, &source, &destination).await;
+        assert_eq!(destination.exists(), !create);
+        assert_eq!(fs::read_to_string(&source.path).unwrap(), source.text);
+        assert_eq!(fs::read_to_string(&consumer.path).unwrap(), consumer.text);
+        let plan = preview.plan();
+        if create {
+            assert_eq!(
+                plan.ops,
+                [FsOp::Create {
+                    path: destination.clone()
+                }]
+            );
+        } else {
+            assert!(plan.ops.is_empty());
+        }
+        let mut documents = Documents::default();
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        assert!(
+            !fs::read_to_string(&source.path)
+                .unwrap()
+                .contains("function area")
+        );
+        assert_eq!(
+            fs::read_to_string(&consumer.path).unwrap(),
+            consumer.text.replace("./shapes.js", "./measurements.js"),
+        );
+        let after = fs::read_to_string(&destination).unwrap();
+        assert!(after.contains(MOVED), "{after}");
+        if !create {
+            assert!(after.contains(EXISTING.trim()));
+        }
+        history
+            .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&source.path).unwrap(), source.text);
+        assert_eq!(fs::read_to_string(&consumer.path).unwrap(), consumer.text);
+        if create {
+            assert!(!destination.exists());
+        } else {
+            assert_eq!(fs::read_to_string(&destination).unwrap(), EXISTING);
+        }
+        probe.stop().await;
+    }
+
+    #[test]
+    fn applying_the_move_and_undoing_it_restores_every_file() {
+        run(apply_and_undo(false));
+    }
+
+    #[test]
+    fn moving_to_a_new_path_creates_the_file_and_undo_removes_it() {
+        run(apply_and_undo(true));
+    }
+
+    #[test]
+    fn a_target_that_already_declares_the_name_is_caught_before_the_request() {
+        run(async {
+            let copy = copy_fixture();
+            let root = copy.path().canonicalize().unwrap();
+            let source = Source::read(&root, SHAPES);
+            let destination = Source::read(&root, GEOMETRY);
+            let probe = open(&root, &source).await;
+            assert!(action(&probe, &source).await.is_supported());
+            let caret = source.text.find("area").unwrap();
+            let moved =
+                Moved::scan(&source.path, &Buffer::new(&source.text), None, caret..caret).unwrap();
+            let buffer = Buffer::new(&destination.text);
+            let language = tempest_syntax::language_for_path(&destination.path).unwrap();
+            let tree = tempest_syntax::SyntaxState::new(language, &buffer).unwrap();
+            let target = tempest_syntax::top_level::scan(&tree.snapshot(), &buffer);
+            assert_eq!(
+                conflict(
+                    &moved,
+                    &target,
+                    &source.path,
+                    &destination.path,
+                    Path::new(GEOMETRY)
+                )
+                .as_deref(),
+                Some("area is already declared in src/edit-assist/geometry.ts"),
+            );
+            assert!(
+                !probe
+                    .wire
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, message)| { message["method"] == "workspace/executeCommand" })
+            );
+            probe.stop().await;
+        });
+    }
+}
+
+#[test]
+fn invoked_move_is_ineligible_at_a_local_name_even_when_typescript_offers_it() {
+    use tempest_ui::state::move_symbol::{Moved, retain_eligible_actions};
+
+    fn is_move(action: &code_action::Action) -> bool {
+        matches!(
+            action.kind.as_deref(),
+            Some("refactor.move.file" | "refactor.move.newFile")
+        )
+    }
+
+    run(async {
+        let copy = copy_fixture();
+        let root = copy.path().canonicalize().unwrap();
+        let file = "src/edit-assist/nested.ts";
+        fs::write(
+            root.join(file),
+            "export function outer() { const local = 1; return local; }\n",
+        )
+        .unwrap();
+        let source = Source::read(&root, file);
+        let mut probe = Probe::start(&root).await;
+        probe.open(&source).await;
+        let mut actions = code_action::request(
+            probe.connection(),
+            &source.uri,
+            source.range("local", false),
+            &[],
+            &["refactor"],
+            Trigger::Invoked,
+        )
+        .await
+        .unwrap();
+        assert!(actions.iter().any(is_move), "{actions:?}");
+        probe.stop().await;
+
+        let caret = source.text.find("local").unwrap();
+        let buffer = Buffer::new(&source.text);
+        retain_eligible_actions(&mut actions, || {
+            Moved::scan(&source.path, &buffer, None, caret..caret).is_some()
+        });
+        assert!(!actions.iter().any(is_move), "{actions:?}");
+    });
+}
+
+#[test]
+fn move_symbol_is_offered_at_the_name_end_and_for_an_exact_name_selection() {
+    use tempest_ui::state::move_symbol::{Moved, retain_eligible_actions};
+
+    run(async {
+        let copy = copy_fixture();
+        let root = copy.path().canonicalize().unwrap();
+        let file = "src/edit-assist/name-range.ts";
+        fs::write(root.join(file), "export function outer() {}\n").unwrap();
+        let source = Source::read(&root, file);
+        let mut probe = Probe::start(&root).await;
+        probe.open(&source).await;
+        let buffer = Buffer::new(&source.text);
+        let start = source.text.find("outer").unwrap();
+        let end = start + "outer".len();
+        let mut offered = Vec::new();
+        for range in [end..end, start..end] {
+            let mut actions = code_action::request(
+                probe.connection(),
+                &source.uri,
+                Range {
+                    start: Encoding::Utf16.position(&buffer, range.start),
+                    end: Encoding::Utf16.position(&buffer, range.end),
+                },
+                &[],
+                &["refactor"],
+                Trigger::Invoked,
+            )
+            .await
+            .unwrap();
+            let has_move = |actions: &[code_action::Action]| {
+                actions.iter().any(|action| {
+                    matches!(
+                        action.kind.as_deref(),
+                        Some("refactor.move.file" | "refactor.move.newFile")
+                    )
+                })
+            };
+            assert!(
+                has_move(&actions),
+                "TypeScript did not offer Move at {range:?}"
+            );
+            retain_eligible_actions(&mut actions, || {
+                Moved::scan(&source.path, &buffer, None, range).is_some()
+            });
+            offered.push(has_move(&actions));
+        }
+        probe.stop().await;
+        assert_eq!(offered, [true, true]);
     });
 }

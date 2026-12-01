@@ -163,6 +163,8 @@ settings_schema! {
     sticky_lines_max: u32, "editor.stickyLines.max", Integer, 5, Some((1.0, 10.0)), "Maximum number of pinned scope headers (1–10).";
     local_history_max_age_days: u32, "localHistory.maxAgeDays", Integer, 7, Some((1.0, 365.0)), "Number of days to keep local history.";
     local_history_max_size_mb: u32, "localHistory.maxSizeMB", Integer, 256, Some((16.0, 4096.0)), "Local history size cap in MiB, total for all projects.";
+    clipboard_history_size: u32, "clipboard.history.size", Integer, 25, Some((1.0, 2000.0)), "Number of copied texts kept for Paste from History (1–2000).";
+    clipboard_history_persist: bool, "clipboard.history.persist", Boolean, false, None, "Keep the clipboard history on disk between sessions. When off it stays in memory only.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -403,6 +405,8 @@ mod tests {
             "editor.stickyLines.max",
             "localHistory.maxAgeDays",
             "localHistory.maxSizeMB",
+            "clipboard.history.size",
+            "clipboard.history.persist",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -561,5 +565,26 @@ mod tests {
         .unwrap();
         assert!(settings.soft_wrap);
         assert_eq!(settings.soft_wrap_files, "*.log; *.adoc");
+    }
+
+    #[test]
+    fn clipboard_history_size_is_limited_to_one_through_two_thousand() {
+        let previous = previous();
+        assert_eq!(Settings::default().clipboard_history_size, 25);
+        assert!(!Settings::default().clipboard_history_persist);
+        for size in [0, 2001] {
+            let source = format!(r#"{{"clipboard.history.size":{size}}}"#);
+            let error = load(&previous, Some(&source)).unwrap_err();
+            assert!(error.message.contains("between 1 and 2000"));
+        }
+        for size in [1, 2000] {
+            let source = format!(r#"{{"clipboard.history.size":{size}}}"#);
+            assert_eq!(
+                load(&previous, Some(&source))
+                    .unwrap()
+                    .clipboard_history_size,
+                size
+            );
+        }
     }
 }

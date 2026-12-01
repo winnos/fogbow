@@ -141,6 +141,12 @@ impl Dialog {
             document: None,
         }
     }
+    pub fn about(title: String, body: String) -> Self {
+        Self {
+            glyph: super::BRAND_MARK_PATH,
+            ..Self::notice(title, body)
+        }
+    }
     pub fn dirty(id: super::documents::DocumentId, name: &str, path: String) -> Self {
         Self {
             kind: Kind::Standard,
@@ -501,5 +507,19 @@ mod tests {
             dialog.key("escape", false, false),
             Some(Choice::DontTrustRepository)
         );
+    }
+
+    #[test]
+    fn about_dialog_has_the_brand_mark_and_one_primary_ok_button() {
+        let dialog = Dialog::about("About Tempest".into(), "Tempest 0.1.0".into());
+        assert_eq!(dialog.glyph, crate::state::BRAND_MARK_PATH);
+        assert_eq!(dialog.title, "About Tempest");
+        assert_eq!(dialog.body, "Tempest 0.1.0");
+        let [button] = dialog.buttons.as_slice() else {
+            panic!("About must have exactly one button");
+        };
+        assert_eq!(button.choice, Choice::Ok);
+        assert_eq!(button.title, "OK");
+        assert!(button.primary);
     }
 }

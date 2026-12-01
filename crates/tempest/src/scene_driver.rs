@@ -51,6 +51,7 @@ pub fn start(
         let mut completion_document_opened = false;
         let mut completion_arranged = false;
         let mut completion_ready_frame = None;
+        let mut about_visible_at = None;
         let workbench_step = workbench_step(scene);
         let mut workbench_ready_frame = None;
         let fold_scene = scene.steps.iter().find_map(|step| match step {
@@ -256,6 +257,13 @@ pub fn start(
             None
         };
         let history_run_root = run_fixture.as_ref().map(|(_, root)| root.clone()).or(history_run_root);
+        let assist_scene = assist_kind(scene);
+        let assist_root = assist_scene.map(|_| {
+            PathBuf::from(std::env::args_os().nth(1).expect("edit assist scene fixture root"))
+                .canonicalize()
+                .expect("existing edit assist scene fixture root")
+        });
+        let mut assist_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -553,6 +561,13 @@ pub fn start(
             let arranged = arranged && git_ready;
             let arranged = arranged && search_ready;
             let arranged = arranged && debug_ready;
+            let about_ready = scene.name != "dialog-about" || about_frame_ready(
+                cx.update(|_, cx| view.read(cx).about_dialog_visible()).unwrap_or(false),
+                &mut about_visible_at,
+                submitted,
+                || { let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify())); },
+            );
+            let arranged = arranged && about_ready;
             let test_ready = test_scene.zip(test_fixture.as_ref()).is_none_or(|(kind, (_, root))| {
                 if !foreground || !steps_arranged {
                     return false;
@@ -761,6 +776,28 @@ pub fn start(
             let arranged = (arranged
                 || history_run_scene == Some(tempest_ui::state::history_run_scenes::HistoryRunScene::Empty))
                 && history_run_ready;
+            let assist_ready = assist_scene.zip(assist_root.as_ref()).is_none_or(|(kind, root)| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !view.tree_scene_ready(cx) {
+                        return false;
+                    }
+                    if !view.assist_scene_ready(kind) {
+                        view.arrange_assist_scene(kind, root, window, cx);
+                    }
+                    view.assist_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    assist_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *assist_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && assist_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -942,6 +979,8 @@ fn arrange(
             Step::Insight(_) => {}
             Step::View(_) => {}
             Step::HistoryRun(_) => {}
+            Step::About => view.request_about(cx),
+            Step::Assist(_) => {}
             Step::UntrackedStatusNote => view.arrange_untracked_status_scene(cx),
         }
     }
@@ -1276,6 +1315,13 @@ fn install_notice_scene(
     )
 }
 
+fn assist_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::AssistScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Assist(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
     scene.steps.iter().find_map(|step| match step {
         Step::Chrome(kind) => Some(*kind),
@@ -1436,6 +1482,24 @@ fn run_scene_fixture(
     let root = temporary.path().canonicalize()?.join(name);
     tempest_ui::history_run_scenes::prepare_run_scene_fixture(kind, source, &root)?;
     Ok((temporary, root))
+}
+
+fn about_frame_ready(
+    visible: bool,
+    visible_at: &mut Option<Instant>,
+    submitted: Option<Instant>,
+    request_frame: impl FnOnce(),
+) -> bool {
+    if !visible {
+        *visible_at = None;
+        return false;
+    }
+    let visible_at = *visible_at.get_or_insert_with(|| {
+        let now = Instant::now();
+        request_frame();
+        now
+    });
+    submitted.is_some_and(|painted| painted >= visible_at)
 }
 
 #[cfg(test)]
@@ -1789,6 +1853,7 @@ mod tests {
             Step::RecentFiles,
             Step::GoToLine,
             Step::Switcher,
+            Step::About,
         ] {
             assert!(
                 !base_step(&step),
@@ -2257,6 +2322,8 @@ mod tests {
             "tree-move-dialog-telex",
             "tree-move-error",
             "tree-copy-dialog",
+            "refactor-this-move",
+            "refactor-preview-move",
         ] {
             let scene = find(name).unwrap();
             let kind = scene
@@ -2798,5 +2865,128 @@ mod tests {
         );
         drop(temporary);
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn dialog_about_scene_requires_a_frame_submitted_after_the_overlay_appears() {
+        let mut visible_at = None;
+        let stale = Instant::now() - Duration::from_secs(1);
+        assert!(!about_frame_ready(
+            false,
+            &mut visible_at,
+            Some(stale),
+            || {
+                panic!("the overlay is still hidden");
+            }
+        ));
+        assert!(!about_frame_ready(
+            true,
+            &mut visible_at,
+            Some(stale),
+            || {}
+        ));
+        let fresh = visible_at.unwrap();
+        assert!(about_frame_ready(
+            true,
+            &mut visible_at,
+            Some(fresh),
+            || {
+                panic!("the overlay already requested a frame");
+            }
+        ));
+    }
+
+    #[gpui::test]
+    fn dialog_about_scene_is_ready_when_the_branded_overlay_is_visible_offline(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scene = tempest_ui::state::scenes::find("dialog-about").unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let tools = support.path().join("tools");
+        let typescript = tools.join("node_modules/typescript/lib");
+        fs::create_dir_all(&typescript).unwrap();
+        fs::write(typescript.join("tsserver.js"), "").unwrap();
+        for name in ["node", "typescript-language-server"] {
+            let executable = tools.join(name);
+            fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let view = window.root(cx).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.set_scene_language_server_path(tools.into_os_string());
+                view.set_scene_language_server_path(Default::default());
+                if view.trust_dialog_visible() {
+                    view.answer_folder_trust(false, cx);
+                }
+                assert!(features_main(scene));
+                arrange(scene, false, view, window, cx);
+                assert!(!view.about_dialog_visible());
+                // The live driver's definition readiness controls when it calls this pass.
+                arrange(scene, true, view, window, cx);
+                assert!(view.about_dialog_visible());
+            })
+        });
+        visual.run_until_parked();
+        let panel = visual.debug_bounds("modal-panel").unwrap();
+        let glyph = visual.debug_bounds("dialog-glyph").unwrap();
+        assert!(panel.contains(&glyph.center()));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !visual.update(|_, app| view.read(app).language_server_not_found()) {
+            assert!(
+                Instant::now() < deadline,
+                "host language server discovery was not disabled"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            visual.run_until_parked();
+        }
+    }
+
+    #[test]
+    fn assist_scenes_use_the_main_fixture() {
+        use tempest_ui::{assist_scenes, state::scenes::SCENES};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let mut count = 0;
+        for (scene, kind) in SCENES
+            .iter()
+            .filter_map(|scene| Some((scene, assist_kind(scene)?)))
+        {
+            let path = root.join(assist_scenes::fixture(kind));
+            assert!(path.is_file(), "{}: {}", scene.name, path.display());
+            assert!(
+                path.canonicalize().unwrap().starts_with(&root),
+                "{}",
+                scene.name
+            );
+            assert!(
+                !features_main(scene),
+                "{} needs no language server",
+                scene.name
+            );
+            count += 1;
+        }
+        assert_eq!(count, 10);
+        for name in ["geometry.ts", "usage.ts"] {
+            assert!(root.join("src/edit-assist").join(name).is_file(), "{name}");
+        }
     }
 }

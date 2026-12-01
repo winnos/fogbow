@@ -75,7 +75,14 @@ use their defaults. For example:
 | `editor.stickyLines.max` | `5` | Maximum number of pinned scope headers (1–10). |
 | `localHistory.maxAgeDays` | `7` | Integer from 1 through 365, in days |
 | `localHistory.maxSizeMB` | `256` | Integer from 16 through 4096, in MiB total for all projects |
+| `clipboard.history.size` | `25` | Integer from 1 through 2000. Number of copied texts kept for Paste from History. |
+| `clipboard.history.persist` | `false` | Boolean. Keep the clipboard history on disk between sessions. When false it stays in memory only. |
 <!-- /settings -->
+
+Turning on `clipboard.history.persist` saves Paste from History entries in
+`~/Library/Application Support/Tempest/clipboard-history.json`, a per-user file
+readable only by its owner. Turning the setting off deletes the file. Tempest
+skips clipboard items marked concealed or transient by their source app.
 
 Relative TypeScript SDK paths resolve inside the current project and require
 a trusted folder, as do absolute paths to a project-local SDK. **Select TypeScript Version…**
@@ -491,6 +498,11 @@ expanded when recent projects are available.
 | `CompileTypeScript` | Compile TypeScript | Unbound | Built |
 | `RunInstall` | Run Install | Unbound | Built |
 | `DismissInstallNotice` | Dismiss Install Notice | Unbound | Built |
+| `PasteSimple` | Paste Simple | `alt-shift-cmd-v` | Built |
+| `CyclicExpandWord` | Cyclic Expand Word | `alt-/` | Built |
+| `CyclicExpandWordBackward` | Cyclic Expand Word (Backward) | `alt-?` | Built |
+| `PasteFromHistory` | Paste from History… | `shift-cmd-v` | Built |
+| `MoveSymbol` | Move Symbol… | `f6` | Built |
 
 <!-- /actions -->
 
@@ -505,14 +517,18 @@ With focus on the Project Tree, ⇧F6 renames the selected file or folder in
 place, F6 opens Move and F5 opens Copy for it. Enter an existing destination folder inside the project. Copy
 also lets you change the name and applies TypeScript import edits only inside
 the copy. Undo sends the copy to the Trash if it is unchanged.
+In the editor, F6 moves the symbol at the caret to another file.
 
 With focus on the Find results, ⌥⌘→ selects the next Find tab and ⌥⌘← selects the previous tab. Both include pinned tabs and wrap at the ends.
 
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
 
+⌘V re-indents pasted blocks to the caret’s indentation. Paste Simple (⌥⇧⌘V) keeps the copied indentation.
+
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
 Go to Matching Bracket also uses ⇧⌘M (`shift-cmd-m`).
 Select to Block Start and End use ⌃⌥⇧[ and ⌃⌥⇧], written as `ctrl-alt-{` and `ctrl-alt-}`.
+Cyclic Expand Word uses ⌥/ and replaces the `÷` that this key types on a US layout. The backward action uses ⌥⇧/, registered as `alt-?`.
 
 Column Selection Mode uses ⇧⌘8, registered as `cmd-*`. The Edit menu also toggles it for the focused editor tab. When the status bar shows **Column**, drag, Shift-click, or use Shift with the arrow keys to select a rectangle.
 

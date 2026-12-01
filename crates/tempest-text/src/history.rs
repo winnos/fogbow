@@ -41,6 +41,7 @@ pub struct UndoHistory {
     pause: Duration,
     version: u64,
     next_version: u64,
+    break_generation: u64,
 }
 
 impl UndoHistory {
@@ -52,6 +53,7 @@ impl UndoHistory {
             pause,
             version: 0,
             next_version: 0,
+            break_generation: 0,
         }
     }
 
@@ -59,6 +61,11 @@ impl UndoHistory {
     /// New edits always get a fresh identity, including edits after undo.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Changes when an edit run is interrupted, even if the history state stays put.
+    pub fn break_generation(&self) -> u64 {
+        self.break_generation
     }
 
     pub fn can_undo(&self) -> bool {
@@ -71,6 +78,7 @@ impl UndoHistory {
 
     pub fn break_group(&mut self) {
         self.run = None;
+        self.break_generation = self.break_generation.wrapping_add(1);
     }
 
     pub fn apply(
@@ -244,6 +252,46 @@ impl UndoHistory {
         self.undo.pop();
         self.break_group();
         Ok(records)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EditCommand, Movement, edit_selections, move_selections};
+
+    #[test]
+    fn a_no_op_caret_move_advances_break_generation_without_changing_undo() {
+        let mut buffer = Buffer::new("");
+        let mut selections = SelectionSet::caret(0);
+        let mut history = UndoHistory::new(Duration::from_millis(500));
+        let tx = edit_selections(&buffer, &selections, EditCommand::Insert("one")).unwrap();
+        history
+            .apply(
+                &tx,
+                &mut buffer,
+                &mut selections,
+                EditKind::Isolated,
+                Duration::ZERO,
+            )
+            .unwrap();
+
+        let version = history.version();
+        let generation = history.break_generation();
+        let (moved, _) =
+            move_selections(&buffer, &selections, Movement::Right, false, &[None]).unwrap();
+        assert_eq!(moved, selections);
+        history.break_group();
+
+        assert_eq!(history.break_generation(), generation + 1);
+        assert_eq!(history.version(), version);
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+        history.undo(&mut buffer, &mut selections).unwrap();
+        assert_eq!(buffer.to_string(), "");
+        assert_eq!(selections, SelectionSet::caret(0));
+        assert!(!history.can_undo());
+        assert!(history.can_redo());
     }
 }
 

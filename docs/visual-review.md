@@ -1633,3 +1633,55 @@ Hover and click a pinned header to jump to its first row, then scroll again.
 |---|---|---|---|
 | `install-notice` | pending-manager | pending-manager | The notice sits above the status bar and inside the right stripe, over an open editor with the bottom dock closed. The reason, **Run npm install**, **Dismiss**, and corner close control are visible. |
 | `install-notice-right-dock` | pending-manager | pending-manager | The notice sits over NPM Scripts with a clear gap to the right stripe and status bar. The Project tree and editor are visible, and the bottom dock is closed. |
+
+### Brand mark
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `welcome` | pending-manager | pending-manager | The Tempest mark sits left of the title, tinted with the accent colour. |
+| `dialog-about` | pending-manager | pending-manager | The About dialog shows the Tempest mark in the accent colour beside the title, with the version below and one OK button. |
+| `welcome-search` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title while the recent-project search is active. |
+| `welcome-empty` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title when there are no recent projects. |
+
+## M3 edit assist review
+
+### Cyclic word expansion
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `word-expansion-carets` | pending-manager | pending-manager | Three carets sit at the ends of `azimuthBearing`, `transectWidth` and `contourBand` in the last three comments of `words.ts`. The editor stays unobstructed. |
+
+Press ⌥/ and ⌥⇧/ on a US keyboard with Gõ Nhanh off and again with it on.
+Check that a live composition keeps ownership of both chords. After undo,
+the next ⌥/ starts a new cycle using the restored word as the prefix.
+
+### Paste from History
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `paste-history` | pending-manager | pending-manager | Seven entries appear newest first. The first row shows a line count and its selected state, and the preview shows the three lines of the TypeScript function. |
+| `paste-history-multi` | pending-manager | pending-manager | Three rows show selection. The preview joins them in list order. |
+| `paste-history-telex` | pending-manager | pending-manager | The filter shows underlined `tiế` after `area`. The two matching rows follow the committed query. |
+| `paste-history-empty` | pending-manager | pending-manager | The focused filter sits above **Clipboard history is empty**. |
+| `paste-history-no-match` | pending-manager | pending-manager | The filter retains `azimuth` above **No matching entries**. |
+
+Compose Vietnamese in the filter with Gõ Nhanh and macOS Telex. Check the
+underline and candidate position, then try Enter to commit the mark, Escape to
+discard it and Tab to retain it. The editor and popup selection should stay put.
+The `menu-context-editor` baseline now shows **Paste from History…** after **Paste**.
+
+### Move Symbol
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `refactor-this-move` | pending-manager | pending-manager | **Move to File…** is selected in Refactor This. Its preview says **Choose a destination file**. |
+| `move-symbol-chooser` | pending-manager | pending-manager | The filter shows `edit-assist`. TypeScript destinations use project-relative paths. |
+| `move-symbol-chooser-telex` | pending-manager | pending-manager | The filter underlines marked `tiế` and retains the results for the committed query. |
+| `move-symbol-conflict` | pending-manager | pending-manager | The chooser shows **area is already declared in src/edit-assist/geometry.ts** below the destination list. |
+| `move-symbol-new-file` | pending-manager | pending-manager | The path field shows `src/edit-assist/geometry.ts` with an inline message that the path already exists. |
+| `refactor-preview-move` | pending-manager | pending-manager | Refactor Preview lists the source `shapes.ts`, the importing file `usage.ts` and the created destination `area.ts`. |
+
+Compose Vietnamese with Gõ Nhanh and macOS Telex in the destination filter and
+the new-file path field. Check that Enter commits the mark and waits for a
+second press to act, Escape first clears the mark and Tab retains it. Check that
+the candidate window follows the active field.
