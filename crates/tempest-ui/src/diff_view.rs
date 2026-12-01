@@ -586,13 +586,21 @@ fn read_diff(
 }
 
 pub(crate) fn read_worktree(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    read_worktree_with(root, path, |path| fs::read(path))
+}
+
+pub(crate) fn read_worktree_with(
+    root: &Path,
+    path: &Path,
+    read_file: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<u8>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
     if metadata.is_file() && path.canonicalize()?.starts_with(root) {
-        fs::read(path)
+        read_file(path)
     } else if metadata.is_symlink()
         && path.parent().is_some_and(|parent| {
             parent

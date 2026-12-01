@@ -70,6 +70,7 @@ impl ProjectWatcher {
         thread::Builder::new()
             .name("project-watch".into())
             .spawn(move || {
+                crate::set_current_thread_utility_qos();
                 let mut publish = |result| {
                     if !worker_stopped.load(Ordering::Relaxed) {
                         on_event(result);

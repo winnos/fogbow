@@ -107,3 +107,12 @@ mod config_tests {
         assert_eq!(std::fs::read(&target).unwrap(), user);
     }
 }
+
+/// Run the calling worker thread at utility quality of service on macOS.
+pub fn set_current_thread_utility_qos() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the class and relative priority are valid for the calling thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}

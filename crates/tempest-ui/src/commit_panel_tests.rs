@@ -308,6 +308,9 @@ fn files_are_grouped(cx: &mut TestAppContext) {
         notes.bottom() < list.bottom(),
         "unversioned row is clipped: {notes:?} in {list:?}"
     );
+    let border = work.read(|_, cx| length(cx.global::<ThemeAdapter>().scales.border.hairline));
+    assert_eq!(notes.left(), list.left() + border);
+    assert_eq!(notes.right(), list.right() - border);
 }
 
 #[gpui::test]
@@ -1295,4 +1298,112 @@ fn app_quit_stops_a_held_pre_commit_hook(cx: &mut TestAppContext) {
     cx.quit();
     crate::git_test_support::assert_hook_stopped(socket, "app quit");
     assert_eq!(work.fixture.git(&["show", "HEAD:file.txt"]), "before");
+}
+
+// The probe uses the real workspace renderer with a deterministic adopted snapshot.
+fn large_untracked_workbench(cx: &mut TestAppContext) -> (Workbench, crate::state::git::Ready) {
+    use crate::state::git::Ready;
+    use tempest_git::Head;
+
+    let mut work = Workbench::new(cx, Fixture::new(), Appearance::Dark, false, false);
+    let ready = Ready {
+        worktree: work.fixture.root.clone(),
+        head: Head {
+            branch: Some("main".into()),
+            oid: None,
+        },
+        entries: (0..5_000)
+            .map(|index| Entry::Untracked {
+                path: format!("file-{index:04}.txt").into(),
+            })
+            .collect(),
+        sequence: Sequence::None,
+    };
+    work.update(|view, window, cx| {
+        view.test_apply_git_status(ready.clone(), cx);
+        if !view.dock.showing(ToolWindowId::Commit) {
+            view.toggle_tool_window(ToolWindowId::Commit, window, cx);
+        }
+    });
+    (work, ready)
+}
+
+fn draw_workspace(work: &mut Workbench) {
+    work.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+#[gpui::test]
+fn commit_regression_virtualizes_large_untracked_list(cx: &mut TestAppContext) {
+    let (mut work, ready) = large_untracked_workbench(cx);
+    draw_workspace(&mut work);
+    work.read(|view, _| {
+        assert!(view.dock.showing(ToolWindowId::Commit));
+        assert_eq!(
+            view.commit.model.as_ref().unwrap().rows.len(),
+            ready.entries.len()
+        );
+    });
+    let painted = (0..ready.entries.len())
+        .filter(|&index| {
+            work.visual
+                .debug_bounds(selector("commit-file", index))
+                .is_some()
+        })
+        .count();
+    assert!((1..=200).contains(&painted), "painted {painted} file rows");
+    eprintln!(
+        "Painted {painted} of {} commit file rows",
+        ready.entries.len()
+    );
+
+    // Starting from an offscreen selection, the next arrow key reveals the next file.
+    work.update(|view, _, _| view.commit.model.as_mut().unwrap().select(2_500));
+    work.keys("down");
+    work.read(|view, _| {
+        assert_eq!(
+            view.commit.model.as_ref().unwrap().selected,
+            Some((Group::Unversioned, "file-2501.txt".into())),
+        );
+    });
+    let row = work.visual.debug_bounds("commit-file-2501").unwrap();
+    let list = work.visual.debug_bounds("commit-files").unwrap();
+    assert!(row.top() >= list.top() && row.bottom() <= list.bottom());
+}
+
+#[gpui::test]
+fn commit_regression_reuses_model_when_status_is_unchanged(cx: &mut TestAppContext) {
+    let (mut work, mut ready) = large_untracked_workbench(cx);
+    draw_workspace(&mut work);
+    let builds = work.read(|view, _| view.commit.model_builds);
+    assert_eq!(builds, 1);
+
+    draw_workspace(&mut work);
+    work.update(|view, _, cx| view.test_apply_git_status(ready.clone(), cx));
+    draw_workspace(&mut work);
+
+    assert_eq!(
+        work.read(|view, _| view.commit.model_builds),
+        builds,
+        "an unchanged Git status must not rebuild the Commit model"
+    );
+    work.read(|view, _| assert!(!view.action_context().git_conflicts));
+
+    let original = ready.clone();
+    ready.entries.push(Entry::Conflicted {
+        path: "conflict.txt".into(),
+        kind: tempest_git::ConflictKind::BothModified,
+        stages: [None, None, None],
+    });
+    work.update(|view, _, cx| view.test_apply_git_status(ready, cx));
+    draw_workspace(&mut work);
+    work.read(|view, _| {
+        assert_eq!(view.commit.model_builds, builds + 1);
+        assert!(view.action_context().git_conflicts);
+    });
+
+    work.update(|view, _, cx| view.test_apply_git_status(original, cx));
+    work.read(|view, _| assert!(!view.action_context().git_conflicts));
 }

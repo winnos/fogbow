@@ -130,6 +130,7 @@ impl Worker {
         thread::Builder::new()
             .name("tempest-history".into())
             .spawn(move || {
+                tempest_project::set_current_thread_utility_qos();
                 let mut expected = Expected::default();
                 while let Some(job) = background.next() {
                     job(&history, &mut expected);

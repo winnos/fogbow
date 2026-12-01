@@ -20,7 +20,7 @@ use futures::{
 };
 use gpui::{Context, Div, InteractiveElement as _, Stateful, Task};
 use tempest_git::{
-    Cancel, GitError, GitWatcher, Progress, Repository, Revision, Sequence, discover,
+    Cancel, Entry, GitError, GitWatcher, Progress, Repository, Revision, Sequence, discover,
 };
 use tempest_history::{HistoryStore, Retention};
 use tempest_project::{ProjectWatcher, TrustStore};
@@ -52,6 +52,8 @@ pub(crate) struct Host {
     trust_directory: Option<PathBuf>,
     opening_task: Option<Task<()>>,
     pending_trust_prompt: Option<PathBuf>,
+    pub(crate) status_generation: u64,
+    conflicts: bool,
     pub(crate) marker_epoch: u64,
     marker_task: Option<Task<()>>,
     marker_timer: Option<Task<()>>,
@@ -68,6 +70,10 @@ pub(crate) struct Host {
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
 
 impl Host {
+    pub(crate) fn has_conflicts(&self) -> bool {
+        matches!(self.state.repo, Repo::Ready(_)) && self.conflicts
+    }
+
     pub(crate) fn trust_directory(&self) -> Option<&Path> {
         self.trust_directory.as_deref()
     }
@@ -225,6 +231,7 @@ impl GitSession {
         thread::Builder::new()
             .name("git-write".into())
             .spawn(move || {
+                tempest_project::set_current_thread_utility_qos();
                 worker.run(queue);
                 let _ = exit.send(());
             })
@@ -549,6 +556,11 @@ impl Foundation {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_apply_git_status(&mut self, ready: Ready, cx: &mut Context<Self>) {
+        self.apply_git_event(Event::Status(Ok(ready)), cx);
+    }
+
     fn apply_git_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Started(id, title, cancellable) => {
@@ -594,9 +606,14 @@ impl Foundation {
                 Repo::Off(error.into())
             }
         };
-        let changed = self.git.state.repo != repo;
+        if self.git.state.repo == repo {
+            return false;
+        }
+        self.git.conflicts = matches!(&repo, Repo::Ready(ready)
+            if ready.entries.iter().any(|entry| matches!(entry, Entry::Conflicted { .. })));
         self.git.state.repo = repo;
-        changed
+        self.git.status_generation += 1;
+        true
     }
 
     pub(crate) fn sync_git_markers(&mut self, cx: &mut Context<Self>) {

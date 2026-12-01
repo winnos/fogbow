@@ -63,6 +63,7 @@ impl ConfigWatcher {
         thread::Builder::new()
             .name("config-watch".into())
             .spawn(move || {
+                crate::set_current_thread_utility_qos();
                 let alias = directory.clone();
                 let setup = (|| -> notify::Result<_> {
                     std::fs::create_dir_all(&directory)?;
