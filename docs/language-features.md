@@ -493,3 +493,39 @@ Parentheses and template literals use the exact selection. In JSX children,
 select text or complete child nodes, or place the caret on a child’s line.
 The JSX wrapper selects both tag names for linked editing. Tab moves between
 editable stops. One Undo restores all sites wrapped by the command.
+
+## Postfix completion
+
+In a JavaScript, TypeScript, JSX or TSX file with completion available, type a dot after an expression and start typing a template key. Template rows share the completion popup with language-server suggestions. An exact template key ranks above a longer fuzzy match. A real member with the same key ranks first on a tie.
+
+Press Tab or Enter on a template row to expand it. When several expressions end at the dot, the expression chooser highlights the selected range. Use the arrow keys and Enter to choose. Matching carets expand together when each location supports the chosen template. Each expansion uses that line’s indentation and is undone in one step. Tab moves through editable snippet stops and then to the final caret position.
+
+Statement templates apply to whole expression statements. In other positions, Tempest offers expression templates that fit the syntax. Power Save pauses automatic completion. Invoke completion manually to see templates while Power Save is on. Open **Completion → Postfix Templates** in Settings to enable or disable templates.
+
+| Key | Example |
+|---|---|
+| `.if` | `ready.if` → `if (ready) { … }` |
+| `.not` | `ready.not` → `!ready` |
+| `.for` | `items.for` → `for (const item of items) { … }` |
+| `.forof` | `items.forof` → `for (const item of items) { … }` |
+| `.const` | `result.const` → `const value = result;` |
+| `.let` | `result.let` → `let value = result;` |
+| `.return` | `result.return` → `return result;` |
+| `.log` | `result.log` → `console.log(result);` |
+| `.await` | `request.await` → `await request` in an async function or at module top level |
+| `.par` | `value.par` → `(value)` |
+| `.typeof` | `value.typeof` → `typeof value` |
+| `.notnull` | `user.notnull` → `if (user !== null) { … }` |
+| `.null` | `user.null` → `if (user === null) { … }` |
+| `.undefined` | `user.undefined` → `if (user === undefined) { … }` |
+| `.else` | `ready.else` → `if (!ready) { … }` |
+| `.forin` | `record.forin` → `for (const key in record) { … }` |
+| `.fori` | `items.fori` → `for (let i = 0; i < items.length; i++) { … }` |
+| `.var` | `result.var` → `var value = result;` |
+| `.arg` | `value.arg` → `fn(value)` |
+| `.new` | `Widget.new` → `new Widget()` for an identifier or member expression |
+| `.spread` | `[items.spread]` → `[...items]`. Also works inside arguments and object literals. |
+| `.as` | `value.as` → `value as Type` in TypeScript and TSX |
+| `.switch` | `kind.switch` → `switch (kind) { … }` |
+| `.throw` | `error.throw` → `throw error;` |
+| `.instanceof` | `value.instanceof` → `value instanceof Type` |

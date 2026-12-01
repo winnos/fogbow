@@ -1743,3 +1743,14 @@ the candidate window follows the active field.
 | `surround-popup-tsx` | Squall Light | The popup anchors beside the selected JSX child. **JSX element** shows digit 0 and the statement and expression wrappers appear disabled. | pending-manager |
 | `surround-jsx-linked` | Squall Dark | The nested JSX child is wrapped in `<div>…</div>`. Both tag names are selected. | pending-manager |
 | `surround-jsx-linked` | Squall Light | The nested JSX child is wrapped in `<div>…</div>`. Both tag names are selected. | pending-manager |
+
+## Postfix completion
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `postfix-popup` | Squall Dark | The completion popup shows `.for` selected and includes the server’s `forEach` suggestion beside the postfix templates. | pending-manager |
+| `postfix-popup` | Squall Light | The completion popup shows `.for` selected and includes the server’s `forEach` suggestion beside the postfix templates. | pending-manager |
+| `postfix-chooser` | Squall Dark | The caret-anchored list shows `forecast.today` above `base + forecast.today`. The selected expression is highlighted in the editor. | pending-manager |
+| `postfix-chooser` | Squall Light | The caret-anchored list shows `forecast.today` above `base + forecast.today`. The selected expression is highlighted in the editor. | pending-manager |
+| `settings-postfix` | Squall Dark | The Completion group is last. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
+| `settings-postfix` | Squall Light | The Completion group is last. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |

@@ -958,3 +958,7 @@ values and their sources. The read-only page is also available under
 **Editor → Code Style** in the Settings dialog. See the
 [Code Style page](format-and-lint.md#code-style-page) for project defaults and
 configuration changes.
+
+### Postfix Templates
+
+Open **Postfix Templates…** from the command palette or choose **Completion → Postfix Templates** in Settings. Use the global checkbox to turn postfix completion on or off. Each template has a checkbox for its key and an expansion example. Use Up and Down to move between rows and Space to toggle the highlighted checkbox. Settings save to `settings.json` as you change them.
