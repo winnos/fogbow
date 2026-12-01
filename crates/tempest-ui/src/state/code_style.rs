@@ -90,7 +90,10 @@ pub struct PrettierValues {
 
 impl PrettierValues {
     pub fn from_config(config: &Value) -> Self {
-        let tab_width = indent_columns(&config["tabWidth"]);
+        let tab_width = config["tabWidth"]
+            .as_u64()
+            .and_then(|width| u32::try_from(width).ok())
+            .filter(|width| *width > 0);
         Self {
             tab_width,
             invalid_tab_width: config["tabWidth"].is_number() && tab_width.is_none(),
@@ -251,13 +254,19 @@ fn severity_only_eslint_rules_use_their_defaults() {
 }
 
 #[test]
-fn tool_indent_sizes_outside_the_supported_range_are_ignored() {
-    for (size, expected) in [(0, None), (1, Some(1)), (16, Some(16)), (17, None)] {
+fn eslint_caps_indent_sizes_and_prettier_accepts_positive_widths() {
+    for (size, prettier_width, eslint_width) in [
+        (-1, None, None),
+        (0, None, None),
+        (1, Some(1), Some(1)),
+        (16, Some(16), Some(16)),
+        (17, Some(17), None),
+    ] {
         let prettier = PrettierValues::from_config(&serde_json::json!({"tabWidth": size}));
         let eslint = EslintInput::from_rules(&serde_json::json!({"indent": [2, size]}), None);
         assert_eq!(
             (prettier.tab_width, eslint.indent),
-            (expected, expected.map(EslintIndent::Spaces)),
+            (prettier_width, eslint_width.map(EslintIndent::Spaces)),
             "tool indent size {size}",
         );
     }
@@ -715,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_tool_indent_sizes_fall_back_to_the_next_source() {
+    fn eslint_rejects_zero_and_prettier_preserves_wide_configured_indent() {
         let settings = Settings {
             tab_size: 7,
             ..Settings::default()
@@ -728,7 +737,7 @@ mod tests {
         assert_eq!(style.indent_size.value, 7);
         assert_eq!(style.indent_size.origin, Origin::Settings);
 
-        // Both Prettier results contain the invalid override, masking EditorConfig.
+        // Both Prettier results contain the explicit override, masking EditorConfig.
         let values = PrettierValues::from_config(&json!({"tabWidth": 17}));
         let prettier = PrettierInput {
             with_editorconfig: values.clone(),
@@ -755,12 +764,11 @@ mod tests {
             prettier: Some(&prettier),
             ..inputs(&settings)
         });
-        assert_eq!(style.indent_size.value, 5);
+        assert_eq!(style.indent_size.value, 17);
         assert_eq!(
             style.indent_size.origin,
-            Origin::EditorConfig {
-                file: "/project/.editorconfig".into(),
-                line: Some(3),
+            Origin::Prettier {
+                file: Some("/project/.prettierrc".into()),
             }
         );
     }
