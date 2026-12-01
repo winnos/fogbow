@@ -263,8 +263,17 @@ impl Foundation {
             use crate::state::smart_paste;
             let max_growth =
                 smart_paste::MAX_INDENT_GROWTH / doc.selections.selections.len().max(1);
-            let adjust: &crate::state::clipboard::PasteAdjuster<'_> =
-                &|landing, text| smart_paste::adjust(buffer, landing, text, &style, max_growth);
+            let blank_search = smart_paste::BlankLineSearch::default();
+            let adjust: &crate::state::clipboard::PasteAdjuster<'_> = &|landing, text| {
+                smart_paste::adjust_with_search(
+                    buffer,
+                    landing,
+                    text,
+                    &style,
+                    max_growth,
+                    &blank_search,
+                )
+            };
             crate::state::clipboard::paste_with(
                 buffer,
                 &doc.selections,

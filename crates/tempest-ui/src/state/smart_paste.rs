@@ -1,6 +1,6 @@
 //! Indent pasted text relative to its landing position.
 use super::{documents::Indentation, indent};
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, cell::Cell, ops::Range};
 use tempest_text::Buffer;
 
 pub(crate) const MAX_INDENT_GROWTH: usize = 4 * 1024 * 1024;
@@ -22,6 +22,24 @@ pub fn adjust<'a>(
     text: &'a str,
     style: &Indentation,
     max_growth: usize,
+) -> PasteAdjustment<'a> {
+    adjust_with_search(
+        buffer,
+        landing,
+        text,
+        style,
+        max_growth,
+        &BlankLineSearch::default(),
+    )
+}
+
+pub(crate) fn adjust_with_search<'a>(
+    buffer: &Buffer,
+    landing: Landing,
+    text: &'a str,
+    style: &Indentation,
+    max_growth: usize,
+    blank_search: &BlankLineSearch,
 ) -> PasteAdjustment<'a> {
     let unchanged = || PasteAdjustment {
         text: Cow::Borrowed(text),
@@ -72,7 +90,9 @@ pub fn adjust<'a>(
     let reference = reference.unwrap_or(0);
     let in_indent = offset <= indent.bytes;
     let target = if blank {
-        blank_line_indent(buffer, row, style, tab_width).unwrap_or(indent.columns)
+        blank_search
+            .indent_at(buffer, row, style, tab_width)
+            .unwrap_or(indent.columns)
     } else if !landing.linewise && in_indent {
         caret_column
     } else {
@@ -161,27 +181,53 @@ pub fn adjust<'a>(
     }
 }
 
-fn blank_line_indent(
-    buffer: &Buffer,
-    row: usize,
-    style: &Indentation,
-    tab_width: usize,
-) -> Option<usize> {
-    let (previous, last) = (0..row).rev().find_map(|row| {
-        let line = buffer.line(row)?;
-        let last = line
-            .chunks()
-            .filter_map(|chunk| chunk.trim_end().chars().next_back())
-            .last()?;
-        Some((line, last))
-    })?;
-    let mut indent = leading_indent(previous.chunks().flat_map(str::bytes), tab_width);
-    if indent::opening_delimiter(Some(last)).is_some() {
-        for byte in indent::newline_unit(style).bytes() {
-            indent.advance(byte, tab_width);
-        }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BLANK_ROWS_INSPECTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Default)]
+pub(crate) struct BlankLineSearch(Cell<Option<(usize, Option<usize>)>>);
+
+impl BlankLineSearch {
+    fn indent_at(
+        &self,
+        buffer: &Buffer,
+        row: usize,
+        style: &Indentation,
+        tab_width: usize,
+    ) -> Option<usize> {
+        const MAX_BLANK_SCAN_ROWS: usize = 10_000;
+        let limit = row.saturating_sub(MAX_BLANK_SCAN_ROWS);
+        let previous = self
+            .0
+            .get()
+            .filter(|(row_seen, _)| (limit..=row).contains(row_seen));
+        // Paste visits the carets in document order. Only inspect the gap
+        // before reusing the result at the previous blank landing.
+        let start = previous.map_or(limit, |(row_seen, _)| (row_seen + 1).min(row));
+        let preceding = (start..row).rev().find_map(|row| {
+            #[cfg(test)]
+            BLANK_ROWS_INSPECTED.set(BLANK_ROWS_INSPECTED.get() + 1);
+            let line = buffer.line(row)?;
+            let last = line
+                .chunks()
+                .filter_map(|chunk| chunk.trim_end().chars().next_back())
+                .last()?;
+            let mut indent = leading_indent(line.chunks().flat_map(str::bytes), tab_width);
+            if indent::opening_delimiter(Some(last)).is_some() {
+                for byte in indent::newline_unit(style).bytes() {
+                    indent.advance(byte, tab_width);
+                }
+            }
+            Some(indent.columns)
+        });
+        let inferred = preceding.or_else(|| {
+            previous.map_or_else(|| (limit > 0).then_some(0), |(_, inferred)| inferred)
+        });
+        self.0.set(Some((row, inferred)));
+        inferred
     }
-    Some(indent.columns)
 }
 
 #[derive(Clone, Copy, Default)]

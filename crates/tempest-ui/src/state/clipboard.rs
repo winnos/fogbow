@@ -255,13 +255,15 @@ mod tests {
             tab_width: 4,
             insert_spaces: true,
         };
+        let blank_search = smart_paste::BlankLineSearch::default();
         let adjust: &PasteAdjuster<'_> = &|landing, text| {
-            smart_paste::adjust(
+            smart_paste::adjust_with_search(
                 &buffer,
                 landing,
                 text,
                 &style,
                 smart_paste::MAX_INDENT_GROWTH,
+                &blank_search,
             )
         };
         let tx = paste_with(

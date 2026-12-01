@@ -283,3 +283,21 @@ fn smart_paste_aligns_each_copy_from_carets_inside_one_blank_row(cx: &mut TestAp
         assert!(state(&owner, &v).0 == original);
     }
 }
+
+#[gpui::test]
+fn smart_paste_bounds_and_shares_the_blank_row_search(cx: &mut TestAppContext) {
+    use crate::state::smart_paste::BLANK_ROWS_INSPECTED;
+
+    let rows = 20_000;
+    let original = format!("    start();\n{}", "\n".repeat(rows));
+    let (_temp, owner, mut v) = setup(cx, original.as_bytes());
+    let carets: Vec<_> = (original.len() - 30..original.len())
+        .map(Selection::caret)
+        .collect();
+    crate::caret_tests::set_selections(&owner, &mut v, &carets);
+    BLANK_ROWS_INSPECTED.set(0);
+    copy_text(&mut v, "one\ntwo\n");
+    v.simulate_keystrokes("cmd-v");
+    let visited = BLANK_ROWS_INSPECTED.get();
+    assert!((1..=10_000).contains(&visited), "inspected {visited} rows");
+}
