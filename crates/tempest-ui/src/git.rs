@@ -69,6 +69,7 @@ pub(crate) struct Host {
     history_refresh: Option<(Retention, Task<()>)>,
     pub(crate) window: crate::state::git_window::GitWindow,
     pub(crate) log: crate::git_log::Host,
+    pub(crate) history: crate::git_history::Host,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -590,6 +591,8 @@ impl Foundation {
         self.git.state = GitState::default();
         self.git.state.repo = Repo::Opening;
         self.git.log = Default::default();
+        self.git.history = Default::default();
+        self.git.window.close_history();
         self.git.marker_root = Some(session.repo.worktree().to_owned());
         self.git.session = Some(session);
         self.git.event_task = Some(cx.spawn(async move |this, cx| {

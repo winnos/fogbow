@@ -11,6 +11,7 @@ use crate::{
         dialog::Dialog,
         dock::ToolWindowId,
         git::{Off, Repo},
+        git_history::Scope,
         git_log::{Field, Filters},
         git_view::{DiffBase, DiffMode},
         git_window::Tab,
@@ -63,6 +64,18 @@ impl Foundation {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
+            GitScene::HistoryFile
+            | GitScene::HistorySelection
+            | GitScene::EditorMenuGit
+            | GitScene::TreeMenuGit => {
+                self.clear_menu(cx);
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+                if kind == GitScene::TreeMenuGit {
+                    self.show_tool_window(ToolWindowId::Project, window, cx);
+                    self.arrange_tree(crate::tree::TreeScene::Main, cx);
+                }
+            }
         }
     }
 
@@ -95,6 +108,16 @@ impl Foundation {
             GitScene::LogFiltered | GitScene::LogFilterTelex | GitScene::LogEmpty
         ) {
             self.advance_log_filter_scene(kind, window, cx);
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::HistoryFile
+                | GitScene::HistorySelection
+                | GitScene::EditorMenuGit
+                | GitScene::TreeMenuGit
+        ) {
+            self.advance_git_history_scene(kind, fixture, window, cx);
             return;
         }
         if matches!(
@@ -385,6 +408,90 @@ impl Foundation {
                     _ => unreachable!(),
                 }
             }
+            GitScene::HistoryFile | GitScene::HistorySelection => {
+                self.git_tab_showing(Tab::History)
+                    && self.git.history.tab.as_ref().is_some_and(|tab| {
+                        !tab.model.loading
+                            && if kind == GitScene::HistoryFile {
+                                tab.model.rows.iter().any(|row| row.previous_path.is_some())
+                            } else {
+                                tab.model.uncommitted && !tab.model.rows.is_empty()
+                            }
+                    })
+            }
+            GitScene::EditorMenuGit => self.editor_menu_visible() && self.git_submenu_painted(),
+            GitScene::TreeMenuGit => self.menu_target.is_some() && self.git_submenu_painted(),
+        }
+    }
+
+    fn advance_git_history_scene(
+        &mut self,
+        kind: GitScene,
+        fixture: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == GitScene::HistoryFile {
+            if self.git.history.tab.is_none() {
+                self.show_git_history(
+                    Scope::File(fixture.join("src/session/lookup.ts")),
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        if kind == GitScene::TreeMenuGit {
+            if self.menu_target.is_some() {
+                self.arrange_git_submenu(cx);
+            } else if self.tree_scene_ready(cx)
+                && let Some(tree) = &self.project
+            {
+                tree.update(cx, |tree, cx| {
+                    tree.request_context_path(&fixture.join("src/session/store.ts"), cx);
+                });
+            }
+            return;
+        }
+        if self.git.history.tab.is_some() || self.editor_menu_visible() {
+            self.arrange_git_submenu(cx);
+            return;
+        }
+        let path = fixture.join("src/cache.ts");
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .filter(|doc| doc.path == path)
+        else {
+            self.open_document(path, cx);
+            return;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return;
+        };
+        let start = if kind == GitScene::HistorySelection {
+            buffer.line_to_byte(4)
+        } else {
+            0
+        };
+        let end = if kind == GitScene::HistorySelection {
+            buffer.len_bytes()
+        } else {
+            buffer.line_to_byte(1)
+        };
+        doc.selections = tempest_text::SelectionSet {
+            selections: vec![tempest_text::Selection {
+                anchor: start,
+                head: end,
+            }],
+        };
+        if kind == GitScene::HistorySelection {
+            self.run_git_history_action(true, window, cx);
+        } else {
+            self.arrange_editor_menu(window, cx);
+            self.arrange_git_submenu(cx);
         }
     }
 

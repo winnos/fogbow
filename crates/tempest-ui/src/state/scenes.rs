@@ -130,6 +130,10 @@ pub enum GitScene {
     LogFiltered,
     LogFilterTelex,
     LogEmpty,
+    HistoryFile,
+    HistorySelection,
+    EditorMenuGit,
+    TreeMenuGit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3313,6 +3317,34 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "git-history-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::HistoryFile)],
+    },
+    Scene {
+        name: "git-history-selection",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::HistorySelection)],
+    },
+    Scene {
+        name: "git-editor-menu-git",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::EditorMenuGit)],
+    },
+    Scene {
+        name: "git-tree-menu-git",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Git(GitScene::TreeMenuGit),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4106,4 +4138,27 @@ fn perf_git_log_is_registered() {
     assert!(!scene.tree_required);
     assert!(!scene.tooltip_required);
     assert!(matches!(scene.steps, [Step::ShowShell]));
+}
+
+#[cfg(test)]
+#[test]
+fn history_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-history-file", GitScene::HistoryFile),
+        ("git-history-selection", GitScene::HistorySelection),
+        ("git-editor-menu-git", GitScene::EditorMenuGit),
+        ("git-tree-menu-git", GitScene::TreeMenuGit),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tooltip_required);
+        if kind == GitScene::TreeMenuGit {
+            assert!(scene.tree_required);
+            assert!(
+                matches!(scene.steps, [Step::ShowShell, Step::MainTree, Step::Git(actual)] if *actual == kind)
+            );
+        } else {
+            assert!(!scene.tree_required);
+            assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+        }
+    }
 }

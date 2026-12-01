@@ -173,6 +173,10 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
         GitScene::LogFiltered | GitScene::LogFilterTelex | GitScene::LogEmpty => {
             build_log_repository(directory)
         }
+        GitScene::HistoryFile
+        | GitScene::HistorySelection
+        | GitScene::EditorMenuGit
+        | GitScene::TreeMenuGit => build_log_repository(directory),
     }
 }
 

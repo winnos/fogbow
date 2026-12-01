@@ -1764,3 +1764,16 @@ Re-capture the full non-perf scene set in both Squall themes with
 | `git-log-filter-telex` | Squall Light | The Text filter popup shows underlined marked text **tiếng** above the original Log rows. | pending-manager |
 | `git-log-empty` | Squall Dark | The Text chip remains visible above **No commits match the filters**. | pending-manager |
 | `git-log-empty` | Squall Light | The Text chip remains visible above **No commits match the filters**. | pending-manager |
+
+### Git History and context menus
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-history-file` | Squall Dark | History shows the project-relative title and the previous path for the rename. | pending-manager |
+| `git-history-file` | Squall Light | History shows the project-relative title and the previous path for the rename. | pending-manager |
+| `git-history-selection` | Squall Dark | The title names the line range and the uncommitted row appears above the commits that touched the range. | pending-manager |
+| `git-history-selection` | Squall Light | The title names the line range and the uncommitted row appears above the commits that touched the range. | pending-manager |
+| `git-editor-menu-git` | Squall Dark | The editor's Git submenu shows Show History and Show History for Selection. | pending-manager |
+| `git-editor-menu-git` | Squall Light | The editor's Git submenu shows Show History and Show History for Selection. | pending-manager |
+| `git-tree-menu-git` | Squall Dark | The Project tree's Git submenu shows Show History for the clicked file. | pending-manager |
+| `git-tree-menu-git` | Squall Light | The Project tree's Git submenu shows Show History for the clicked file. | pending-manager |

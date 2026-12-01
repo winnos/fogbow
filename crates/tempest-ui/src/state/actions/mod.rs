@@ -196,6 +196,9 @@ pub struct ActionContext {
     pub project_errors_available: bool,
     pub highlighting_status_hidden: bool,
     pub server_out_of_memory: bool,
+
+    pub git_history_target: bool,
+    pub git_history_selection: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -800,4 +803,12 @@ fn visible_highlighting_level(c: &ActionContext) -> bool {
 
 fn server_out_of_memory(c: &ActionContext) -> bool {
     c.server_out_of_memory && c.server_restartable
+}
+
+fn git_history_target(c: &ActionContext) -> bool {
+    c.git_repo && c.git_history_target
+}
+
+fn git_history_selection(c: &ActionContext) -> bool {
+    c.git_repo && c.git_history_selection
 }

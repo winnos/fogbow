@@ -18,7 +18,8 @@ impl Foundation {
         }
         let c = &a.theme.color;
         let s = &a.scales;
-        let tabs = GitWindow::tabs(false).into_iter().map(|tab| {
+        let has_history = self.git.history.tab.is_some();
+        let tabs = GitWindow::tabs(has_history).into_iter().map(|tab| {
             let title = GitWindow::title(tab);
             let selected = self.git_tab_showing(tab);
             div()
@@ -52,6 +53,21 @@ impl Foundation {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_git_tab(tab, window, cx);
                 }))
+                .when(tab == Tab::History, |el| {
+                    el.child(
+                        div()
+                            .id("git-history-close")
+                            .debug_selector(|| "git-history-close".into())
+                            .ml(length(s.space.step_1))
+                            .p(length(s.space.step_1))
+                            .hover(|style| style.bg(color(c.fill_hover)))
+                            .child(svg().path("icons/x.svg").size(length(s.metric.icon_sm)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_git_history(cx);
+                            })),
+                    )
+                })
         });
         div()
             .flex()
@@ -68,23 +84,18 @@ impl Foundation {
                     .border_color(color(c.border_subtle))
                     .children(tabs),
             )
-            .child(if self.git.window.tab == Tab::Log {
-                self.git_log_view(a, cx)
-            } else {
-                let empty = if self.git.window.tab == Tab::Stash {
-                    "No stashes"
-                } else {
-                    "No history"
-                };
-                div()
-                    .debug_selector(move || format!("git-empty-{empty}"))
+            .child(match self.git.window.tab {
+                Tab::Log => self.git_log_view(a, cx),
+                Tab::History => self.git_history_view(a, cx),
+                Tab::Stash => div()
+                    .debug_selector(|| "git-empty-No stashes".into())
                     .flex()
                     .flex_1()
                     .items_center()
                     .justify_center()
                     .text_color(color(c.text_muted))
-                    .child(empty)
-                    .into_any_element()
+                    .child("No stashes")
+                    .into_any_element(),
             })
             .into_any_element()
     }
@@ -93,7 +104,7 @@ impl Foundation {
         if self.git_tab_showing(tab) && self.git_window_focused() {
             return;
         }
-        if self.git.window.select(tab, false) {
+        if self.git.window.select(tab, self.git.history.tab.is_some()) {
             self.show_tool_window(ToolWindowId::Git, window, cx);
             self.load_git_log(cx);
         }

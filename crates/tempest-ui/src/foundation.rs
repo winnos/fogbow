@@ -1845,6 +1845,7 @@ impl Foundation {
             .documents
             .active()
             .is_some_and(crate::soft_wrap::can_wrap);
+        self.git_history_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2609,6 +2610,28 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Git, window, cx);
                 }))
             })
+            .when(
+                ActionId::GitShowHistory.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::GitShowHistory, window, cx| {
+                            this.run_menu_action(ActionId::GitShowHistory, window, cx);
+                        }),
+                    )
+                },
+            )
+            .when(
+                ActionId::GitShowHistoryForSelection
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::GitShowHistoryForSelection, window, cx| {
+                            this.run_menu_action(ActionId::GitShowHistoryForSelection, window, cx);
+                        },
+                    ))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();

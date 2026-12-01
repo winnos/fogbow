@@ -522,6 +522,8 @@ expanded when recent projects are available.
 | `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
 | `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
 | `CodeStyleSettings` | Code Style… | Unbound | Built |
+| `GitShowHistory` | Git: Show History | Unbound | Built |
+| `GitShowHistoryForSelection` | Git: Show History for Selection | Unbound | Built |
 
 <!-- /actions -->
 

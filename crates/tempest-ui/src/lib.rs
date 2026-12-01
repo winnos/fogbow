@@ -472,3 +472,7 @@ mod git_window_tests;
 mod git_log;
 #[cfg(test)]
 mod git_log_tests;
+
+mod git_history;
+#[cfg(test)]
+mod git_history_tests;

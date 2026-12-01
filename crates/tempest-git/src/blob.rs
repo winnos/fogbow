@@ -7,7 +7,7 @@ use std::{
 use tempest_diff::{Hunk, parse_unified};
 use tempest_process::ProcessError;
 
-use crate::{Cancel, GitError, Repository, commit::commit_id_error, invoke::Mode, log::valid_oid};
+use crate::{Cancel, GitError, Repository, commit::commit_id_error, log::valid_oid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Revision {
@@ -62,7 +62,16 @@ impl Repository {
 
     /// Check whether Git applies a named content filter to this path.
     pub fn has_content_filter(&self, path: &Path) -> Result<bool, GitError> {
-        let attributes = self.git.invoke(
+        self.has_content_filter_cancellable(path, &Cancel::default())
+    }
+
+    /// Check the named content filter without leaving a Git child running on cancellation.
+    pub fn has_content_filter_cancellable(
+        &self,
+        path: &Path,
+        cancel: &Cancel,
+    ) -> Result<bool, GitError> {
+        let attributes = self.git.invoke_read(
             &[
                 "check-attr".into(),
                 "-z".into(),
@@ -71,8 +80,8 @@ impl Repository {
                 self.pathspec(path),
             ],
             &[],
-            Mode::Read,
             None,
+            cancel,
         )?;
         let mut fields = attributes.split(|&byte| byte == 0);
         match (

@@ -1364,6 +1364,9 @@ fn enabled_rule_table() {
             TypeScriptServerMenu,
             RestartServerWithMoreMemory,
             Git,
+            // Git History
+            GitShowHistory,
+            GitShowHistoryForSelection,
         ]))
         .copied()
         .collect()
@@ -1733,6 +1736,9 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RestartServerWithMoreMemory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        // Git History
+        GitShowHistory,
+        GitShowHistoryForSelection,
     ]
     .into_iter()
     .collect();

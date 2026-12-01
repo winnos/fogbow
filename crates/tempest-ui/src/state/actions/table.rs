@@ -282,6 +282,9 @@ macro_rules! action_table {
             RestartServerWithMoreMemory, "RestartServerWithMoreMemory", "Restart TypeScript Server with More Memory", None, None, 3, Some(server_out_of_memory), true;
             TypeScriptServerSettings, "TypeScriptServerSettings", "TypeScript Server Settings…", None, None, 3, Some(always), true;
             CodeStyleSettings, "CodeStyleSettings", "Code Style…", None, None, 3, Some(always), true;
+
+            GitShowHistory, "GitShowHistory", "Git: Show History", Some("Show History"), None, 4, Some(git_history_target), true;
+            GitShowHistoryForSelection, "GitShowHistoryForSelection", "Git: Show History for Selection", Some("Show History for Selection"), None, 4, Some(git_history_selection), true;
         }
     };
 }

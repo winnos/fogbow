@@ -34,6 +34,8 @@ pub struct PathHistoryEntry {
 pub struct RangeHistoryEntry {
     pub commit: CommitSummary,
     pub path: PathBuf,
+    /// The path in the parent when the commit both renamed and edited the selected lines.
+    pub previous_path: Option<PathBuf>,
     pub hunks: Vec<Hunk>,
 }
 
@@ -457,6 +459,7 @@ fn parse_range_history(
             entries.push(RangeHistoryEntry {
                 commit,
                 path: requested_path.to_owned(),
+                previous_path: None,
                 hunks: Vec::new(),
             });
             continue;
@@ -465,9 +468,16 @@ fn parse_range_history(
             let path = file
                 .new_path
                 .ok_or_else(|| GitError::Parse("missing range history path".into()))?;
+            let previous_path = file
+                .old_path
+                .filter(|old| old != &path)
+                .map(path_from_bytes)
+                .transpose()
+                .map_err(|error| GitError::Parse(error.to_string()))?;
             entries.push(RangeHistoryEntry {
                 commit: commit.clone(),
                 path: path_from_bytes(path).map_err(|error| GitError::Parse(error.to_string()))?,
+                previous_path,
                 hunks: file.hunks,
             });
         }

@@ -62,6 +62,13 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let history_scenes =
+        b"git-history-file\ngit-history-selection\ngit-editor-menu-git\ngit-tree-menu-git\n";
+    assert!(output.stdout.ends_with(history_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - history_scenes.len());
+
     let git_log_perf = b"perf-git-log\n";
     assert!(output.stdout.ends_with(git_log_perf));
     output

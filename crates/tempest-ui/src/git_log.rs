@@ -7,7 +7,9 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
-use tempest_git::{Cancel, ChangedFile, GitError, GraphRow, Head, LogPage, PathChange};
+use tempest_git::{
+    Cancel, ChangedFile, CommitSummary, GitError, GraphRow, Head, LogPage, PathChange,
+};
 
 use crate::{
     foundation::Foundation,
@@ -566,16 +568,8 @@ impl Foundation {
 
     fn git_log_row(&self, index: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let model = &self.git.log.model;
-        let s = &a.scales;
         let c = &a.theme.color;
-        let row = div()
-            .flex()
-            .items_center()
-            .w_full()
-            .h(length(s.metric.tree_row_height))
-            .gap(length(s.space.step_2))
-            .px(length(s.space.step_2))
-            .overflow_hidden();
+        let row = git_commit_row(a);
         let Some(entry) = model.rows.get(index) else {
             return row
                 .text_color(color(c.text_muted))
@@ -584,63 +578,26 @@ impl Foundation {
         };
         let previous = index.checked_sub(1).and_then(|index| model.rows.get(index));
         let selected = model.selected == Some(index);
-        row.id(("git-log-row", index))
+        let row = row
+            .id(("git-log-row", index))
             .debug_selector(move || format!("git-log-row-{index}"))
             .cursor_pointer()
             .when(selected, |row| row.bg(color(c.fill_selected)))
             .when(!selected, |row| {
                 row.hover(|style| style.bg(color(c.fill_hover)))
             })
-            .when(model.graph, |row| row.child(graph(entry, previous, a)))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w(length(s.space.step_0))
-                    .items_center()
-                    .gap(length(s.space.step_1))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .debug_selector(move || format!("git-log-subject-{index}"))
-                            .text_ellipsis()
-                            .child(entry.commit.subject.clone()),
-                    )
-                    .children(ref_chips(&entry.commit.refs).map(|chip| {
-                        let ink = match chip.kind {
-                            RefKind::Head => c.git_ref_head,
-                            RefKind::Branch => c.git_ref_branch,
-                            RefKind::Remote => c.git_ref_remote,
-                            RefKind::Tag => c.git_ref_tag,
-                        };
-                        div()
-                            .flex_shrink_0()
-                            .px(length(s.space.step_1))
-                            .rounded(length(s.radius.sm))
-                            .bg(color(c.surface_chrome))
-                            .text_size(length(s.typography.ui_sm.size))
-                            .text_color(color(ink))
-                            .child(chip.label.to_owned())
-                    })),
-            )
-            .child(
-                div()
-                    .text_ellipsis()
-                    .max_w(length(s.metric.commit_list_width / 2.))
-                    .text_color(color(c.text_secondary))
-                    .child(entry.commit.author_name.clone()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(color(c.text_secondary))
-                    .child(date_label(entry.commit.author_time)),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus_tool_window(crate::state::dock::ToolWindowId::Git, window, cx);
-                this.select_git_log_row(index, cx);
-            }))
-            .into_any_element()
+            .when(model.graph, |row| row.child(graph(entry, previous, a)));
+        git_commit_cells(
+            row,
+            &entry.commit,
+            div().debug_selector(move || format!("git-log-subject-{index}")),
+            a,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.focus_tool_window(crate::state::dock::ToolWindowId::Git, window, cx);
+            this.select_git_log_row(index, cx);
+        }))
+        .into_any_element()
     }
 
     fn git_log_details_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> impl IntoElement {
@@ -798,6 +755,67 @@ impl Foundation {
             }))
             .into_any_element()
     }
+}
+
+pub(crate) fn git_commit_row(a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    div()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(length(s.metric.tree_row_height))
+        .gap(length(s.space.step_2))
+        .px(length(s.space.step_2))
+        .overflow_hidden()
+}
+
+pub(crate) fn git_commit_cells(
+    row: Stateful<Div>,
+    commit: &CommitSummary,
+    subject: Div,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let s = &a.scales;
+    let c = &a.theme.color;
+    row.child(
+        div()
+            .flex()
+            .flex_1()
+            .min_w(length(s.space.step_0))
+            .items_center()
+            .gap(length(s.space.step_1))
+            .overflow_hidden()
+            .child(subject.text_ellipsis().child(commit.subject.clone()))
+            .children(ref_chips(&commit.refs).map(|chip| {
+                let ink = match chip.kind {
+                    RefKind::Head => c.git_ref_head,
+                    RefKind::Branch => c.git_ref_branch,
+                    RefKind::Remote => c.git_ref_remote,
+                    RefKind::Tag => c.git_ref_tag,
+                };
+                div()
+                    .flex_shrink_0()
+                    .px(length(s.space.step_1))
+                    .rounded(length(s.radius.sm))
+                    .bg(color(c.surface_chrome))
+                    .text_size(length(s.typography.ui_sm.size))
+                    .text_color(color(ink))
+                    .child(chip.label.to_owned())
+            })),
+    )
+    .child(
+        div()
+            .text_ellipsis()
+            .max_w(length(s.metric.commit_list_width / 2.))
+            .text_color(color(c.text_secondary))
+            .child(commit.author_name.clone()),
+    )
+    .child(
+        div()
+            .flex_shrink_0()
+            .text_color(color(c.text_secondary))
+            .child(date_label(commit.author_time)),
+    )
 }
 
 impl Foundation {

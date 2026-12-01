@@ -201,3 +201,5 @@ pub mod settings_dialog;
 pub mod git_window;
 
 pub mod git_log;
+
+pub mod git_history;
