@@ -476,3 +476,7 @@ mod postfix;
 mod settings_postfix;
 
 mod refactor_gen_perf;
+
+mod generate;
+#[cfg(test)]
+mod generate_tests;

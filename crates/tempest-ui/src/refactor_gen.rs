@@ -26,6 +26,7 @@ pub(crate) struct State {
     pub(crate) postfix_expression: Option<crate::postfix::Session>,
     pub(crate) postfix_settings_scroll: UniformListScrollHandle,
     pub(crate) postfix_scene_list: Option<(crate::state::documents::DocumentId, u64)>,
+    pub(crate) generate: Option<crate::generate::Session>,
 }
 
 pub(crate) fn script_language(path: &Path) -> Option<&'static tempest_syntax::LanguageConfig> {
@@ -41,6 +42,11 @@ pub(crate) fn register(
     el.when(ActionId::SurroundWith.spec().enabled(context, true), |el| {
         el.on_action(cx.listener(|this, _: &actions::SurroundWith, window, cx| {
             this.open_surround_with(window, cx);
+        }))
+    })
+    .when(ActionId::Generate.spec().enabled(context, true), |el| {
+        el.on_action(cx.listener(|this, _: &actions::Generate, window, cx| {
+            this.open_generate(window, cx);
         }))
     })
 }

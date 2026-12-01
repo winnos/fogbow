@@ -284,6 +284,7 @@ macro_rules! action_table {
             CodeStyleSettings, "CodeStyleSettings", "Code Style…", None, None, 3, Some(always), true;
             SurroundWith, "SurroundWith", "Surround With…", None, key("t", ALT | CMD), 6, Some(surround_with), true;
             PostfixTemplateSettings, "PostfixTemplateSettings", "Postfix Templates…", None, None, 6, Some(always), true;
+            Generate, "Generate", "Generate…", None, None, 6, Some(generate), true;
         }
     };
 }

@@ -16,6 +16,7 @@ pub(crate) enum Owned {
     Tsconfig(Vec<std::path::PathBuf>),
     SurroundWith,
     PostfixExpression,
+    Generate,
 }
 
 impl Foundation {
@@ -75,6 +76,7 @@ impl Foundation {
             Some(Owned::Tsconfig(_)) => self.tsconfig_chooser_key(key, window, cx),
             Some(Owned::SurroundWith) => self.surround_with_key(event, window, cx),
             Some(Owned::PostfixExpression) => self.postfix_expression_key(event, window, cx),
+            Some(Owned::Generate) => self.generate_key(key, window, cx),
             None => false,
         }
     }
@@ -107,6 +109,7 @@ impl Foundation {
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
             Owned::SurroundWith => self.render_surround_with(a, window, cx),
             Owned::PostfixExpression => self.render_postfix_expression(a, window, cx),
+            Owned::Generate => self.render_generate(a, window, cx),
         }
     }
 

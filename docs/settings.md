@@ -526,6 +526,7 @@ expanded when recent projects are available.
 | `CodeStyleSettings` | Code Style… | Unbound | Built |
 | `SurroundWith` | Surround With… | `alt-cmd-t` | Built |
 | `PostfixTemplateSettings` | Postfix Templates… | Unbound | Built |
+| `Generate` | Generate… | Unbound | Built |
 
 <!-- /actions -->
 

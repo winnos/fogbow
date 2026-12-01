@@ -202,3 +202,5 @@ pub mod refactor_gen_scenes;
 pub mod surround;
 
 pub mod postfix;
+
+pub mod generate;

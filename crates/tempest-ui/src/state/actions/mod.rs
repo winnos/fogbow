@@ -806,3 +806,7 @@ fn server_out_of_memory(c: &ActionContext) -> bool {
 fn surround_with(c: &ActionContext) -> bool {
     text_command(c) && c.script_document
 }
+
+fn generate(c: &ActionContext) -> bool {
+    text_command(c) && c.editor_region && c.script_document
+}
