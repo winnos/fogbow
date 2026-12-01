@@ -473,3 +473,10 @@ mod web_scenes_tests;
 mod web_lsp;
 mod web_settings_page;
 mod web_status;
+
+mod web_definition;
+#[cfg(test)]
+mod web_definition_tests;
+mod web_outline;
+#[cfg(test)]
+mod web_outline_tests;

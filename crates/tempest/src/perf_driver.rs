@@ -5067,6 +5067,9 @@ fn run_web<'a>(
             "300 submitted CSS scroll frames",
         )
         .await;
+        tempest_ui::web_perf::measure_structure_and_index(view, cx)
+            .await
+            .unwrap_or_else(|reason| fail(reason));
         cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
     })
 }

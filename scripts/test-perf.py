@@ -2732,6 +2732,13 @@ class WebTests(unittest.TestCase):
         return {
             'files': [{'path': '/tmp/Dự án thử/web-sample/perf/large.css', 'coloured': 12}],
             'scroll_samples': list(range(300, 0, -1)),
+            'web': {
+                'structure_rows': 20000,
+                'outline_build_ms': 17,
+                'structure_scroll_frames': list(range(1, 301)),
+                'cold_index_build_ms': 43,
+                'cold_index_copies': 3,
+            },
         }
 
     def test_opt_in(self):
@@ -2744,7 +2751,12 @@ class WebTests(unittest.TestCase):
 
     def test_scroll_reading_is_informational(self):
         values = perf.web_readings(self.record())
-        self.assertEqual(values, {'web_css_scroll_frame_p95': 285})
+        self.assertEqual(values, {
+            'web_css_scroll_frame_p95': 285,
+            'web_outline_build_ms': 17,
+            'web_structure_scroll_frame_p95': 285,
+            'web_stylesheet_index_cold_build_ms': 43,
+        })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
         self.assertIn('web_css_scroll_frame_p95 | informational | 285.000 ms | informational', rows)
@@ -2771,6 +2783,21 @@ class WebTests(unittest.TestCase):
         record['scroll_samples'][-1] = float('nan')
         with self.assertRaisesRegex(RuntimeError, 'invalid submission timings'):
             perf.web_readings(record)
+
+    def test_requires_all_structure_and_cold_index_readings(self):
+        for field, value, message in [
+            ('structure_rows', 19999, 'Structure list with 20,000 rows'),
+            ('outline_build_ms', None, 'measured outline build'),
+            ('structure_scroll_frames', [1] * 299, '300 valid submitted Structure'),
+            ('structure_scroll_frames', [1] * 299 + [float('nan')], 'valid submitted Structure'),
+            ('cold_index_copies', 2, 'three fixture copies'),
+            ('cold_index_build_ms', float('nan'), 'cold index build'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['web'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.web_readings(record)
 
 
 if __name__ == '__main__':

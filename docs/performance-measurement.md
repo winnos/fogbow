@@ -1752,3 +1752,15 @@ scroll frames with valid timings.
 | `web_css_scroll_frame_p95` | Draw start to frame submission during CSS editor scrolling, nearest-rank p95 | Informational |
 
 The result shows `NOT MEASURED` when the scenario is omitted.
+
+The same run opens the virtualized Structure tool window and scrolls its
+20,000 rows. It then builds a cold project stylesheet index with three copies
+of `perf/large.css` in the temporary fixture. The run requires all three
+copies to be indexed and at least 300 submitted Structure frames with a changed
+scroll offset.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_outline_build_ms` | Tree-sitter parse and outline data construction for the 20,000-rule stylesheet | Informational |
+| `web_structure_scroll_frame_p95` | Draw start to frame submission during Structure scrolling, nearest-rank p95 | Informational |
+| `web_stylesheet_index_cold_build_ms` | Project walk and stylesheet extraction with an empty cache on a utility worker | Informational |

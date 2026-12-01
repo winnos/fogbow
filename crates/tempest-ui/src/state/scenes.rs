@@ -3359,6 +3359,36 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::SettingsLanguages),
         ],
     },
+    Scene {
+        name: "web-css-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssStructure),
+        ],
+    },
+    Scene {
+        name: "web-html-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlStructure),
+        ],
+    },
+    Scene {
+        name: "web-css-definition-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssDefinitionChooser),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

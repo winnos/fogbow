@@ -137,3 +137,5 @@ mod qos_tests {
         assert_eq!(class, (libc::qos_class_t::QOS_CLASS_UTILITY as u32, 0));
     }
 }
+
+pub use index::visit_project_files;

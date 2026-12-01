@@ -1753,3 +1753,9 @@ the candidate window follows the active field.
 | `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
 | `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. **Web Languages** shows four status rows and Restart. | pending-manager |
 | `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. **Web Languages** shows four status rows and Restart. | pending-manager |
+| `web-css-structure` | Squall Dark | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
+| `web-css-structure` | Squall Light | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
+| `web-html-structure` | Squall Dark | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
+| `web-html-structure` | Squall Light | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
+| `web-css-definition-chooser` | Squall Dark | F12 on the CSS selector shows the SCSS and Less targets with project-relative paths. | pending-manager |
+| `web-css-definition-chooser` | Squall Light | F12 on the CSS selector shows the SCSS and Less targets with project-relative paths. | pending-manager |

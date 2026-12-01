@@ -504,3 +504,26 @@ Click the **CSS** or **HTML** status segment to see the server's state and any
 discovery reason. After installing a server, use **Restart Web Language
 Servers** to check again. **Web Languages Settings…** opens the status
 overview under **Languages → Web Languages**.
+
+### Structure and Go to Definition for stylesheets
+
+The Structure tool window and breadcrumbs use tree-sitter for CSS, SCSS, Less
+and HTML, including when a language server offers document symbols. Stylesheet
+rows include selectors, nested rules, at-rule blocks, custom properties,
+variables, mixins, SCSS functions and placeholders. HTML shows the element
+hierarchy with labels such as `main#content.card`. Power Save holds outline
+updates from edits until save.
+
+F12 finds stylesheet definitions for classes, custom properties, SCSS
+variables, mixins and placeholders, and Less variables and mixins. Class
+tokens in HTML `class` and static JSX `className` values also resolve. Tempest
+searches the current file first, then local `@use`, `@import` and `@forward`
+targets, then the project. It recognises Sass partials and directory index
+files. When a search tier has multiple targets, the chooser lists their
+project-relative paths. JSX without a stylesheet target falls through to
+TypeScript navigation.
+
+F12 builds or refreshes the index on a cancellable utility worker. Open dirty
+stylesheets supply their buffer contents. The walk respects `.gitignore` and
+skips symlinks, `node_modules` and common build output directories. Sass
+`pkg:` imports, remote imports and Less plugins are outside the local index.

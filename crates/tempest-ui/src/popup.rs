@@ -191,7 +191,11 @@ impl Foundation {
         );
         self.begin_popup(true, window, cx);
         self.close_signature();
-        symbols.ticket = Some(symbols.slot.begin(&self.symbol_target_current()));
+        symbols.ticket = Some(
+            symbols
+                .slot
+                .begin(&self.symbol_target_current(&symbols.origin)),
+        );
         self.popup = Some(Session {
             state,
             actions: Vec::new(),
@@ -209,11 +213,14 @@ impl Foundation {
         });
         cx.notify();
     }
-    pub(crate) fn symbol_target_current(&self) -> crate::state::requests::Current {
+    pub(crate) fn symbol_target_current(
+        &self,
+        origin: &crate::state::navigation::Request,
+    ) -> crate::state::requests::Current {
         let doc = self.documents.active();
         crate::state::requests::Current {
             session: self.lsp_epoch,
-            generation: self.lsp_status.connection.as_ref().map(|c| c.generation),
+            generation: self.definition_generation(origin),
             document: doc.map(|d| d.id),
             version: doc.map_or(0, |d| d.version),
             anchor: doc.map_or(crate::state::requests::Anchor::None, |d| {
@@ -939,7 +946,9 @@ impl Foundation {
                         return;
                     }
                     if symbols.ticket.as_ref().is_none_or(|ticket| {
-                        !symbols.slot.accepts(ticket, &self.symbol_target_current())
+                        !symbols
+                            .slot
+                            .accepts(ticket, &self.symbol_target_current(&symbols.origin))
                     }) {
                         return;
                     }

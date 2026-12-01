@@ -259,6 +259,7 @@ pub struct Foundation {
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
     pub(crate) web_lsp: crate::web_lsp::Host,
+    pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
 }
 
 impl Foundation {
@@ -498,6 +499,7 @@ impl Foundation {
             code_style: Default::default(),
             settings_dialog: None,
             web_lsp: Default::default(),
+            css_definitions: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1766,6 +1768,7 @@ impl Foundation {
             server_out_of_memory: self.next_server_memory_limit().is_some(),
             web_language_document: self.active_web_server_kind().is_some(),
             web_servers_restartable: self.web_servers_restartable(),
+            local_definition: self.local_definition_available(),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();

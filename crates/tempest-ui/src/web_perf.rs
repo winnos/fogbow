@@ -8,6 +8,7 @@ const SCROLL_SAMPLES: usize = 300;
 impl Foundation {
     pub fn open_perf_web_css(&mut self, cx: &mut Context<Self>) -> Option<()> {
         let path = self.web_document_path(CSS_FILE)?;
+        measurement::record(|m| m.web = Some(Default::default()));
         self.open_document(path, cx);
         Some(())
     }
@@ -25,4 +26,169 @@ impl Foundation {
 
 pub fn css_scroll_complete() -> bool {
     measurement::record(|m| m.scroll_samples.len() >= SCROLL_SAMPLES).unwrap_or(false)
+}
+
+const RULES: usize = 20_000;
+const CSS_COPIES: &[&str] = &["perf/copy-1.css", "perf/copy-2.css", "perf/copy-3.css"];
+
+pub(crate) fn measuring_outline(path: &Path) -> bool {
+    path.ends_with(CSS_FILE) && measurement::record(|m| m.web.is_some()).unwrap_or(false)
+}
+
+pub(crate) fn record_outline_build(elapsed: std::time::Duration) {
+    measurement::record(|m| {
+        if let Some(web) = &mut m.web {
+            web.outline_build_ms = Some(elapsed.as_secs_f64() * 1000.);
+        }
+    });
+}
+
+impl Foundation {
+    pub(crate) fn web_structure_paint(
+        &self,
+        rows: usize,
+    ) -> Option<impl gpui::IntoElement + use<>> {
+        use gpui::Styled;
+        let doc = self.documents.active()?;
+        if rows != RULES || !measuring_outline(&doc.path) {
+            return None;
+        }
+        let scroll = self.structure.scroll.clone();
+        Some(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let offset = f32::from(scroll.0.borrow().base_handle.offset().y);
+                    measurement::record(|m| {
+                        if let Some(web) = &mut m.web {
+                            web.structure_rows = rows;
+                            if web.scrolling {
+                                web.pending_structure = Some((measurement::now(), offset));
+                            }
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
+pub async fn measure_structure_and_index(
+    view: &gpui::Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<(), &'static str> {
+    use crate::state::{css_definitions::Index, dock::ToolWindowId};
+    use std::time::{Duration, Instant};
+
+    // The editor's scroll loop runs for its full window even when 300 samples
+    // arrive sooner on a high-refresh display.
+    let end = measurement::record(|m| m.scroll_window.take().map(|(_, end)| end)).flatten();
+    if let Some(end) = end {
+        let remaining = (end - measurement::now()).max(0.) / 1000.;
+        cx.background_executor()
+            .timer(Duration::from_secs_f64(remaining))
+            .await;
+    }
+    let root = cx
+        .update(|window, cx| {
+            view.update(cx, |view, cx| {
+                if !view.dock.showing(ToolWindowId::Structure) {
+                    view.toggle_tool_window(ToolWindowId::Structure, window, cx);
+                }
+                view.canonical_file_operation_root.clone()
+            })
+        })
+        .map_err(|_| "web perf window closed")?
+        .ok_or("web project root")?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if measurement::record(|m| {
+            m.web
+                .as_ref()
+                .is_some_and(|web| web.structure_rows == RULES && web.outline_build_ms.is_some())
+        })
+        .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("Structure did not paint all 20,000 CSS rules");
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    measurement::record(|m| m.web.as_mut().unwrap().scrolling = true);
+    cx.update(|window, _| scroll_structure_frame(window, view.clone(), 1))
+        .map_err(|_| "web perf window closed")?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !structure_scroll_complete() {
+        if Instant::now() >= deadline {
+            return Err("fewer than 300 submitted Structure scroll frames");
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    let incoming = crate::web_definition::stylesheet_worker(move |sender| {
+        let started = Instant::now();
+        let index = Index::build(&root, Default::default(), None, || sender.is_closed())
+            .ok()
+            .flatten()?;
+        let elapsed = started.elapsed().as_secs_f64() * 1000.;
+        let copies = CSS_COPIES
+            .iter()
+            .filter(|path| index.indexed(Path::new(path)))
+            .count();
+        Some((elapsed, copies))
+    })
+    .map_err(|_| "could not start the stylesheet worker")?;
+    let (elapsed, copies) = match futures::future::select(
+        incoming,
+        cx.background_executor().timer(Duration::from_secs(30)),
+    )
+    .await
+    {
+        futures::future::Either::Left((Ok(Some(measurement)), _)) => measurement,
+        _ => return Err("cold stylesheet index did not finish"),
+    };
+    if copies != CSS_COPIES.len() {
+        return Err("cold stylesheet index did not include the three fixture copies");
+    }
+    measurement::record(|m| {
+        let web = m.web.as_mut().unwrap();
+        web.scrolling = false;
+        web.cold_index_build_ms = Some(elapsed);
+        web.cold_index_copies = copies;
+    });
+    Ok(())
+}
+
+fn structure_scroll_complete() -> bool {
+    measurement::record(|m| {
+        m.web
+            .as_ref()
+            .is_some_and(|web| web.structure_scroll_frames.len() >= SCROLL_SAMPLES)
+    })
+    .unwrap_or(false)
+}
+
+fn scroll_structure_frame(window: &mut gpui::Window, view: gpui::Entity<Foundation>, step: usize) {
+    window.on_next_frame(move |window, cx| {
+        measurement::collect(cx);
+        if !window.is_window_active() || structure_scroll_complete() {
+            return;
+        }
+        view.update(cx, |view, cx| {
+            view.structure
+                .scroll
+                .scroll_to_item_strict((step * 17) % RULES, gpui::ScrollStrategy::Top);
+            cx.notify();
+        });
+        scroll_structure_frame(window, view, step + 1);
+        window.refresh();
+    });
 }

@@ -437,3 +437,6 @@ const CSS_SERVERS: &[ServerDefinition] = &[ServerDefinition {
     command: "vscode-css-language-server",
     args: &["--stdio"],
 }];
+
+pub mod css_index;
+pub mod web_symbols;

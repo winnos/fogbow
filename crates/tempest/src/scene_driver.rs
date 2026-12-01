@@ -1418,6 +1418,9 @@ fn advance_web_scene(
         return false;
     }
     if view.web_scene_ready(kind) {
+        if kind == tempest_ui::state::web_scenes::WebScene::CssDefinitionChooser {
+            view.arrange_web_scene(kind, window, cx);
+        }
         return true;
     }
     view.arrange_web_scene(kind, window, cx);

@@ -1914,6 +1914,8 @@ pub struct Measurement {
     pub large_untracked: Option<LargeUntrackedReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power_save: Option<PowerSaveReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2458,6 +2460,9 @@ impl Measurement {
                 }
                 self.previous_scroll_signal = Some(signal);
             }
+        }
+        if let Some(web) = &mut self.web {
+            web.submitted(draw_start, submitted);
         }
         if let Some(refactor) = &mut self.refactor {
             refactor.submitted(draw_start, submitted);
@@ -4689,4 +4694,51 @@ fn power_save_samples_require_the_edited_revision_in_a_submitted_frame() {
     assert_eq!(run.off_keystrokes, [6.]);
     assert_eq!(run.start_on(8.), None);
     assert_eq!(run.finish(), None);
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct WebReadings {
+    pub outline_build_ms: Option<f64>,
+    pub structure_rows: usize,
+    pub structure_scroll_frames: Vec<f64>,
+    pub cold_index_build_ms: Option<f64>,
+    pub cold_index_copies: usize,
+    #[serde(skip)]
+    pub scrolling: bool,
+    #[serde(skip)]
+    pub pending_structure: Option<(f64, f32)>,
+    #[serde(skip)]
+    last_structure_offset: f32,
+}
+
+impl WebReadings {
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some((painted, offset)) = self.pending_structure.take() else {
+            return;
+        };
+        if painted > submitted {
+            self.pending_structure = Some((painted, offset));
+        } else if painted >= started && offset != self.last_structure_offset {
+            self.last_structure_offset = offset;
+            self.structure_scroll_frames.push(submitted - started);
+        }
+    }
+}
+
+#[test]
+fn web_structure_scroll_requires_movement_in_a_submitted_frame() {
+    let mut m = Measurement {
+        web: Some(WebReadings::default()),
+        ..Measurement::default()
+    };
+    for (drawn, presented, paint) in [
+        (1., 3., Some((0., -20.))),
+        (4., 7., Some((6., -40.))),
+        (8., 10., Some((9., -40.))),
+        (11., 12., Some((11.5, -60.))),
+    ] {
+        m.web.as_mut().unwrap().pending_structure = paint;
+        m.submitted(drawn, presented, None, None);
+    }
+    assert_eq!(m.web.unwrap().structure_scroll_frames, [3., 1.]);
 }

@@ -198,6 +198,7 @@ pub struct ActionContext {
     pub server_out_of_memory: bool,
     pub web_language_document: bool,
     pub web_servers_restartable: bool,
+    pub local_definition: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -258,7 +259,8 @@ impl ActionSpec {
                         ActionId::NextRecentTab | ActionId::PreviousRecentTab
                     )))
             && handler_present
-            && self.enabled_rule.is_some_and(|rule| rule(context))
+            && (self.enabled_rule.is_some_and(|rule| rule(context))
+                || self.id == ActionId::GoToDefinition && context.local_definition)
     }
 
     pub fn effective_tooltip_shortcut(&self, keymap: &super::keymap::Keymap) -> Option<String> {

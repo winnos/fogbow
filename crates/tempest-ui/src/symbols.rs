@@ -46,8 +46,10 @@ impl Foundation {
         true
     }
     pub(crate) fn symbol_current(&self, kind: SymbolList) -> Current {
-        if kind == SymbolList::Targets {
-            return self.symbol_target_current();
+        if kind == SymbolList::Targets
+            && let Some(symbols) = self.popup.as_ref().and_then(|popup| popup.symbols.as_ref())
+        {
+            return self.symbol_target_current(&symbols.origin);
         }
         let doc = self.documents.active();
         if kind == SymbolList::Workspace {

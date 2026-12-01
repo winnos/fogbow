@@ -98,26 +98,41 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if self.start_web_definition(cx) {
+            return true;
+        }
+        self.go_to_server_definition(cx)
+    }
+
+    pub(crate) fn go_to_server_definition(&mut self, cx: &mut Context<Self>) -> bool {
         self.sync_language_server(cx);
-        let connection = self.lsp_status.connection.as_ref().unwrap();
+        let Some(connection) = self.lsp_status.connection.as_ref() else {
+            return false;
+        };
+        let Some(session) = self.lsp_session.as_ref() else {
+            return false;
+        };
         let Some(request) = self
             .navigation
             .request(&self.documents, connection.generation)
         else {
             return false;
         };
-        let doc = self.documents.active().unwrap();
+        let Some(doc) = self.documents.active().filter(|doc| {
+            doc.key()
+                .is_some_and(|key| self.lsp_attached.get(&doc.id) == Some(key))
+                && doc.server_snapshot().is_some()
+        }) else {
+            return false;
+        };
         let (reply, incoming) = tokio::sync::oneshot::channel();
-        self.lsp_session
-            .as_ref()
-            .unwrap()
-            .send(Command::Definition {
-                key: doc.key().unwrap().clone(),
-                byte: doc.selections.selections[0].head,
-                version: doc.version,
-                generation: request.generation,
-                reply,
-            });
+        session.send(Command::Definition {
+            key: doc.key().unwrap().clone(),
+            byte: doc.selections.selections[0].head,
+            version: doc.version,
+            generation: request.generation,
+            reply,
+        });
         self.definition_pending += 1;
         let measured = crate::measurement::record(|m| {
             m.definition_requests
@@ -373,8 +388,20 @@ impl Foundation {
             && self.navigation.current(
                 request,
                 &self.documents,
-                self.lsp_status.connection.as_ref().map(|c| c.generation),
+                self.definition_generation(request),
             )
+    }
+    pub(crate) fn definition_generation(&self, request: &Request) -> Option<u64> {
+        if request.generation == crate::web_definition::LOCAL_DEFINITION_GENERATION {
+            self.canonical_file_operation_root
+                .as_ref()
+                .map(|_| request.generation)
+        } else {
+            self.lsp_status
+                .connection
+                .as_ref()
+                .map(|connection| connection.generation)
+        }
     }
     pub(crate) fn activate_configured_navigation(
         &mut self,

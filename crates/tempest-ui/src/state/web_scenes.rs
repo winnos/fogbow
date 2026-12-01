@@ -8,6 +8,9 @@ pub enum WebScene {
     CssStatusReady,
     StatusNotInstalled,
     SettingsLanguages,
+    CssStructure,
+    HtmlStructure,
+    CssDefinitionChooser,
 }
 
 impl WebScene {
@@ -21,6 +24,9 @@ impl WebScene {
             | Self::CssStatusReady
             | Self::StatusNotInstalled
             | Self::SettingsLanguages => "styles/app.css",
+            Self::CssStructure => "styles/theme.scss",
+            Self::HtmlStructure => "index.html",
+            Self::CssDefinitionChooser => "styles/app.css",
         }
     }
 }

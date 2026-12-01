@@ -72,6 +72,11 @@ impl Foundation {
                     .settings_dialog
                     .as_ref()
                     .is_some_and(|dialog| dialog.page == Page::WebLanguages),
+                WebScene::CssStructure | WebScene::HtmlStructure => {
+                    self.structure_presentation_ready()
+                        && self.structure.model.visible().selected().is_some()
+                }
+                WebScene::CssDefinitionChooser => self.web_definition_chooser_ready(),
                 _ => true,
             }
     }
@@ -139,6 +144,42 @@ impl Foundation {
                 self.open_settings_dialog(Page::WebLanguages, window, cx);
                 self.hold_scene_caret(cx);
             }
+            WebScene::CssStructure | WebScene::HtmlStructure
+                if !self.dock.showing(ToolWindowId::Structure) =>
+            {
+                let doc = self.documents.active().unwrap();
+                let text = doc.buffer.as_ref().unwrap().to_string();
+                let anchor = if scene == WebScene::CssStructure {
+                    "&:focus-visible"
+                } else {
+                    "<main"
+                };
+                if let Some(byte) = text.find(anchor) {
+                    self.select_at(byte + 1, false, false, cx);
+                }
+                self.toggle_tool_window(ToolWindowId::Structure, window, cx);
+                self.hold_scene_caret(cx);
+            }
+            WebScene::CssDefinitionChooser
+                if self.popup.is_none() && !self.definition_pending() =>
+            {
+                let source = self
+                    .documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .to_string();
+                if let Some(card) = source.find(".card") {
+                    self.select_at(card + 1, false, false, cx);
+                    self.go_to_definition(cx);
+                    self.hold_scene_caret(cx);
+                }
+            }
+            WebScene::CssDefinitionChooser if self.web_definition_chooser_ready() => {
+                self.hold_scene_caret(cx);
+            }
             _ => {}
         }
     }
@@ -184,5 +225,19 @@ impl Foundation {
             doc.buffer.as_ref().unwrap().snapshot(),
             Encoding::Utf8,
         );
+    }
+}
+
+impl Foundation {
+    fn web_definition_chooser_ready(&self) -> bool {
+        !self.definition_pending()
+            && self
+                .popup
+                .as_ref()
+                .and_then(|popup| popup.symbols.as_ref())
+                .is_some_and(|symbols| {
+                    symbols.kind == crate::state::symbols::SymbolList::Targets
+                        && symbols.rows.len() == 2
+                })
     }
 }

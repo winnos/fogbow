@@ -599,6 +599,8 @@ def process_limit(scenario, snippet=False):
         return sum(LANGUAGE_PHASE_BUDGETS.values()) + LANGUAGE_PROCESS_OVERHEAD
     if scenario == 'perf-usages':
         return 125
+    if scenario == 'perf-web':
+        return 80
     return 180 if scenario == 'perf-completion' else 45
 
 
@@ -847,7 +849,12 @@ EDIT_ASSIST_INFORMATIONAL_ROWS = {
     'move_chooser_filter_keystroke_p95': 10,
 }
 POWER_SAVE_INFORMATIONAL_ROWS = {'power_save_off_keystroke_p95': 10, 'power_save_on_keystroke_p95': 10}
-WEB_INFORMATIONAL_ROWS = {'web_css_scroll_frame_p95': None}
+WEB_INFORMATIONAL_ROWS = {
+    'web_css_scroll_frame_p95': None,
+    'web_outline_build_ms': None,
+    'web_structure_scroll_frame_p95': None,
+    'web_stylesheet_index_cold_build_ms': None,
+}
 
 def fold_readings(record):
     if record is None:
@@ -1294,7 +1301,21 @@ def web_readings(record):
         raise RuntimeError(f'{name} requires at least 300 submitted scroll frames')
     if not all(map(search_timing, samples)):
         raise RuntimeError(f'{name} has invalid submission timings')
-    return {name: sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]}
+    readings = {name: sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]}
+    web = record.get('web')
+    if not isinstance(web, dict) or web.get('structure_rows') != 20000:
+        raise RuntimeError('perf-web requires a Structure list with 20,000 rows')
+    if not search_timing(web.get('outline_build_ms')):
+        raise RuntimeError('perf-web requires a measured outline build')
+    scroll = web.get('structure_scroll_frames')
+    if not isinstance(scroll, list) or len(scroll) < 300 or not all(map(search_timing, scroll)):
+        raise RuntimeError('perf-web requires at least 300 valid submitted Structure scroll frames')
+    if web.get('cold_index_copies') != 3 or not search_timing(web.get('cold_index_build_ms')):
+        raise RuntimeError('perf-web requires a cold index build on three fixture copies')
+    readings['web_outline_build_ms'] = web['outline_build_ms']
+    readings['web_structure_scroll_frame_p95'] = sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1]
+    readings['web_stylesheet_index_cold_build_ms'] = web['cold_index_build_ms']
+    return readings
 
 
 def test_tree_readings(record):
@@ -1981,6 +2002,9 @@ def run_set(destination, scenarios, identity, window, options):
         if 'perf-web' in scenarios:
             web_fixture = shutil.copytree(web_source, Path(copy, 'web-sample'),
                                           symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+            for copy_number in range(1, 4):
+                shutil.copyfile(web_fixture / 'perf/large.css',
+                                web_fixture / f'perf/copy-{copy_number}.css')
         if options.diagnostic:
             diagnostic = run_diagnostic(destination, fixture, identity, window, options, display)
             if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
