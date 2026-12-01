@@ -566,10 +566,16 @@ impl Foundation {
                 let file =
                     path.map_or_else(|| "Untitled".into(), |path| path.display().to_string());
                 let formatter = match style.formatter {
-                    Formatter::Prettier => "Prettier",
-                    Formatter::TypeScript => "TypeScript",
+                    Formatter::Prettier => "formatted by Prettier",
+                    Formatter::TypeScript if self.prettier_selected_for(doc) && refreshing => {
+                        "Prettier selected"
+                    }
+                    Formatter::TypeScript if self.prettier_selected_for(doc) => {
+                        "Prettier selected (unavailable)"
+                    }
+                    Formatter::TypeScript => "formatted by TypeScript",
                 };
-                format!("{file} · formatted by {formatter}")
+                format!("{file} · {formatter}")
             },
         );
         CodeStylePage {

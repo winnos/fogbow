@@ -511,6 +511,37 @@ fn an_untrusted_folder_says_tools_are_not_read(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_declared_missing_prettier_is_shown_as_selected_and_unavailable(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut work = style_workbench(directory.path(), true, cx);
+    work.update(|view, _, cx| {
+        let mut settings = view.settings.clone();
+        settings.prettier_enabled = true;
+        view.apply_settings(Ok(settings), cx);
+    });
+    work.write("package.json", r#"{"devDependencies":{"prettier":"3"}}"#);
+    let path = work.write("a.ts", "const foo = 1;");
+    work.open(&path);
+    wait_for_indent(&mut work, "4");
+    work.until(
+        "Reformat is available through the declared formatter",
+        |work| work.read(|view, _| view.action_context().can_reformat),
+    );
+    work.keys("alt-cmd-l");
+    work.until("Reformat reports the missing Prettier", |work| {
+        work.read(|view, _| {
+            view.code_quality
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.0.contains("Project-local prettier was not found"))
+        })
+    });
+    open_code_style(&mut work);
+    let header = work.read(|view, _| view.code_style_page_data().header);
+    assert_eq!(header, "a.ts · Prettier selected (unavailable)");
+}
+
+#[gpui::test]
 fn the_page_follows_a_config_save_while_open(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler;
 
