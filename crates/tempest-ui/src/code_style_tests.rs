@@ -234,7 +234,41 @@ fn eslint_indent_four_drives_enter_without_prettier(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn before_resolution_and_when_untrusted_indentation_is_todays(cx: &mut TestAppContext) {
+fn tabs_use_the_tab_width_before_resolution_and_regardless_of_trust(cx: &mut TestAppContext) {
+    for trusted in [true, false] {
+        let (_fixture, mut work) = project(cx, None, false, trusted);
+        work.write(
+            ".editorconfig",
+            "[*]\nindent_style=tab\nindent_size=6\ntab_width=3\n",
+        );
+        let path = work.write("a.ts", "");
+        let id = work.open(&path);
+        work.until("code style settles", |work| {
+            work.read(|view, _| view.code_style_settled())
+        });
+        assert_eq!(indent(&work, id), (3, 3, false), "trusted = {trusted}");
+    }
+    // Hold the external resolution open to check the fallback independently.
+    let (_fixture, mut work) = project(cx, Some(SLOW_PRETTIER), false, true);
+    work.write(
+        ".editorconfig",
+        "[*]\nindent_style=tab\nindent_size=6\ntab_width=3\n",
+    );
+    let (path, id) = open_slow(&mut work, "slow");
+    let _ = pid(&mut work, "slow");
+    assert_eq!(
+        indent(&work, id),
+        (3, 3, false),
+        "before resolution: {path:?}"
+    );
+    work.write("slow.release", "4");
+    work.until("style settles after release", |work| {
+        work.read(|view, _| view.code_style_settled())
+    });
+}
+
+#[gpui::test]
+fn untrusted_style_resolution_does_not_read_external_tools(cx: &mut TestAppContext) {
     let (_fixture, mut work) = project(cx, Some(SLOW_PRETTIER), false, false);
     work.write(
         ".editorconfig",
@@ -242,11 +276,10 @@ fn before_resolution_and_when_untrusted_indentation_is_todays(cx: &mut TestAppCo
     );
     let path = work.write("a.ts", "");
     let id = work.open(&path);
-    assert_eq!(indent(&work, id), (6, 3, false));
     work.until("untrusted style settles", |work| {
         work.read(|view, _| view.code_style_settled())
     });
-    assert_eq!(indent(&work, id), (6, 3, false));
+    assert!(work.read(|view, _| view.documents.get(id).unwrap().code_style.is_none()));
     assert!(!work.root.join("start-order").exists());
 }
 

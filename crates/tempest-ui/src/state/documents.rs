@@ -116,16 +116,22 @@ impl Document {
                 insert_spaces,
             };
         }
+        let insert_spaces = config
+            .and_then(|c| c.insert_spaces)
+            .unwrap_or(settings.insert_spaces);
+        let use_tab_width = !insert_spaces
+            && self.valid_utf8
+            && self.mode.language_features_enabled()
+            && super::test_subject::is_script_path(&self.path);
         Indentation {
             size: match config.and_then(|c| c.indent_size) {
+                _ if use_tab_width => tab_width,
                 Some(IndentSize::Columns(size)) => size as usize,
                 Some(IndentSize::TabWidth) => tab_width,
                 None => settings.tab_size as usize,
             },
             tab_width,
-            insert_spaces: config
-                .and_then(|c| c.insert_spaces)
-                .unwrap_or(settings.insert_spaces),
+            insert_spaces,
         }
     }
     pub fn syntax_snapshot(&self) -> Option<Buffer> {
