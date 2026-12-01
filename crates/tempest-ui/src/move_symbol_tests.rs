@@ -730,3 +730,34 @@ fn move_symbol_is_disabled_in_the_native_menu_at_a_local_name(cx: &mut TestAppCo
         );
     });
 }
+
+#[gpui::test]
+fn move_symbol_can_target_a_barrel_that_reexports_the_source(cx: &mut TestAppContext) {
+    run_at(
+        cx,
+        &[MOVE],
+        "export function area() { return 6; }\nexport const keep = 1;\n",
+        "area",
+        |work, fixture, source| {
+            let destination = work.write("geometry.ts", "export * from './barrel.js';\n");
+            work.write("barrel.ts", "export * from './shapes.js';\n");
+            reply_with_move(fixture, source, &destination, false);
+            open_chooser(work);
+            query(work, "geometry");
+            work.keys("enter");
+            work.until("destination check settles", |work| {
+                work.read(|view, _| {
+                    view.move_symbol().is_none()
+                        || view
+                            .move_symbol()
+                            .is_some_and(|session| session.message.is_some())
+                })
+            });
+            assert!(
+                !execute(fixture).is_empty(),
+                "source re-export blocked the move"
+            );
+            assert_preview(work, fixture, &destination);
+        },
+    );
+}

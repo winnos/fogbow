@@ -349,6 +349,7 @@ fn imports_source(specifier: &str, destination: &Path, source: &Path) -> bool {
 pub(crate) fn wildcard_conflict(
     moved: &Moved,
     target: &top_level::Module,
+    source: &Path,
     destination: &Path,
     label: &Path,
     open_buffers: &HashMap<PathBuf, Buffer>,
@@ -388,17 +389,28 @@ pub(crate) fn wildcard_conflict(
                 .map(|text| Buffer::new(&text))
         });
         let Some(buffer) = buffer else { continue };
-        let Some(tree) = parse(&path, &buffer) else {
+        let Some(language) = language_for_path(&path) else {
             continue;
         };
-        let module = top_level::scan(&tree, &buffer);
+        let Ok(syntax) = SyntaxState::new(language, &buffer) else {
+            continue;
+        };
+        let module = top_level::scan(&syntax.snapshot(), &buffer);
+        let from_source = path == source;
         if let Some(name) = moved.names.iter().find(|name| {
-            name.as_str() != "default"
-                && (module.exports.iter().any(|item| &item.name == *name)
-                    || module
-                        .declarations
-                        .iter()
-                        .any(|item| item.exported && &item.name == *name))
+            if name.as_str() == "default" {
+                return false;
+            }
+            module.exports.iter().any(|item| {
+                &item.name == *name
+                    && (!from_source
+                        || item.module.is_some()
+                        || aliases_local_export(&syntax, &buffer, name))
+            }) || (!from_source
+                && module
+                    .declarations
+                    .iter()
+                    .any(|item| item.exported && &item.name == *name))
         }) {
             return Some(format!("{name} is already exported in {}", label.display()));
         }
@@ -407,6 +419,32 @@ pub(crate) fn wildcard_conflict(
         }
     }
     None
+}
+
+fn aliases_local_export(syntax: &SyntaxState, buffer: &Buffer, name: &str) -> bool {
+    let root = syntax.tree().root_node();
+    root.named_children(&mut root.walk()).any(|statement| {
+        statement.kind() == "export_statement"
+            && statement.child_by_field_name("source").is_none()
+            && statement
+                .named_children(&mut statement.walk())
+                .any(|clause| {
+                    clause.kind() == "export_clause"
+                        && clause.named_children(&mut clause.walk()).any(|specifier| {
+                            let Some(alias) = specifier.child_by_field_name("alias") else {
+                                return false;
+                            };
+                            let Some(local) = specifier.child_by_field_name("name") else {
+                                return false;
+                            };
+                            buffer.slice(alias.byte_range()).is_ok_and(|alias| {
+                                alias.to_string().trim_matches(['\'', '"']) == name
+                            }) && buffer.slice(local.byte_range()).is_ok_and(|local| {
+                                !local.chunks().flat_map(str::bytes).eq(name.bytes())
+                            })
+                        })
+                })
+    })
 }
 
 fn resolve_relative_module(
@@ -517,13 +555,56 @@ mod tests {
                 names: vec![name.into()],
                 ..Moved::default()
             };
-            wildcard_conflict(&moved, &barrel, &target, label, &HashMap::new())
+            wildcard_conflict(
+                &moved,
+                &barrel,
+                &root.join("source.ts"),
+                &target,
+                label,
+                &HashMap::new(),
+            )
         };
         assert_eq!(
             check("area").as_deref(),
             Some("area is already exported in target.ts")
         );
         assert_eq!(check("size"), None);
+    }
+
+    #[test]
+    fn wildcard_exports_follow_other_bindings_reexported_by_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let source = root.join("source.ts");
+        let target = root.join("target.ts");
+        fs::write(root.join("other.ts"), "export const area = 1;").unwrap();
+        let barrel = module(&target, "export * from './source.js';");
+        let moved = Moved {
+            names: vec!["area".into()],
+            ..Moved::default()
+        };
+        let conflict_for = |reexport| {
+            fs::write(&source, format!("const area = 2;\n{reexport}")).unwrap();
+            wildcard_conflict(
+                &moved,
+                &barrel,
+                &source,
+                &target,
+                Path::new("target.ts"),
+                &HashMap::new(),
+            )
+        };
+        assert_eq!(conflict_for("export { area };"), None);
+        for reexport in [
+            "export * from './other.js';",
+            "export { area } from './other.js';",
+            "const other = 3; export { other as area };",
+        ] {
+            assert_eq!(
+                conflict_for(reexport).as_deref(),
+                Some("area is already exported in target.ts"),
+            );
+        }
     }
 
     #[test]

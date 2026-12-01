@@ -100,6 +100,7 @@ impl Destination {
                             model::wildcard_conflict(
                                 &choices.moved,
                                 &target,
+                                source,
                                 &path,
                                 &relative,
                                 &open_buffers,
