@@ -1,9 +1,102 @@
 //! Commit paging, selection and row geometry for the Git Log.
 
-use tempest_git::{CommitDetails, Edge, EdgeKind, GraphRow, LogCursor, LogPage};
+use std::path::PathBuf;
+
+use tempest_git::{
+    CommitDetails, Edge, EdgeKind, GraphRow, LogCursor, LogFilter, LogPage, LogQuery, LogRefs,
+};
 
 pub const PAGE: usize = 2_000;
 pub const PREFETCH: usize = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Branch,
+    Author,
+    Path,
+    Text,
+}
+
+impl Field {
+    pub(crate) const ALL: [Self; 4] = [Self::Branch, Self::Author, Self::Path, Self::Text];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Branch => "Branch",
+            Self::Author => "Author",
+            Self::Path => "Path",
+            Self::Text => "Text",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filters {
+    pub branch: Option<String>,
+    pub author: Option<String>,
+    pub path: Option<PathBuf>,
+    pub text: Option<String>,
+}
+
+impl Filters {
+    pub fn query(&self, limit: usize) -> (LogQuery, LogFilter) {
+        let refs = self
+            .branch
+            .as_ref()
+            .map_or(LogRefs::All, |name| LogRefs::Refs(vec![name.clone()]));
+        (
+            LogQuery { refs, limit },
+            LogFilter {
+                author: self.author.clone(),
+                paths: self.path.iter().cloned().collect(),
+                text: self.text.clone(),
+            },
+        )
+    }
+
+    pub fn shows_graph(&self) -> bool {
+        self.author.is_none() && self.text.is_none()
+    }
+
+    pub(crate) fn value(&self, field: Field) -> Option<&str> {
+        match field {
+            Field::Branch => self.branch.as_deref(),
+            Field::Author => self.author.as_deref(),
+            Field::Path => self.path.as_deref().and_then(std::path::Path::to_str),
+            Field::Text => self.text.as_deref(),
+        }
+    }
+
+    pub fn chips(&self) -> Vec<(Field, String)> {
+        Field::ALL
+            .into_iter()
+            .filter_map(|field| {
+                let value = self.value(field)?;
+                let label = if field == Field::Branch {
+                    branch_label(value).unwrap_or(value)
+                } else {
+                    value
+                };
+                Some((field, label.to_owned()))
+            })
+            .collect()
+    }
+
+    pub fn clear(&mut self, field: Field) {
+        match field {
+            Field::Branch => self.branch = None,
+            Field::Author => self.author = None,
+            Field::Path => self.path = None,
+            Field::Text => self.text = None,
+        }
+    }
+}
+
+pub(crate) fn branch_label(reference: &str) -> Option<&str> {
+    reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/remotes/"))
+}
 
 #[derive(Default)]
 pub struct LogModel {
@@ -202,7 +295,7 @@ pub fn graph_cell(previous: Option<&GraphRow>, row: &GraphRow, cap: u16) -> Grap
 pub(crate) mod tests {
     use super::*;
     use crate::git_test_support::Fixture;
-    use tempest_git::{CommitSummary, LogQuery, LogRefs};
+    use tempest_git::CommitSummary;
 
     pub(crate) fn row(oid: &str) -> GraphRow {
         GraphRow {
@@ -379,5 +472,75 @@ pub(crate) mod tests {
         assert_eq!(cell.width, 8);
         assert_eq!(cell.dot, None);
         assert_eq!(cell.outgoing.len(), 1);
+    }
+
+    #[test]
+    fn author_or_text_filters_hide_the_graph() {
+        for filters in [
+            Filters {
+                author: Some("An Nguyen".into()),
+                ..Filters::default()
+            },
+            Filters {
+                text: Some("cache".into()),
+                ..Filters::default()
+            },
+        ] {
+            assert!(!filters.shows_graph());
+            let (_, query) = filters.query(PAGE);
+            assert_eq!(query.author, filters.author);
+            assert_eq!(query.text, filters.text);
+        }
+    }
+
+    #[test]
+    fn a_path_filter_keeps_the_graph() {
+        let filters = Filters {
+            path: Some("src/cache.ts".into()),
+            ..Filters::default()
+        };
+        assert!(filters.shows_graph());
+        assert_eq!(filters.query(PAGE).1.paths, [PathBuf::from("src/cache.ts")]);
+    }
+
+    #[test]
+    fn a_branch_filter_maps_to_named_refs() {
+        let filters = Filters {
+            branch: Some("refs/remotes/origin/main".into()),
+            ..Filters::default()
+        };
+        assert_eq!(
+            filters.query(PAGE).0.refs,
+            LogRefs::Refs(vec!["refs/remotes/origin/main".into()])
+        );
+        assert_eq!(
+            filters.chips(),
+            [(Field::Branch, String::from("origin/main"))]
+        );
+    }
+
+    #[test]
+    fn clearing_the_last_chip_restores_the_unfiltered_query() {
+        let mut filters = Filters {
+            branch: Some("refs/heads/main".into()),
+            author: Some("An Nguyen".into()),
+            path: Some("src/cache.ts".into()),
+            text: Some("cache".into()),
+        };
+        for (field, _) in filters.chips() {
+            filters.clear(field);
+        }
+        assert!(filters.chips().is_empty());
+        assert!(filters.shows_graph());
+        assert_eq!(
+            filters.query(PAGE),
+            (
+                LogQuery {
+                    refs: LogRefs::All,
+                    limit: PAGE
+                },
+                LogFilter::default()
+            )
+        );
     }
 }

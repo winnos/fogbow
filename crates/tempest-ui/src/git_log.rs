@@ -1,38 +1,44 @@
 //! Virtualized Git Log and the selected commit's details.
 
 use std::{
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{prelude::*, *};
-use tempest_git::{
-    Cancel, ChangedFile, GitError, GraphRow, Head, LogFilter, LogPage, LogQuery, LogRefs,
-    PathChange,
-};
+use tempest_git::{Cancel, ChangedFile, GitError, GraphRow, Head, LogPage, PathChange};
 
 use crate::{
     foundation::Foundation,
     git::ReadOutcome,
+    owned_popup::Owned,
+    popup::highlight,
     state::{
+        dock::ToolWindowId,
         documents::DocumentId,
         git::Repo,
         git_log::{
-            DetailsModel, GraphCell, LogModel, PAGE, RefKind, date_label, graph_cell, index_of,
-            ref_chips,
+            DetailsModel, Field, Filters, GraphCell, LogModel, PAGE, RefKind, branch_label,
+            date_label, graph_cell, index_of, ref_chips,
         },
         git_view::{RevisionPair, short_oid},
         git_window::Tab,
         menu::relative_path,
+        popup::{Effect, Item, ListState, Popup},
     },
-    theme_adapter::{ThemeAdapter, color, length},
+    theme_adapter::{ThemeAdapter, color, length, shadow},
 };
+
+const FILTER_DEBOUNCE: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub(crate) struct Host {
     pub(crate) model: LogModel,
     pub(crate) details: DetailsModel,
     pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) filters: Filters,
+    filter_timer: Option<(u64, u64, Task<()>)>,
     files_scroll: UniformListScrollHandle,
     refs: Option<Fingerprint>,
     read: Option<(Cancel, Request)>,
@@ -60,6 +66,19 @@ struct Fingerprint {
     refs: Vec<u8>,
 }
 
+impl Fingerprint {
+    fn branches(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.refs.split(|byte| *byte == b'\n').filter_map(|line| {
+            // for-each-ref emits the ref name, target and optional symbolic destination.
+            let (reference, rest) = std::str::from_utf8(line).ok()?.split_once(' ')?;
+            let (_, symbolic_target) = rest.split_once(' ')?;
+            let label = branch_label(reference)?;
+            (symbolic_target.is_empty() || reference.starts_with("refs/heads/"))
+                .then_some((reference, label))
+        })
+    }
+}
+
 enum Response {
     Refs(Fingerprint),
     FirstPage(Fingerprint, LogPage),
@@ -69,6 +88,16 @@ enum Response {
 impl Host {
     pub(crate) fn idle(&self) -> bool {
         self.read.is_none() && self.details_read.is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_cancel(&self) -> Option<Cancel> {
+        self.read.as_ref().map(|(cancel, _)| cancel.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn filter_debouncing(&self) -> bool {
+        self.filter_timer.is_some()
     }
 
     fn page_size(&self) -> usize {
@@ -151,6 +180,12 @@ impl Foundation {
         let log = &mut self.git.log;
         let limit = log.page_size();
         let count = log.model.rows.len().max(limit);
+        let (query, mut filter) = log.filters.query(count);
+        if let Some(root) = self.canonical_file_operation_root.as_ref() {
+            for path in &mut filter.paths {
+                *path = root.join(&*path);
+            }
+        }
         let cursor = if matches!(request, Request::More) {
             log.model.cursor.clone()
         } else {
@@ -184,14 +219,7 @@ impl Foundation {
                 if matches!(request, Request::Probe) {
                     return Ok(Response::Refs(fingerprint));
                 }
-                let page = repo.log_filtered(
-                    &LogQuery {
-                        refs: LogRefs::All,
-                        limit: count,
-                    },
-                    &LogFilter::default(),
-                    cancel,
-                )?;
+                let page = repo.log_filtered(&query, &filter, cancel)?;
                 Ok(Response::FirstPage(fingerprint, page))
             },
             move |this, outcome, cx| {
@@ -223,6 +251,7 @@ impl Foundation {
         }
         log.read = None;
         log.model.loading = false;
+        let mut branches_changed = false;
         match outcome {
             ReadOutcome::Done(Ok(Response::Refs(refs))) => {
                 if log.refs.as_ref() != Some(&refs) {
@@ -236,6 +265,7 @@ impl Foundation {
                     .rows
                     .get(log.top(height))
                     .map(|row| row.commit.oid.clone());
+                branches_changed = log.refs.as_ref() != Some(&refs);
                 log.refs = Some(refs);
                 let revealed_pending = self.adopt_git_log(generation, page, true);
                 let log = &self.git.log;
@@ -250,6 +280,7 @@ impl Foundation {
                 self.adopt_git_log(generation, page, false);
             }
             ReadOutcome::Done(Err(error)) => {
+                branches_changed = log.refs.is_none();
                 log.model.error = Some(format!("Could not read Git Log: {error}"));
             }
             ReadOutcome::Dropped | ReadOutcome::Cancelled => match request {
@@ -263,6 +294,10 @@ impl Foundation {
             },
         }
         self.load_git_log(cx);
+        if branches_changed && matches!(self.owned_popup(), Some(Owned::LogFilter(Field::Branch))) {
+            let items = self.log_branch_items();
+            self.popup.as_mut().unwrap().state.set_items(items);
+        }
         cx.notify();
     }
 
@@ -452,6 +487,8 @@ impl Foundation {
         let status = log.model.error.as_deref().or_else(|| {
             (count == 0).then_some(if log.model.loading {
                 "Loading commits…"
+            } else if log.filters != Filters::default() {
+                "No commits match the filters"
             } else {
                 "No commits yet"
             })
@@ -472,10 +509,11 @@ impl Foundation {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .flex_shrink_0()
                             .items_center()
                             .gap(length(s.space.step_2))
-                            .h(length(s.metric.diff_header_height))
+                            .min_h(length(s.metric.diff_header_height))
                             .px(length(s.space.step_2))
                             .border_b(length(s.border.hairline))
                             .border_color(color(c.border_subtle))
@@ -493,8 +531,12 @@ impl Foundation {
                                         cx.notify();
                                     })),
                             )
+                            .children(
+                                Field::ALL.map(|field| self.git_log_filter_button(field, a, cx)),
+                            )
                             .children((count > 0).then_some(status).flatten().map(str::to_owned)),
                     )
+                    .children(self.git_log_filter_chips(a, cx))
                     .child(if count == 0 {
                         let status = status.unwrap_or("No commits yet").to_owned();
                         div()
@@ -557,7 +599,12 @@ impl Foundation {
                     .items_center()
                     .gap(length(s.space.step_1))
                     .overflow_hidden()
-                    .child(div().text_ellipsis().child(entry.commit.subject.clone()))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("git-log-subject-{index}"))
+                            .text_ellipsis()
+                            .child(entry.commit.subject.clone()),
+                    )
                     .children(ref_chips(&entry.commit.refs).map(|chip| {
                         let ink = match chip.kind {
                             RefKind::Head => c.git_ref_head,
@@ -749,6 +796,415 @@ impl Foundation {
                 cx.notify();
             }))
             .into_any_element()
+    }
+}
+
+impl Foundation {
+    pub(crate) fn apply_log_filters(&mut self, filters: Filters, cx: &mut Context<Self>) {
+        let log = &mut self.git.log;
+        if filters == log.filters {
+            return;
+        }
+        if let Some((cancel, _)) = log.read.take() {
+            cancel.cancel();
+        }
+        log.model = LogModel {
+            graph: filters.shows_graph(),
+            generation: log.model.generation + 1,
+            ..Default::default()
+        };
+        log.filters = filters;
+        log.scroll = Default::default();
+        log.visible_end = 0;
+        log.refresh = true;
+        self.load_git_log(cx);
+        cx.notify();
+    }
+
+    fn log_branch_items(&self) -> Vec<Item> {
+        self.git
+            .log
+            .refs
+            .iter()
+            .flat_map(Fingerprint::branches)
+            .map(|(_, label)| Item {
+                text: label.to_owned(),
+                enabled: true,
+            })
+            .collect()
+    }
+
+    pub(crate) fn open_log_filter(
+        &mut self,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.git.log.filter_timer = None;
+        let state = if field == Field::Branch {
+            let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+            if self.git.log.refs.is_none() && self.git.log.model.loading {
+                Popup::indexing(max)
+            } else {
+                Popup::new(self.log_branch_items(), max)
+            }
+        } else {
+            Popup::input_only()
+        };
+        self.open_owned_popup(Owned::LogFilter(field), state, window, cx);
+        if field != Field::Branch
+            && let Some(value) = self.git.log.filters.value(field)
+        {
+            let input = self.line_input.as_mut().unwrap();
+            input.buffer = tempest_text::Buffer::new(value);
+            input.selections = tempest_text::SelectionSet::caret(input.buffer.len_bytes());
+        }
+    }
+
+    fn log_filter_draft(&self, field: Field) -> Option<Filters> {
+        let input = self.line_input.as_ref()?;
+        if input.composition().is_some() {
+            return None;
+        }
+        let value = input.text();
+        let mut filters = self.git.log.filters.clone();
+        if value.is_empty() {
+            filters.clear(field);
+        } else {
+            match field {
+                Field::Branch => return None,
+                Field::Author => filters.author = Some(value),
+                Field::Path => {
+                    let path = PathBuf::from(value);
+                    if path
+                        .components()
+                        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+                    {
+                        return None;
+                    }
+                    filters.path = Some(path);
+                }
+                Field::Text => filters.text = Some(value),
+            }
+        }
+        Some(filters)
+    }
+
+    pub(crate) fn sync_log_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(&Owned::LogFilter(field)) = self.owned_popup() else {
+            return;
+        };
+        if field == Field::Branch {
+            let popup = self.popup.as_mut().unwrap();
+            let text = self.line_input.as_ref().unwrap().text();
+            if popup.state.query() != text {
+                popup.state.filter(&text);
+                if !popup.state.filtered.is_empty() {
+                    popup.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
+            }
+            return;
+        }
+        let generation = self.popup_generation;
+        let Some(filters) = self
+            .log_filter_draft(field)
+            .filter(|draft| *draft != self.git.log.filters)
+        else {
+            self.git.log.filter_timer = None;
+            return;
+        };
+        let revision = self.line_input.as_ref().unwrap().revision;
+        if self
+            .git
+            .log
+            .filter_timer
+            .as_ref()
+            .is_some_and(|(popup, input, _)| *popup == generation && *input == revision)
+        {
+            return;
+        }
+        let timer = cx.background_executor().timer(FILTER_DEBOUNCE);
+        let task = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.log.filter_timer = None;
+                if this.popup_generation == generation
+                    && this.git_tab_showing(Tab::Log)
+                    && this.line_input.as_ref().is_some_and(|input| {
+                        input.revision == revision && input.composition().is_none()
+                    })
+                {
+                    this.apply_log_filters(filters, cx);
+                }
+            });
+        });
+        self.git.log.filter_timer = Some((generation, revision, task));
+    }
+
+    pub(crate) fn log_filter_key(
+        &mut self,
+        field: Field,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if key == "escape" {
+            self.close_log_filter(window, cx);
+            return true;
+        }
+        if field != Field::Branch {
+            if key == "enter" {
+                if let Some(filters) = self.log_filter_draft(field) {
+                    self.apply_log_filters(filters, cx);
+                    self.close_log_filter(window, cx);
+                }
+                return true;
+            }
+            return false;
+        }
+        if !matches!(key, "up" | "down" | "pageup" | "pagedown" | "enter" | "tab") {
+            return false;
+        }
+        self.sync_log_filter(cx);
+        let popup = self.popup.as_mut().unwrap();
+        match popup.state.key(key) {
+            Effect::Move => popup
+                .scroll
+                .scroll_to_item(popup.state.selected.unwrap(), ScrollStrategy::Nearest),
+            Effect::Accept(index) => self.choose_log_branch(index, window, cx),
+            Effect::Close | Effect::None => {}
+        }
+        cx.notify();
+        true
+    }
+
+    fn choose_log_branch(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((reference, _)) = self
+            .git
+            .log
+            .refs
+            .as_ref()
+            .and_then(|refs| refs.branches().nth(index))
+        {
+            let mut filters = self.git.log.filters.clone();
+            filters.branch = Some(reference.to_owned());
+            self.apply_log_filters(filters, cx);
+            self.close_log_filter(window, cx);
+        }
+    }
+
+    fn close_log_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git.log.filter_timer = None;
+        self.diff.owned_popup = None;
+        self.close_popup(window, cx);
+        if self.git_tab_showing(Tab::Log) {
+            self.focus_tool_window(ToolWindowId::Git, window, cx);
+        }
+    }
+
+    fn git_log_filter_button(
+        &self,
+        field: Field,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        div()
+            .id(("git-log-filter", field as usize))
+            .debug_selector(move || format!("git-log-filter-{}", field.label()))
+            .px(length(s.space.step_2))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(c.fill_hover)))
+            .child(field.label())
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_log_filter(field, window, cx)),
+            )
+    }
+
+    fn git_log_filter_chips(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<Div> {
+        let chips = self.git.log.filters.chips();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        (!chips.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(length(s.space.step_1))
+                .p(length(s.space.step_2))
+                .children(chips.into_iter().map(|(field, value)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(length(s.space.step_1))
+                        .max_w_full()
+                        .px(length(s.space.step_1))
+                        .rounded(length(s.radius.sm))
+                        .bg(color(c.surface_chrome))
+                        .text_size(length(s.typography.ui_sm.size))
+                        .child(
+                            div()
+                                .text_ellipsis()
+                                .child(format!("{}: {value}", field.label())),
+                        )
+                        .child(
+                            div()
+                                .id(("git-log-clear", field as usize))
+                                .debug_selector(move || format!("git-log-clear-{}", field.label()))
+                                .flex_shrink_0()
+                                .px(length(s.space.step_1))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(color(c.fill_hover)))
+                                .child("×")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut filters = this.git.log.filters.clone();
+                                    filters.clear(field);
+                                    this.apply_log_filters(filters, cx);
+                                })),
+                        )
+                }))
+        })
+    }
+
+    pub(crate) fn render_log_filter(
+        &self,
+        field: Field,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let popup = self.popup.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let ring = a.theme.shadow.popover.ring;
+        let size = window.viewport_size();
+        let width = length(s.metric.picker_width).min(size.width);
+        let placeholder = match field {
+            Field::Branch => "Find a branch",
+            Field::Author => "Filter by author name or email",
+            Field::Path => "Enter a project-relative path",
+            Field::Text => "Filter by commit message",
+        };
+        let status = if field == Field::Branch {
+            match popup.state.state() {
+                ListState::Indexing => Some("Loading branches…"),
+                ListState::NoResults => Some("No matching branches"),
+                ListState::Results => None,
+            }
+        } else if field == Field::Path
+            && self.input_composition().is_none()
+            && self.log_filter_draft(field).is_none()
+        {
+            Some("Enter a project-relative path")
+        } else {
+            None
+        };
+        let count = popup.state.filtered.len();
+        let panel = div()
+            .id("git-log-filter-popup")
+            .debug_selector(|| "git-log-filter-popup".into())
+            .absolute()
+            .left((size.width - width) / 2.)
+            .top(length(
+                (f32::from(size.height) * s.metric.picker_top_fraction).round(),
+            ))
+            .w(width)
+            .rounded(length(s.radius.md))
+            .bg(color(c.surface_raised))
+            .shadow(shadow(a.theme.shadow.popover))
+            .border(length(ring.width))
+            .border_color(color(ring.color))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .relative()
+                    .h(length(s.metric.picker_input_height))
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.query_pointer(
+                                event.position,
+                                event.modifiers.shift,
+                                event.click_count,
+                                window,
+                                cx,
+                            );
+                            this.popup.as_mut().unwrap().query_dragging = true;
+                        }),
+                    )
+                    .child(self.owned_popup_query(placeholder, false, cx)),
+            )
+            .children(status.map(|text| {
+                div()
+                    .px(length(s.metric.menu_row_padding_x))
+                    .py(length(s.space.step_1))
+                    .text_color(color(c.text_muted))
+                    .child(text)
+            }))
+            .children((count > 0).then(|| {
+                let visible = count.min(s.metric.picker_max_rows as usize);
+                uniform_list(
+                    "git-log-branches",
+                    count,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|row| this.git_log_branch_row(row, cx)).collect()
+                    }),
+                )
+                .track_scroll(&popup.scroll)
+                .h(length(visible as f32 * s.metric.picker_row_height))
+            }));
+        div()
+            .absolute()
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_log_filter(window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_log_filter(window, cx);
+                }),
+            )
+            .child(panel)
+            .into_any_element()
+    }
+
+    fn git_log_branch_row(&self, row: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let state = &self.popup.as_ref().unwrap().state;
+        let matched = &state.filtered[row];
+        let index = matched.index;
+        div()
+            .id(("git-log-branch", row))
+            .w_full()
+            .h(length(s.metric.picker_row_height))
+            .px(length(s.metric.menu_row_padding_x))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover(|el| el.bg(color(c.fill_hover)))
+            .when(state.selected == Some(row), |el| {
+                el.bg(color(c.fill_selected))
+            })
+            .child(div().text_ellipsis().child(highlight(
+                &state.items[index].text,
+                &matched.matched.positions,
+                true,
+                a,
+            )))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.choose_log_branch(index, window, cx)),
+            )
     }
 }
 

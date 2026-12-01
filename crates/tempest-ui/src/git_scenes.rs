@@ -4,12 +4,14 @@ use gpui::{Context, EntityInputHandler, Window};
 
 use crate::{
     foundation::Foundation,
+    owned_popup::Owned,
     state::{
         actions::ActionId,
         diagnostics::{Diagnostic, Severity},
         dialog::Dialog,
         dock::ToolWindowId,
         git::{Off, Repo},
+        git_log::{Field, Filters},
         git_view::{DiffBase, DiffMode},
         git_window::Tab,
         merge::{Choice, PaneSide},
@@ -17,6 +19,8 @@ use crate::{
         vcs::{Page, Row, SyncOperation, Target},
     },
 };
+
+const EMPTY_LOG_TEXT: &str = "no commit has this message";
 
 impl Foundation {
     pub fn arrange_git_scene(
@@ -55,6 +59,10 @@ impl Foundation {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
+            GitScene::LogFiltered | GitScene::LogFilterTelex | GitScene::LogEmpty => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
         }
     }
 
@@ -80,6 +88,13 @@ impl Foundation {
         }
         if matches!(kind, GitScene::Log | GitScene::RevisionDiff) {
             self.advance_git_log_scene(kind, window, cx);
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::LogFiltered | GitScene::LogFilterTelex | GitScene::LogEmpty
+        ) {
+            self.advance_log_filter_scene(kind, window, cx);
             return;
         }
         if matches!(
@@ -352,6 +367,24 @@ impl Foundation {
                 matches!(tab.base, DiffBase::Revisions(_))
                     && matches!(&tab.content, Some(Ok(rows)) if rows.hunks > 0)
             }) && self.git.log.idle(),
+            GitScene::LogFiltered | GitScene::LogFilterTelex | GitScene::LogEmpty => {
+                let log = &self.git.log;
+                self.git_tab_showing(Tab::Log) && log.idle() && log.model.error.is_none() && match kind {
+                    GitScene::LogFiltered => {
+                        log.filters.author.as_deref() == Some("An Nguyen")
+                            && log.filters.text.as_deref() == Some("cache")
+                            && !log.model.graph && !log.model.rows.is_empty()
+                    }
+                    GitScene::LogFilterTelex => {
+                        matches!(self.owned_popup(), Some(Owned::LogFilter(Field::Text)))
+                            && self.input_composition().is_some_and(|mark| mark.text == "tiếng")
+                    }
+                    GitScene::LogEmpty => {
+                        log.filters.text.as_deref() == Some(EMPTY_LOG_TEXT) && log.model.rows.is_empty()
+                    }
+                    _ => unreachable!(),
+                }
+            }
         }
     }
 
@@ -392,6 +425,41 @@ impl Foundation {
         {
             self.hide_dock_side(self.dock.side_of(ToolWindowId::Git), window, cx);
             self.focus_editor(window, cx);
+        }
+    }
+
+    fn advance_log_filter_scene(
+        &mut self,
+        kind: GitScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.git_tab_showing(Tab::Log) {
+            self.show_git_tab(Tab::Log, window, cx);
+        }
+        match kind {
+            GitScene::LogFiltered => self.apply_log_filters(
+                Filters {
+                    author: Some("An Nguyen".into()),
+                    text: Some("cache".into()),
+                    ..Filters::default()
+                },
+                cx,
+            ),
+            GitScene::LogFilterTelex => {
+                if !matches!(self.owned_popup(), Some(Owned::LogFilter(Field::Text))) {
+                    self.open_log_filter(Field::Text, window, cx);
+                    self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+                }
+            }
+            GitScene::LogEmpty => self.apply_log_filters(
+                Filters {
+                    text: Some(EMPTY_LOG_TEXT.into()),
+                    ..Filters::default()
+                },
+                cx,
+            ),
+            _ => unreachable!(),
         }
     }
 }

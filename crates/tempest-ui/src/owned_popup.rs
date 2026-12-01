@@ -14,6 +14,7 @@ pub(crate) enum Owned {
     RecentChanges(crate::recent_changes::Load),
     HistoryFilter(DocumentId),
     Tsconfig(Vec<std::path::PathBuf>),
+    LogFilter(crate::state::git_log::Field),
 }
 
 impl Foundation {
@@ -64,6 +65,9 @@ impl Foundation {
             if let Some(Owned::HistoryFilter(id)) = self.owned_popup() {
                 self.sync_history_filter_input(*id, cx);
             }
+            if let Some(Owned::LogFilter(_)) = self.owned_popup() {
+                self.sync_log_filter(cx);
+            }
             return true;
         }
         match self.owned_popup() {
@@ -71,6 +75,7 @@ impl Foundation {
             Some(Owned::RecentChanges(_)) => self.recent_changes_key(event, window, cx),
             Some(Owned::HistoryFilter(id)) => self.history_filter_key(*id, key, window, cx),
             Some(Owned::Tsconfig(_)) => self.tsconfig_chooser_key(key, window, cx),
+            Some(Owned::LogFilter(field)) => self.log_filter_key(*field, key, window, cx),
             None => false,
         }
     }
@@ -80,6 +85,7 @@ impl Foundation {
             Some(Owned::RecentChanges(_)) => self.sync_recent_changes(cx),
             Some(Owned::HistoryFilter(id)) => self.sync_history_filter_input(*id, cx),
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
+            Some(Owned::LogFilter(_)) => self.sync_log_filter(cx),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -99,6 +105,7 @@ impl Foundation {
             Owned::RecentChanges(load) => Some(self.render_recent_changes(load, a, window, cx)),
             Owned::HistoryFilter(_) => None,
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
+            Owned::LogFilter(field) => Some(self.render_log_filter(*field, a, window, cx)),
         }
     }
 

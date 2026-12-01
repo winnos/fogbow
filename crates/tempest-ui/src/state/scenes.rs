@@ -127,6 +127,9 @@ pub enum GitScene {
     CommitAmend,
     Log,
     RevisionDiff,
+    LogFiltered,
+    LogFilterTelex,
+    LogEmpty,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3286,6 +3289,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::RevisionDiff)],
     },
+    Scene {
+        name: "git-log-filtered",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::LogFiltered)],
+    },
+    Scene {
+        name: "git-log-filter-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::LogFilterTelex)],
+    },
+    Scene {
+        name: "git-log-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::LogEmpty)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4051,6 +4072,20 @@ fn log_scenes_are_registered_with_steps() {
     for (name, kind) in [
         ("git-log", GitScene::Log),
         ("git-revision-diff", GitScene::RevisionDiff),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn log_filter_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-log-filtered", GitScene::LogFiltered),
+        ("git-log-filter-telex", GitScene::LogFilterTelex),
+        ("git-log-empty", GitScene::LogEmpty),
     ] {
         let scene = find(name).unwrap();
         assert!(!scene.tree_required);

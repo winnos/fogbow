@@ -170,6 +170,9 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             worktree.canonicalize()
         }
         GitScene::Log | GitScene::RevisionDiff => build_log_repository(directory),
+        GitScene::LogFiltered | GitScene::LogFilterTelex | GitScene::LogEmpty => {
+            build_log_repository(directory)
+        }
     }
 }
 

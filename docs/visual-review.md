@@ -1753,3 +1753,14 @@ Re-capture the full non-perf scene set in both Squall themes with
 | `git-log` | Squall Light | The selected merge has a connected graph, HEAD and ref chips, author and date. The details pane shows its message and changed file. | pending-manager |
 | `git-revision-diff` | Squall Dark | The side-by-side diff shows two short commit IDs and the cache change from the merge's first parent. | pending-manager |
 | `git-revision-diff` | Squall Light | The side-by-side diff shows two short commit IDs and the cache change from the merge's first parent. | pending-manager |
+
+### Git Log filters
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-log-filtered` | Squall Dark | Author and Text chips narrow the visible commits to An Nguyen's cache changes. The rows use the full width available for commit information. | pending-manager |
+| `git-log-filtered` | Squall Light | Author and Text chips narrow the visible commits to An Nguyen's cache changes. The rows use the full width available for commit information. | pending-manager |
+| `git-log-filter-telex` | Squall Dark | The Text filter popup shows underlined marked text **tiếng** above the original Log rows. | pending-manager |
+| `git-log-filter-telex` | Squall Light | The Text filter popup shows underlined marked text **tiếng** above the original Log rows. | pending-manager |
+| `git-log-empty` | Squall Dark | The Text chip remains visible above **No commits match the filters**. | pending-manager |
+| `git-log-empty` | Squall Light | The Text chip remains visible above **No commits match the filters**. | pending-manager |

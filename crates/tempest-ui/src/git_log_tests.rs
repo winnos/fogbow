@@ -1,13 +1,19 @@
-use std::fs;
+use std::{fs, time::Duration};
 
-use gpui::{Entity, Modifiers, MouseButton, ScrollStrategy, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, EntityInputHandler, Modifiers, MouseButton, ScrollStrategy, TestAppContext,
+    VisualTestContext,
+};
 use tempest_git::LogPage;
 
 use crate::{
     foundation::Foundation,
     git_test_support::Fixture,
     git_tests::mount,
-    state::{git_log::tests::row, git_window::Tab},
+    state::{
+        git_log::{Field, tests::row},
+        git_window::Tab,
+    },
 };
 
 fn workbench(
@@ -504,5 +510,305 @@ fn the_git_log_and_revision_diff_scenes_reach_ready(cx: &mut TestAppContext) {
         owner.update(&mut visual, |view, cx| {
             view.close_document(view.documents.active.unwrap(), cx);
         });
+    }
+}
+
+fn enter_filter(visual: &mut VisualTestContext, button: &'static str, value: &str) {
+    click(visual, button);
+    visual.simulate_input(value);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    draw(visual);
+}
+
+fn mark_log_filter(owner: &Entity<Foundation>, visual: &mut VisualTestContext, text: &str) {
+    visual.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    });
+    draw(visual);
+}
+
+fn filter_clock(visual: &mut VisualTestContext, ms: u64) {
+    visual.executor().advance_clock(Duration::from_millis(ms));
+    visual.run_until_parked();
+}
+
+fn graph_column_is_visible(visual: &mut VisualTestContext) -> bool {
+    use crate::theme_adapter::{ThemeAdapter, length};
+    let row = visual.debug_bounds("git-log-row-0").unwrap();
+    let subject = visual.debug_bounds("git-log-subject-0").unwrap();
+    let threshold = visual.update(|_, cx| {
+        let space = &cx.global::<ThemeAdapter>().scales.space;
+        length(space.step_2 + space.step_1)
+    });
+    subject.left() - row.left() > threshold
+}
+
+#[gpui::test]
+fn typing_in_the_text_filter_cancels_the_superseded_query(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.git(&["commit", "--allow-empty", "-m", "Cache warmup"]);
+    fixture.git(&["commit", "--allow-empty", "-m", "Cache lookup"]);
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    visual.update(|window, cx| {
+        owner.update(cx, |view, cx| {
+            // Keep both submissions in this update so the first read cannot deliver
+            // its result before the second submission supersedes it.
+            view.open_log_filter(Field::Text, window, cx);
+            view.replace_text_in_range(None, "Cache", window, cx);
+            assert!(view.log_filter_key(Field::Text, "enter", window, cx));
+            let first = view.git.log.page_cancel().unwrap();
+            view.open_log_filter(Field::Text, window, cx);
+            view.replace_text_in_range(None, " lookup", window, cx);
+            assert!(view.log_filter_key(Field::Text, "enter", window, cx));
+            assert!(first.is_cancelled());
+            assert!(!view.git.log.page_cancel().unwrap().is_cancelled());
+        });
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert!(view.git.log.idle());
+        assert_eq!(view.git.log.model.rows.len(), 1);
+        assert_eq!(view.git.log.model.rows[0].commit.subject, "Cache lookup");
+    });
+}
+
+#[gpui::test]
+fn the_text_filter_does_not_query_while_text_is_marked(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.git(&["commit", "--allow-empty", "-m", "tiếng Việt"]);
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    click(&mut visual, "git-log-filter-Text");
+    let generation = owner.read_with(&visual, |view, _| view.git.log.model.generation);
+    visual.simulate_input("t");
+    draw(&mut visual);
+    filter_clock(&mut visual, 200);
+    visual.simulate_input("i");
+    draw(&mut visual);
+    filter_clock(&mut visual, 200);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.git.log.model.generation, generation);
+    });
+    mark_log_filter(&owner, &mut visual, "ếng");
+    filter_clock(&mut visual, 600);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.git.log.model.generation, generation);
+        assert!(view.git.log.filters.text.is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "tiếng");
+    });
+}
+
+#[gpui::test]
+fn enter_commits_marked_text_escape_clears_it_and_tab_is_consumed_while_composing(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    fixture.git(&["commit", "--allow-empty", "-m", "tiếng Việt"]);
+    fixture.git(&["commit", "--allow-empty", "-m", "Skip this commit"]);
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    click(&mut visual, "git-log-filter-Text");
+    mark_log_filter(&owner, &mut visual, "tiế");
+    visual.simulate_keystrokes("tab");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.input_composition().unwrap().text, "tiế");
+        assert!(view.owned_popup().is_some());
+    });
+    visual.simulate_keystrokes("escape");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.input_composition().is_none());
+        assert!(view.line_input.as_ref().unwrap().text().is_empty());
+        assert!(view.owned_popup().is_some());
+    });
+    mark_log_filter(&owner, &mut visual, "tiếng");
+    visual.update(|window, cx| {
+        assert!(!owner.read(cx).git.log.filter_debouncing());
+        assert!(window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+        assert!(owner.read(cx).git.log.filter_debouncing());
+    });
+    owner.read_with(&visual, |view, _| {
+        assert!(view.input_composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "tiếng");
+        assert!(view.owned_popup().is_some());
+    });
+    filter_clock(&mut visual, 299);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.git.log.filters.text.is_none())
+    });
+    filter_clock(&mut visual, 1);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.git.log.filters.text.as_deref(), Some("tiếng"));
+        assert_eq!(view.git.log.model.rows.len(), 1);
+        assert_eq!(view.git.log.model.rows[0].commit.subject, "tiếng Việt");
+    });
+    visual.simulate_input("discard this draft");
+    draw(&mut visual);
+    visual.simulate_keystrokes("escape");
+    filter_clock(&mut visual, 300);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_none());
+        assert_eq!(view.git.log.filters.text.as_deref(), Some("tiếng"));
+    });
+}
+
+#[gpui::test]
+fn an_empty_result_shows_the_empty_state(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("file.txt", "committed\n");
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    enter_filter(&mut visual, "git-log-filter-Text", "no matching subject");
+    assert!(
+        visual
+            .debug_bounds("git-empty-No commits match the filters")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("git-log-filter-popup").is_none());
+    click(&mut visual, "git-log-clear-Text");
+    assert!(visual.debug_bounds("git-log-row-0").is_some());
+    owner.read_with(&visual, |view, _| {
+        assert!(view.git.log.filters.chips().is_empty())
+    });
+}
+
+#[gpui::test]
+fn a_filtered_log_hides_the_graph_column(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.git(&["commit", "--allow-empty", "-m", "One"]);
+    fixture.git(&[
+        "commit",
+        "--allow-empty",
+        "--author",
+        "An Nguyen <an@example.invalid>",
+        "-m",
+        "Two",
+    ]);
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    assert!(graph_column_is_visible(&mut visual));
+    enter_filter(&mut visual, "git-log-filter-Author", "An Nguyen");
+    assert!(visual.debug_bounds("git-log-row-0").is_some());
+    assert!(!graph_column_is_visible(&mut visual));
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.git.log.model.rows.len(), 1);
+        assert_eq!(view.git.log.model.rows[0].commit.author_name, "An Nguyen");
+    });
+}
+
+#[gpui::test]
+fn branch_and_path_filters_use_the_named_ref_and_project_root(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let project = fixture.root.join("project");
+    fs::create_dir(&project).unwrap();
+    fixture.commit_file("file.txt", "repo root\n");
+    fixture.git(&["switch", "-c", "feature"]);
+    let feature = fixture.commit_file("project/file.txt", "project feature\n");
+    fixture.git(&["switch", "main"]);
+    fs::create_dir_all(&project).unwrap();
+    let main = fixture.commit_file("project/file.txt", "project main\n");
+    let alias = fixture.root.with_file_name("project-alias");
+    std::os::unix::fs::symlink(&project, &alias).unwrap();
+    let (owner, mut visual) = workbench(&fixture, cx);
+    open_at(&owner, &mut visual, &fixture, &alias);
+    show(&mut visual);
+    enter_filter(&mut visual, "git-log-filter-Branch", "feat");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.git.log.filters.branch.as_deref(),
+            Some("refs/heads/feature")
+        );
+        assert!(
+            !view
+                .git
+                .log
+                .model
+                .rows
+                .iter()
+                .any(|row| row.commit.oid == main)
+        );
+    });
+    enter_filter(&mut visual, "git-log-filter-Path", "file.txt");
+    assert!(graph_column_is_visible(&mut visual));
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.git.log.filters.path.as_deref(),
+            Some(std::path::Path::new("file.txt"))
+        );
+        assert_eq!(view.git.log.model.rows.len(), 1);
+        assert_eq!(view.git.log.model.rows[0].commit.oid, feature);
+    });
+}
+
+#[gpui::test]
+fn the_filter_scenes_reach_ready(cx: &mut TestAppContext) {
+    use crate::{
+        state::{scenes::GitScene, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+    let fixture = Fixture::new();
+    fixture.git(&[
+        "commit",
+        "--allow-empty",
+        "--author",
+        "An Nguyen <an@example.invalid>",
+        "-m",
+        "Warm the cache",
+    ]);
+    fixture.trust(&fixture.root);
+    let (owner, mut visual) = workbench(&fixture, cx);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        for kind in [
+            GitScene::LogFiltered,
+            GitScene::LogEmpty,
+            GitScene::LogFilterTelex,
+        ] {
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    view.lsp_environment.path = fixture.path_env.clone();
+                    view.arrange_git_scene(kind, &fixture.root, &fixture.support, window, cx);
+                });
+            });
+            visual.run_until_parked();
+            status(&owner, &mut visual);
+            for _ in 0..8 {
+                if owner.read_with(&visual, |view, _| view.git_scene_ready(kind)) {
+                    break;
+                }
+                visual.update(|window, cx| {
+                    owner.update(cx, |view, cx| {
+                        view.advance_git_scene(kind, &fixture.root, window, cx)
+                    });
+                });
+                visual.run_until_parked();
+                draw(&mut visual);
+            }
+            assert!(
+                owner.read_with(&visual, |view, _| view.git_scene_ready(kind)),
+                "{kind:?} was not ready in {appearance:?}"
+            );
+            match kind {
+                GitScene::LogFiltered => {
+                    assert!(visual.debug_bounds("git-log-clear-Author").is_some());
+                    assert!(visual.debug_bounds("git-log-clear-Text").is_some());
+                    assert!(visual.debug_bounds("git-log-row-0").is_some());
+                    assert!(!graph_column_is_visible(&mut visual));
+                }
+                GitScene::LogEmpty => assert!(
+                    visual
+                        .debug_bounds("git-empty-No commits match the filters")
+                        .is_some()
+                ),
+                GitScene::LogFilterTelex => {
+                    assert!(visual.debug_bounds("git-log-filter-popup").is_some());
+                    visual.simulate_keystrokes("escape escape");
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 }

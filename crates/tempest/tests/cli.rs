@@ -62,6 +62,11 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let filter_scenes = b"git-log-filtered\ngit-log-filter-telex\ngit-log-empty\n";
+    assert!(output.stdout.ends_with(filter_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - filter_scenes.len());
     let log_scenes = b"git-log\ngit-revision-diff\n";
     assert!(output.stdout.ends_with(log_scenes));
     output
