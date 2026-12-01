@@ -3,6 +3,7 @@
 use crate::{
     foundation::Foundation,
     state::{
+        analysis::Passive,
         dock::ToolWindowId,
         documents::DocumentId,
         lsp::{Answer, Command, Query},
@@ -10,9 +11,14 @@ use crate::{
     },
 };
 use gpui::{Context, Task, Window};
-use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use tempest_lsp::lifecycle::State;
-use tempest_project::DocumentKey;
+use tempest_project::{DocumentKey, FileState};
 
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -41,6 +47,8 @@ struct Entry {
     quiet: Option<Task<()>>,
     request: Option<Task<()>>,
     shifts: Vec<Shift>,
+    disk_mtime: Option<SystemTime>,
+    saved_version: Option<u64>,
 }
 
 impl Host {
@@ -156,6 +164,9 @@ impl Foundation {
             return;
         }
 
+        let outline_on_edit = self.analysis_allows(Passive::OutlineOnEdit, doc);
+        let has_outline = self.outline.cache.get(document).is_some();
+        let disk_mtime = doc.file.as_ref().map(FileState::known_mtime);
         let entry = self
             .outline
             .entries
@@ -167,7 +178,22 @@ impl Foundation {
                 quiet: None,
                 request: None,
                 shifts: Vec::new(),
+                disk_mtime,
+                saved_version: (!doc.dirty).then_some(version),
             });
+        // Undo can make the buffer clean without saving a new outline version.
+        if disk_mtime.is_some() && entry.disk_mtime != disk_mtime {
+            entry.disk_mtime = disk_mtime;
+            entry.saved_version = (!doc.dirty).then_some(version);
+        }
+        if !outline_on_edit && has_outline && entry.saved_version != Some(version) {
+            entry.quiet = None;
+            if entry.request.take().is_some() {
+                entry.attempted = None;
+                entry.shifts.clear();
+            }
+            return;
+        }
         if entry.version != version {
             entry.version = version;
             let key = key.clone();

@@ -192,6 +192,10 @@ pub struct ActionContext {
     pub install_notice: bool,
     pub text_field_target: bool,
     pub editor_region: bool,
+    pub highlight_covered: bool,
+    pub project_errors_available: bool,
+    pub highlighting_status_hidden: bool,
+    pub server_out_of_memory: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -776,4 +780,24 @@ fn paste_from_history(c: &ActionContext) -> bool {
 
 fn move_symbol(c: &ActionContext) -> bool {
     refactor_family(c, super::refactor_menu::Family::Move)
+}
+
+fn power_save(c: &ActionContext) -> bool {
+    c.has_project
+}
+
+fn highlight_level(c: &ActionContext) -> bool {
+    active(c) && c.highlight_covered && !c.dialog_open
+}
+
+fn refresh_project_errors(c: &ActionContext) -> bool {
+    c.has_project && c.project_errors_available
+}
+
+fn visible_highlighting_level(c: &ActionContext) -> bool {
+    highlight_level(c) && !c.highlighting_status_hidden
+}
+
+fn server_out_of_memory(c: &ActionContext) -> bool {
+    c.server_out_of_memory && c.server_restartable
 }

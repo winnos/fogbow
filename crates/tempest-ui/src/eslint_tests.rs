@@ -32,17 +32,17 @@ use crate::{
 const SOURCE: &str =
     "const label = '🧪', unused = n == 2;\nconst keep = 'keep';\nconst strict = n == 3;\n";
 
-struct Workbench {
+pub(super) struct Workbench {
     fixture: LanguageFixture,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     next: PathBuf,
-    owner: Entity<Foundation>,
+    pub(super) owner: Entity<Foundation>,
     window: WindowHandle<Root>,
     app: AsyncApp,
 }
 
 impl Workbench {
-    fn new(cx: &mut TestAppContext, config: bool, trust: bool, language: bool) -> Self {
+    pub(super) fn new(cx: &mut TestAppContext, config: bool, trust: bool, language: bool) -> Self {
         cx.executor().allow_parking();
         let fixture = LanguageFixture::new(false);
         let root = fixture.root.canonicalize().unwrap();
@@ -120,7 +120,7 @@ impl Workbench {
         VisualTestContext::from_window(self.window.into(), cx)
     }
 
-    fn pids(&self) -> Vec<i32> {
+    pub(super) fn pids(&self) -> Vec<i32> {
         fs::read_to_string(self.root.join("eslint-pids"))
             .unwrap_or_default()
             .lines()
@@ -128,7 +128,7 @@ impl Workbench {
             .collect()
     }
 
-    fn requests(&self, operation: &str) -> Vec<Value> {
+    pub(super) fn requests(&self, operation: &str) -> Vec<Value> {
         fs::read_to_string(self.root.join("eslint-requests"))
             .unwrap_or_default()
             .lines()
@@ -137,15 +137,15 @@ impl Workbench {
             .collect()
     }
 
-    fn mark(&self, file: &str) {
+    pub(super) fn mark(&self, file: &str) {
         fs::write(self.root.join(file), "").unwrap();
     }
 
-    fn release(&self, file: &str) {
+    pub(super) fn release(&self, file: &str) {
         fs::remove_file(self.root.join(file)).unwrap();
     }
 
-    fn ready(&self, cx: &mut TestAppContext) {
+    pub(super) fn ready(&self, cx: &mut TestAppContext) {
         wait(cx, |cx| {
             self.owner.read_with(cx, |view, _| {
                 view.action_context().eslint_active
@@ -156,7 +156,7 @@ impl Workbench {
         });
     }
 
-    fn document(&self, cx: &TestAppContext) -> String {
+    pub(super) fn document(&self, cx: &TestAppContext) -> String {
         self.owner.read_with(cx, |view, _| {
             view.documents
                 .active()
@@ -168,7 +168,7 @@ impl Workbench {
         })
     }
 
-    fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+    pub(super) fn type_text(&self, text: &str, cx: &mut TestAppContext) {
         self.owner.update(cx, |view, cx| {
             view.edit(EditCommand::Insert(text), EditKind::Isolated, cx)
         });
@@ -194,7 +194,7 @@ impl Workbench {
         });
     }
 
-    fn fix_all(&self, cx: &mut TestAppContext) {
+    pub(super) fn fix_all(&self, cx: &mut TestAppContext) {
         self.visual(cx)
             .dispatch_action(actions::FixAllEslintProblems);
         wait(cx, |_| !self.requests("fix").is_empty());
@@ -227,7 +227,7 @@ fn foundation(window: WindowHandle<Root>, cx: &mut TestAppContext) -> Entity<Fou
 }
 
 #[track_caller]
-fn wait(cx: &mut TestAppContext, mut check: impl FnMut(&mut TestAppContext) -> bool) {
+pub(super) fn wait(cx: &mut TestAppContext, mut check: impl FnMut(&mut TestAppContext) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         cx.run_until_parked();

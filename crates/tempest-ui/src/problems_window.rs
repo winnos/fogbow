@@ -3,6 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
+        analysis::Passive,
         diagnostics::Severity,
         dock::ToolWindowId,
         documents::DocumentId,
@@ -29,14 +30,25 @@ pub(crate) fn register(
     context: &ActionContext,
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
-    element.when(
-        ActionId::Problems.spec().enabled(context, true),
-        |element| {
-            element.on_action(cx.listener(|this, _: &actions::Problems, window, cx| {
-                this.toggle_tool_window(ToolWindowId::Problems, window, cx);
-            }))
-        },
-    )
+    element
+        .when(
+            ActionId::Problems.spec().enabled(context, true),
+            |element| {
+                element.on_action(cx.listener(|this, _: &actions::Problems, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Problems, window, cx);
+                }))
+            },
+        )
+        .when(
+            ActionId::RefreshProjectErrors.spec().enabled(context, true),
+            |element| {
+                element.on_action(
+                    cx.listener(|this, _: &actions::RefreshProjectErrors, _, cx| {
+                        this.refresh_project_errors(cx);
+                    }),
+                )
+            },
+        )
 }
 
 impl Foundation {
@@ -46,6 +58,7 @@ impl Foundation {
 
     pub(crate) fn problems_window_action_context(&self, context: &mut ActionContext) {
         context.problems_window_focused = self.tool_window_focused(ToolWindowId::Problems);
+        context.project_errors_available = self.can_refresh_project_errors();
     }
 
     fn problems_server_generation(&self) -> ServerGeneration {
@@ -233,6 +246,9 @@ impl Foundation {
         let s = &a.scales;
         let status = &self.code_quality.project.problems.status;
         let project_message = status.message();
+        let paused = model.tab == Tab::Project
+            && !self.analysis_allows_project(Passive::ProjectErrors)
+            && self.project_errors_available();
         let header_message = (model.tab == Tab::Project
             && (matches!(status, Status::Checking)
                 || matches!(
@@ -291,15 +307,45 @@ impl Foundation {
                                 }
                             }))
                     }))
+                    .when(
+                        model.tab == Tab::Project && self.project_errors_available(),
+                        |header| {
+                            header.child(
+                                header_button("refresh-project-errors", false, a)
+                                    .child("Refresh")
+                                    .when(self.can_refresh_project_errors(), |button| {
+                                        button.on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus_problems_window(window, cx);
+                                            this.refresh_project_errors(cx);
+                                        }))
+                                    })
+                                    .when(!self.can_refresh_project_errors(), |button| {
+                                        button.cursor_default().text_color(color(c.text_disabled))
+                                    }),
+                            )
+                        },
+                    )
                     .child(div().flex_1())
-                    .children(header_message.map(|message| {
-                        div()
-                            .debug_selector(move || header_selector.into())
-                            .min_w(length(s.space.step_0))
-                            .truncate()
-                            .text_color(color(c.text_muted))
-                            .child(crate::state::label::single_line(&message))
-                    }))
+                    .children(
+                        paused
+                            .then(|| "Paused in Power Save Mode".to_owned())
+                            .or(header_message)
+                            .map(|message| {
+                                div()
+                                    .debug_selector(move || {
+                                        if paused {
+                                            "problems-project-paused"
+                                        } else {
+                                            header_selector
+                                        }
+                                        .into()
+                                    })
+                                    .min_w(length(s.space.step_0))
+                                    .truncate()
+                                    .text_color(color(c.text_muted))
+                                    .child(crate::state::label::single_line(&message))
+                            }),
+                    )
                     .children(Filter::ALL.map(|filter| {
                         let id = match filter {
                             Filter::Errors => "problems-errors",
@@ -439,6 +485,10 @@ impl Foundation {
             ProblemNode::Problem(problem) => {
                 let diagnostic = &problem.diagnostic;
                 let detail = diagnostic.header_detail();
+                let detail = match diagnostic.server {
+                    crate::state::analysis::SYNTAX_SERVER => "Syntax".into(),
+                    _ => detail,
+                };
                 el = el
                     .child(severity_icon(diagnostic.severity, a))
                     .child(

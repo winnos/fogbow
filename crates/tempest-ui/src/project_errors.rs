@@ -16,9 +16,10 @@ use crate::{
     document_view::ConfiguredOpen,
     foundation::Foundation,
     state::{
+        analysis::Passive,
         dialog::Dialog,
         documents::DocumentId,
-        project_problems::{ProjectProblems, Source, Status},
+        project_problems::{DiagnosticGroups, ProjectProblems, Source, Status},
         typescript::expand_tsdk,
     },
 };
@@ -45,11 +46,14 @@ pub(crate) struct ProjectCheck {
     timed_out: bool,
     #[cfg(test)]
     pub(crate) timeout: Option<Duration>,
+    pub(crate) raw_problems: DiagnosticGroups,
+    refresh_pending: bool,
 }
 
 impl ProjectCheck {
     pub(crate) fn stop(&mut self) {
         self.pending = false;
+        self.refresh_pending = false;
         self.debounce = None;
         if let Some(cancel) = &self.running {
             cancel.store(true, Ordering::Relaxed);
@@ -66,11 +70,27 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn project_errors_available(&self) -> bool {
+        self.canonical_file_operation_root.is_some()
+            && self.settings.project_errors
+            && self.server_trust() == Some(true)
+            && !self.code_quality.is_shutting_down()
+    }
+
+    pub(crate) fn can_refresh_project_errors(&self) -> bool {
+        self.project_errors_available() && self.runs.hooks.active_compile.is_none()
+    }
+
     pub(crate) fn sync_project_errors(&mut self, cx: &mut Context<Self>) {
+        self.update_project_errors(false, cx);
+    }
+
+    fn update_project_errors(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.sync_install_notice(cx);
         if self.code_quality.is_shutting_down() {
             return;
         }
+        let automatic = self.analysis_allows_project(Passive::ProjectErrors);
         let scope = self.project_check_scope();
         let save = self.documents.successful_save_revision();
         let check = &mut self.code_quality.project;
@@ -101,9 +121,14 @@ impl Foundation {
                 Status::Failed(TscError::TimedOut.to_string())
             } else {
                 check.pending = true;
-                Status::Checking
+                if automatic {
+                    Status::Checking
+                } else {
+                    Status::Done
+                }
             };
             check.scope = Some(scope);
+            check.raw_problems.clear();
         }
 
         if let Some(config) = self.runs.hooks.started_compile.take() {
@@ -126,12 +151,28 @@ impl Foundation {
         else {
             return;
         };
+        check.refresh_pending |= refresh;
+        if check.refresh_pending && check.running.is_none() {
+            let root = root.clone();
+            check.refresh_pending = false;
+            check.debounce = None;
+            check.observed_save = save;
+            self.start_project_check(root, cx);
+            return;
+        }
         if check.timed_out {
             return;
         }
-        if check.observed_save != save {
+        let saved = check.observed_save != save;
+        if saved {
             check.observed_save = save;
             check.pending = true;
+        }
+        if !automatic {
+            check.debounce = None;
+            return;
+        }
+        if saved {
             let delay = cx.background_executor().timer(DEBOUNCE);
             check.debounce = Some(cx.spawn(async move |this, cx| {
                 delay.await;
@@ -146,6 +187,14 @@ impl Foundation {
             let root = root.clone();
             self.start_project_check(root, cx);
         }
+    }
+
+    pub(crate) fn refresh_project_errors(&mut self, cx: &mut Context<Self>) {
+        if !self.can_refresh_project_errors() {
+            return;
+        }
+        self.update_project_errors(true, cx);
+        cx.notify();
     }
 
     fn start_project_check(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -212,10 +261,16 @@ impl Foundation {
         let check = &mut self.code_quality.project;
         check.running = None;
         if !cancel.load(Ordering::Relaxed) {
-            check.problems.source = Source::Check;
             check.problems.status = match outcome {
                 Ok(rows) => {
-                    check.problems.replace(rows);
+                    check.problems.source = Source::Check;
+                    check.raw_problems = ProjectProblems::group(rows);
+                    check
+                        .problems
+                        .replace_grouped(self.analysis.visible_project_problems(
+                            &check.raw_problems,
+                            self.canonical_file_operation_root.as_deref(),
+                        ));
                     Status::Done
                 }
                 Err(TscError::Untrusted) => Status::Untrusted,
@@ -226,7 +281,8 @@ impl Foundation {
                 ) => Status::Unavailable(error.to_string()),
                 Err(error) => {
                     if error == TscError::TimedOut {
-                        check.stop();
+                        check.pending = false;
+                        check.debounce = None;
                         check.timed_out = true;
                     }
                     eprintln!("tempest-tsc-failed: {error}");

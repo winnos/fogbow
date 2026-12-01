@@ -3,9 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tempest_lsp::lifecycle::ServerId;
 use tempest_project::DocumentKey;
 
 use super::documents::DocumentId;
+
+pub(crate) const ESLINT_SERVER: ServerId = ServerId(u64::MAX);
 
 const DEBOUNCE: Duration = Duration::from_millis(400);
 
@@ -21,6 +24,7 @@ struct Document {
     last_linted_version: Option<u64>,
     due: Option<Instant>,
     configured: bool,
+    gated: bool,
 }
 
 impl Scheduler {
@@ -41,10 +45,21 @@ impl Scheduler {
             last_linted_version: None,
             due: Some(now),
             configured: false,
+            gated: false,
         });
-        if doc.observed_version != version {
+        if std::mem::take(&mut doc.gated) {
+            doc.observed_version = version;
+            doc.due = Some(now);
+        } else if doc.observed_version != version {
             doc.observed_version = version;
             doc.due = (doc.last_linted_version != Some(version)).then_some(now + DEBOUNCE);
+        }
+    }
+
+    pub(crate) fn gate(&mut self, id: DocumentId) {
+        if let Some(doc) = self.documents.get_mut(&id) {
+            doc.gated = true;
+            doc.due = None;
         }
     }
 

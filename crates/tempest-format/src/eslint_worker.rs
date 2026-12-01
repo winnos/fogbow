@@ -134,6 +134,7 @@ enum Operation {
     Lint,
     Actions,
     Fix,
+    Style,
 }
 
 #[derive(Serialize)]
@@ -158,6 +159,7 @@ struct WireReply {
     report: EslintReport,
     output: Option<String>,
     messages: Option<Vec<Message>>,
+    style: Option<EslintStyle>,
 }
 
 #[derive(Clone, Copy)]
@@ -377,6 +379,34 @@ impl EslintWorker {
     fn notify(&self) {
         // A full socket already has a pending wake.
         let _ = (&self.wake).write(&[1]);
+    }
+
+    /// Read the trusted document's effective rules without linting its text.
+    pub fn style(
+        &self,
+        document: &crate::Document<'_>,
+        timeout: Duration,
+    ) -> Result<EslintStyle, EslintWorkerError> {
+        let root = trusted_root(document.project_root, document.trusted)?;
+        if root != self.root {
+            return Err(EslintWorkerError::Unavailable(Unavailable::OutsideProject));
+        }
+        let file = project_file(&root, document.path).map_err(EslintWorkerError::Unavailable)?;
+        crate::discovery::discover_in_project(
+            Tool::Eslint,
+            &root,
+            &file,
+            document.trusted,
+            document.path_env,
+        )
+        .map_err(EslintWorkerError::Unavailable)?;
+        let reply = self.request(Operation::Style, &file, "", timeout)?;
+        reply.style.ok_or_else(|| {
+            EslintWorkerError::Failed(reply.report.diagnostics.into_iter().next().map_or_else(
+                || "ESLint worker did not return style rules".into(),
+                |diagnostic| diagnostic.message,
+            ))
+        })
     }
 }
 
@@ -640,3 +670,9 @@ impl Driver {
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Deserialize)]
+pub struct EslintStyle {
+    pub rules: serde_json::Value,
+    pub config_file: Option<PathBuf>,
+}

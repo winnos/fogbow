@@ -128,6 +128,7 @@
     "find-window.search.delay.ms": 250,
     "inlay-hint.delay.ms": 250,
     "inlay-hint.scroll-delay.ms": 100,
+    "syntax-error.delay.ms": 300,
     "find-window.drain.ms": 32
   },
   "metric": {
@@ -290,6 +291,9 @@
     "notice.card.width": 320,
     "welcome.mark.size": 48,
     "paste-history.width": 680,
-    "paste-history.preview.lines": 8
+    "paste-history.preview.lines": 8,
+    "settings-dialog.width": 680,
+    "settings-dialog.height": 360,
+    "settings-dialog.page-list.width": 184
   }
 }

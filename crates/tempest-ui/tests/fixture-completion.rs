@@ -751,11 +751,17 @@ fn tsx_attribute_completion_accepts_and_its_snippet_steps(cx: &mut gpui::TestApp
     assert_eq!(state(&mut visual), (expected.clone(), first..first));
     visual.simulate_keystrokes("tab");
     assert_eq!(state(&mut visual), (expected.clone(), first + 1..first + 1));
+    wait_for(&mut visual, "effective code style", |_, app| {
+        owner.read(app).code_style_settled()
+    });
+    let style = visual.update(|_, app| owner.read(app).code_style_for_page());
+    assert!(style.insert_spaces.value);
+    assert_eq!(style.indent_size.value, 2, "Prettier's default indent size");
+    let indent = " ".repeat(style.indent_size.value as usize);
+    let mut indented = expected;
+    indented.insert_str(first + 1, &indent);
     visual.simulate_keystrokes("tab");
-    assert_eq!(
-        state(&mut visual).0,
-        expected.replacen("title=\"\"", "title=\"\"    ", 1)
-    );
+    assert_eq!(state(&mut visual).0, indented);
     let session = owner
         .update(&mut visual, |view, _| {
             view.take_language_server_for_shutdown()

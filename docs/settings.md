@@ -77,6 +77,14 @@ use their defaults. For example:
 | `localHistory.maxSizeMB` | `256` | Integer from 16 through 4096, in MiB total for all projects |
 | `clipboard.history.size` | `25` | Integer from 1 through 2000. Number of copied texts kept for Paste from History. |
 | `clipboard.history.persist` | `false` | Boolean. Keep the clipboard history on disk between sessions. When false it stays in memory only. |
+| `typescript.tsserver.maxMemory` | `4096` | TypeScript server heap limit in MB (0–65536). Use `0` for Auto. Restart the server to apply changes. |
+| `codeStyle.quotes` | `"auto"` | `"auto"`, `"single"`, or `"double"`. Imports follow the same quote style. |
+| `codeStyle.semicolons` | `"auto"` | `"auto"`, `"insert"`, or `"remove"`. Auto leaves existing semicolons alone. |
+| `codeStyle.trailingCommas` | `"auto"` | `"auto"`, `"none"`, `"multiline"`, or `"all"`. |
+| `codeStyle.spaceInsideBraces` | `true` | Boolean. Add spaces inside nonempty braces. |
+| `codeStyle.spaceInsideBrackets` | `false` | Boolean. Add spaces inside nonempty brackets. |
+| `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
+| `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -190,8 +198,8 @@ directory up to the project root or a file with `root = true`. Nearer files and
 later matching sections override earlier values. Section globs support `*`,
 `**`, `?`, character classes such as `[ab]`, and alternatives such as `{ts,tsx}`.
 Resolution uses the canonical file path, stays within the project root, and
-applies in **untrusted folders too**. Properties are resolved at open time;
-close and reopen the tab after editing `.editorconfig`.
+applies in **untrusted folders too**. Tempest resolves properties on open
+and refreshes open files when you save `.editorconfig` or it changes on disk.
 
 The five applied keys are:
 
@@ -203,7 +211,8 @@ The five applied keys are:
 | `trim_trailing_whitespace` | `true` removes trailing whitespace on save; `false` preserves it |
 | `insert_final_newline` | `true` adds a missing final newline to nonempty text; `false` removes terminal newlines |
 
-Indentation precedence is EditorConfig, then `editor.tabSize` /
+See [Code style](#code-style) for JavaScript and TypeScript indentation
+precedence. Other files use EditorConfig, then `editor.tabSize` and
 `editor.insertSpaces`, then their defaults. A tab-width change rebuilds cached
 long-line segments. Unknown keys and invalid values, including indentation sizes
 and tab widths outside 1–16, are ignored and fall back to the setting.
@@ -503,6 +512,16 @@ expanded when recent projects are available.
 | `CyclicExpandWordBackward` | Cyclic Expand Word (Backward) | `alt-?` | Built |
 | `PasteFromHistory` | Paste from History… | `shift-cmd-v` | Built |
 | `MoveSymbol` | Move Symbol… | `f6` | Built |
+| `TogglePowerSave` | Power Save Mode | Unbound | Built |
+| `HighlightAllProblems` | Highlighting: All Problems | Unbound | Built |
+| `HighlightSyntaxOnly` | Highlighting: Syntax Only | Unbound | Built |
+| `HighlightNone` | Highlighting: None | Unbound | Built |
+| `RefreshProjectErrors` | Refresh Project Errors | Unbound | Built |
+| `HighlightingLevel` | Highlighting Level… | `alt-shift-cmd-h` | Built |
+| `RestartServerWithMoreMemory` | Restart TypeScript Server with More Memory | Unbound | Built |
+| `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
+| `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
+| `CodeStyleSettings` | Code Style… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -877,3 +896,61 @@ Choose **Run Install** in the Command Palette or on the root `package.json`
 in the Project tree to run the detected manager in **Run**, including after
 dismissal. An install completed in a terminal clears the notice at the next
 check or when you choose **Run Install**.
+
+## TypeScript server memory
+
+Set `typescript.tsserver.maxMemory` in `settings.json` to change the TypeScript
+server's Node heap limit. The default is 4096 MB. Use `0` for Auto, which lets Node
+choose its heap limit. Save the file and run **Restart Language Server** from
+the Command Palette to apply the new limit.
+
+A positive integer in `TEMPEST_TSSERVER_MAX_MEMORY_MB` when Tempest starts takes
+precedence over the setting.
+
+## Code style
+
+The formatter selected for a JavaScript or TypeScript file determines which
+sources apply. Each row lists its sources in order of precedence.
+
+| Preference | When Prettier formats | When TypeScript formats |
+| --- | --- | --- |
+| Indentation size and tabs or spaces | Prettier config → EditorConfig as read by Prettier → Prettier defaults | EditorConfig → ESLint `indent` → `editor.tabSize` and `editor.insertSpaces` → defaults |
+| Quotes | Prettier config → EditorConfig as read by Prettier → Prettier default | ESLint `quotes` → `codeStyle.quotes` → default |
+| Semicolons, trailing commas and spaces inside braces | Prettier config → Prettier defaults | Matching ESLint rule → `codeStyle.*` → defaults |
+| Spaces inside brackets | Prettier always leaves the insides of brackets unpadded | ESLint `array-bracket-spacing` → `codeStyle.spaceInsideBrackets` → default |
+| Type-only imports | ESLint `@typescript-eslint/consistent-type-imports` → `codeStyle.typeOnlyImports` → default | Same |
+| Import path style | `codeStyle.importPathStyle` → default | Same |
+
+Prettier's defaults are two spaces per indent, double quotes, semicolons,
+`all` trailing commas and spaces inside braces. In tabs mode, Tempest uses the
+editor's displayed tab width as its indent size. Import quotes use the same
+quote preference as other strings. The TypeScript formatter has no option for
+trailing commas. Prettier uses its own configuration when it formats.
+
+For an ESLint style rule, an active `@stylistic` rule takes precedence over the
+matching core rule. In untrusted folders, Tempest uses EditorConfig and
+settings. A sourced value from the settings registry shows **Tempest settings**
+when it differs from the registry default and **default** when it matches.
+
+## Settings dialog
+
+Open **TypeScript Server Settings…** from the Command Palette or the TypeScript
+status menu. The dialog lists **Editor → Code Style** and
+**Languages → TypeScript Server**. The TypeScript page shows the server's memory
+usage when available and the running heap limit. If you save a different limit
+in `settings.json`, the page prompts you to restart. **Restart TypeScript
+Server** closes the dialog and applies the saved limit.
+
+Press Escape or click **Close** to dismiss the dialog. Click **Open settings.json**
+or press ⌘, to open the editable settings file.
+
+To change the heap limit, enter a whole number of megabytes from 1 to 65536
+or choose **Automatic** to let Node set the limit. Click **Apply** or press
+Enter in the memory field to save the setting. Use **Restart TypeScript Server**
+to start a new server with the saved limit.
+
+Open **Code Style…** from the Command Palette to see the active file’s effective
+values and their sources. The read-only page is also available under
+**Editor → Code Style** in the Settings dialog. See the
+[Code Style page](format-and-lint.md#code-style-page) for project defaults and
+configuration changes.

@@ -187,3 +187,13 @@ pub mod clipboard_store;
 pub mod paste_history;
 
 pub mod move_symbol;
+
+pub mod analysis;
+pub mod analysis_store;
+pub mod server_memory;
+
+pub mod code_style;
+
+mod style_sync;
+
+pub mod settings_dialog;

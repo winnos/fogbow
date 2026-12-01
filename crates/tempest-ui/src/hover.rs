@@ -2,6 +2,7 @@
 use crate::{
     foundation::Foundation,
     state::{
+        analysis::Passive,
         debug::{EvaluatePurpose, member_chain},
         evaluate::ValueResult,
         hover::{Documentation, WordKey},
@@ -277,6 +278,12 @@ impl Foundation {
         })
     }
 
+    fn allows_pointer_documentation(&self) -> bool {
+        self.documents
+            .active()
+            .is_some_and(|doc| self.analysis_allows(Passive::PointerHover, doc))
+    }
+
     pub(crate) fn hover_at(
         &mut self,
         position: Point<Pixels>,
@@ -294,7 +301,10 @@ impl Foundation {
         let x = position.x.into();
         let y = position.y.into();
         let target = self.diagnostic_target_at(x, y);
-        let word = self.hover_word_at(position, window, cx);
+        let word = (self.allows_pointer_documentation()
+            || self.debug.controller.evaluation_frame().is_some())
+        .then(|| self.hover_word_at(position, window, cx))
+        .flatten();
         let over_card =
             self.diagnostic_hover.shown() && self.diagnostic_card_bounds.get().contains(x, y);
         let now = self.input.epoch.elapsed().as_millis() as u64;
@@ -438,7 +448,10 @@ impl Foundation {
             self.hover_request = None;
             self.hover_documentation.clear();
         }
-        if !self.settings.hover_enabled && !self.diagnostic_hover.caret_anchored() {
+        let pointer_documentation = self.allows_pointer_documentation();
+        if (!self.settings.hover_enabled || !pointer_documentation)
+            && !self.diagnostic_hover.caret_anchored()
+        {
             self.hover_request = None;
             self.hover_documentation.clear();
         }
@@ -471,7 +484,9 @@ impl Foundation {
         {
             return;
         }
-        if !self.diagnostic_hover.caret_anchored() && self.sync_paused_value(&key, cx) {
+        if !self.diagnostic_hover.caret_anchored()
+            && (self.sync_paused_value(&key, cx) || !pointer_documentation)
+        {
             return;
         }
         if self.json_dialect_for(key.document).is_some() {

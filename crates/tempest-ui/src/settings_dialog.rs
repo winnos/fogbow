@@ -1,0 +1,756 @@
+use crate::{
+    actions,
+    commit_panel::{Check, checkbox},
+    foundation::Foundation,
+    popup::{QueryPaint, paint_query},
+    state::{
+        actions::{ActionContext, ActionId},
+        code_style::{Formatter, Row, rows},
+        focus::FocusRegion,
+        measurement::Target,
+        settings_dialog::{Page, SettingsDialog},
+    },
+    theme_adapter::{ThemeAdapter, color, length, shadow, weight},
+};
+use gpui::{prelude::*, *};
+use tempest_lsp::lifecycle::State;
+
+pub(crate) struct CodeStylePage {
+    pub(crate) header: String,
+    pub(crate) rows: Vec<Row>,
+    pub(crate) unread: bool,
+    pub(crate) refreshing: bool,
+    pub(crate) deferred: bool,
+    formatter: Formatter,
+}
+
+impl Foundation {
+    pub(crate) fn register_settings_dialog(
+        &self,
+        element: Stateful<Div>,
+        context: &ActionContext,
+        cx: &Context<Self>,
+        open_settings: fn(&mut Self, &mut Context<Self>),
+    ) -> Stateful<Div> {
+        element
+            .when(
+                ActionId::TypeScriptServerSettings
+                    .spec()
+                    .enabled(context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::TypeScriptServerSettings, window, cx| {
+                            this.open_settings_dialog(Page::TypeScriptServer, window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::CodeStyleSettings.spec().enabled(context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::CodeStyleSettings, window, cx| {
+                            this.open_settings_dialog(Page::CodeStyle, window, cx);
+                        }),
+                    )
+                },
+            )
+            .when(self.settings_dialog.is_some(), |el| {
+                el.on_action(cx.listener(move |this, _: &actions::Settings, window, cx| {
+                    this.close_settings_dialog(window, cx);
+                    open_settings(this, cx);
+                }))
+                .on_action(cx.listener(|this, _: &actions::Quit, _, cx| {
+                    this.quit_when_refactor_idle(cx);
+                }))
+                .capture_key_down(cx.listener(|this, event, window, cx| {
+                    if this.settings_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+            })
+    }
+
+    pub fn open_settings_dialog(
+        &mut self,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.action_context().dialog_open
+            || self.pending_project.is_some()
+            || self.project_switch_waiting
+            || self.project_prompt_open
+        {
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        self.cancel_tree_edit(cx);
+        self.commit_composition();
+        if self.line_input.is_some() {
+            self.close_line_input(cx);
+        }
+        self.clear_menu(cx);
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
+        self.settings_dialog = Some(SettingsDialog::open(
+            page,
+            self.focus.owner(),
+            self.settings.typescript_max_memory,
+        ));
+        self.focus_region(FocusRegion::Query, window, cx);
+        if self.text_target().is_some() {
+            self.reset_caret(cx);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn close_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.settings_dialog.take() {
+            self.input.line_bounds = None;
+            self.focus_region(dialog.previous_focus, window, cx);
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+    }
+
+    pub(crate) fn sync_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.quit_started || self.project_switch_waiting {
+            self.close_settings_dialog(window, cx);
+        }
+    }
+
+    pub(crate) fn settings_dialog_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.settings_dialog.is_none() || self.dialog.is_some() {
+            return false;
+        }
+        let key = &event.keystroke;
+        let input = self.text_target();
+        let marked = input.is_some_and(|input| input.composition().is_some());
+        match key.key.as_str() {
+            "enter" | "tab" if marked => self.commit_composition(),
+            "escape" if marked => self.clear_composition(),
+            "escape" => {
+                self.close_settings_dialog(window, cx);
+                return true;
+            }
+            "enter" if input.is_some() => {
+                self.apply_settings_memory(window, cx);
+                return true;
+            }
+            "up" | "down" => return true,
+            _ if input.is_some() => {
+                if !self.line_input_key(event, cx) {
+                    return key.modifiers.platform || key.modifiers.control;
+                }
+            }
+            _ => return true,
+        }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        true
+    }
+
+    fn apply_settings_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        if dialog.memory.composition().is_some() {
+            return;
+        }
+        let result = dialog.parsed().map_err(str::to_owned).and_then(|mb| {
+            self.write_memory_limit(mb, cx)
+                .map_err(|(message, detail)| format!("{message}. {detail}"))?;
+            Ok(mb)
+        });
+        let dialog = self.settings_dialog.as_mut().unwrap();
+        match result {
+            Ok(mb) => {
+                dialog.set_automatic(mb == 0);
+                if mb == 0 {
+                    self.input.line_bounds = None;
+                }
+            }
+            Err(message) => dialog.error = Some(message),
+        }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    pub(crate) fn render_settings_dialog(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let dialog = self.settings_dialog.as_ref()?;
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let page = match dialog.page {
+            Page::TypeScriptServer => self.typescript_server_page(a, cx),
+            Page::CodeStyle => self.code_style_page(a),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset(length(s.space.step_0))
+                .size_full()
+                .occlude()
+                .bg(color(c.surface_scrim))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(length(s.space.step_4))
+                .child(
+                    div()
+                        .id("settings-dialog")
+                        .debug_selector(|| "settings-dialog".into())
+                        .w(length(s.metric.settings_dialog_width))
+                        .h(length(s.metric.settings_dialog_height))
+                        .max_w_full()
+                        .max_h_full()
+                        .p(length(s.space.step_5))
+                        .rounded(length(s.radius.lg))
+                        .bg(color(c.surface_overlay))
+                        .shadow(shadow(a.theme.shadow.dialog))
+                        .border(length(a.theme.shadow.dialog.ring.width))
+                        .border_color(color(a.theme.shadow.dialog.ring.color))
+                        .flex()
+                        .flex_col()
+                        .gap(length(s.space.step_4))
+                        .child(page_heading("Settings", a))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(length(s.space.step_0))
+                                .flex()
+                                .gap(length(s.space.step_4))
+                                .child(
+                                    div()
+                                        .id("settings-page-list")
+                                        .w(length(s.metric.settings_dialog_page_list_width))
+                                        .flex_shrink_0()
+                                        .p(length(s.space.step_1))
+                                        .bg(color(c.surface_editor))
+                                        .rounded(length(s.radius.sm))
+                                        .border(length(s.border.hairline))
+                                        .border_color(color(c.border_subtle))
+                                        .overflow_y_scroll()
+                                        .child(settings_group(dialog, Page::CodeStyle, a, cx))
+                                        .child(settings_group(
+                                            dialog,
+                                            Page::TypeScriptServer,
+                                            a,
+                                            cx,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("settings-page-content")
+                                        .flex_1()
+                                        .min_w(length(s.space.step_0))
+                                        .overflow_y_scroll()
+                                        .child(page),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(length(s.space.step_2))
+                                .child(settings_button(
+                                    "settings-open-json",
+                                    "Open settings.json",
+                                    self.config_directory.is_some(),
+                                    a,
+                                    cx,
+                                    |_, window, cx| {
+                                        window.dispatch_action(Box::new(actions::Settings), cx);
+                                    },
+                                ))
+                                .child(settings_button(
+                                    "settings-close",
+                                    "Close",
+                                    true,
+                                    a,
+                                    cx,
+                                    Self::close_settings_dialog,
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn typescript_server_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let running_limit = self
+            .server_memory
+            .running_limit_mb
+            .filter(|_| matches!(self.lsp_status.state, Some(State::Ready { .. })));
+        let restart_pending =
+            running_limit.is_some_and(|limit| limit != self.session_environment().memory_mb);
+        let limit_text = match running_limit {
+            Some(0) => "Automatic".into(),
+            Some(limit) => format!("{limit} MB"),
+            None => "Server is not running".into(),
+        };
+        div()
+            .debug_selector(|| "settings-typescript-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("TypeScript Server", a))
+            .child(self.settings_memory_controls(a, cx))
+            .when_some(self.visible_server_memory(), |el, reading| {
+                el.child(
+                    div()
+                        .debug_selector(|| "settings-typescript-readout".into())
+                        .text_color(color(if reading.warning {
+                            c.status_memory_warning
+                        } else {
+                            c.text_secondary
+                        }))
+                        .child(format!("Memory in use · {}", reading.text)),
+                )
+            })
+            .child(
+                div()
+                    .debug_selector(|| "settings-typescript-running-limit".into())
+                    .text_color(color(c.text_secondary))
+                    .child(format!("Running limit · {limit_text}")),
+            )
+            .when(restart_pending, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "settings-typescript-restart-note".into())
+                        .text_color(color(c.text_secondary))
+                        .child("Memory limit changed · restart to apply"),
+                )
+            })
+            .child(div().flex().child(settings_button(
+                "settings-typescript-restart",
+                "Restart TypeScript Server",
+                self.action_context().server_restartable,
+                a,
+                cx,
+                |this, window, cx| {
+                    this.close_settings_dialog(window, cx);
+                    this.restart_language_server(cx);
+                },
+            )))
+            .into_any_element()
+    }
+
+    fn settings_memory_controls(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        div()
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_1))
+            .child(
+                div()
+                    .text_color(color(c.text_secondary))
+                    .child("Memory limit (MB)"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_2))
+                    .child(self.settings_memory_field(a, cx))
+                    .child(
+                        div()
+                            .id("settings-memory-automatic")
+                            .debug_selector(|| "settings-memory-automatic".into())
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(length(s.space.step_1))
+                            .cursor_pointer()
+                            .child(checkbox(
+                                "settings-memory-checkbox",
+                                if dialog.auto { Check::On } else { Check::Off },
+                                true,
+                                a,
+                            ))
+                            .child("Automatic")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let dialog = this.settings_dialog.as_mut().unwrap();
+                                dialog.set_automatic(!dialog.auto);
+                                this.input.line_bounds = None;
+                                this.reset_caret(cx);
+                                window.notify_text_input_changed(&this.focus_handle);
+                            })),
+                    )
+                    .child(settings_button(
+                        "settings-memory-apply",
+                        "Apply",
+                        dialog.memory.composition().is_none(),
+                        a,
+                        cx,
+                        Self::apply_settings_memory,
+                    )),
+            )
+            .when_some(dialog.error.clone(), |el, message| {
+                el.child(
+                    div()
+                        .debug_selector(|| "settings-memory-error".into())
+                        .text_color(color(c.diag_error))
+                        .child(message),
+                )
+            })
+    }
+
+    fn settings_memory_field(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let owner = cx.entity();
+        div()
+            .id("settings-memory-field")
+            .debug_selector(|| "settings-memory-field".into())
+            .flex_1()
+            .min_w(length(s.space.step_0))
+            .h(length(s.metric.button_height))
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(if dialog.auto {
+                c.border_subtle
+            } else if dialog.error.is_some() {
+                c.diag_error
+            } else {
+                c.focus_ring
+            }))
+            .bg(color(if dialog.auto {
+                c.surface_overlay
+            } else {
+                c.surface_editor
+            }))
+            .when(!dialog.auto, |el| {
+                el.cursor(CursorStyle::IBeam)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            let index = this.character_index_for_point(event.position, window, cx);
+                            this.commit_composition();
+                            if let Some(index) = index {
+                                let input = &mut this.settings_dialog.as_mut().unwrap().memory;
+                                let byte = input.buffer.utf16_offset_to_byte(index);
+                                input.select_pointer(
+                                    byte,
+                                    event.modifiers.shift,
+                                    event.click_count,
+                                );
+                            }
+                            this.reset_caret(cx);
+                            window.notify_text_input_changed(&this.focus_handle);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                let (focus, bounds) = owner.update(cx, |view, cx| {
+                                    let dialog = view.settings_dialog.as_ref().unwrap();
+                                    let bounds = paint_query(
+                                        view,
+                                        QueryPaint {
+                                            input: &dialog.memory,
+                                            placeholder: "",
+                                            scroll: &dialog.memory_scroll,
+                                            target: Target::LineInput {
+                                                session: view.popup_generation,
+                                                revision: dialog.memory.revision,
+                                                generation: view.input.composition_generation,
+                                            },
+                                        },
+                                        bounds,
+                                        window,
+                                        cx,
+                                    );
+                                    view.input.line_bounds = Some(bounds);
+                                    (view.focus_handle.clone(), bounds)
+                                });
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, owner),
+                                    cx,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+            })
+    }
+
+    pub(crate) fn code_style_page(&self, a: &ThemeAdapter) -> AnyElement {
+        let page = self.code_style_page_data();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let muted = color(c.text_secondary);
+        div()
+            .debug_selector(|| "settings-code-style-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_1))
+            .text_size(length(s.typography.ui_sm.size))
+            .line_height(length(s.typography.ui_sm.line))
+            .child(page_heading("Code Style", a))
+            .child(div().text_color(muted).child(page.header))
+            .when(page.unread, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "code-style-unread".into())
+                        .text_color(muted)
+                        .child("Prettier and ESLint are not read · folder not trusted"),
+                )
+            })
+            .when(page.refreshing, |el| {
+                el.child(
+                    div()
+                        .text_color(muted)
+                        .child("Refreshing code style…"),
+                )
+            })
+            .when(page.deferred, |el| {
+                el.child(
+                    div()
+                        .text_color(muted)
+                        .debug_selector(|| "code-style-tool-values-deferred".into())
+                        .child("Tool values refresh when Power Save ends"),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(style_columns("Preference", "Value", "Source", a)
+                        .font_weight(weight(&s.typography.ui_sm_strong)))
+                    .children(page.rows.into_iter().map(|row| {
+                        div()
+                            .debug_selector(move || row.label.into())
+                            .child(style_columns(row.label, row.value, row.source, a))
+                            .children(row.note.map(|note| {
+                                div()
+                                    .debug_selector(move || note.into())
+                                    .text_color(muted)
+                                    .child(note)
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "code-style-precedence".into())
+                    .flex()
+                    .flex_col()
+                    .gap(length(s.space.step_1))
+                    .text_color(muted)
+                    .child(div().font_weight(weight(&s.typography.ui_sm_strong)).child("Precedence"))
+                    .child(match page.formatter {
+                        Formatter::Prettier => "Formatting uses Prettier config, then EditorConfig as read by Prettier, then Prettier defaults. Prettier leaves brackets unpadded.",
+                        Formatter::TypeScript => "Indentation uses EditorConfig, then ESLint, then Tempest settings. Other formatting preferences use ESLint, then Tempest settings.",
+                    })
+                    .child("Type-only imports use ESLint, then Tempest settings. Import paths use Tempest settings. Built-in defaults fill any remaining gaps."),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn code_style_page_data(&self) -> CodeStylePage {
+        let crate::code_style::PageSnapshot {
+            style,
+            formatter,
+            refreshing,
+            deferred,
+        } = self.code_style_snapshot_for_page();
+        let root = self.canonical_file_operation_root.as_deref();
+        let header = self.code_style_document_for_page().map_or_else(
+            || "Project default".into(),
+            |doc| {
+                let path = root
+                    .and_then(|root| doc.path.strip_prefix(root).ok())
+                    .or_else(|| doc.path.file_name().map(std::path::Path::new));
+                let file =
+                    path.map_or_else(|| "Untitled".into(), |path| path.display().to_string());
+                let label = match (formatter, style.formatter) {
+                    (Formatter::TypeScript, _) => "formatted by TypeScript",
+                    (Formatter::Prettier, Formatter::Prettier) => "formatted by Prettier",
+                    (Formatter::Prettier, Formatter::TypeScript) if refreshing || deferred => {
+                        "Prettier selected"
+                    }
+                    (Formatter::Prettier, Formatter::TypeScript) => {
+                        "Prettier selected (unavailable)"
+                    }
+                };
+                format!("{file} · {label}")
+            },
+        );
+        CodeStylePage {
+            header,
+            rows: rows(&style, root),
+            unread: style.unread.is_some() && self.server_trust() == Some(false),
+            refreshing,
+            deferred,
+            formatter,
+        }
+    }
+}
+
+fn style_columns(
+    label: &'static str,
+    value: impl Into<SharedString>,
+    source: impl Into<SharedString>,
+    a: &ThemeAdapter,
+) -> Div {
+    let space = &a.scales.space;
+    let value: SharedString = value.into();
+    let source: SharedString = source.into();
+    div()
+        .flex()
+        .gap(length(space.step_2))
+        .border_t(length(a.scales.border.hairline))
+        .border_color(color(a.theme.color.border_subtle))
+        .child(div().flex_1().min_w(length(space.step_0)).child(label))
+        .child(div().flex_1().min_w(length(space.step_0)).child(value))
+        .child(
+            div()
+                .flex_1()
+                .min_w(length(space.step_0))
+                .text_color(color(a.theme.color.text_secondary))
+                .child(source),
+        )
+}
+
+fn page_heading(title: &'static str, a: &ThemeAdapter) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_size(length(a.scales.typography.ui_lg.size))
+        .font_weight(weight(&a.scales.typography.ui_md_strong))
+        .child(title)
+}
+
+fn settings_group(
+    dialog: &SettingsDialog,
+    page: Page,
+    a: &ThemeAdapter,
+    cx: &Context<Foundation>,
+) -> Div {
+    let (group, group_id, title, page_id) = match page {
+        Page::CodeStyle => (
+            "Editor",
+            "settings-editor-group",
+            "Code Style",
+            "settings-code-style",
+        ),
+        Page::TypeScriptServer => (
+            "Languages",
+            "settings-languages-group",
+            "TypeScript Server",
+            "settings-typescript-server",
+        ),
+    };
+    let s = &a.scales;
+    let c = &a.theme.color;
+    let expanded = dialog.group_expanded(page);
+    div()
+        .child(
+            div()
+                .id(group_id)
+                .debug_selector(move || group_id.into())
+                .h(length(s.metric.tree_row_height))
+                .flex()
+                .items_center()
+                .gap(length(s.space.step_1))
+                .px(length(s.space.step_1_5))
+                .rounded(length(s.radius.sm))
+                .hover(|el| el.bg(color(c.fill_hover)))
+                .text_color(color(c.text_secondary))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(dialog) = &mut this.settings_dialog {
+                        dialog.toggle_group(page);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    svg()
+                        .path(if expanded {
+                            "icons/chevron-down.svg"
+                        } else {
+                            "icons/chevron-right.svg"
+                        })
+                        .size(length(s.metric.icon_sm))
+                        .flex_shrink_0()
+                        .text_color(color(c.text_muted)),
+                )
+                .child(group),
+        )
+        .when(expanded, |el| {
+            el.child(
+                div()
+                    .id(page_id)
+                    .debug_selector(move || page_id.into())
+                    .w_full()
+                    .h(length(s.metric.tree_row_height))
+                    .flex()
+                    .items_center()
+                    .pl(length(s.space.step_1_5 + s.metric.tree_indent))
+                    .rounded(length(s.radius.sm))
+                    .when(dialog.page == page, |el| el.bg(color(c.fill_selected)))
+                    .when(dialog.page != page, |el| {
+                        el.hover(|style| style.bg(color(c.fill_hover)))
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.commit_composition();
+                        this.settings_dialog.as_mut().unwrap().page = page;
+                        this.input.line_bounds = None;
+                        this.reset_caret(cx);
+                        window.notify_text_input_changed(&this.focus_handle);
+                    }))
+                    .child(title),
+            )
+        })
+}
+
+fn settings_button(
+    id: &'static str,
+    title: &'static str,
+    enabled: bool,
+    a: &ThemeAdapter,
+    cx: &Context<Foundation>,
+    run: impl Fn(&mut Foundation, &mut Window, &mut Context<Foundation>) + 'static,
+) -> Stateful<Div> {
+    let s = &a.scales;
+    let c = &a.theme.color;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .h(length(s.metric.button_height))
+        .min_w(length(s.metric.button_min_width))
+        .px(length(s.space.step_3))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(length(s.radius.md))
+        .border(length(s.border.hairline))
+        .border_color(color(c.border_default))
+        .text_color(color(if enabled {
+            c.text_primary
+        } else {
+            c.text_disabled
+        }))
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(|style| style.bg(color(c.fill_hover)))
+                .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
+        })
+        .child(title)
+}

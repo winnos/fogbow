@@ -846,6 +846,7 @@ EDIT_ASSIST_INFORMATIONAL_ROWS = {
     'paste_history_scroll_frame_p95': 10,
     'move_chooser_filter_keystroke_p95': 10,
 }
+POWER_SAVE_INFORMATIONAL_ROWS = {'power_save_off_keystroke_p95': 10, 'power_save_on_keystroke_p95': 10}
 
 def fold_readings(record):
     if record is None:
@@ -1258,6 +1259,24 @@ def edit_assist_readings(record):
         if not all(map(search_timing, samples)):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def power_save_readings(record):
+    if record is None:
+        return dict.fromkeys(POWER_SAVE_INFORMATIONAL_ROWS)
+    workload = record.get('power_save') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-power-save requires a completed workload record')
+    values = {}
+    for mode in ('off', 'on'):
+        name = f'power_save_{mode}_keystroke_p95'
+        samples = workload.get(f'{mode}_keystrokes')
+        if not isinstance(samples, list) or len(samples) != 100:
+            raise RuntimeError(f'{name} requires exactly 100 samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has an invalid timing')
+        values[name] = sorted(samples)[94]
     return values
 
 
@@ -1680,7 +1699,8 @@ def compare(limits, values, snippet=None):
                             *INLAY_INFORMATIONAL_ROWS.items(),
                             *EDITOR_VIEW_INFORMATIONAL_ROWS.items(),
                             *HISTORY_INFORMATIONAL_ROWS.items(),
-                            *EDIT_ASSIST_INFORMATIONAL_ROWS.items()]:
+                            *EDIT_ASSIST_INFORMATIONAL_ROWS.items(),
+                            *POWER_SAVE_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1703,7 +1723,8 @@ def compare(limits, values, snippet=None):
               or name in INLAY_INFORMATIONAL_ROWS
               or name in EDITOR_VIEW_INFORMATIONAL_ROWS
               or name in HISTORY_INFORMATIONAL_ROWS
-              or name in EDIT_ASSIST_INFORMATIONAL_ROWS) and name in values:
+              or name in EDIT_ASSIST_INFORMATIONAL_ROWS
+              or name in POWER_SAVE_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1767,7 +1788,7 @@ def arguments():
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
-                                      'perf-large-untracked'}:
+                                      'perf-large-untracked', 'perf-power-save'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1926,6 +1947,7 @@ def run_set(destination, scenarios, identity, window, options):
     history = None
     edit_assist = None
     large_untracked = None
+    power_save = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1991,6 +2013,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-history': history = result
                 elif scenario == 'perf-edit-assist': edit_assist = result
                 elif scenario == 'perf-large-untracked': large_untracked = result
+                elif scenario == 'perf-power-save': power_save = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2018,6 +2041,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(edit_assist_readings(edit_assist))
     if large_untracked is not None:
         values.update(large_untracked_readings(large_untracked))
+    values.update(power_save_readings(power_save))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

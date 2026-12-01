@@ -76,16 +76,25 @@ pub(crate) fn read_document(
     path: PathBuf,
     project_root: Option<PathBuf>,
 ) -> Result<ConfiguredOpen, tempest_project::OpenError> {
+    read_document_with_sources(path, project_root).map(|(configured, _)| configured)
+}
+
+fn read_document_with_sources(
+    path: PathBuf,
+    project_root: Option<PathBuf>,
+) -> Result<(ConfiguredOpen, tempest_project::editorconfig::Sources), tempest_project::OpenError> {
     let opened = tempest_project::open_file_with_limit(
         &path,
         crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
     )?;
-    let config = project_root
+    let (config, sources) = project_root
         .as_deref()
         .or_else(|| path.parent())
-        .map(|root| tempest_project::editorconfig::resolve(opened.disk.key().path(), root))
+        .map(|root| {
+            tempest_project::editorconfig::resolve_with_sources(opened.disk.key().path(), root)
+        })
         .unwrap_or_default();
-    Ok((opened, config))
+    Ok(((opened, config), sources))
 }
 
 impl Foundation {
@@ -138,13 +147,14 @@ impl Foundation {
             })
         });
         let root = self.project_root.clone();
+        let style_generation = self.code_style.generation();
         let config_directory = self.config_directory.clone().filter(|directory| {
             self.config_comment_paths
                 .as_ref()
                 .is_none_or(|paths| paths.directory() != directory)
         });
         let task = cx.background_executor().spawn(async move {
-            let result = read_document(request.path, root);
+            let result = read_document_with_sources(request.path, root);
             let paths = config_directory
                 .as_deref()
                 .map(tempest_syntax::CommentConfigPaths::resolve);
@@ -177,9 +187,14 @@ impl Foundation {
                         )));
                     }
                 } else {
+                    let sources = result.as_ref().ok().map(|(_, sources)| sources.clone());
+                    let result = result.map(|(configured, _)| configured);
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
                     this.documents.complete_configured_open(request.id, result);
+                    if let Some(sources) = sources {
+                        this.seed_style_editorconfig(request.id, style_generation, sources);
+                    }
                     this.maybe_open_merge(request.id, cx);
                     if let Some(error) = error {
                         this.replace_dialog(Some(Dialog::notice(
@@ -482,6 +497,7 @@ impl Foundation {
                         this.language_server_saved(id, cx);
                         this.eslint_document_saved(id, cx);
                         this.prettier_document_saved(id, cx);
+                        this.code_style_document_saved(id, cx);
                         this.request_git_status();
                         if clean && !pipeline_write {
                             this.clear_save_actions_report(id);

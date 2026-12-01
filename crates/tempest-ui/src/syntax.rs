@@ -65,6 +65,7 @@ impl Foundation {
                     changed |= doc.validate_view_folds(&validation);
                 }
                 let ranges = doc.syntax.desired();
+                this.finish_syntax_errors(id, language.id, cx);
                 this.finish_pending_syntax(id, cx);
                 this.request_syntax(id, ranges, cx);
                 if changed {

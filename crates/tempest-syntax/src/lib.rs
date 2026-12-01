@@ -377,3 +377,5 @@ mod config_identity {
         path.canonicalize()
     }
 }
+
+pub mod syntax_errors;

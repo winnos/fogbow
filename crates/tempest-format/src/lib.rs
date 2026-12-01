@@ -84,3 +84,9 @@ pub use prettier::prettier_format_cancellable;
 pub use prettier::prettier_format_if_declared;
 
 pub use tsc::typescript_compiler;
+
+mod code_style;
+pub use code_style::{PrettierStyle, prettier_style};
+
+#[cfg(unix)]
+pub use eslint_worker::EslintStyle;

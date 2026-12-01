@@ -97,6 +97,86 @@ fn first_result(f: &Fixture, cx: &mut TestAppContext) {
     wait_for_result(f, cx, previous);
 }
 
+#[gpui::test]
+fn an_analysis_toggle_keeps_the_newer_compile_report_and_its_source(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, ONE);
+    update(&f, cx, |view, _, _| {
+        let project = &mut view.code_quality.project;
+        project.raw_problems = crate::state::project_problems::ProjectProblems::group(
+            tempest_format::parse_tsc_output(&f.project, "error TS5555: older check"),
+        );
+        project
+            .problems
+            .replace_grouped(project.raw_problems.clone());
+    });
+    first_result(&f, cx);
+    assert_eq!(codes(&f, cx), ["TS1234"]);
+    update(&f, cx, |view, _, cx| view.set_power_save(true, cx));
+    assert_eq!(codes(&f, cx), ["TS1234"]);
+    f.view(cx).read_with(cx, |view, _| {
+        assert_eq!(
+            view.code_quality.project.problems.source,
+            Source::Compile("tsconfig.json".into())
+        );
+    });
+}
+
+#[gpui::test]
+fn compile_filters_hidden_file_errors_and_refilters_when_the_level_changes(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::analysis::Level;
+
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fs::write(f.project.join("src/other.ts"), "export {};").unwrap();
+    fake(
+        &f,
+        "printf 'src/main.ts(1,1): error TS1234: hidden file\\nsrc/other.ts(1,1): error TS5678: visible file\\n'; exit 1",
+    );
+    update(&f, cx, |view, _, cx| {
+        view.open_document(f.project.join("src/main.ts"), cx)
+    });
+    wait(cx, |cx| {
+        f.view(cx)
+            .read_with(cx, |view, _| view.highlighting_document().is_some())
+    });
+    update(&f, cx, |view, _, cx| {
+        view.set_highlighting_level(Level::None, cx)
+    });
+    first_result(&f, cx);
+    assert_eq!(codes(&f, cx), ["TS5678"]);
+    update(&f, cx, |view, _, cx| {
+        view.set_highlighting_level(Level::All, cx)
+    });
+    assert_eq!(codes(&f, cx), ["TS1234", "TS5678"]);
+    update(&f, cx, |view, _, cx| {
+        view.set_highlighting_level(Level::Syntax, cx)
+    });
+    assert_eq!(codes(&f, cx), ["TS5678"]);
+}
+
+#[gpui::test]
+fn refresh_project_errors_is_disabled_while_compile_owns_the_slot(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    project(&f);
+    fake(&f, HOLD);
+    update(&f, cx, |view, _, cx| view.set_power_save(true, cx));
+    let enabled = |cx: &mut TestAppContext| {
+        f.view(cx).read_with(cx, |view, _| {
+            ActionId::RefreshProjectErrors
+                .spec()
+                .enabled(&view.action_context(), true)
+        })
+    };
+    assert!(enabled(cx));
+    compile(&f, None, cx);
+    wait(cx, |_| f.project.join("holding").is_file());
+    assert!(!enabled(cx));
+}
+
 fn run_id(f: &Fixture, cx: &mut TestAppContext) -> RunId {
     f.view(cx)
         .read_with(cx, |view, _| view.runs.model.current().unwrap().id)

@@ -20,6 +20,11 @@ impl Foundation {
         buffer: tempest_text::Buffer,
         encoding: tempest_lsp::lifecycle::Encoding,
     ) {
+        let generation = self
+            .lsp_status
+            .connection
+            .as_ref()
+            .map(|connection| connection.generation);
         if let Some(doc) = self
             .documents
             .tabs
@@ -29,15 +34,24 @@ impl Foundation {
             // Without a protocol version, the server's range is interpreted in
             // the current document, as required by the versionless contract.
             let snapshot = if batch.version.is_none() {
-                doc.buffer.as_ref().unwrap_or(&buffer)
+                doc.buffer.as_ref().map(tempest_text::Buffer::snapshot)
             } else {
-                &buffer
+                None
             };
             let (id, server) = (doc.id, batch.server);
-            if doc
-                .diagnostics
-                .receive(batch, local, doc.version, snapshot, encoding)
-            {
+            let version = doc.version;
+            if doc.diagnostic_store(server).receive(
+                batch,
+                local,
+                version,
+                snapshot.as_ref().unwrap_or(&buffer),
+                encoding,
+            ) {
+                if self.lsp_status.server == Some(server) {
+                    doc.typescript_published = generation;
+                    doc.typescript_diagnostics_revision =
+                        doc.typescript_diagnostics_revision.wrapping_add(1);
+                }
                 self.note_problems_publish(id, server);
             }
         }

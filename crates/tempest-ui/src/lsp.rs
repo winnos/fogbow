@@ -44,15 +44,16 @@ impl Foundation {
             let Some(root) = self.project_root.clone() else {
                 return;
             };
+            let environment = self.session_environment();
+            let limit_mb = environment.memory_mb;
+            self.server_memory.running_limit_mb = Some(limit_mb);
             let (session, mut events) = Session::start_with_tsdk(
                 root,
                 trusted,
-                self.lsp_environment.clone(),
+                environment,
                 crate::state::typescript::expand_tsdk(&self.settings.typescript_tsdk),
             );
-            crate::measurement::record(|m| {
-                m.lsp_memory_limit_mb = Some(self.lsp_environment.memory_mb)
-            });
+            crate::measurement::record(|m| m.lsp_memory_limit_mb = Some(limit_mb));
             self.lsp_epoch = self.lsp_epoch.wrapping_add(1);
             let epoch = self.lsp_epoch;
             self.lsp_session = Some(session);
@@ -95,6 +96,8 @@ impl Foundation {
                     buffer,
                     version: doc.version,
                 });
+                self.code_style
+                    .opened_on_server(session, doc, &key, &self.settings);
                 doc.lsp_edits = Some(Vec::new());
             } else if self.rename.holds(doc.id) {
                 // The rename request reads the acknowledged base until the linked edits are reverted.
@@ -126,6 +129,15 @@ impl Foundation {
         if self.lsp_epoch != epoch {
             return;
         }
+        if let Event::Memory {
+            server,
+            generation,
+            readout,
+        } = event
+        {
+            self.receive_server_memory(server, generation, readout, cx);
+            return;
+        }
         self.lsp_status.update(&event);
         self.invalidate_held_preview();
         match event {
@@ -151,6 +163,8 @@ impl Foundation {
             {
                 for doc in &mut self.documents.tabs {
                     doc.diagnostics.remove_server(server);
+                    doc.held.remove_server(server);
+                    doc.typescript_published = None;
                 }
                 self.validate_diagnostic_hover();
                 self.stop_hover_documentation();
@@ -176,6 +190,9 @@ impl Foundation {
             }
             Event::InlayHintRefresh { generation, .. } => {
                 self.inlay_refresh_requested(generation, cx)
+            }
+            Event::OutOfMemory { server, limit_mb } => {
+                self.receive_server_out_of_memory(server, limit_mb, cx);
             }
             _ => (),
         }
@@ -234,6 +251,9 @@ impl Foundation {
     pub(crate) fn server_status(&self, a: &crate::theme_adapter::ThemeAdapter) -> AnyElement {
         if self.is_projectless_workbench() {
             return div().into_any_element();
+        }
+        if let Some(notice) = self.out_of_memory_status(a) {
+            return notice;
         }
         use crate::theme_adapter::{color, length};
         let (mark, text) = self.lsp_status.presentation(self.server_trust());
@@ -299,7 +319,9 @@ impl Foundation {
                 self.lsp_status.typescript.is_none() || mark == Mark::Busy,
                 |el| el.child(text),
             )
-            .children(version);
+            .children(version)
+            .children(self.server_memory_status(a));
+        let widget = self.typescript_widget_click(widget, a);
         if let Some(tooltip) = tooltip {
             self.tooltips
                 .anchor(
@@ -334,11 +356,12 @@ impl Foundation {
                         .is_some_and(|root| tsdk.starts_with(root))))
             .then_some("Project-local TypeScript requires a trusted folder")
         });
-        match (source, warning) {
+        let status = match (source, warning) {
             (Some(source), Some(warning)) => Some(format!("{source} · {warning}")),
             (source, None) => source,
             (None, Some(warning)) => Some(warning.into()),
-        }
+        };
+        self.server_memory_tooltip(status)
     }
 }
 

@@ -44,6 +44,12 @@ A completed save schedules a check after one second. Saves during a check
 queue one follow-up. When a check exceeds two minutes, automatic checks pause
 until you reopen the project or turn `problems.projectErrors` off and back on.
 
+Power Save Mode pauses automatic project checks and keeps the last report
+visible. When a save completes while paused, Tempest queues one check for
+when Power Save ends. Choose **Refresh Project Errors** from the Command
+Palette or click **Refresh** in the Project Errors header to check on demand,
+including during Power Save.
+
 The check covers the root config and its project references. TypeScript reads
 referenced source directly, so this check needs no build outputs and writes no
 JavaScript, declarations, or incremental metadata.
@@ -82,6 +88,13 @@ checks the open file on load, 400 ms after typing stops, and after a save.
 Hover a diagnostic or open **Problems** to see the rule beside the message.
 Invalid config appears as an error at line 1, column 1.
 
+**Syntax Only** and **None** pause automatic linting for the selected file.
+**Power Save Mode** pauses it for all files. Tempest removes the affected
+ESLint diagnostics and lints each eligible open file once as it resumes.
+During Power Save, Tempest defers automatic reloads from ESLint configuration
+and package manifest saves, then applies the pending reload once Power Save
+ends. Explicit fixes and configured ESLint fixes on save remain available.
+
 Choose **Edit → Fix All ESLint Problems** to apply the project's automatic fixes
 as one undo step. If you edit the file or start composing text before the
 request returns, Tempest keeps your input. Set `eslint.enabled` to `false`
@@ -98,8 +111,7 @@ TypeScript editor. One Undo restores the original text.
 
 The TypeScript formatter requires a ready server. With a selection, Tempest
 applies only edits inside the selection. The formatter receives the effective
-indent size, tab width and indent style
-from EditorConfig and editor settings. The pinned TypeScript server applies
+indent size, tab width and indent style. The pinned TypeScript server applies
 these indentation options and can trim trailing whitespace. It leaves final
 newlines unchanged. Tempest applies the EditorConfig trailing-whitespace and
 final-newline rules to the whole-file result in the same undo step.
@@ -128,3 +140,63 @@ The status bar shows the current step and its position, such as
 EditorConfig cleanup still runs before the write if the document is current.
 If the document changed or has an active composition, the save writes the
 last safe snapshot and leaves later edits in the editor.
+
+## Effective code style
+
+In a trusted folder Tempest runs the project's Prettier and ESLint to read their configuration when a file opens.
+The formatter that will run owns its formatting preferences. When Prettier is
+selected, its config, EditorConfig as read by Prettier, and Prettier's defaults
+determine indentation size and style, quotes, semicolons, trailing commas and
+spaces inside braces, in that order. Prettier leaves the insides of brackets
+unpadded. Otherwise, indentation follows EditorConfig, ESLint's `indent` rule,
+then editor settings. Other preferences follow the matching ESLint rule, then
+Tempest's [code-style settings](settings.md#code-style). Type-only imports use
+ESLint or settings with either formatter, and import path style uses settings.
+
+Enter, Tab, Reindent Lines and Complete Current Statement use the effective
+indentation. EditorConfig and editor settings determine the displayed tab
+width. In tabs mode, each indentation level uses one displayed tab width.
+
+Saving a style config, changing it on disk, or updating settings refreshes
+the open files. In untrusted folders Tempest reads EditorConfig and uses the
+editor settings as fallbacks. Until the tool results arrive, the same fallback
+applies.
+
+Tempest sends the open file’s effective style to the TypeScript server before
+formatting and requests that generate edits. A style change takes effect on
+the next request without a restart.
+
+| Effective preference | TypeScript server option |
+| --- | --- |
+| Indent size, displayed tab width, tabs or spaces | `indentSize`, `tabSize`, `convertTabsToSpaces` |
+| Semicolons | `semicolons` (`ignore` for Auto, `insert` or `remove`) |
+| Spaces inside nonempty braces | `insertSpaceAfterOpeningAndBeforeClosingNonemptyBraces` |
+| Spaces inside nonempty brackets | `insertSpaceAfterOpeningAndBeforeClosingNonemptyBrackets` |
+| Quotes in generated edits | `quotePreference` |
+| Type-only imports | `preferTypeOnlyAutoImports` |
+| Import path style | `importModuleSpecifierPreference` |
+
+Import quotes follow the quote style through the server’s shared
+`quotePreference`. TypeScript Reformat uses the format options in the table.
+Quick fixes and refactors use the relevant options for generated code.
+Completion and import quick fixes use the import preferences. Complete Current
+Statement uses the effective indentation and semicolon rule.
+
+The TypeScript formatter has no trailing-comma option. Prettier applies its
+own trailing-comma setting when it formats.
+
+### Code Style page
+
+Choose **Code Style…** from the Command Palette or select **Editor → Code Style**
+in the Settings dialog. The read-only page shows the active JavaScript or
+TypeScript file’s effective preferences, formatter and sources. With no covered
+file active, it shows the project defaults.
+
+Source paths are relative to the project root. EditorConfig sources include the
+line number when available. A registry value shows **Tempest settings** when
+it differs from its default and **default** when it matches. In an untrusted
+folder, the page shows why Prettier and ESLint configuration was skipped.
+
+During a refresh, the page marks the previous values as refreshing. It shows
+settings and defaults until the first resolution. The trailing-comma row
+identifies the TypeScript formatter’s limitation.

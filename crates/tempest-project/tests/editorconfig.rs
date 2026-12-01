@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use tempest_project::editorconfig::{EditorConfig, IndentSize, resolve};
+use tempest_project::editorconfig::{self, EditorConfig, IndentSize};
 
 fn write(root: &Path, name: &str, text: &str) -> PathBuf {
     let path = root.join(name);
@@ -184,4 +184,14 @@ fn indentation_widths_outside_one_through_sixteen_are_ignored() {
         assert_eq!(resolved.indent_size, Some(IndentSize::Columns(size)));
         assert_eq!(resolved.tab_width, Some(size));
     }
+}
+
+fn resolve(file: &Path, root: &Path) -> EditorConfig {
+    let plain = editorconfig::resolve(file, root);
+    assert_eq!(
+        editorconfig::resolve_with_sources(file, root).0,
+        plain,
+        "source tracking changed the resolved values for {file:?}"
+    );
+    plain
 }

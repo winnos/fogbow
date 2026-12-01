@@ -136,6 +136,8 @@ tokens!(Colors {
     editor_sticky_background: Color => "editor.sticky-background",
     editor_sticky_hover: Color => "editor.sticky-hover",
     editor_sticky_separator: Color => "editor.sticky-separator",
+    status_power_save: Color => "status.power-save",
+    status_memory_warning: Color => "status.memory-warning",
 });
 
 tokens!(Syntax {
@@ -250,6 +252,7 @@ tokens!(Motion {
     find_window_drain_ms: f32 => "find-window.drain.ms",
     inlay_hint_delay_ms: f32 => "inlay-hint.delay.ms",
     inlay_hint_scroll_delay_ms: f32 => "inlay-hint.scroll-delay.ms",
+    syntax_error_delay_ms: f32 => "syntax-error.delay.ms",
 });
 
 tokens!(Metric {
@@ -415,6 +418,9 @@ tokens!(Metric {
     paste_history_width: f32 => "paste-history.width",
     paste_history_preview_lines: f32 => "paste-history.preview.lines",
 
+    settings_dialog_width: f32 => "settings-dialog.width",
+    settings_dialog_height: f32 => "settings-dialog.height",
+    settings_dialog_page_list_width: f32 => "settings-dialog.page-list.width",
 });
 
 tokens!(UiFont {
@@ -495,7 +501,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 85] {
+    pub fn entries(&self) -> [(&'static str, Color); 87] {
         [
             (
                 "editor.snippet-placeholder",
@@ -615,6 +621,8 @@ impl Colors {
                 "editor.inlay-hint-background",
                 self.editor_inlay_hint_background,
             ),
+            ("status.power-save", self.status_power_save),
+            ("status.memory-warning", self.status_memory_warning),
         ]
     }
 }
@@ -630,7 +638,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                85,
+                87,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

@@ -25,6 +25,8 @@ language_actions! {
     GoToImplementation => go_to_implementation,
     NextProblem => next_problem,
     PreviousProblem => previous_problem,
+    TypeScriptServerMenu => toggle_typescript_server_menu,
+    RestartServerWithMoreMemory => restart_server_with_more_memory,
 }
 pub(crate) fn register(
     element: Stateful<Div>,
@@ -72,12 +74,16 @@ impl Foundation {
         self.lsp_versions.clear();
         for doc in &mut self.documents.tabs {
             doc.diagnostics.clear();
+            doc.held.clear();
+            doc.typescript_published = None;
             doc.lsp_edits = None;
         }
         self.lsp_restart_running = true;
+        let style_exits = self.restart_code_style();
         let shutdown = crate::project_switch::track_shutdown(old, cx);
         cx.spawn(async move |this, cx| {
             shutdown.await;
+            futures::future::join_all(style_exits).await;
             let _ = this.update(cx, |this, cx| {
                 this.lsp_restart_running = false;
                 cx.notify();

@@ -708,6 +708,9 @@ impl Foundation {
                 let result = result.map(|(aliases, reopened, old, target, completed)| {
                     this.documents.breakpoints.rekey(&old, &target);
                     let retargeted = this.finish_rename(aliases, reopened, reply.is_some(), cx);
+                    if retargeted.is_ok() || reply.is_none() {
+                        this.analysis_path_renamed(&old, &target, cx);
+                    }
                     if old_path.parent() != new.parent() {
                         this.refresh_file_parent(&old_path, None, cx);
                     }

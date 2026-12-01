@@ -2300,3 +2300,668 @@ fn definitions_drop_non_file_uris_and_keep_file_targets() {
         assert_eq!(targets[0].end.character, 12);
     });
 }
+
+/// Feed repeatable process readings through the session with a live protocol peer.
+pub(crate) fn memory_events(sizes_mb: &[u64]) -> Vec<Event> {
+    use tempest_lsp::memory::{Member, Sample};
+
+    let fixture = Fixture::new(false);
+    runtime().block_on(async {
+        let environment = fixture.environment.clone();
+        let mut options = Options::new(fixture.root.clone(), "file:///test".into());
+        options.path = environment.path.clone();
+        options.memory_limit_mb = environment.memory_mb;
+        let (mut server, mut peer_events) = Server::start(
+            tempest_lsp::discovery::discover(&fixture.root, true, &environment.path, None),
+            options,
+        );
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            loop {
+                let event = peer_events.recv().await.unwrap();
+                if matches!(
+                    event,
+                    ServerEvent::State {
+                        state: State::Ready { .. },
+                        ..
+                    }
+                ) {
+                    break event;
+                }
+            }
+        })
+        .await
+        .expect("fake server did not become Ready");
+        let connection = server.connection().unwrap();
+        let (input, incoming) = mpsc::unbounded_channel();
+        let (keep_commands_open, commands) = mpsc::unbounded_channel();
+        let (output, mut received) = mpsc::unbounded_channel();
+        input.send(ready).unwrap();
+        for &size in sizes_mb {
+            input
+                .send(ServerEvent::Memory {
+                    server: server.id(),
+                    sample: Sample {
+                        leader: connection.process_id,
+                        members: vec![
+                            Member {
+                                pid: connection.process_id,
+                                resident_bytes: 60 * 1024 * 1024,
+                                footprint_bytes: 60 * 1024 * 1024,
+                            },
+                            Member {
+                                pid: connection.process_id + 1,
+                                resident_bytes: size * 1024 * 1024,
+                                footprint_bytes: size * 1024 * 1024,
+                            },
+                        ],
+                    },
+                })
+                .unwrap();
+        }
+        input
+            .send(ServerEvent::TypeScriptVersion {
+                server: server.id(),
+                params: serde_json::json!({"version": "5.9.3", "source": "bundled"}),
+            })
+            .unwrap();
+        let collect = async {
+            let mut events = Vec::new();
+            loop {
+                let event = next(&mut received).await;
+                let finished = matches!(event, Event::TypeScriptVersion { .. });
+                events.push(event);
+                if finished {
+                    break events;
+                }
+            }
+        };
+        let events = {
+            let session = sync_documents(
+                &server,
+                commands,
+                incoming,
+                output,
+                &environment,
+                Arc::new(ApplyCommands::default()),
+                None,
+            );
+            match select(Box::pin(session), Box::pin(collect)).await {
+                Either::Right((events, _)) => events,
+                Either::Left(_) => panic!("session closed before the event barrier"),
+            }
+        };
+        drop(keep_commands_open);
+        server.shutdown().await;
+        events
+    })
+}
+
+#[test]
+fn memory_is_forwarded_only_when_the_readout_changes() {
+    let displays = memory_events(&[352, 353, 371, 371])
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Memory {
+                generation: 1,
+                readout,
+                ..
+            } => Some(readout.text),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(displays, ["410 MB", "430 MB"]);
+}
+fn style_fixture(primer_response: &str) -> Fixture {
+    let fixture = Fixture::new(false);
+    let source = std::fs::read_to_string(&fixture.server)
+        .unwrap()
+        .replace(
+            "result=dict(capabilities={})",
+            "result=dict(capabilities=dict(completionProvider=dict(resolveProvider=True), documentFormattingProvider=True, documentRangeFormattingProvider=True, hoverProvider=True))",
+        )
+        .replace(
+            "    if method == 'shutdown':",
+            &format!(
+                "    if method == 'textDocument/rangeFormatting':\n        {primer_response}\n    \
+                 if method in ('textDocument/completion', 'textDocument/formatting', 'textDocument/codeAction', 'textDocument/definition', 'textDocument/hover'): send(dict(id=message['id'], result=None))\n    \
+                 if method == 'completionItem/resolve': send(dict(id=message['id'], result=message['params']))\n    \
+                 if method == 'shutdown':"
+            ),
+        );
+    std::fs::write(&fixture.server, source).unwrap();
+    fixture
+}
+
+const ANSWER_PRIMER: &str = "send(dict(id=message['id'], result=[]))";
+const CONFIGURATION: &str = "workspace/didChangeConfiguration";
+const PRIMER: &str = "textDocument/rangeFormatting";
+const COMPLETE: &str = "textDocument/completion";
+const RESOLVE: &str = "completionItem/resolve";
+const CODE_ACTIONS: &str = "textDocument/codeAction";
+const FORMAT: &str = "textDocument/formatting";
+
+fn example_style(indent_size: u32) -> tempest_lsp::configuration::Style {
+    use tempest_lsp::configuration::{ImportPath, Quote, Semicolons, Style};
+    Style {
+        indent_size,
+        tab_size: 8,
+        insert_spaces: true,
+        semicolons: Semicolons::Insert,
+        quote: Quote::Single,
+        space_inside_braces: true,
+        space_inside_brackets: false,
+        type_only_imports: true,
+        import_path: ImportPath::Relative,
+    }
+}
+
+fn set_style(session: &Session, key: &DocumentKey, indent_size: u32) {
+    session.send(Command::Style {
+        key: key.clone(),
+        style: Arc::new(example_style(indent_size)),
+    });
+}
+
+fn completion_query() -> Query {
+    Query::Completion {
+        byte: 0,
+        trigger: completion::Trigger::Invoked,
+    }
+}
+
+fn resolve_query() -> Query {
+    Query::Resolve {
+        raw: Arc::new(serde_json::json!({"label":"item"})),
+        identity: ItemIdentity { list: 0, index: 0 },
+    }
+}
+
+fn action_query(only: Vec<String>) -> Query {
+    Query::CodeActions {
+        range: 0..0,
+        only,
+        trigger: code_action::Trigger::Invoked,
+    }
+}
+
+fn style_frames(fixture: &Fixture) -> Vec<Value> {
+    fixture
+        .messages()
+        .into_iter()
+        .filter(|msg| {
+            matches!(
+                msg["method"].as_str(),
+                Some(CONFIGURATION | PRIMER | COMPLETE | RESOLVE | CODE_ACTIONS | FORMAT)
+                    | Some("textDocument/definition" | "textDocument/hover" | "test/barrier")
+            )
+        })
+        .collect()
+}
+
+fn assert_style_frames(frames: &[Value], expected: &[&str]) {
+    let methods: Vec<_> = frames
+        .iter()
+        .map(|msg| msg["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(methods, expected);
+}
+
+fn open_style_file(fixture: &Fixture, session: &Session, name: &str) -> DocumentKey {
+    let path = fixture.root.join(name);
+    std::fs::write(&path, "").unwrap();
+    let key = DocumentKey::new(path).unwrap();
+    session.send(Command::Open {
+        key: key.clone(),
+        language: "typescript".into(),
+        buffer: Buffer::new(""),
+        version: 7,
+    });
+    key
+}
+
+fn submit_style_query(
+    session: &Session,
+    key: &DocumentKey,
+    generation: u64,
+    query: Query,
+) -> oneshot::Receiver<Result<Answer, Error>> {
+    let (reply, incoming) = oneshot::channel();
+    session.send(Command::Request {
+        key: Some(key.clone()),
+        version: 7,
+        generation,
+        query,
+        reply,
+    });
+    incoming
+}
+
+async fn style_query(
+    session: &Session,
+    key: &DocumentKey,
+    generation: u64,
+    query: Query,
+) -> Result<Answer, Error> {
+    style_answer(submit_style_query(session, key, generation, query)).await
+}
+
+async fn style_answer(incoming: oneshot::Receiver<Result<Answer, Error>>) -> Result<Answer, Error> {
+    tokio::time::timeout(Duration::from_secs(5), incoming)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_style_is_pushed_once_before_the_first_style_sensitive_request() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, key, generation) = open_request_session(&fixture, "").await;
+        set_style(&session, &key, 2);
+        for _ in 0..2 {
+            style_query(&session, &key, generation, completion_query())
+                .await
+                .unwrap();
+        }
+        session.shutdown().await;
+        let frames = style_frames(&fixture);
+        assert_style_frames(
+            &frames,
+            &[CONFIGURATION, CONFIGURATION, PRIMER, COMPLETE, COMPLETE],
+        );
+        assert_eq!(
+            frames[1]["params"]["settings"]["typescript"]["format"]["indentSize"],
+            2
+        );
+    });
+}
+
+#[test]
+fn an_inlay_change_resends_the_style_in_the_same_payload() {
+    runtime().block_on(async {
+        use tempest_lsp::inlay_hints::Preferences;
+
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, key, generation) = open_request_session(&fixture, "").await;
+        set_style(&session, &key, 2);
+        style_query(&session, &key, generation, completion_query())
+            .await
+            .unwrap();
+        session.send(Command::Configure(Preferences {
+            return_types: true,
+            ..Preferences::default()
+        }));
+        style_query(&session, &key, generation, resolve_query())
+            .await
+            .unwrap();
+        session.shutdown().await;
+        let frames = style_frames(&fixture);
+        assert_style_frames(
+            &frames,
+            &[
+                CONFIGURATION,
+                CONFIGURATION,
+                PRIMER,
+                COMPLETE,
+                CONFIGURATION,
+                PRIMER,
+                RESOLVE,
+            ],
+        );
+        for language in ["typescript", "javascript"] {
+            let original = &frames[1]["params"]["settings"][language];
+            let updated = &frames[4]["params"]["settings"][language];
+            let mut expected = original.clone();
+            expected["inlayHints"]["includeInlayFunctionLikeReturnTypeHints"] = true.into();
+            assert_eq!(updated, &expected);
+            assert_eq!(updated["inlayHints"]["quotePreference"], "single");
+            assert_eq!(updated["format"]["indentSize"], 2);
+        }
+    });
+}
+
+#[test]
+fn a_document_is_ensured_once_per_push_before_resolve_code_action_and_refactor() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, key, generation) = open_request_session(&fixture, "").await;
+        for (indent, request) in [
+            (2, resolve_query()),
+            (4, action_query(vec![])),
+            (6, action_query(vec!["refactor.extract".into()])),
+        ] {
+            set_style(&session, &key, indent);
+            style_query(&session, &key, generation, request)
+                .await
+                .unwrap();
+            style_query(&session, &key, generation, completion_query())
+                .await
+                .unwrap();
+        }
+        session.shutdown().await;
+        let frames = style_frames(&fixture);
+        assert_style_frames(
+            &frames,
+            &[
+                CONFIGURATION,
+                CONFIGURATION,
+                PRIMER,
+                RESOLVE,
+                COMPLETE,
+                CONFIGURATION,
+                PRIMER,
+                CODE_ACTIONS,
+                COMPLETE,
+                CONFIGURATION,
+                PRIMER,
+                CODE_ACTIONS,
+                COMPLETE,
+            ],
+        );
+        let uri = tempest_lsp::sync::key_to_uri(&key).unwrap();
+        for (index, indent) in [(2, 2), (6, 4), (10, 6)] {
+            assert_eq!(
+                frames[index]["params"],
+                serde_json::json!({
+                    "textDocument":{"uri":uri},
+                    "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},
+                    "options":{"tabSize":8,"indentSize":indent,"insertSpaces":true}
+                })
+            );
+        }
+        assert_eq!(
+            frames[11]["params"]["context"]["only"],
+            serde_json::json!(["refactor.extract"])
+        );
+    });
+}
+
+#[test]
+fn formatting_pushes_but_is_not_primed() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, key, generation) = open_request_session(&fixture, "").await;
+        set_style(&session, &key, 4);
+        let result = style_query(
+            &session,
+            &key,
+            generation,
+            Query::Formatting {
+                range: None,
+                options: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Answer::TextEdits(edits) if edits.is_empty()));
+        session.shutdown().await;
+        assert_style_frames(
+            &style_frames(&fixture),
+            &[CONFIGURATION, CONFIGURATION, FORMAT],
+        );
+    });
+}
+
+#[test]
+fn two_files_with_different_styles_each_get_their_own_push() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, a, generation) = open_request_session(&fixture, "").await;
+        let b = open_style_file(&fixture, &session, "second.ts");
+        set_style(&session, &a, 2);
+        set_style(&session, &b, 4);
+        for key in [&a, &b, &a] {
+            style_query(&session, key, generation, completion_query())
+                .await
+                .unwrap();
+        }
+        session.shutdown().await;
+        let frames = style_frames(&fixture);
+        assert_style_frames(
+            &frames,
+            &[
+                CONFIGURATION,
+                CONFIGURATION,
+                PRIMER,
+                COMPLETE,
+                CONFIGURATION,
+                PRIMER,
+                COMPLETE,
+                CONFIGURATION,
+                PRIMER,
+                COMPLETE,
+            ],
+        );
+        for (index, key, indent) in [(1, &a, 2), (4, &b, 4), (7, &a, 2)] {
+            let uri = tempest_lsp::sync::key_to_uri(key).unwrap();
+            assert_eq!(
+                frames[index]["params"]["settings"]["typescript"]["format"]["indentSize"],
+                indent
+            );
+            assert_eq!(frames[index + 1]["params"]["textDocument"]["uri"], uri);
+            assert_eq!(frames[index + 2]["params"]["textDocument"]["uri"], uri);
+        }
+    });
+}
+
+#[test]
+fn a_new_server_generation_pushes_and_ensures_again() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        let key = open_style_file(&fixture, &session, "restart.ts");
+        let first = exit_test_generation(&mut events, 1).await;
+        set_style(&session, &key, 2);
+        style_query(&session, &key, first.generation, completion_query())
+            .await
+            .unwrap();
+        session.send(Command::Save(key.clone()));
+        let second = exit_test_generation(&mut events, 2).await;
+        style_query(&session, &key, second.generation, resolve_query())
+            .await
+            .unwrap();
+        session.shutdown().await;
+        assert_style_frames(
+            &style_frames(&fixture),
+            &[
+                CONFIGURATION,
+                CONFIGURATION,
+                PRIMER,
+                COMPLETE,
+                CONFIGURATION,
+                CONFIGURATION,
+                PRIMER,
+                RESOLVE,
+            ],
+        );
+    });
+}
+
+#[test]
+fn without_any_style_no_extra_traffic_is_sent() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, key, generation) = open_request_session(&fixture, "").await;
+        style_query(&session, &key, generation, resolve_query())
+            .await
+            .unwrap();
+        session.shutdown().await;
+        let frames = style_frames(&fixture);
+        assert_style_frames(&frames, &[CONFIGURATION, RESOLVE]);
+        assert_eq!(
+            frames[0]["params"],
+            tempest_lsp::inlay_hints::configuration(&Default::default())
+        );
+    });
+}
+
+#[test]
+fn hover_and_definition_are_never_primed() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, key, generation) = open_request_session(&fixture, "").await;
+        set_style(&session, &key, 2);
+        style_query(&session, &key, generation, Query::Hover { byte: 0 })
+            .await
+            .unwrap();
+        style_query(&session, &key, generation, Query::Definitions { byte: 0 })
+            .await
+            .unwrap();
+        session.shutdown().await;
+        assert_style_frames(
+            &style_frames(&fixture),
+            &[
+                CONFIGURATION,
+                "textDocument/hover",
+                "textDocument/definition",
+            ],
+        );
+    });
+}
+
+#[test]
+fn a_push_for_another_file_never_lands_between_a_primer_and_its_query() {
+    runtime().block_on(async {
+        // Hold the first primer until an unrelated document notification reaches the peer.
+        let fixture = style_fixture(
+            r#"if message['params']['textDocument']['uri'].endswith('/request.ts'):
+            first_primer = message['id']
+        else: send(dict(id=message['id'], result=[]))
+    if method == 'textDocument/didOpen' and message['params']['textDocument']['uri'].endswith('/release.ts'):
+        send(dict(id=first_primer, result=[]))"#,
+        );
+        let (session, a, generation) = open_request_session(&fixture, "").await;
+        let b = open_style_file(&fixture, &session, "second.ts");
+        set_style(&session, &a, 2);
+        set_style(&session, &b, 4);
+        let a_answer = submit_style_query(&session, &a, generation, completion_query());
+        let b_answer = submit_style_query(&session, &b, generation, completion_query());
+        open_style_file(&fixture, &session, "release.ts");
+        style_answer(a_answer).await.unwrap();
+        style_answer(b_answer).await.unwrap();
+        session.shutdown().await;
+        let frames = style_frames(&fixture);
+        assert_style_frames(
+            &frames,
+            &[
+                CONFIGURATION,
+                CONFIGURATION,
+                PRIMER,
+                COMPLETE,
+                CONFIGURATION,
+                PRIMER,
+                COMPLETE,
+            ],
+        );
+        for (index, key, indent) in [(1, &a, 2), (4, &b, 4)] {
+            let uri = tempest_lsp::sync::key_to_uri(key).unwrap();
+            assert_eq!(
+                frames[index]["params"]["settings"]["typescript"]["format"]["indentSize"],
+                indent
+            );
+            assert_eq!(frames[index + 1]["params"]["textDocument"]["uri"], uri);
+            assert_eq!(frames[index + 2]["params"]["textDocument"]["uri"], uri);
+        }
+    });
+}
+
+#[test]
+fn a_primer_is_enqueued_before_a_later_frame_without_polling_the_task() {
+    runtime().block_on(async {
+        let fixture = style_fixture(ANSWER_PRIMER);
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        let connection = exit_test_generation(&mut events, 1).await;
+        let path = fixture.root.join("primer.ts");
+        std::fs::write(&path, "").unwrap();
+        let key = DocumentKey::new(path).unwrap();
+        let mut styles = super::super::style_sync::StyleSync::default();
+        styles.set(key.clone(), Arc::new(example_style(2)));
+        let reservation = styles
+            .before(&connection, Some(&key), &resolve_query())
+            .await
+            .unwrap();
+        connection
+            .router
+            .notify("test/barrier", Value::Null)
+            .await
+            .unwrap();
+        drop(reservation);
+        session.shutdown().await;
+        assert_style_frames(
+            &style_frames(&fixture),
+            &[CONFIGURATION, CONFIGURATION, PRIMER, "test/barrier"],
+        );
+    });
+}
+
+#[test]
+fn a_failed_primer_is_traced_once_per_push_and_does_not_block_queries() {
+    runtime().block_on(async {
+        let fixture = style_fixture(
+            "send(dict(id=message['id'], error=dict(code=-32602, message='primer rejected')))",
+        );
+        let (session, a, generation) = open_request_session(&fixture, "").await;
+        let b = open_style_file(&fixture, &session, "second.ts");
+        for indent in [2, 4] {
+            for key in [&a, &b] {
+                set_style(&session, key, indent);
+                style_query(&session, key, generation, resolve_query())
+                    .await
+                    .unwrap();
+            }
+            style_query(&session, &a, generation, resolve_query())
+                .await
+                .unwrap();
+        }
+        session.shutdown().await;
+        let frames = style_frames(&fixture);
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| frame["method"] == PRIMER)
+                .count(),
+            6
+        );
+        let trace = std::fs::read_to_string(fixture.environment.log.as_ref().unwrap()).unwrap();
+        let failures: Vec<_> = trace
+            .lines()
+            .filter_map(|line| {
+                let record: Value = serde_json::from_str(line).unwrap();
+                record["client"]
+                    .as_str()
+                    .filter(|line| line.starts_with("style ensure failed:"))
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(failures.iter().all(|line| line.contains("primer rejected")));
+    });
+}
+
+#[test]
+fn a_primer_that_uses_the_timeout_budget_leaves_no_time_to_send_the_query() {
+    runtime().block_on(async {
+        let mut fixture = style_fixture(
+            "if globals().setdefault('seen_primer', False): send(dict(id=message['id'], result=[]))\n        seen_primer = True",
+        );
+        fixture.environment.request_timeout = Duration::from_millis(100);
+        let (session, key, generation) = open_request_session(&fixture, "").await;
+        set_style(&session, &key, 2);
+        assert_eq!(
+            style_query(&session, &key, generation, resolve_query())
+                .await
+                .unwrap_err(),
+            request_timeout_error()
+        );
+        style_query(&session, &key, generation, resolve_query())
+            .await
+            .unwrap();
+        session.shutdown().await;
+        assert_style_frames(
+            &style_frames(&fixture),
+            &[CONFIGURATION, CONFIGURATION, PRIMER, PRIMER, RESOLVE],
+        );
+    });
+}

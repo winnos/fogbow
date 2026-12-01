@@ -89,6 +89,7 @@ pub enum Step {
     About,
     Assist(AssistScene),
     UntrackedStatusNote,
+    Analysis(AnalysisScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3105,6 +3106,172 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree, Step::UntrackedStatusNote],
     },
+    Scene {
+        name: "highlight-level-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::LevelMenu),
+        ],
+    },
+    Scene {
+        name: "highlight-syntax-only",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::SyntaxOnly),
+        ],
+    },
+    Scene {
+        name: "highlight-none",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::LevelNone),
+        ],
+    },
+    Scene {
+        name: "power-save-on",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::PowerSave),
+        ],
+    },
+    Scene {
+        name: "project-errors-refresh",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ProjectErrorsRefresh),
+        ],
+    },
+    Scene {
+        name: "server-memory-status",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::MemoryStatus),
+        ],
+    },
+    Scene {
+        name: "server-memory-warning",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::MemoryWarning),
+        ],
+    },
+    Scene {
+        name: "server-memory-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerMenu),
+        ],
+    },
+    Scene {
+        name: "server-out-of-memory",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::OutOfMemory),
+        ],
+    },
+    Scene {
+        name: "server-out-of-memory-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::OutOfMemoryMenu),
+        ],
+    },
+    Scene {
+        name: "server-out-of-memory-largest",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::OutOfMemoryLargest),
+        ],
+    },
+    Scene {
+        name: "settings-typescript-server",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerSettings),
+        ],
+    },
+    Scene {
+        name: "settings-typescript-server-auto",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerSettingsAuto),
+        ],
+    },
+    Scene {
+        name: "settings-memory-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerSettingsTelex),
+        ],
+    },
+    Scene {
+        name: "settings-code-style",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::CodeStyle),
+        ],
+    },
+    Scene {
+        name: "settings-code-style-unread",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::CodeStyleUnread),
+        ],
+    },
+    Scene {
+        name: "perf-power-save",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3793,4 +3960,73 @@ mod tests {
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
     }
+
+    #[test]
+    fn analysis_scenes_are_registered_with_the_tree() {
+        let expected = [
+            ("highlight-level-menu", AnalysisScene::LevelMenu),
+            ("highlight-syntax-only", AnalysisScene::SyntaxOnly),
+            ("highlight-none", AnalysisScene::LevelNone),
+            ("power-save-on", AnalysisScene::PowerSave),
+            (
+                "project-errors-refresh",
+                AnalysisScene::ProjectErrorsRefresh,
+            ),
+            ("server-memory-status", AnalysisScene::MemoryStatus),
+            ("server-memory-warning", AnalysisScene::MemoryWarning),
+            ("server-memory-menu", AnalysisScene::ServerMenu),
+            ("server-out-of-memory", AnalysisScene::OutOfMemory),
+            ("server-out-of-memory-menu", AnalysisScene::OutOfMemoryMenu),
+            (
+                "server-out-of-memory-largest",
+                AnalysisScene::OutOfMemoryLargest,
+            ),
+            ("settings-typescript-server", AnalysisScene::ServerSettings),
+            (
+                "settings-typescript-server-auto",
+                AnalysisScene::ServerSettingsAuto,
+            ),
+            ("settings-memory-telex", AnalysisScene::ServerSettingsTelex),
+            ("settings-code-style", AnalysisScene::CodeStyle),
+            ("settings-code-style-unread", AnalysisScene::CodeStyleUnread),
+        ];
+        let registered: Vec<_> = SCENES
+            .iter()
+            .filter(|scene| {
+                scene
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Analysis(_)))
+            })
+            .collect();
+        assert_eq!(registered.len(), expected.len());
+        for (scene, (name, kind)) in registered.into_iter().zip(expected) {
+            assert_eq!(scene.name, name);
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::Analysis(kind)]
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisScene {
+    LevelMenu,
+    SyntaxOnly,
+    LevelNone,
+    PowerSave,
+    ProjectErrorsRefresh,
+    MemoryStatus,
+    MemoryWarning,
+    ServerMenu,
+    OutOfMemory,
+    OutOfMemoryMenu,
+    OutOfMemoryLargest,
+    ServerSettings,
+    ServerSettingsAuto,
+    ServerSettingsTelex,
+    CodeStyle,
+    CodeStyleUnread,
 }

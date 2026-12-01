@@ -125,7 +125,9 @@
     "editor-group.splitter-hover": "#AEB7C6",
     "editor.sticky-background": "#FCFDFE",
     "editor.sticky-hover": "#E2E6ED",
-    "editor.sticky-separator": "#AEB7C6"
+    "editor.sticky-separator": "#AEB7C6",
+    "status.power-save": "#2B633D",
+    "status.memory-warning": "#8B4810"
   },
   "syntax": {
     "keyword": {

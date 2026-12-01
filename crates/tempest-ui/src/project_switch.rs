@@ -121,6 +121,7 @@ pub fn build_welcome_root(
     cx.new(|cx| {
         let mut view = Foundation::with_settings(window, cx, directory, settings);
         view.welcome = Some(crate::welcome::Welcome::new());
+        crate::analysis::set_menu_power_save(false, cx);
         view
     })
 }
@@ -338,6 +339,7 @@ impl Foundation {
         let replace = move |window: &mut Window, cx: &mut App| {
             let Ok((dock_layout, pending_opened_folder)) = outgoing.update(cx, |view, _| {
                 view.flush_dock_layout();
+                view.flush_analysis();
                 (
                     (!view.is_projectless_workbench()).then(|| view.dock_layout()),
                     view.pending_opened_folder.take(),

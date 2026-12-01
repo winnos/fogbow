@@ -12,17 +12,20 @@ use tempest_format::{
 };
 use tempest_lsp::{
     diagnostics::{Batch, Diagnostic},
-    lifecycle::{Encoding, ServerId},
+    lifecycle::Encoding,
     sync::key_to_uri,
 };
 use tempest_project::DocumentKey;
 use tempest_text::Buffer;
 
 use crate::{
-    actions, eslint_actions,
+    actions,
+    analysis::document_allows,
+    eslint_actions,
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
+        analysis::Passive,
         documents::{Document, DocumentId},
         eslint::Scheduler,
         quality_edit::{ComputedEdit, StepFailure, changed_lines},
@@ -33,11 +36,17 @@ use crate::{
 mod session;
 use session::{Exit, Ready, Session, Worker};
 
-pub(crate) const ESLINT_SERVER: ServerId = ServerId(u64::MAX);
+pub(crate) use crate::state::eslint::ESLINT_SERVER;
 const LINT_LIMIT: Duration = Duration::from_secs(75);
 pub(crate) const FIX_LIMIT: Duration = Duration::from_secs(10);
 const UNTRUSTED: &str = "This folder is not trusted. Reopen it and choose Trust to run ESLint.";
 const NOT_CONFIGURED: &str = "ESLint is not configured";
+
+pub(crate) fn is_eslint_config(filename: &str) -> bool {
+    matches!(filename, "package.json" | ".eslintrc")
+        || filename.starts_with("eslint.config.")
+        || filename.starts_with(".eslintrc.")
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
@@ -58,9 +67,22 @@ pub(crate) struct Eslint {
     fixing: bool,
     #[cfg(test)]
     pub(crate) command: Option<Box<dyn Fn() -> tempest_process::Spec>>,
+    deferred_config: bool,
 }
 
 impl Eslint {
+    pub(crate) fn gate_document(&mut self, doc: &mut Document) {
+        if document_allows(Passive::EslintLint, doc) {
+            return;
+        }
+        self.scheduler.gate(doc.id);
+        for store in [&mut doc.diagnostics, &mut doc.held] {
+            if store.entries.iter().any(|row| row.server == ESLINT_SERVER) {
+                store.remove_server(ESLINT_SERVER);
+            }
+        }
+    }
+
     pub(crate) fn stop(&mut self) -> Option<Exit> {
         self.wake = None;
         self.generation = self.generation.wrapping_add(1);
@@ -149,6 +171,7 @@ impl Foundation {
             let exit = eslint.stop();
             eslint.scope = scope.clone();
             eslint.scheduler = Scheduler::default();
+            eslint.deferred_config = false;
             eslint.stopped = None;
             eslint.fixing = false;
             eslint.retiring = exit.clone();
@@ -159,6 +182,11 @@ impl Foundation {
         let Some(scope) = scope else {
             return;
         };
+        if self.analysis_allows_project(Passive::EslintConfigReload)
+            && std::mem::take(&mut self.code_quality.eslint.deferred_config)
+        {
+            self.reload_eslint_config(cx);
+        }
         let eslint = &mut self.code_quality.eslint;
         if eslint.retiring.is_some() || eslint.stopped.is_some() {
             return;
@@ -171,7 +199,9 @@ impl Foundation {
                 == Some(key)
         });
         for doc in &self.documents.tabs {
-            if let Some(key) = candidate(doc, &scope.root) {
+            if let Some(key) = candidate(doc, &scope.root)
+                && document_allows(Passive::EslintLint, doc)
+            {
                 eslint.scheduler.observe(doc.id, key, doc.version, now);
             }
         }
@@ -232,7 +262,7 @@ impl Foundation {
 
     fn start_eslint_lint(&mut self, scope: Scope, snapshot: Snapshot, cx: &mut Context<Self>) {
         let generation = self.code_quality.eslint.generation;
-        let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
+        let ready = self.eslint_worker(&scope, snapshot.key.clone(), false, cx);
         cx.spawn(async move |this, cx| {
             let buffer = snapshot.buffer.snapshot();
             let key = snapshot.key.clone();
@@ -273,7 +303,18 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let eslint = &mut self.code_quality.eslint;
+        let doc = self
+            .documents
+            .get(snapshot.id)
+            .filter(|doc| doc.key() == Some(&snapshot.key));
         let (configured, report) = match result {
+            _ if doc.is_some_and(|doc| !document_allows(Passive::EslintLint, doc)) => {
+                eslint.scheduler.gate(snapshot.id);
+                (
+                    eslint.scheduler.configured(snapshot.id, &snapshot.key),
+                    None,
+                )
+            }
             Ok(report) => (report.is_some(), Some(report)),
             Err(EslintWorkerError::Unavailable(_) | EslintWorkerError::NotConfigured) => {
                 (false, Some(None))
@@ -286,10 +327,6 @@ impl Foundation {
                 )
             }
         };
-        let doc = self
-            .documents
-            .get(snapshot.id)
-            .filter(|doc| doc.key() == Some(&snapshot.key));
         let linted = doc
             .filter(|doc| doc.version == snapshot.version)
             .and_then(|_| report.as_ref().map(|_| snapshot.version));
@@ -346,6 +383,7 @@ impl Foundation {
                 .diagnostics
                 .entries
                 .iter()
+                .chain(doc.held.entries.iter())
                 .any(|entry| entry.server == ESLINT_SERVER)
         {
             return;
@@ -362,6 +400,7 @@ impl Foundation {
     fn clear_eslint_diagnostics(&mut self) {
         for doc in &mut self.documents.tabs {
             doc.diagnostics.remove_server(ESLINT_SERVER);
+            doc.held.remove_server(ESLINT_SERVER);
         }
         self.validate_diagnostic_hover();
     }
@@ -370,7 +409,10 @@ impl Foundation {
         let Some(scope) = self.eslint_scope() else {
             return;
         };
-        let Some(key) = self.documents.get(id).and_then(Document::key) else {
+        let Some(doc) = self.documents.get(id) else {
+            return;
+        };
+        let Some(key) = doc.key() else {
             return;
         };
         let filename = key
@@ -381,32 +423,47 @@ impl Foundation {
         if !key.path().starts_with(&scope.root) {
             return;
         }
-        let now = cx.background_executor().now();
-        let eslint = &mut self.code_quality.eslint;
-        if filename == "package.json"
-            || filename == ".eslintrc"
-            || filename.starts_with("eslint.config.")
-            || filename.starts_with(".eslintrc.")
-        {
-            if let Some(Ok(worker)) = eslint
-                .session
-                .as_ref()
-                .and_then(|session| session.ready.peek())
-            {
-                worker.client.invalidate_config();
-            }
-            eslint.scheduler.config_saved(now);
-            self.clear_intentions_eslint(cx);
-        } else {
-            eslint.scheduler.saved(id, now);
+        if is_eslint_config(filename) {
+            self.eslint_config_changed(cx);
+        } else if self.analysis_allows(Passive::EslintLint, doc) {
+            self.code_quality
+                .eslint
+                .scheduler
+                .saved(id, cx.background_executor().now());
         }
         self.sync_eslint(cx);
+    }
+
+    pub(crate) fn eslint_config_changed(&mut self, cx: &mut Context<Self>) {
+        if self.eslint_scope().is_some() {
+            if self.analysis_allows_project(Passive::EslintConfigReload) {
+                self.reload_eslint_config(cx);
+            } else {
+                self.code_quality.eslint.deferred_config = true;
+            }
+        }
+    }
+
+    fn reload_eslint_config(&mut self, cx: &mut Context<Self>) {
+        let eslint = &mut self.code_quality.eslint;
+        if let Some(Ok(worker)) = eslint
+            .session
+            .as_ref()
+            .and_then(|session| session.ready.peek())
+        {
+            worker.client.invalidate_config();
+        }
+        eslint
+            .scheduler
+            .config_saved(cx.background_executor().now());
+        self.clear_intentions_eslint(cx);
     }
 
     fn eslint_worker(
         &mut self,
         scope: &Scope,
         key: DocumentKey,
+        background_style: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<std::sync::Arc<Worker>, StepFailure>> {
         let eslint = &self.code_quality.eslint;
@@ -445,6 +502,7 @@ impl Foundation {
                 .update(cx, |this, cx| {
                     if this.code_quality.eslint.generation != generation
                         || this.eslint_scope().as_ref() != Some(&scope)
+                        || (background_style && !this.analysis_allows_project(Passive::CodeStyle))
                     {
                         return Err(StepFailure::Stale);
                     }
@@ -506,6 +564,11 @@ impl Foundation {
             && self.documents.active().is_some_and(|doc| {
                 doc.key()
                     .is_some_and(|key| eslint.scheduler.configured(doc.id, key))
+                    || (!self.analysis_allows(Passive::EslintLint, doc)
+                        && self
+                            .canonical_file_operation_root
+                            .as_ref()
+                            .is_some_and(|root| candidate(doc, root).is_some()))
             });
     }
 
@@ -526,7 +589,7 @@ impl Foundation {
     ) -> Option<Task<Option<eslint_actions::Actions>>> {
         let scope = self.eslint_scope()?;
         let snapshot = Snapshot::new(self.documents.get(id)?)?;
-        let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
+        let ready = self.eslint_worker(&scope, snapshot.key.clone(), false, cx);
         Some(cx.spawn(async move |_, _| {
             let worker = ready.await.ok()?;
             worker
@@ -563,7 +626,7 @@ impl Foundation {
                 "ESLint is not configured for this file".into(),
             )));
         };
-        let ready = self.eslint_worker(&scope, snapshot.key.clone(), cx);
+        let ready = self.eslint_worker(&scope, snapshot.key.clone(), false, cx);
         cx.spawn(async move |_, _| {
             let worker = ready.await?;
             worker
@@ -662,5 +725,79 @@ fn eslint_unavailable(reason: Unavailable) -> StepFailure {
             StepFailure::NotApplicable(reason.to_string())
         }
         _ => StepFailure::Unavailable(reason.to_string()),
+    }
+}
+
+pub(crate) struct StyleWorker(Arc<Worker>);
+
+impl StyleWorker {
+    pub(crate) fn read(
+        self,
+        root: PathBuf,
+        path: PathBuf,
+        path_env: OsString,
+        cancelled: Arc<AtomicBool>,
+    ) -> Option<crate::state::code_style::EslintInput> {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let style = self
+            .0
+            .client
+            .style(
+                &tempest_format::Document {
+                    project_root: &root,
+                    path: &path,
+                    text: "",
+                    trusted: true,
+                    path_env: Some(&path_env),
+                },
+                LINT_LIMIT,
+            )
+            .ok()?;
+        Some(crate::state::code_style::EslintInput::from_rules(
+            &style.rules,
+            style.config_file,
+        ))
+    }
+}
+
+impl Foundation {
+    pub(crate) fn eslint_style_worker(
+        &mut self,
+        id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Option<StyleWorker>>> {
+        let scope = self.eslint_scope()?;
+        let key = candidate(self.documents.get(id)?, &scope.root)?.clone();
+        let root = scope.root.clone();
+        let directory = self.folder_trust.as_ref()?.store().directory().to_owned();
+        let trusted = cx
+            .background_executor()
+            .spawn(async move { tempest_project::TrustStore::load(directory).is_trusted(&root) });
+        Some(cx.spawn(async move |this, cx| {
+            if !trusted.await {
+                return None;
+            }
+            let worker = this
+                .update(cx, |this, cx| {
+                    (this.eslint_scope().as_ref() == Some(&scope)
+                        && this.analysis_allows_project(Passive::CodeStyle))
+                    .then(|| this.eslint_worker(&scope, key, true, cx))
+                })
+                .ok()
+                .flatten()?;
+            worker.await.ok().map(StyleWorker)
+        }))
+    }
+
+    pub(crate) fn retire_eslint_style_worker(
+        &mut self,
+    ) -> Option<futures::future::BoxFuture<'static, ()>> {
+        use futures::FutureExt as _;
+        let eslint = &mut self.code_quality.eslint;
+        let exit = eslint.stop()?;
+        eslint.retiring = Some(exit.clone());
+        Some(exit.boxed())
     }
 }

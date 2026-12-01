@@ -87,6 +87,11 @@ pub struct Document {
     pub(crate) composition_generation: u64,
     pub inlay_hints: super::inlay_hints::Hints,
     pub(crate) views: super::editor_groups::Views,
+    pub analysis: super::analysis::Cached,
+    pub held: super::diagnostics::Diagnostics,
+    pub(crate) typescript_published: Option<u64>,
+    pub(crate) typescript_diagnostics_revision: u64,
+    pub(crate) code_style: Option<std::sync::Arc<super::code_style::CodeStyle>>,
 }
 pub struct Indentation {
     pub size: usize,
@@ -99,16 +104,34 @@ impl Document {
         let tab_width = config
             .and_then(|c| c.tab_width)
             .unwrap_or(settings.tab_size) as usize;
+        if let Some(style) = &self.code_style {
+            let insert_spaces = style.insert_spaces.value;
+            return Indentation {
+                size: if insert_spaces {
+                    style.indent_size.value as usize
+                } else {
+                    tab_width
+                },
+                tab_width,
+                insert_spaces,
+            };
+        }
+        let insert_spaces = config
+            .and_then(|c| c.insert_spaces)
+            .unwrap_or(settings.insert_spaces);
+        let use_tab_width = !insert_spaces
+            && self.valid_utf8
+            && self.mode.language_features_enabled()
+            && super::test_subject::is_script_path(&self.path);
         Indentation {
             size: match config.and_then(|c| c.indent_size) {
+                _ if use_tab_width => tab_width,
                 Some(IndentSize::Columns(size)) => size as usize,
                 Some(IndentSize::TabWidth) => tab_width,
                 None => settings.tab_size as usize,
             },
             tab_width,
-            insert_spaces: config
-                .and_then(|c| c.insert_spaces)
-                .unwrap_or(settings.insert_spaces),
+            insert_spaces,
         }
     }
     pub fn syntax_snapshot(&self) -> Option<Buffer> {
@@ -291,6 +314,7 @@ impl Document {
             self.dirty = self.merge().is_some() || version != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
+            self.held.edited(&records);
             let preserve_headers = matches!(
                 edit,
                 DocumentEdit::Column(_)
@@ -598,6 +622,11 @@ impl Documents {
             composition_generation: 0,
             inlay_hints: Default::default(),
             views: super::editor_groups::Views::new(self.groups.focused()),
+            analysis: Default::default(),
+            held: Default::default(),
+            typescript_published: None,
+            typescript_diagnostics_revision: 0,
+            code_style: None,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

@@ -989,3 +989,6 @@ fn a_second_pane_sends_no_second_open(cx: &mut TestAppContext) {
     assert_eq!(count("textDocument/didClose"), 1);
     owner.read_with(&v, |view, _| assert!(view.documents.tabs.is_empty()));
 }
+
+#[path = "../server_memory_tests.rs"]
+mod server_memory_tests;

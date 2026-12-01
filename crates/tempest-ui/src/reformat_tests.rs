@@ -207,13 +207,16 @@ fn options_follow_editorconfig_over_app_defaults(cx: &mut TestAppContext) {
         work.write(".editorconfig", CONFIG);
         let id = open(work, "a.ts", SOURCE);
         ready(work);
+        work.until("code style did not resolve", |work| {
+            work.read(|view, _| view.documents.get(id).unwrap().code_style.is_some())
+        });
         response(fixture, assignments());
         work.keys("alt-cmd-l");
         wait_for_text(work, id, CLEAN);
         assert_eq!(
             requests(fixture)[0]["params"]["options"],
             json!({
-                "tabSize":8, "indentSize":2, "insertSpaces":false, "trimTrailingWhitespace":true,
+                "tabSize":8, "indentSize":8, "insertSpaces":false, "trimTrailingWhitespace":true,
                 "insertFinalNewline":true, "trimFinalNewlines":false
             })
         );

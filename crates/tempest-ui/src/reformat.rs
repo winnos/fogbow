@@ -147,17 +147,18 @@ impl Foundation {
             .documents
             .active()
             .filter(|doc| formattable(doc))
-            .is_some_and(|doc| {
-                server_can_format
-                    || self.settings.prettier_enabled
-                        && self.code_quality.prettier.root == self.canonical_file_operation_root
-                        && self
-                            .code_quality
-                            .prettier
-                            .documents
-                            .get(&doc.id)
-                            .is_some_and(|(path, declared)| *declared && *path == doc.path)
-            });
+            .is_some_and(|doc| server_can_format || self.prettier_selected_for(doc));
+    }
+
+    pub(crate) fn prettier_selected_for(&self, doc: &Document) -> bool {
+        self.settings.prettier_enabled
+            && self.code_quality.prettier.root == self.canonical_file_operation_root
+            && self
+                .code_quality
+                .prettier
+                .documents
+                .get(&doc.id)
+                .is_some_and(|(path, declared)| *declared && *path == doc.path)
     }
 
     /// Compute an edit without applying it. The caller can cancel a local tool run.

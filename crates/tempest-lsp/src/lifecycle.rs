@@ -77,6 +77,14 @@ pub enum Event {
     InlayHintRefresh {
         server: ServerId,
     },
+    Memory {
+        server: ServerId,
+        sample: crate::memory::Sample,
+    },
+    OutOfMemory {
+        server: ServerId,
+        limit_mb: u32,
+    },
 }
 pub struct Options {
     pub root: PathBuf,
@@ -91,20 +99,23 @@ impl Options {
             root,
             path: std::env::var_os("PATH").unwrap_or_default(),
             root_uri,
-            memory_limit_mb: memory_limit(
-                std::env::var("TEMPEST_TSSERVER_MAX_MEMORY_MB")
-                    .ok()
-                    .as_deref(),
-            ),
+            memory_limit_mb: memory_override().unwrap_or(4096),
             trace: None,
         }
     }
 }
-pub fn memory_limit(value: Option<&str>) -> u32 {
+pub fn memory_override() -> Option<u32> {
+    parse_memory_override(
+        std::env::var("TEMPEST_TSSERVER_MAX_MEMORY_MB")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn parse_memory_override(value: Option<&str>) -> Option<u32> {
     value
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(4096)
 }
 
 #[derive(Clone)]
@@ -175,7 +186,10 @@ impl Drop for Server {
 }
 
 fn initialize_params(options: &Options, found: &Found) -> Value {
-    let mut init = json!({"maxTsServerMemory": options.memory_limit_mb.max(1)});
+    let mut init = json!({});
+    if options.memory_limit_mb != 0 {
+        init["maxTsServerMemory"] = json!(options.memory_limit_mb);
+    }
     if let Some(path) = found
         .forced_tsserver_path
         .as_ref()
@@ -270,7 +284,7 @@ impl ServerChild {
         }
     }
 
-    async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+    async fn observe_exit(&mut self) -> io::Result<()> {
         let pid = self.id().expect("running language server");
         while !Self::has_exited(pid)? {
             self.exited
@@ -278,6 +292,11 @@ impl ServerChild {
                 .await
                 .ok_or_else(|| io::Error::other("language-server exit listener closed"))?;
         }
+        Ok(())
+    }
+
+    async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        self.observe_exit().await?;
         self.kill_group();
         self.pid.take().unwrap().wait()
     }
@@ -301,6 +320,7 @@ impl Drop for ServerChild {
 enum End {
     Quit,
     Failed(String),
+    Exited,
 }
 
 fn launch_command(
@@ -428,7 +448,9 @@ async fn supervise(
         register_refactor_requests(&router, id, &events);
         crate::inlay_hints::register(&router, id, &events);
         let trace = options.trace.clone();
-        let transport = Transport {
+        let observer = Arc::new(Mutex::new(crate::crash::Observer::default()));
+        let stderr_observer = observer.clone();
+        let mut transport = Transport {
             router: router.clone(),
             stderr: tokio::spawn(async move {
                 // Bounded chunks also drain a server that never writes a newline.
@@ -437,6 +459,7 @@ async fn supervise(
                     if count == 0 {
                         break;
                     }
+                    stderr_observer.lock().unwrap().stderr(&bytes[..count]);
                     if let Some(trace) = &trace {
                         trace(TraceRecord::Stderr(
                             String::from_utf8_lossy(&bytes[..count]).into_owned(),
@@ -445,6 +468,8 @@ async fn supervise(
                 }
             }),
         };
+        let peak_child = Arc::new(AtomicU64::new(0));
+        let mut memory_watch = None;
         let protocol = async {
             let (encoding, capabilities) = handshake(&router, &options, &found).await?;
             if let Some(forced) = &found.forced_tsserver_path {
@@ -473,9 +498,14 @@ async fn supervise(
                                 let _ = events.send(notification_event(id, method, params));
                                 return Ok(());
                             }
-                            Some(rpc::Event::Closed(error)) => return Err(error),
+                            Some(rpc::Event::Notification { method, params }) => {
+                                crate::crash::Observer::notification(&observer, &method, &params);
+                            }
+                            Some(rpc::Event::Closed(error)) => {
+                                incoming.close();
+                                return Err(error);
+                            }
                             None => return Err(rpc::Error::Closed),
-                            _ => (),
                         }
                     }
                 })
@@ -493,9 +523,11 @@ async fn supervise(
                 encoding,
                 generation,
             });
+            memory_watch = crate::memory::watch(process_id, id, events.clone(), peak_child.clone());
             while let Some(event) = incoming.recv().await {
                 match event {
                     rpc::Event::Notification { method, params } => {
+                        crate::crash::Observer::notification(&observer, &method, &params);
                         if method == "$/progress" {
                             if let Some(update) = progress.update(params) {
                                 let _ = events.send(Event::Progress(update));
@@ -505,25 +537,44 @@ async fn supervise(
                         let event = notification_event(id, method, params);
                         let _ = events.send(event);
                     }
-                    rpc::Event::Closed(error) => return Err(error),
+                    rpc::Event::Closed(error) => {
+                        incoming.close();
+                        return Err(error);
+                    }
                 }
             }
             Err::<(), _>(rpc::Error::Closed)
         };
         let end = {
+            // Prefer the observed exit to protocol work when both are ready.
+            // Keep the leader unreaped until the pipes have been drained.
+            let exit = async {
+                #[cfg(unix)]
+                {
+                    child.observe_exit().await
+                }
+                #[cfg(not(unix))]
+                {
+                    child.wait().await.map(|_| ())
+                }
+            };
             match select(
+                Box::pin(select(&mut quit, Box::pin(exit))),
                 Box::pin(protocol),
-                Box::pin(select(&mut quit, Box::pin(child.wait()))),
             )
             .await
             {
-                Either::Left((result, _)) => End::Failed(result.unwrap_err().to_string()),
-                Either::Right((Either::Left(_), _)) => End::Quit,
-                Either::Right((Either::Right((result, _)), _)) => {
-                    End::Failed(format!("server exited: {result:?}"))
+                Either::Left((Either::Left(_), _)) => End::Quit,
+                Either::Left((Either::Right((Ok(()), _)), _)) => End::Exited,
+                Either::Left((Either::Right((Err(error), _)), _)) => {
+                    End::Failed(format!("server exited: {error:?}"))
                 }
+                Either::Right((result, _)) => End::Failed(result.unwrap_err().to_string()),
             }
         };
+        if let Some(watch) = memory_watch {
+            watch.stop().await;
+        }
         let was_ready = connection.lock().unwrap().take().is_some();
         for update in progress.stop() {
             let _ = events.send(Event::Progress(update));
@@ -544,12 +595,33 @@ async fn supervise(
             state(State::Stopped("shutdown".into()));
             return;
         }
+        crate::crash::drain(&observer, &mut incoming, &mut transport.stderr).await;
+        let limit_mb = options.memory_limit_mb;
+        let out_of_memory = crate::crash::Observer::classify(
+            &observer,
+            peak_child.load(Ordering::Relaxed),
+            limit_mb,
+            options.trace.as_ref(),
+        );
         drop(transport);
+        if out_of_memory {
+            let _ = child.kill().await;
+            #[cfg(unix)]
+            wait_for_group_exit(process_id).await;
+            let _ = events.send(Event::OutOfMemory {
+                server: id,
+                limit_mb,
+            });
+            state(State::Stopped("out of memory".into()));
+            return;
+        }
+        let reason = match end {
+            End::Exited => format!("server exited: {:?}", child.wait().await),
+            End::Failed(reason) => reason,
+            End::Quit => unreachable!(),
+        };
         let _ = child.kill().await;
         if generation == 2 {
-            let End::Failed(reason) = end else {
-                unreachable!()
-            };
             state(State::Stopped(reason));
         }
     }

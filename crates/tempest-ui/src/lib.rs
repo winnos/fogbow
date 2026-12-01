@@ -330,6 +330,10 @@ mod inlay_hints;
 mod inlay_hints_tests;
 
 pub mod insight_scenes;
+
+pub mod analysis;
+#[cfg(test)]
+mod analysis_tests;
 mod quick_definition;
 #[cfg(test)]
 mod quick_definition_tests;
@@ -431,3 +435,32 @@ pub mod assist_scenes;
 mod assist_scenes_tests;
 
 mod assist_perf;
+
+#[cfg(test)]
+mod held_diagnostics_tests;
+
+mod syntax_errors;
+#[cfg(test)]
+mod syntax_errors_tests;
+
+#[cfg(test)]
+mod analysis_request_tests;
+
+#[cfg(test)]
+mod analysis_tools_tests;
+
+mod analysis_status;
+#[cfg(test)]
+mod analysis_status_tests;
+
+mod analysis_scenes;
+
+mod server_memory;
+
+mod code_style;
+#[cfg(test)]
+mod code_style_tests;
+
+mod settings_dialog;
+#[cfg(test)]
+mod settings_dialog_tests;

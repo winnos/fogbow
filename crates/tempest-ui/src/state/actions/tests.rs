@@ -244,6 +244,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         CopyFile,
         OpenInOtherSplit,
         MoveSymbol,
+        TypeScriptServerMenu,
     ]
     .into_iter()
     .collect();
@@ -409,6 +410,8 @@ fn enabled_rule_table() {
         CyclicExpandWord,
         CyclicExpandWordBackward,
         PasteFromHistory,
+        TypeScriptServerSettings,
+        CodeStyleSettings,
     ]
     .into_iter()
     .collect();
@@ -453,6 +456,8 @@ fn enabled_rule_table() {
         CallHierarchyWindow,
         Structure,
         RecentLocations,
+        TypeScriptServerSettings,
+        CodeStyleSettings,
     ]
     .into_iter()
     .collect();
@@ -881,6 +886,8 @@ fn enabled_rule_table() {
                 .copied()
                 .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .chain([DebugAttach])
+                .chain([TogglePowerSave])
+                .chain([TypeScriptServerMenu])
                 .collect(),
         ),
         (
@@ -1171,6 +1178,40 @@ fn enabled_rule_table() {
             },
             live.iter().copied().chain([ShowCallHierarchy]).collect(),
         ),
+        (
+            ActionContext {
+                highlight_covered: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([HighlightAllProblems, HighlightSyntaxOnly, HighlightNone])
+                .chain([HighlightingLevel])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                has_project: true,
+                project_errors_available: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
+                .chain([DebugAttach, TogglePowerSave, RefreshProjectErrors])
+                .chain([TypeScriptServerMenu])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                server_out_of_memory: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([RestartServerWithMoreMemory])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1311,6 +1352,14 @@ fn enabled_rule_table() {
             RunInstall,
             DismissInstallNotice,
             MoveSymbol,
+            TogglePowerSave,
+            HighlightAllProblems,
+            HighlightSyntaxOnly,
+            HighlightNone,
+            RefreshProjectErrors,
+            HighlightingLevel,
+            TypeScriptServerMenu,
+            RestartServerWithMoreMemory,
         ]))
         .copied()
         .collect()
@@ -1665,6 +1714,16 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CyclicExpandWordBackward,
         PasteFromHistory,
         MoveSymbol,
+        TogglePowerSave,
+        HighlightAllProblems,
+        HighlightSyntaxOnly,
+        HighlightNone,
+        RefreshProjectErrors,
+        HighlightingLevel,
+        TypeScriptServerMenu,
+        RestartServerWithMoreMemory,
+        TypeScriptServerSettings,
+        CodeStyleSettings,
     ]
     .into_iter()
     .collect();
@@ -2126,4 +2185,20 @@ fn paste_simple_stays_enabled_for_text_fields_in_dialogs_and_popups() {
         },
         true
     ));
+}
+
+#[test]
+fn a_more_memory_restart_is_unbound_and_requires_an_available_limit() {
+    let spec = ActionId::RestartServerWithMoreMemory.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    let mut context = ready();
+    assert!(!spec.enabled(&context, true));
+    context.server_out_of_memory = true;
+    assert!(spec.enabled(&context, true));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
+    context.dialog_open = false;
+    context.server_restartable = false;
+    assert!(!spec.enabled(&context, true));
 }

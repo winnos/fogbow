@@ -105,6 +105,23 @@ pub(crate) struct PackageManifestChanged;
 pub(crate) struct ProjectFilesChanged(pub Arc<[tempest_project::ProjectChange]>);
 impl EventEmitter<ProjectFilesChanged> for ProjectTree {}
 
+impl EventEmitter<StyleConfigChanged> for ProjectTree {}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StyleConfigChanged {
+    pub editorconfig: bool,
+    pub prettier: bool,
+    pub eslint: bool,
+}
+
+impl StyleConfigChanged {
+    pub(crate) const ALL: Self = Self {
+        editorconfig: true,
+        prettier: true,
+        eslint: true,
+    };
+}
+
 impl ProjectTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut tree = Self {
@@ -365,6 +382,22 @@ impl ProjectTree {
                 if changes.iter().any(|change| change.path.file_name().is_some_and(|name| name == "package.json")))
         {
             cx.emit(PackageManifestChanged);
+        }
+        match &event {
+            Ok(ProjectEvent::Rescan) => cx.emit(StyleConfigChanged::ALL),
+            Ok(ProjectEvent::Changes(changes)) => {
+                let names = changes
+                    .iter()
+                    .filter_map(|change| change.path.file_name()?.to_str());
+                let mut changed = StyleConfigChanged::default();
+                for name in names {
+                    changed.include(name);
+                }
+                if changed.any() {
+                    cx.emit(changed);
+                }
+            }
+            _ => {}
         }
         match event {
             Ok(ProjectEvent::Changes(changes)) if changes.is_empty() => {

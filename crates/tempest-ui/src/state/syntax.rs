@@ -111,6 +111,7 @@ pub struct DocumentSyntax {
     pub error: Option<String>,
     /// The accept a deferred Complete Current Statement joins for one undo step.
     pub(crate) statement_group: Option<tempest_text::UndoGroupToken>,
+    syntax_errors: Option<Vec<tempest_syntax::syntax_errors::SyntaxError>>,
 }
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
@@ -125,6 +126,7 @@ pub struct SyntaxJob {
     suspect_windows: Vec<Range<usize>>,
     edits: Vec<AppliedTransaction>,
     worker: Option<Worker>,
+    collect_errors: bool,
 }
 pub struct SyntaxResult {
     id: u64,
@@ -139,6 +141,7 @@ struct CompletedSyntax {
     header_windows: Vec<Range<usize>>,
     candidates: Vec<FoldCandidate>,
     validation: Option<Vec<Fold>>,
+    syntax_errors: Option<Vec<tempest_syntax::syntax_errors::SyntaxError>>,
 }
 
 impl DocumentSyntax {
@@ -266,6 +269,8 @@ impl DocumentSyntax {
             suspect_windows: Vec::new(),
             edits: std::mem::take(&mut self.pending),
             worker: self.worker.take(),
+            collect_errors: self.tree(version).is_none()
+                && matches!(language.id, "javascript" | "typescript" | "tsx"),
         })
     }
 
@@ -299,6 +304,7 @@ impl DocumentSyntax {
                 }
                 if result.version == version {
                     self.validation = result.validation;
+                    self.syntax_errors = result.syntax_errors;
                 }
             }
             Err(error) => self.error = Some(error),
@@ -309,6 +315,12 @@ impl DocumentSyntax {
     /// Fold validation from the job that `finish` just accepted, for the current version only.
     pub(crate) fn take_validation(&mut self) -> Option<Vec<Fold>> {
         self.validation.take()
+    }
+
+    pub(crate) fn take_syntax_errors(
+        &mut self,
+    ) -> Option<Vec<tempest_syntax::syntax_errors::SyntaxError>> {
+        self.syntax_errors.take()
     }
 }
 
@@ -351,6 +363,9 @@ impl SyntaxJob {
                 highlighter: Highlighter::new(self.language).map_err(|e| e.to_string())?,
             },
         };
+        let syntax_errors = self
+            .collect_errors
+            .then(|| worker.state.syntax_errors(&self.buffer, 100));
         let spans = self
             .ranges
             .iter()
@@ -391,6 +406,7 @@ impl SyntaxJob {
             header_windows: self.header_windows,
             candidates,
             validation,
+            syntax_errors,
         })
     }
 }
@@ -875,6 +891,16 @@ impl super::documents::Document {
             .ok();
         };
         let indentation = self.indentation(settings);
+        let semicolons = match self
+            .code_style
+            .as_ref()
+            .map_or(settings.code_style_semicolons, |style| {
+                style.semicolons.value
+            }) {
+            super::code_style::Semicolons::Auto => None,
+            super::code_style::Semicolons::Insert => Some(true),
+            super::code_style::Semicolons::Remove => Some(false),
+        };
         tempest_syntax::statement::complete_statements(
             tree?,
             buffer,
@@ -884,6 +910,7 @@ impl super::documents::Document {
                 size: indentation.size,
                 insert_spaces: indentation.insert_spaces,
             },
+            semicolons,
         )
     }
 }

@@ -252,6 +252,12 @@ pub struct Foundation {
     pub(crate) word_expansion: Option<crate::state::word_expansion::Session>,
     pub(crate) paste_history: Option<crate::paste_history::Session>,
     pub(crate) move_symbol: Option<crate::move_symbol::Session>,
+    pub(crate) analysis: crate::analysis::Host,
+    pub(crate) syntax_errors: crate::syntax_errors::Host,
+    pub(crate) analysis_status: crate::analysis_status::Status,
+    pub(crate) server_memory: crate::server_memory::Host,
+    pub(crate) code_style: crate::code_style::Host,
+    pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
 }
 
 impl Foundation {
@@ -290,6 +296,7 @@ impl Foundation {
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
             this.flush_dock_layout();
+            this.flush_analysis();
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
             if let Some(session) = this.take_language_server_for_shutdown() {
@@ -478,6 +485,12 @@ impl Foundation {
             word_expansion: None,
             paste_history: None,
             move_symbol: None,
+            analysis: Default::default(),
+            syntax_errors: Default::default(),
+            analysis_status: Default::default(),
+            server_memory: crate::server_memory::Host::new(),
+            code_style: Default::default(),
+            settings_dialog: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -656,6 +669,9 @@ impl Foundation {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 crate::clipboard_history::apply_settings(&settings, cx);
+                if self.code_style_settings_changed(&settings) {
+                    self.code_style.invalidate_settings();
+                }
                 self.settings = settings;
                 self.settings_error = None;
                 if tsdk_changed && self.lsp_session.is_some() {
@@ -816,6 +832,7 @@ impl Foundation {
         self.cancel_symbol_rename(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
         self.load_dock_layout(cx);
+        self.load_analysis(cx);
         self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()
@@ -862,6 +879,18 @@ impl Foundation {
         .detach();
         self.attach_history_events(&project, cx);
         self.reset_git_project();
+        cx.subscribe(
+            &project,
+            |this, project, event: &crate::tree::StyleConfigChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    if event.eslint {
+                        this.eslint_config_changed(cx);
+                    }
+                    this.code_style_config_changed(*event, cx);
+                }
+            },
+        )
+        .detach();
         self.project = Some(project);
         cx.notify();
     }
@@ -1312,6 +1341,11 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if let Some(dialog) = &self.settings_dialog {
+            return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
+                && !dialog.auto)
+                .then_some(&dialog.memory);
+        }
         if self.move_dialog.is_some() {
             return self.move_text();
         }
@@ -1354,6 +1388,12 @@ impl Foundation {
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.settings_dialog.is_some() {
+            let dialog = self.settings_dialog.as_mut()?;
+            return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
+                && !dialog.auto)
+                .then_some(&mut dialog.memory);
+        }
         if self.move_dialog.is_some() {
             return self.move_text_mut();
         }
@@ -1644,6 +1684,7 @@ impl Foundation {
                 || self.save_batch.is_some()
                 || self.rename.dialog_open()
                 || self.move_dialog.is_some()
+                || self.settings_dialog.is_some()
                 || self.quit_started,
             run_dialog_text: self.run_dialog.is_some()
                 && self.dialog.is_none()
@@ -1713,6 +1754,9 @@ impl Foundation {
             dock_focused: self.dock_focused(),
             text_field_target: self.text_target().is_some(),
             editor_region: self.focus.owns(FocusRegion::Editor),
+            highlight_covered: self.highlighting_document().is_some(),
+            highlighting_status_hidden: self.analysis_status.hidden,
+            server_out_of_memory: self.next_server_memory_limit().is_some(),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
@@ -1869,6 +1913,8 @@ impl Foundation {
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_analysis(cx);
+        self.sync_syntax_errors();
         self.show_pending_git_trust(cx);
         self.sync_git_markers(cx);
         self.sync_hunk_popup(cx);
@@ -1925,6 +1971,7 @@ impl Render for Foundation {
             self.commit_run_dialog_mark(window, cx);
         }
         self.sync_run_dialog_text();
+        self.sync_settings_dialog(window, cx);
         self.sync_clone_dialog();
         self.sync_commit(cx);
         self.sync_commit_preview(cx);
@@ -1944,6 +1991,7 @@ impl Render for Foundation {
         self.sync_inlay_hints(cx);
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
+        self.sync_code_style(cx);
         if let Some(id) = self.popup_action.take() {
             if id == ActionId::StageSelection && self.dock.showing(ToolWindowId::Commit) {
                 self.focus_commit(self.commit.focus, window, cx);
@@ -2068,6 +2116,9 @@ impl Render for Foundation {
             .map(|el| crate::paste_simple::register(el, &context, cx))
             .map(|el| crate::word_expansion::register(el, &context, cx))
             .map(|el| crate::paste_history::register(el, &context, cx))
+            .map(|el| crate::analysis::register(el, &context, cx))
+            .map(|el| crate::analysis_status::register(el, &context, cx))
+            .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2989,6 +3040,8 @@ impl Render for Foundation {
                                             .child(text)
                                     }),
                             )
+                            .children(self.highlighting_status(a))
+                            .children(self.power_save_status(a))
                             .children(self.caret_position().map(|text| {
                                 div()
                                     .debug_selector(|| "caret-position".into())
@@ -3004,6 +3057,7 @@ impl Render for Foundation {
                 self.line_input.is_some()
                     && self.popup.is_none()
                     && self.tree_edit.is_none()
+                    && self.settings_dialog.is_none()
                     && self.run_dialog.is_none(),
                 |el| el.child(self.line_input_element(cx)),
             )
@@ -3020,6 +3074,7 @@ impl Render for Foundation {
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))
+            .children(self.render_settings_dialog(a, cx))
             .children(self.render_menu(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),
@@ -3408,10 +3463,22 @@ mod large_file_tests {
             .debug_bounds("large-file-status")
             .expect("actual painted status notice");
         let padding = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_3);
+        let widget = visual
+            .debug_bounds("highlighting-level")
+            .expect("actual painted highlighting widget");
         let position = visual.debug_bounds("caret-position").unwrap();
         let gap = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_4);
         assert!((f32::from(position.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
-        assert!((f32::from(position.left() - notice.right()) - gap).abs() < 0.1);
+        let notice_gap = f32::from(widget.left() - notice.right());
+        assert!(
+            (notice_gap - gap).abs() < 0.1,
+            "gap from large-file notice to highlighting widget: expected {gap}, got {notice_gap}",
+        );
+        let caret_gap = f32::from(position.left() - widget.right());
+        assert!(
+            (caret_gap - gap).abs() < 0.1,
+            "gap from highlighting widget to caret: expected {gap}, got {caret_gap}",
+        );
         assert!(notice.left() >= bar.left());
         assert!((f32::from(notice.center().y - bar.center().y)).abs() <= 0.5);
         owner.update(&mut visual, |view, cx| view.open_document(normal, cx));

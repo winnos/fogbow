@@ -272,6 +272,16 @@ macro_rules! action_table {
             CyclicExpandWordBackward, "CyclicExpandWordBackward", "Cyclic Expand Word (Backward)", None, key("?", ALT), 3, Some(text_command), true;
             PasteFromHistory, "PasteFromHistory", "Paste from History…", None, key("v", SHIFT | CMD), 3, Some(paste_from_history), true;
             MoveSymbol, "MoveSymbol", "Move Symbol…", None, key("f6", 0), 3, Some(move_symbol), false;
+            TogglePowerSave, "TogglePowerSave", "Power Save Mode", None, None, 3, Some(power_save), true;
+            HighlightAllProblems, "HighlightAllProblems", "Highlighting: All Problems", None, None, 3, Some(highlight_level), true;
+            HighlightSyntaxOnly, "HighlightSyntaxOnly", "Highlighting: Syntax Only", None, None, 3, Some(highlight_level), true;
+            HighlightNone, "HighlightNone", "Highlighting: None", None, None, 3, Some(highlight_level), true;
+            RefreshProjectErrors, "RefreshProjectErrors", "Refresh Project Errors", None, None, 3, Some(refresh_project_errors), true;
+            HighlightingLevel, "HighlightingLevel", "Highlighting Level…", None, key("h", ALT | SHIFT | CMD), 3, Some(visible_highlighting_level), true;
+            TypeScriptServerMenu, "TypeScriptServerMenu", "TypeScript Server…", None, None, 3, Some(|context| context.has_project), false;
+            RestartServerWithMoreMemory, "RestartServerWithMoreMemory", "Restart TypeScript Server with More Memory", None, None, 3, Some(server_out_of_memory), true;
+            TypeScriptServerSettings, "TypeScriptServerSettings", "TypeScript Server Settings…", None, None, 3, Some(always), true;
+            CodeStyleSettings, "CodeStyleSettings", "Code Style…", None, None, 3, Some(always), true;
         }
     };
 }

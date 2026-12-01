@@ -32,6 +32,10 @@ pub fn start(
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(view_kind(scene).is_some(), cx);
     });
+    let analysis_scene = analysis_kind(scene);
+    view.update(cx, |view, cx| {
+        view.prepare_analysis_scene_driver(analysis_scene, cx)
+    });
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -264,6 +268,7 @@ pub fn start(
                 .expect("existing edit assist scene fixture root")
         });
         let mut assist_ready_frame = None;
+        let mut analysis_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -330,6 +335,12 @@ pub fn start(
                     }
                     if install_notice_scene(history_run_scene) && view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
+                    }
+                    if let Some(kind) = analysis_scene
+                        && view.trust_dialog_visible() {
+                        let trusted = kind != tempest_ui::state::scenes::AnalysisScene::CodeStyleUnread;
+                        view.answer_folder_trust(trusted, cx);
+                        return false;
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene) || nav_scene.is_some() || live_worker_root.is_some(), cx);
@@ -798,6 +809,25 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && assist_ready;
+            let analysis_ready = analysis_scene.is_none_or(|kind| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    advance_analysis_scene(kind, view, window, cx)
+                })).unwrap_or(false);
+                if !ready {
+                    analysis_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *analysis_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && analysis_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -982,6 +1012,7 @@ fn arrange(
             Step::About => view.request_about(cx),
             Step::Assist(_) => {}
             Step::UntrackedStatusNote => view.arrange_untracked_status_scene(cx),
+            Step::Analysis(_) => {}
         }
     }
 }
@@ -1320,6 +1351,28 @@ fn assist_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::AssistScene> 
         Step::Assist(kind) => Some(*kind),
         _ => None,
     })
+}
+
+fn analysis_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::AnalysisScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Analysis(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_analysis_scene(
+    kind: tempest_ui::state::scenes::AnalysisScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.analysis_scene_ready(kind) {
+        view.arrange_analysis_scene(kind, window, cx);
+    }
+    view.analysis_scene_ready(kind)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
@@ -2988,5 +3041,90 @@ mod tests {
         for name in ["geometry.ts", "usage.ts"] {
             assert!(root.join("src/edit-assist").join(name).is_file(), "{name}");
         }
+    }
+
+    #[gpui::test]
+    fn analysis_scenes_use_the_project_tree_and_the_driver_hook(cx: &mut gpui::TestAppContext) {
+        let scene = tempest_ui::state::scenes::find("highlight-level-menu").unwrap();
+        let [Step::ShowShell, Step::MainTree, Step::Analysis(kind)] = *scene.steps else {
+            panic!("analysis scene must use the Project tree");
+        };
+        assert_eq!(analysis_kind(scene), Some(kind));
+        assert!(scene.tree_required);
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let (owner, mut visual) = analysis_test_window(root, cx);
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                view.prepare_analysis_scene_driver(analysis_kind(scene), cx);
+                assert!(!advance_analysis_scene(kind, view, window, cx));
+                assert!(view.open_document_ids().is_empty());
+                arrange(scene, false, view, window, cx);
+            });
+        });
+        visual.run_until_parked();
+        for _ in 0..4 {
+            let ready = visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    advance_analysis_scene(kind, view, window, cx)
+                })
+            });
+            if ready {
+                return;
+            }
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        }
+        panic!("analysis driver hook did not reach readiness");
+    }
+
+    #[gpui::test]
+    fn older_scenes_do_not_show_the_highlighting_widget(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("script.ts");
+        std::fs::write(&path, "export const sample = 1;\n").unwrap();
+        let (owner, mut visual) = analysis_test_window(root.path().to_owned(), cx);
+        let scene = tempest_ui::state::scenes::find("shell").unwrap();
+        assert_eq!(analysis_kind(scene), None);
+        visual.update(|_, cx| {
+            owner.update(cx, |view, cx| {
+                view.prepare_analysis_scene_driver(analysis_kind(scene), cx);
+                view.open_document(path, cx);
+            });
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            owner.read_with(&visual, |view, _| view.highlighting_level()),
+            Some(tempest_ui::state::analysis::Level::All)
+        );
+        assert!(visual.debug_bounds("highlighting-level").is_none());
+    }
+
+    fn analysis_test_window(
+        root: PathBuf,
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<Foundation>, gpui::VisualTestContext) {
+        use tempest_ui::{state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_project(root, cx);
+            view.show_shell(cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        (
+            owner,
+            gpui::VisualTestContext::from_window(window.into(), cx),
+        )
     }
 }

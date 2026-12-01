@@ -207,3 +207,108 @@ fn a_hung_request_past_the_watchdog_kills_the_group_and_restarts_once() {
         2
     );
 }
+
+fn style_project(module: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+    fs::create_dir(root.join("node_modules/eslint")).unwrap();
+    symlink("/usr/bin/true", root.join("node_modules/.bin/eslint")).unwrap();
+    fs::write(root.join("eslint.config.mjs"), "").unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"eslint":"10"}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("node_modules/eslint/index.js"), module).unwrap();
+    dir
+}
+
+fn style_document(root: &Path, trusted: bool) -> crate::Document<'_> {
+    crate::Document {
+        project_root: root,
+        path: Path::new("a.ts"),
+        text: "const value = 2",
+        trusted,
+        path_env: None,
+    }
+}
+
+#[test]
+fn the_style_request_returns_only_the_style_rules() {
+    let supported = serde_json::json!({
+        "quotes": [2, "double"], "@stylistic/quotes": [1, "single", {"avoidEscape": true}],
+        "semi": [1, "never"], "@stylistic/semi": [2, "always"],
+        "comma-dangle": [2, "always-multiline"], "@stylistic/comma-dangle": [0],
+        "indent": [1, 4], "@stylistic/indent": [2, "tab"],
+        "object-curly-spacing": [1, "always"], "@stylistic/object-curly-spacing": [1, "never"],
+        "array-bracket-spacing": [1, "always"], "@stylistic/array-bracket-spacing": [1, "never"],
+        "@typescript-eslint/consistent-type-imports": [2, {"prefer": "type-imports"}]
+    });
+    let mut rules = supported.clone();
+    rules["no-unused-vars"] = serde_json::json!([2]);
+    rules["@stylistic/arrow-parens"] = serde_json::json!([1, "always"]);
+    let project = style_project(&format!(
+        r#"
+const path = require("node:path");
+exports.ESLint = class {{
+  static version = "10.14.0";
+  async calculateConfigForFile(file) {{
+    if (file !== path.join(process.cwd(), "a.ts")) throw Error("wrong file");
+    return {{rules: {rules}}};
+  }}
+  async findConfigFile(file) {{
+    if (file !== path.join(process.cwd(), "a.ts")) throw Error("wrong file");
+    return path.join(process.cwd(), "actual", "eslint.config.mjs");
+  }}
+}};
+"#
+    ));
+    let root = project.path().canonicalize().unwrap();
+    let worker = EslintWorker::spawn(project.path(), true, None).unwrap();
+    let style = worker
+        .style(&style_document(project.path(), true), TEST_WAIT)
+        .unwrap();
+    assert_eq!(style.rules, supported);
+    assert_eq!(
+        style.config_file,
+        Some(root.join("actual/eslint.config.mjs"))
+    );
+}
+
+#[test]
+fn a_style_request_does_not_lint() {
+    let project = style_project(
+        r#"
+const { writeFileSync } = require("node:fs");
+exports.ESLint = class {
+  static version = "10.14.0";
+  async calculateConfigForFile() {
+    writeFileSync("style-read", "");
+    return {rules: {semi: [2, "never"]}};
+  }
+  async lintText() {
+    writeFileSync("lint-called", "");
+    throw Error("a style read must not lint");
+  }
+};
+"#,
+    );
+    let root = project.path();
+    let worker = EslintWorker::spawn(root, true, None).unwrap();
+    let untrusted = worker.style(&style_document(root, false), TEST_WAIT);
+    assert!(
+        matches!(
+            untrusted,
+            Err(EslintWorkerError::Unavailable(Unavailable::Untrusted))
+        ),
+        "{untrusted:?}"
+    );
+    assert!(!root.join("style-read").exists());
+    let style = worker
+        .style(&style_document(root, true), TEST_WAIT)
+        .unwrap();
+    assert_eq!(style.rules, serde_json::json!({"semi": [2, "never"]}));
+    assert_eq!(style.config_file, None);
+    assert!(!root.join("lint-called").exists());
+}

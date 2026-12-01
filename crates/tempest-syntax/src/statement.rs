@@ -82,13 +82,14 @@ pub fn complete_statements(
     selections: &SelectionSet,
     language: &str,
     indent: Indent,
+    semicolons: Option<bool>,
 ) -> Option<Transaction> {
     if !matches!(language, "javascript" | "typescript" | "tsx") || selections.selections.is_empty()
     {
         return None;
     }
     let root = tree.0.root_node();
-    let semicolons = uses_semicolons(tree, buffer);
+    let semicolons = semicolons.unwrap_or_else(|| uses_semicolons(tree, buffer));
     let mut heads: Vec<_> = selections
         .selections
         .iter()
@@ -601,7 +602,7 @@ mod tests {
         let (source, mut selections) = marked(before);
         let (expected_text, expected_selections) = marked(after);
         let (mut buffer, tree, language) = parse(path, &source);
-        let tx = complete_statements(&tree, &buffer, &selections, language, indent)
+        let tx = complete_statements(&tree, &buffer, &selections, language, indent, None)
             .unwrap_or_else(|| panic!("{name}: missing transaction"));
         assert_eq!(tx.selections_before, selections, "{name}");
         tx.apply(&mut buffer, &mut selections).unwrap();
@@ -882,6 +883,32 @@ mod tests {
             ("const f = (a) => {|", "const f = (a) => {\n  |\n};"),
         ] {
             check(before, "example.ts", before, after, SPACES);
+        }
+    }
+
+    #[test]
+    fn a_configured_semicolon_rule_overrides_the_file_heuristic() {
+        for (before, after, semicolons) in [
+            ("start()\nfoo(a|", "start()\nfoo(a);\n|", true),
+            ("start();\nfoo(a|", "start();\nfoo(a)\n|", false),
+        ] {
+            let (source, mut selections) = marked(before);
+            let (expected, caret) = marked(after);
+            let (mut buffer, tree, language) = parse("example.ts", &source);
+            assert_ne!(uses_semicolons(&tree, &buffer), semicolons);
+            complete_statements(
+                &tree,
+                &buffer,
+                &selections,
+                language,
+                SPACES,
+                Some(semicolons),
+            )
+            .unwrap()
+            .apply(&mut buffer, &mut selections)
+            .unwrap();
+            assert_eq!(buffer.to_string(), expected);
+            assert_eq!(selections, caret);
         }
     }
 }

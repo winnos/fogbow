@@ -27,6 +27,10 @@ pub enum SettingType {
     Boolean,
     Object,
     BreadcrumbsPlacement,
+    Quotes,
+    Semicolons,
+    TrailingCommas,
+    ImportPathStyle,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -165,6 +169,14 @@ settings_schema! {
     local_history_max_size_mb: u32, "localHistory.maxSizeMB", Integer, 256, Some((16.0, 4096.0)), "Local history size cap in MiB, total for all projects.";
     clipboard_history_size: u32, "clipboard.history.size", Integer, 25, Some((1.0, 2000.0)), "Number of copied texts kept for Paste from History (1–2000).";
     clipboard_history_persist: bool, "clipboard.history.persist", Boolean, false, None, "Keep the clipboard history on disk between sessions. When off it stays in memory only.";
+    typescript_max_memory: u32, "typescript.tsserver.maxMemory", Integer, super::server_memory::DEFAULT_MB, Some((0.0, 65536.0)), "TypeScript server heap limit in MB. Use 0 for Auto. Restart the server to apply changes.";
+    code_style_quotes: super::code_style::Quotes, "codeStyle.quotes", Quotes, super::code_style::Quotes::Auto, None, "Quote style for JavaScript and TypeScript, including imports.";
+    code_style_semicolons: super::code_style::Semicolons, "codeStyle.semicolons", Semicolons, super::code_style::Semicolons::Auto, None, "Preserve, insert, or remove semicolons.";
+    code_style_trailing_commas: super::code_style::TrailingCommas, "codeStyle.trailingCommas", TrailingCommas, super::code_style::TrailingCommas::Auto, None, "Trailing comma preference. The TypeScript formatter does not apply it.";
+    code_style_space_inside_braces: bool, "codeStyle.spaceInsideBraces", Boolean, true, None, "Pad the inside of nonempty braces with spaces.";
+    code_style_space_inside_brackets: bool, "codeStyle.spaceInsideBrackets", Boolean, false, None, "Pad the inside of nonempty brackets with spaces.";
+    code_style_type_only_imports: bool, "codeStyle.typeOnlyImports", Boolean, false, None, "Prefer type-only auto-imports when a type is requested.";
+    code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -407,6 +419,14 @@ mod tests {
             "localHistory.maxSizeMB",
             "clipboard.history.size",
             "clipboard.history.persist",
+            "typescript.tsserver.maxMemory",
+            "codeStyle.quotes",
+            "codeStyle.semicolons",
+            "codeStyle.trailingCommas",
+            "codeStyle.spaceInsideBraces",
+            "codeStyle.spaceInsideBrackets",
+            "codeStyle.typeOnlyImports",
+            "codeStyle.importPathStyle",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -585,6 +605,79 @@ mod tests {
                     .clipboard_history_size,
                 size
             );
+        }
+    }
+
+    #[test]
+    fn typescript_memory_defaults_to_4096_and_accepts_limits_from_auto_to_65536() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.typescript_max_memory, 4096);
+        for limit in [0, 1, 6144, 65536] {
+            let source = format!(r#"{{"typescript.tsserver.maxMemory":{limit}}}"#);
+            assert_eq!(
+                load(&defaults, Some(&source))
+                    .unwrap()
+                    .typescript_max_memory,
+                limit,
+            );
+        }
+        for invalid in ["-1", "65537", "1.5", r#""6144""#] {
+            let source = format!(r#"{{"typescript.tsserver.maxMemory":{invalid}}}"#);
+            let error = load(&defaults, Some(&source)).unwrap_err();
+            assert!(error.message.contains("typescript.tsserver.maxMemory"));
+        }
+    }
+
+    #[test]
+    fn the_code_style_enums_parse_and_reject_unknown_words() {
+        use super::super::code_style::{ImportPathStyle, Quotes, Semicolons, TrailingCommas};
+
+        let defaults = Settings::default();
+        let loaded = load(
+            &defaults,
+            Some(
+                r#"{
+                    "codeStyle.quotes":"single",
+                    "codeStyle.semicolons":"remove",
+                    "codeStyle.trailingCommas":"multiline",
+                    "codeStyle.spaceInsideBraces":false,
+                    "codeStyle.spaceInsideBrackets":true,
+                    "codeStyle.typeOnlyImports":true,
+                    "codeStyle.importPathStyle":"project-relative"
+                }"#,
+            ),
+        )
+        .unwrap();
+        assert_eq!(loaded.code_style_quotes, Quotes::Single);
+        assert_eq!(loaded.code_style_semicolons, Semicolons::Remove);
+        assert_eq!(loaded.code_style_trailing_commas, TrailingCommas::Multiline);
+        assert!(!loaded.code_style_space_inside_braces);
+        assert!(loaded.code_style_space_inside_brackets);
+        assert!(loaded.code_style_type_only_imports);
+        assert_eq!(
+            loaded.code_style_import_path,
+            ImportPathStyle::ProjectRelative
+        );
+        for (key, valid) in [
+            ("codeStyle.quotes", &["auto", "single", "double"][..]),
+            ("codeStyle.semicolons", &["auto", "insert", "remove"][..]),
+            (
+                "codeStyle.trailingCommas",
+                &["auto", "none", "multiline", "all"][..],
+            ),
+            (
+                "codeStyle.importPathStyle",
+                &["shortest", "relative", "non-relative", "project-relative"][..],
+            ),
+        ] {
+            for word in valid {
+                let source = serde_json::json!({key: word}).to_string();
+                assert!(load(&defaults, Some(&source)).is_ok(), "{source}");
+            }
+            let source = serde_json::json!({key: "unknown"}).to_string();
+            let error = load(&defaults, Some(&source)).unwrap_err();
+            assert!(error.message.contains(key));
+            assert!(error.message.contains("unknown variant"));
         }
     }
 }

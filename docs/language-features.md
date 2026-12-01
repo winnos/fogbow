@@ -135,6 +135,11 @@ literally without stops. If any stop would need more than 1,000 selections,
 the text is inserted at all participating carets without starting a session.
 
 An unimported symbol can add its import in the same undo step as its insertion.
+TypeScript auto-imports use the file’s effective quote, type-only import and
+import path preferences. In TypeScript 5.9.3, completion items retain the import
+path from when the list opened. Changing the import path style closes the list
+so the next list uses the new preference. Quote and type-only changes apply
+when an item in the open list resolves.
 Resolve is asynchronous; accepting waits at most 300 ms, and another key or
 command flushes the pending accept first. If resolve fails, times out, becomes
 stale or is interrupted, the known insertion applies without an import and is
@@ -239,7 +244,7 @@ remote error; an empty successful list says `No matching symbols` or
 open a dialog. A jump applies only while its original document, caret and
 server are still current.
 
-The server retries automatically once after a crash. Run **Restart Language
+The server retries automatically once after most crashes. Run **Restart Language
 Server** from the Command Palette to start a fresh session and reattach open
 documents with their current, unsaved text. Restart is available once folder
 trust is decided and a session exists, including a missing or stopped server;
@@ -370,8 +375,9 @@ available and a bounded text scan otherwise.
 ## Complete Current Statement
 
 Press **Shift+Command+Enter** in JavaScript or TypeScript to close missing
-parentheses, brackets, or braces. Tempest follows the file’s semicolon style
-and puts the caret on the next line, indented inside a newly opened block.
+parentheses, brackets, or braces. Tempest uses the file’s effective semicolon
+rule. In Auto, it detects the convention from existing statements. The caret
+moves to the next line, indented inside a newly opened block.
 One undo restores the changes at all carets.
 
 With the completion popup open, the same shortcut accepts the selected item
@@ -380,3 +386,82 @@ before completing the statement. One undo reverses both changes.
 In other file types the shortcut opens a line below. In JavaScript and TypeScript,
 the shortcut leaves the text as it is if a current syntax tree is unavailable
 when the command runs.
+
+## Highlighting level
+
+In a JavaScript, TypeScript or JSON file, choose a highlighting level from the
+Command Palette, or open the level menu by clicking the status-bar icon or
+pressing **⌘⌥⇧H**. The menu marks the current level. The status bar shows a
+label next to the icon for **Syntax Only** and **None**. **All Problems**
+shows available diagnostics. **Syntax Only** shows syntax errors and hides
+TypeScript server and ESLint diagnostics.
+**None** hides all diagnostics and keeps syntax colours.
+
+The editor, diagnostic hover, error stripe, Problems rows and counts, and
+**F8** and **Shift+F8** use the visible diagnostics. **Syntax Only** and
+**None** also hide compiler results for the file in **Project Errors**,
+including when the file is closed. Returning to **All Problems** shows held
+diagnostics without reopening the file.
+
+JavaScript, TypeScript, JSX and TSX have local parse diagnostics labeled
+**Syntax** in Problems. New syntax errors appear after a 300 ms pause in
+typing. Fixed errors disappear as soon as the next parse finishes.
+
+**Syntax Only** and **Power Save Mode** show these local errors. In **All
+Problems** they also appear while the TypeScript server starts or is unavailable,
+including in untrusted folders. The first TypeScript publish for a file takes
+over, even if it is empty. Restarting the server restores local errors until
+the new server publishes. **None** hides them.
+
+## Power Save Mode
+
+Choose **Power Save Mode** from the File menu, Command Palette or status-bar
+highlighting menu. Tempest saves the choice per project. While it is on, the
+status bar displays **Power Save** and shows only the dimmed icon for the
+highlighting level. Click the **Power Save** indicator to turn the mode off.
+
+Power Save pauses inlay hints, usage highlighting, automatic context-action
+checks, automatic completion and signature help, and pointer-idle
+documentation. **Syntax Only** and **None** also pause inlay hints, usage
+highlighting, and automatic context-action checks for the current file.
+
+Under Power Save the outline, breadcrumbs and structure update on save.
+Tempest can still load the first outline for a document. File Structure
+can request the current symbols at any time.
+
+Go to Definition, **Ctrl+Space** completion, Reformat Code, Show Context
+Actions, Signature Help, and **F1** documentation stay available. The
+TypeScript server still analyses every open file after each edit. Power Save
+stops Tempest's own background requests.
+
+## TypeScript server memory
+
+On macOS the TypeScript status widget shows the resident memory of the server
+and its wrapper. Tempest samples their process group every five seconds while
+the server is ready. The status bar rounds readings to 10 MB below 1 GB and to
+one decimal place from 1 GB onward. Hover for the TypeScript and wrapper totals and
+the active heap limit. The readout uses a warning colour when the group's
+resident memory reaches 85% of a configured limit.
+
+Click the TypeScript widget and choose **Restart Language Server** to apply
+a changed heap limit. The tooltip shows **Memory limit changed · restart to
+apply** while the running server is using the previous limit.
+
+When a tsserver child exits unexpectedly under `typescript-language-server`
+6.1.0, the wrapper reports the exit code and signal on stderr. It throws before
+its asynchronous log writer can send the queued `window/logMessage` exit line.
+
+When Tempest detects an out-of-memory stop, it skips the automatic retry and
+the TypeScript status widget shows the limit that was in use.
+Click **Restart with N MB** to save the higher limit and
+restart. Click the notice text to open the menu with **Restart with More
+Memory** and **Restart Language Server**. The latter applies the configured
+limit as usual. The Command Palette also offers **Restart TypeScript Server
+with More Memory** when a higher limit is available.
+
+The next limit is the first higher value in 3072, 4096, 6144, 8192, 12288 and
+16384 MB that fits within half the Mac’s physical memory. Auto starts from 4096
+MB on this ladder. If no higher value fits, the notice says the server is already
+at the largest limit for this Mac. A positive `TEMPEST_TSSERVER_MAX_MEMORY_MB`
+fixes the limit and hides the button. If Tempest cannot save the new limit, the
+notice stays available and its tooltip shows the reason.

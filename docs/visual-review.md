@@ -1685,3 +1685,50 @@ Compose Vietnamese with Gõ Nhanh and macOS Telex in the destination filter and
 the new-file path field. Check that Enter commits the mark and waits for a
 second press to act, Escape first clears the mark and Tab retains it. Check that
 the candidate window follows the active field.
+
+## Highlighting level and Power Save Mode
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `highlight-level-menu` | Squall Dark | The status widget opens the level menu with a check beside **All problems** and a **Power Save Mode** row. | pending-manager |
+| `highlight-level-menu` | Squall Light | The status widget opens the level menu with a check beside **All problems** and a **Power Save Mode** row. | pending-manager |
+| `highlight-syntax-only` | Squall Dark | The editor shows one syntax squiggle with matching gutter and stripe marks. The status reads **Syntax only**. | pending-manager |
+| `highlight-syntax-only` | Squall Light | The editor shows one syntax squiggle with matching gutter and stripe marks. The status reads **Syntax only**. | pending-manager |
+| `highlight-none` | Squall Dark | The same edited buffer retains syntax colours. The gutter, stripe and editor show no error marks. The status reads **None**. | pending-manager |
+| `highlight-none` | Squall Light | The same edited buffer retains syntax colours. The gutter, stripe and editor show no error marks. The status reads **None**. | pending-manager |
+| `power-save-on` | Squall Dark | The editor has no inlay hints or error marks. **Power Save** is visible beside the dimmed highlighting icon. | pending-manager |
+| `power-save-on` | Squall Light | The editor has no inlay hints or error marks. **Power Save** is visible beside the dimmed highlighting icon. | pending-manager |
+| `project-errors-refresh` | Squall Dark | **Project Errors** shows its last report, the **Paused in Power Save Mode** note and the **Refresh** button. | pending-manager |
+| `project-errors-refresh` | Squall Light | **Project Errors** shows its last report, the **Paused in Power Save Mode** note and the **Refresh** button. | pending-manager |
+
+## TypeScript server memory
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `server-memory-status` | Squall Dark | The status bar shows **TypeScript 5.9.3 · 410 MB**, the highlighting icon, and **Power Save**. | pending-manager |
+| `server-memory-status` | Squall Light | The status bar shows **TypeScript 5.9.3 · 410 MB**, the highlighting icon, and **Power Save**. | pending-manager |
+| `server-memory-warning` | Squall Dark | **3.6 GB** uses the memory warning colour with the 4096 MB limit. | pending-manager |
+| `server-memory-warning` | Squall Light | **3.6 GB** uses the memory warning colour with the 4096 MB limit. | pending-manager |
+| `server-memory-menu` | Squall Dark | The TypeScript widget anchors a menu with **Restart Language Server**. | pending-manager |
+| `server-memory-menu` | Squall Light | The TypeScript widget anchors a menu with **Restart Language Server**. | pending-manager |
+| `server-out-of-memory` | Squall Dark | The error-tinted TypeScript notice shows the 4096 MB limit and **Restart with 6144 MB**. | pending-manager |
+| `server-out-of-memory` | Squall Light | The error-tinted TypeScript notice shows the 4096 MB limit and **Restart with 6144 MB**. | pending-manager |
+| `server-out-of-memory-menu` | Squall Dark | The notice label anchors a menu with **Restart with More Memory** and **Restart Language Server**. | pending-manager |
+| `server-out-of-memory-menu` | Squall Light | The notice label anchors a menu with **Restart with More Memory** and **Restart Language Server**. | pending-manager |
+| `server-out-of-memory-largest` | Squall Dark | The notice shows **Already at the largest limit for this Mac** beside the stopped label. | pending-manager |
+| `server-out-of-memory-largest` | Squall Light | The notice shows **Already at the largest limit for this Mac** beside the stopped label. | pending-manager |
+| `settings-typescript-server` | Squall Dark | The memory field shows **4096**, Automatic is unchecked, and the page shows **410 MB** in use, the running limit, **Apply**, and **Restart TypeScript Server**. | pending-manager |
+| `settings-typescript-server` | Squall Light | The memory field shows **4096**, Automatic is unchecked, and the page shows **410 MB** in use, the running limit, **Apply**, and **Restart TypeScript Server**. | pending-manager |
+| `settings-typescript-server-auto` | Squall Dark | **Automatic** is checked, the memory field is empty and disabled, and the page shows the automatic running limit and frozen memory readout. | pending-manager |
+| `settings-typescript-server-auto` | Squall Light | **Automatic** is checked, the memory field is empty and disabled, and the page shows the automatic running limit and frozen memory readout. | pending-manager |
+| `settings-memory-telex` | Squall Dark | The memory field shows underlined marked text **tiếng**. The frozen memory readout remains visible. | pending-manager |
+| `settings-memory-telex` | Squall Light | The memory field shows underlined marked text **tiếng**. The frozen memory readout remains visible. | pending-manager |
+
+## Code Style settings
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `settings-code-style` | Squall Dark | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
+| `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
+| `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+| `settings-code-style-unread` | Squall Light | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
