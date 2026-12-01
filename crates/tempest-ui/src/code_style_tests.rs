@@ -514,3 +514,243 @@ exports.ESLint = class {
     crate::project_switch::block_on_exits(exits, Duration::from_secs(3));
     assert_reaped(group);
 }
+
+#[gpui::test]
+fn each_open_document_sends_its_style_once_and_again_when_it_changes(cx: &mut TestAppContext) {
+    use crate::reformat_tests::{open, ready, requests, response, with_fake_formatters};
+
+    with_fake_formatters(cx, true, false, |work, fixture| {
+        work.write(
+            ".editorconfig",
+            "[a.ts]\nindent_size = 3\n[b.ts]\nindent_size = 7\n",
+        );
+        open(work, "a.ts", "export const a = 1;\n");
+        open(work, "b.ts", "export const b = 2;\n");
+        ready(work);
+        response(fixture, Vec::new());
+
+        for (name, width, count) in [("a.ts", 3, 1), ("a.ts", 3, 2), ("b.ts", 7, 3)] {
+            let id = work.open(&work.root.join(name));
+            wait_indent(work, id, (width, width, true));
+            work.keys("alt-cmd-l");
+            work.until("formatting request sent", |_| {
+                requests(fixture).len() == count
+            });
+        }
+        let config = work.root.join(".editorconfig");
+        save_config(
+            work,
+            &config,
+            "[a.ts]\nindent_size = 3\n[b.ts]\nindent_size = 5\n",
+        );
+        let id = work.open(&work.root.join("b.ts"));
+        wait_indent(work, id, (5, 5, true));
+        work.keys("alt-cmd-l");
+        work.until("formatting request after config edit", |_| {
+            requests(fixture).len() == 4
+        });
+        let widths: Vec<_> = fixture
+            .messages()
+            .into_iter()
+            .filter_map(|message| {
+                message["params"]["settings"]["typescript"]["format"]["indentSize"].as_u64()
+            })
+            .collect();
+        assert_eq!(widths, [3, 7, 5]);
+    });
+}
+
+#[gpui::test]
+fn the_reformat_request_and_the_pushed_style_carry_the_same_indent(cx: &mut TestAppContext) {
+    use crate::reformat_tests::{open, ready, requests, response, with_fake_formatters};
+
+    with_fake_formatters(cx, true, false, |work, fixture| {
+        work.write(
+            ".editorconfig",
+            "[*]\nindent_style = tab\nindent_size = 2\ntab_width = 8\n",
+        );
+        let id = open(work, "a.ts", "export const a = 1;\n");
+        wait_indent(work, id, (8, 8, false));
+        ready(work);
+        response(fixture, Vec::new());
+        work.keys("alt-cmd-l");
+        work.until("formatting request sent", |_| requests(fixture).len() == 1);
+        let messages = fixture.messages();
+        let (format_index, request) = messages
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row["method"] == "textDocument/formatting")
+            .unwrap();
+        let options = &request["params"]["options"];
+        let style = messages[..format_index]
+            .iter()
+            .rev()
+            .find_map(|row| row.pointer("/params/settings/typescript/format"))
+            .expect("style pushed before formatting");
+        assert_eq!(options["indentSize"], 8);
+        assert_eq!(options["tabSize"], 8);
+        assert_eq!(options["insertSpaces"], false);
+        assert_eq!(style["indentSize"], options["indentSize"]);
+        assert_eq!(style["tabSize"], options["tabSize"]);
+        assert_eq!(style["convertTabsToSpaces"], options["insertSpaces"]);
+    });
+}
+
+#[gpui::test]
+fn formatting_right_after_open_carries_the_file_style_outside_render(cx: &mut TestAppContext) {
+    use crate::reformat_tests::{open, ready, requests, response, with_fake_formatters};
+
+    with_fake_formatters(cx, true, false, |work, fixture| {
+        work.write(".editorconfig", "[new.ts]\nindent_size = 5\n");
+        open(work, "existing.ts", "export const existing = 1;\n");
+        ready(work);
+        response(fixture, Vec::new());
+        let path = work.write("new.ts", "export const value = 1;\n");
+        let opened =
+            crate::document_view::read_document(path.clone(), Some(work.root.clone())).unwrap();
+        let task = work.update(|view, _, cx| {
+            let id = view.documents.request_open(path, None).unwrap().id;
+            view.documents.complete_configured_open(id, Ok(opened));
+            assert!(!view.lsp_attached.contains_key(&id));
+            let (task, _) = view.format_edit(id, None, cx);
+            task
+        });
+        work.until("immediate formatting request", |_| {
+            requests(fixture).len() == 1
+        });
+        drop(task);
+
+        let messages = fixture.messages();
+        let open_index = messages
+            .iter()
+            .position(|row| {
+                row["method"] == "textDocument/didOpen"
+                    && row["params"]["textDocument"]["uri"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("/new.ts")
+            })
+            .unwrap();
+        let format_index = messages
+            .iter()
+            .position(|row| row["method"] == "textDocument/formatting")
+            .unwrap();
+        let style = messages[open_index + 1..format_index]
+            .iter()
+            .find_map(|row| row.pointer("/params/settings/typescript/format"))
+            .expect("style sent between opening and the immediate request");
+        assert_eq!(style["indentSize"], 5);
+    });
+}
+
+#[gpui::test]
+fn an_import_path_change_discards_the_open_completion_list(cx: &mut TestAppContext) {
+    use crate::{
+        refactor_test_support::with_server,
+        state::code_style::{ImportPathStyle, Quotes},
+    };
+
+    with_server(
+        cx,
+        r#"
+    if method == 'textDocument/completion':
+        send(dict(id=message['id'], result=[dict(label='StyleProbeType')]))
+"#,
+        |work, fixture| {
+            let peer = fs::read_to_string(&fixture.server).unwrap().replace(
+                "capabilities=dict(executeCommandProvider=",
+                "capabilities=dict(completionProvider=dict(triggerCharacters=['.']), executeCommandProvider=",
+            );
+            fs::write(&fixture.server, peer).unwrap();
+            work.update(|view, _, cx| {
+                view.apply_settings(
+                    Ok(Settings {
+                        code_style_import_path: ImportPathStyle::Relative,
+                        project_errors: false,
+                        ..view.settings.clone()
+                    }),
+                    cx,
+                );
+            });
+            let source = "export type Result = StylePro";
+            let path = work.write("a.ts", source);
+            let id = work.open(&path);
+            work.until("completion server and file style ready", |work| {
+                work.read(|view, _| {
+                    view.completion_server_available()
+                        && view.documents.get(id).unwrap().code_style.is_some()
+                })
+            });
+            work.update(|view, window, cx| {
+                window.activate_window();
+                view.focus_editor(window, cx);
+                view.select_at(source.len(), false, false, cx);
+            });
+            let draw = |work: &mut Workbench| {
+                work.visual.update(|window, app| {
+                    window.refresh();
+                    window.draw(app).clear(app);
+                });
+                work.settle();
+            };
+            draw(work);
+            work.keys("ctrl-space");
+            let list_id = |work: &Workbench| {
+                work.read(|view, _| {
+                    view.documents
+                        .get(id)
+                        .unwrap()
+                        .completion
+                        .showing
+                        .as_ref()
+                        .map(|list| list.id)
+                })
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            let original = loop {
+                draw(work);
+                if let Some(list) = list_id(work) {
+                    break list;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "completion list did not open. Peer methods: {:?}",
+                    fixture
+                        .messages()
+                        .iter()
+                        .filter_map(|frame| frame["method"].as_str())
+                        .collect::<Vec<_>>(),
+                );
+                std::thread::yield_now();
+            };
+
+            work.update(|view, _, cx| {
+                view.apply_settings(
+                    Ok(Settings {
+                        code_style_quotes: Quotes::Single,
+                        code_style_type_only_imports: true,
+                        ..view.settings.clone()
+                    }),
+                    cx,
+                );
+                view.sync_code_style(cx);
+            });
+            assert_eq!(list_id(work), Some(original));
+            work.update(|view, _, cx| {
+                view.apply_settings(
+                    Ok(Settings {
+                        code_style_import_path: ImportPathStyle::NonRelative,
+                        ..view.settings.clone()
+                    }),
+                    cx,
+                );
+                view.sync_code_style(cx);
+            });
+            assert_eq!(
+                list_id(work),
+                None,
+                "discard the list with the old import path"
+            );
+        },
+    );
+}

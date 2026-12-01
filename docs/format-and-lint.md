@@ -161,3 +161,25 @@ Saving a style config, changing it on disk, or updating settings refreshes
 the open files. In untrusted folders Tempest reads EditorConfig and uses the
 editor settings as fallbacks. Until the tool results arrive, the same fallback
 applies.
+
+Tempest sends the open file’s effective style to the TypeScript server before
+formatting and requests that generate edits. A style change takes effect on
+the next request without a restart.
+
+| Effective preference | TypeScript server option |
+| --- | --- |
+| Indent size, displayed tab width, tabs or spaces | `indentSize`, `tabSize`, `convertTabsToSpaces` |
+| Semicolons | `semicolons` (`ignore` for Auto, `insert` or `remove`) |
+| Spaces inside nonempty braces | `insertSpaceAfterOpeningAndBeforeClosingNonemptyBraces` |
+| Spaces inside nonempty brackets | `insertSpaceAfterOpeningAndBeforeClosingNonemptyBrackets` |
+| Quotes in generated edits | `quotePreference` |
+| Type-only imports | `preferTypeOnlyAutoImports` |
+| Import path style | `importModuleSpecifierPreference` |
+
+Import quotes follow the quote style through the server’s shared
+`quotePreference`. TypeScript Reformat uses the format options in the table.
+Quick fixes and refactors use the relevant options for generated code.
+Completion and import quick fixes use the import preferences.
+
+The TypeScript formatter has no trailing-comma option. Prettier applies its
+own trailing-comma setting when it formats.

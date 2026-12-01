@@ -96,6 +96,8 @@ impl Foundation {
                     buffer,
                     version: doc.version,
                 });
+                self.code_style
+                    .opened_on_server(session, doc, &key, &self.settings);
                 doc.lsp_edits = Some(Vec::new());
             } else if self.rename.holds(doc.id) {
                 // The rename request reads the acknowledged base until the linked edits are reverted.

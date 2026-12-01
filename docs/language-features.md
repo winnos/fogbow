@@ -135,6 +135,11 @@ literally without stops. If any stop would need more than 1,000 selections,
 the text is inserted at all participating carets without starting a session.
 
 An unimported symbol can add its import in the same undo step as its insertion.
+TypeScript auto-imports use the file’s effective quote, type-only import and
+import path preferences. In TypeScript 5.9.3, completion items retain the import
+path from when the list opened. Changing the import path style closes the list
+so the next list uses the new preference. Quote and type-only changes apply
+when an item in the open list resolves.
 Resolve is asynchronous; accepting waits at most 300 ms, and another key or
 command flushes the pending accept first. If resolve fails, times out, becomes
 stale or is interrupted, the known insertion applies without an import and is

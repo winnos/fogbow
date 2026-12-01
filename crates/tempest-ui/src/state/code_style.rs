@@ -1021,3 +1021,55 @@ mod tests {
         }
     }
 }
+
+impl CodeStyle {
+    pub fn server_style(&self, tab_width: u32) -> tempest_lsp::configuration::Style {
+        let insert_spaces = self.insert_spaces.value;
+        tempest_lsp::configuration::Style {
+            indent_size: if insert_spaces {
+                self.indent_size.value
+            } else {
+                tab_width
+            },
+            tab_size: tab_width,
+            insert_spaces,
+            semicolons: self.semicolons.value.into(),
+            quote: self.quotes.value.into(),
+            space_inside_braces: self.space_inside_braces.value,
+            space_inside_brackets: self.space_inside_brackets.value,
+            type_only_imports: self.type_only_imports.value,
+            import_path: self.import_path.value.into(),
+        }
+    }
+}
+
+impl From<Semicolons> for tempest_lsp::configuration::Semicolons {
+    fn from(value: Semicolons) -> Self {
+        match value {
+            Semicolons::Auto => Self::Ignore,
+            Semicolons::Insert => Self::Insert,
+            Semicolons::Remove => Self::Remove,
+        }
+    }
+}
+
+impl From<Quotes> for tempest_lsp::configuration::Quote {
+    fn from(value: Quotes) -> Self {
+        match value {
+            Quotes::Auto => Self::Auto,
+            Quotes::Single => Self::Single,
+            Quotes::Double => Self::Double,
+        }
+    }
+}
+
+impl From<ImportPathStyle> for tempest_lsp::configuration::ImportPath {
+    fn from(value: ImportPathStyle) -> Self {
+        match value {
+            ImportPathStyle::Shortest => Self::Shortest,
+            ImportPathStyle::Relative => Self::Relative,
+            ImportPathStyle::NonRelative => Self::NonRelative,
+            ImportPathStyle::ProjectRelative => Self::ProjectRelative,
+        }
+    }
+}

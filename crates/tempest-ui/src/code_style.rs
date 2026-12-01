@@ -16,6 +16,8 @@ use futures::{
     future::{BoxFuture, Shared},
 };
 use gpui::{Context, Task};
+use tempest_lsp::configuration::Style;
+use tempest_project::DocumentKey;
 use tempest_project::editorconfig::{EditorConfig, Sources, resolve_with_sources};
 
 use crate::{
@@ -24,6 +26,8 @@ use crate::{
     state::{
         code_style::{self, CodeStyle, EslintInput, Inputs, Origin, PrettierInput, PrettierValues},
         documents::{Document, DocumentId},
+        lsp::{Command, Session},
+        settings::Settings,
         test_subject::is_script_path,
     },
 };
@@ -109,6 +113,7 @@ pub(crate) struct Host {
     directories: HashMap<PathBuf, HashMap<PathBuf, FileInputs>>,
     formatting: Option<PendingRead>,
     eslint: Option<PendingRead>,
+    server_styles: HashMap<DocumentId, Style>,
 }
 
 impl Host {
@@ -134,6 +139,54 @@ impl Host {
             directory.insert(path.to_owned(), FileInputs::default());
         }
         directory.get_mut(path).unwrap()
+    }
+
+    pub(crate) fn opened_on_server(
+        &mut self,
+        session: &Session,
+        doc: &Document,
+        key: &DocumentKey,
+        settings: &Settings,
+    ) {
+        self.server_styles.remove(&doc.id);
+        self.publish_server_style(session, doc, key, settings);
+    }
+
+    fn publish_server_style(
+        &mut self,
+        session: &Session,
+        doc: &Document,
+        key: &DocumentKey,
+        settings: &Settings,
+    ) -> bool {
+        let indent = doc.indentation(settings);
+        let tab_width = indent.tab_width as u32;
+        let style = if let Some(style) = &doc.code_style {
+            style.server_style(tab_width)
+        } else {
+            Style {
+                indent_size: indent.size as u32,
+                tab_size: tab_width,
+                insert_spaces: indent.insert_spaces,
+                semicolons: settings.code_style_semicolons.into(),
+                quote: settings.code_style_quotes.into(),
+                space_inside_braces: settings.code_style_space_inside_braces,
+                space_inside_brackets: settings.code_style_space_inside_brackets,
+                type_only_imports: settings.code_style_type_only_imports,
+                import_path: settings.code_style_import_path.into(),
+            }
+        };
+        if self.server_styles.get(&doc.id) == Some(&style) {
+            return false;
+        }
+        session.send(Command::Style {
+            key: key.clone(),
+            style: Arc::new(style.clone()),
+        });
+        let import_path = style.import_path;
+        self.server_styles
+            .insert(doc.id, style)
+            .is_some_and(|previous| previous.import_path != import_path)
     }
 }
 
@@ -265,6 +318,32 @@ impl Foundation {
         }
         if let Some(target) = eslint_request {
             self.start_style_eslint_read(target, cx);
+        }
+        self.sync_server_styles();
+    }
+
+    fn sync_server_styles(&mut self) {
+        self.code_style
+            .server_styles
+            .retain(|id, _| self.lsp_attached.contains_key(id));
+        let Some(session) = &self.lsp_session else {
+            return;
+        };
+        let mut active_import_path_changed = false;
+        for doc in &self.documents.tabs {
+            if let Some(key) = self.lsp_attached.get(&doc.id)
+                && doc.key() == Some(key)
+            {
+                let import_path_changed =
+                    self.code_style
+                        .publish_server_style(session, doc, key, &self.settings);
+                active_import_path_changed |=
+                    import_path_changed && self.documents.active == Some(doc.id);
+            }
+        }
+        if active_import_path_changed {
+            // TypeScript completion items cache the import path when listed.
+            self.close_completion();
         }
     }
 
