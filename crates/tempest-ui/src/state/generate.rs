@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use tempest_lsp::hover::{Markup, MarkupKind};
+use tempest_lsp::hover::MarkupKind;
 use tempest_syntax::class_shape::{ClassShape, MemberKind, NameKind, Visibility};
 use tempest_text::{Buffer, Change, SelectionSet, Transaction};
 
@@ -298,25 +298,29 @@ impl Checklist {
 }
 
 pub fn hover_type(answer: &HoverAnswer, field: &str) -> Option<String> {
-    fn signature(markup: &Markup) -> Option<&str> {
-        match &markup.kind {
-            MarkupKind::Code(_) | MarkupKind::PlainText => Some(markup.text.trim()),
-            MarkupKind::Markdown => {
-                let (fence, rest) = markup.text.trim_start().split_once('\n')?;
-                fence.starts_with("```").then_some(())?;
-                Some(rest.split_once("\n```")?.0.trim())
-            }
-        }
-    }
     let property = format!(".{field}");
-    answer.contents.iter().find_map(|markup| {
-        let signature = signature(markup)?.strip_prefix("(property) ")?;
+    hover_signatures(answer).find_map(|signature| {
+        let signature = signature.strip_prefix("(property) ")?;
         let (before, annotation) = signature.split_once(':')?;
         let before = before.trim_end_matches('?');
         let annotation = annotation.trim();
         ((before.ends_with(&property) || before == field) && !annotation.is_empty())
             .then(|| annotation.to_owned())
     })
+}
+
+pub(crate) fn hover_signatures(answer: &HoverAnswer) -> impl Iterator<Item = &str> {
+    answer
+        .contents
+        .iter()
+        .filter_map(|markup| match &markup.kind {
+            MarkupKind::Code(_) | MarkupKind::PlainText => Some(markup.text.trim()),
+            MarkupKind::Markdown => {
+                let (fence, rest) = markup.text.trim_start().split_once('\n')?;
+                fence.starts_with("```").then_some(())?;
+                Some(rest.split_once("\n```")?.0.trim())
+            }
+        })
 }
 
 pub struct Generation {
@@ -597,6 +601,7 @@ fn reserved_parameter(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempest_lsp::hover::Markup;
     use tempest_syntax::{SyntaxState, class_shape::class_at, language_for_path};
 
     fn shape(path: &str, source: &str) -> (Buffer, ClassShape) {

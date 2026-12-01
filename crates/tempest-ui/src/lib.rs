@@ -480,3 +480,7 @@ mod refactor_gen_perf;
 mod generate;
 #[cfg(test)]
 mod generate_tests;
+
+mod introduce_field;
+#[cfg(test)]
+mod introduce_field_tests;

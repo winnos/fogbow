@@ -483,6 +483,285 @@ fn super_call(body: Node<'_>) -> Option<Range<usize>> {
         .map(|node| node.byte_range())
 }
 
+#[derive(Clone, Debug)]
+pub struct FieldExpression {
+    pub class: ClassShape,
+    pub member: usize,
+    pub expression: Range<usize>,
+    pub occurrences: Vec<FieldOccurrence>,
+    pub hover: Option<Name>,
+    pub local: bool,
+    pub requires_current_method: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldOccurrence {
+    pub range: Range<usize>,
+    pub member: usize,
+    pub jsx_child: bool,
+    pub statement: Option<(Range<usize>, Range<usize>)>,
+}
+
+pub fn field_expression(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    selection: Range<usize>,
+) -> Option<FieldExpression> {
+    let mut range = selection;
+    if !range.is_empty() {
+        let text = buffer.slice(range.clone()).ok()?.to_string();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        range.start += text.len() - text.trim_start().len();
+        range.end = range.start + trimmed.len();
+    }
+    let root = tree.0.root_node();
+    if range.start >= root.end_byte() {
+        return None;
+    }
+    let point = range.start..range.end.max(range.start + 1);
+    let node = root.named_descendant_for_byte_range(point.start, point.end)?;
+    let expression = std::iter::successors(Some(node), Node::parent)
+        .take_while(|node| range.is_empty() || node.byte_range() == range)
+        .find(|node| value_expression(*node))?;
+    let class = class_at(tree, buffer, expression.start_byte())?;
+    let member = expression_member(&class, expression)?;
+    if class.ambient || class.kind == ClassKind::Interface {
+        return None;
+    }
+    let range = expression.byte_range();
+    let local = crate::scope::free_identifiers(tree, buffer, range.clone())
+        .iter()
+        .any(|id| {
+            matches!(
+                id.binding,
+                crate::scope::Binding::Local | crate::scope::Binding::Parameter
+            ) || (id.name == "arguments" && id.binding == crate::scope::Binding::Global)
+        });
+    let static_context = class.members[member].modifiers.is_static;
+    let key = expression_tokens(expression, buffer);
+    let mut occurrences = Vec::new();
+    for (index, part) in class.members.iter().enumerate() {
+        if (local && index != member) || part.modifiers.is_static != static_context {
+            continue;
+        }
+        let Some(body) = part.body.as_ref().or(part.initializer.as_ref()) else {
+            continue;
+        };
+        let Some(node) = root.named_descendant_for_byte_range(body.start, body.end) else {
+            continue;
+        };
+        let mut cursor = node.walk();
+        loop {
+            let candidate = cursor.node();
+            let valid = candidate.kind() == expression.kind()
+                && value_expression(candidate)
+                && expression_member(&class, candidate) == Some(index)
+                && expression_tokens(candidate, buffer) == key;
+            if valid {
+                occurrences.push(FieldOccurrence {
+                    range: candidate.byte_range(),
+                    member: index,
+                    jsx_child: candidate
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == "jsx_element"),
+                    statement: containing_statement(candidate, part),
+                });
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break;
+                }
+            }
+            if cursor.node() == node {
+                break;
+            }
+        }
+    }
+    let hover = match expression.kind() {
+        "identifier" => name(buffer, expression),
+        "member_expression" => expression
+            .child_by_field_name("property")
+            .and_then(|property| name(buffer, property)),
+        _ => None,
+    };
+    Some(FieldExpression {
+        class,
+        member,
+        expression: range,
+        occurrences,
+        hover,
+        local,
+        requires_current_method: requires_method(expression),
+    })
+}
+
+fn within(outer: &Range<usize>, inner: &Range<usize>) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn expression_member(class: &ClassShape, expression: Node<'_>) -> Option<usize> {
+    let range = expression.byte_range();
+    let (index, member) = class.members.iter().enumerate().find(|(_, member)| {
+        member.kind != MemberKind::Other
+            && member
+                .body
+                .as_ref()
+                .or(member.initializer.as_ref())
+                .is_some_and(|body| within(body, &range))
+    })?;
+    if member.kind == MemberKind::Constructor
+        && !class.extends.is_empty()
+        && member
+            .super_call
+            .as_ref()
+            .is_none_or(|call| range.start < call.end)
+    {
+        return None;
+    }
+    // These contexts have their own receiver or evaluation scope.
+    for parent in std::iter::successors(expression.parent(), Node::parent) {
+        if (parent.start_byte() == class.members[index].range.start
+            && parent.end_byte() <= class.members[index].range.end)
+            || parent.byte_range() == class.body
+        {
+            return Some(index);
+        }
+        if matches!(
+            parent.kind(),
+            "class"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "function_expression"
+                | "function_declaration"
+                | "arrow_function"
+                | "generator_function"
+                | "generator_function_declaration"
+                | "method_definition"
+        ) {
+            return None;
+        }
+    }
+    None
+}
+
+fn value_expression(node: Node<'_>) -> bool {
+    if node.has_error()
+        || !matches!(
+            node.kind(),
+            "identifier"
+                | "number"
+                | "string"
+                | "template_string"
+                | "regex"
+                | "true"
+                | "false"
+                | "null"
+                | "undefined"
+                | "array"
+                | "object"
+                | "parenthesized_expression"
+                | "binary_expression"
+                | "ternary_expression"
+                | "unary_expression"
+                | "member_expression"
+                | "subscript_expression"
+                | "call_expression"
+                | "new_expression"
+                | "arrow_function"
+                | "function_expression"
+                | "await_expression"
+                | "as_expression"
+                | "satisfies_expression"
+                | "non_null_expression"
+                | "type_assertion"
+                | "jsx_element"
+                | "jsx_self_closing_element"
+        )
+    {
+        return false;
+    }
+    let mut value = node;
+    while let Some(parent) = value.parent() {
+        let is = |field| parent.child_by_field_name(field) == Some(value);
+        match parent.kind() {
+            "member_expression" if is("property") => return false,
+            "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element"
+                if is("name") =>
+            {
+                return false;
+            }
+            "variable_declarator" if is("name") => return false,
+            "assignment_expression" | "augmented_assignment_expression" | "for_in_statement"
+                if is("left") =>
+            {
+                return false;
+            }
+            "update_expression" if is("argument") => return false,
+            "parenthesized_expression" | "as_expression" | "non_null_expression" => value = parent,
+            "formal_parameters" | "required_parameter" | "optional_parameter" if !is("value") => {
+                return false;
+            }
+            "type_annotation" | "type_arguments" | "array_pattern" | "object_pattern"
+            | "rest_pattern" => return false,
+            _ => break,
+        }
+    }
+    true
+}
+
+fn expression_tokens(node: Node<'_>, buffer: &Buffer) -> Vec<(u16, String)> {
+    let mut result = Vec::new();
+    let mut cursor = node.walk();
+    loop {
+        let token = cursor.node();
+        if cursor.goto_first_child() {
+            continue;
+        }
+        if let Ok(text) = buffer.slice(token.byte_range()) {
+            result.push((token.kind_id(), text.to_string()));
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return result;
+            }
+        }
+    }
+}
+
+fn containing_statement(node: Node<'_>, member: &Member) -> Option<(Range<usize>, Range<usize>)> {
+    let body = member.body.as_ref()?;
+    std::iter::successors(Some(node), Node::parent).find_map(|child| {
+        let block = child.parent()?;
+        (block.kind() == "statement_block" && within(body, &block.byte_range()))
+            .then(|| (child.byte_range(), block.byte_range()))
+    })
+}
+
+fn requires_method(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    loop {
+        if matches!(
+            cursor.node().kind(),
+            "await_expression" | "yield_expression" | "meta_property"
+        ) {
+            return true;
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+        }
+    }
+}
+
 pub fn type_identifiers_at(tree: &TreeSnapshot, range: Range<usize>) -> Vec<Range<usize>> {
     tree.0
         .root_node()

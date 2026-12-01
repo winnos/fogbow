@@ -22,6 +22,7 @@ pub(crate) enum Owned {
     PostfixExpression,
     Generate,
     GenerateMembers,
+    IntroduceField,
 }
 
 impl Foundation {
@@ -83,6 +84,7 @@ impl Foundation {
             Some(Owned::PostfixExpression) => self.postfix_expression_key(event, window, cx),
             Some(Owned::Generate) => self.generate_key(key, window, cx),
             Some(Owned::GenerateMembers) => self.generate_members_key(event, window, cx),
+            Some(Owned::IntroduceField) => self.introduce_field_key(event, window, cx),
             None => false,
         }
     }
@@ -95,6 +97,7 @@ impl Foundation {
             Some(Owned::SurroundWith) => self.sync_surround_with(),
             Some(Owned::PostfixExpression) => {}
             Some(Owned::GenerateMembers) => {}
+            Some(Owned::IntroduceField) => {}
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -118,6 +121,7 @@ impl Foundation {
             Owned::PostfixExpression => self.render_postfix_expression(a, window, cx),
             Owned::Generate => self.render_generate(a, window, cx),
             Owned::GenerateMembers => self.render_generate_members(a, window, cx),
+            Owned::IntroduceField => self.render_introduce_field(a, window, cx),
         }
     }
 

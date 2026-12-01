@@ -205,3 +205,5 @@ pub mod postfix;
 
 pub mod generate;
 pub mod override_members;
+
+pub mod introduce_field;
