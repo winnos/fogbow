@@ -1754,3 +1754,14 @@ the candidate window follows the active field.
 | `postfix-chooser` | Squall Light | The caret-anchored list shows `forecast.today` above `base + forecast.today`. The selected expression is highlighted in the editor. | pending-manager |
 | `settings-postfix` | Squall Dark | The Completion group is last. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
 | `settings-postfix` | Squall Light | The Completion group is last. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
+
+## Generate
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `generate-popup` | Squall Dark | The popup follows the class-body caret. Available commands stand out from the disabled rows and their reasons. | pending-manager |
+| `generate-popup` | Squall Light | The popup follows the class-body caret. Available commands stand out from the disabled rows and their reasons. | pending-manager |
+| `generate-checklist` | Squall Dark | The Constructor checklist shows both selected fields, a full-width highlight and Select all, Select none and OK. | pending-manager |
+| `generate-checklist` | Squall Light | The Constructor checklist shows both selected fields, a full-width highlight and Select all, Select none and OK. | pending-manager |
+| `generate-empty` | Squall Dark | The test file shows **Nothing to generate here** at the caret. | pending-manager |
+| `generate-empty` | Squall Light | The test file shows **Nothing to generate here** at the caret. | pending-manager |

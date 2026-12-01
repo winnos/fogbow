@@ -33,6 +33,9 @@ tooltips show the effective bindings.
 | `MoveFile` | F6 in Project Tree | Move the selected file or folder |
 | `CopyFile` | F5 in Project Tree | Copy the selected file or folder |
 | `SurroundWith` | ⌥⌘T | Wrap the selection or current line in script files |
+| `Generate` | ⌘N in a script editor | Open the Generate popup |
+| `ImplementMembers` | ⌃I | Choose interface and abstract members to implement |
+| `OverrideMethods` | ⌃O | Choose inherited methods to override |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -529,3 +532,28 @@ Statement templates apply to whole expression statements. In other positions, Te
 | `.switch` | `kind.switch` → `switch (kind) { … }` |
 | `.throw` | `error.throw` → `throw error;` |
 | `.instanceof` | `value.instanceof` → `value instanceof Type` |
+
+## Generate
+
+The Generate popup opens with ⌘N while a writable JavaScript, TypeScript,
+JSX or TSX editor has focus. It is also available from **Edit → Generate…**.
+In the Project tree and tool windows, ⌘N still opens New File.
+
+| Row | Availability and result |
+|---|---|
+| **Constructor** | Uses the checked instance fields. TypeScript fields need annotations. A derived class starts with a `super()` argument stop. The row is disabled when a constructor already exists. |
+| **Getter** and **Setter** | Use the checked fields with an `_` or `#` prefix. The generated name drops the prefix. Readonly fields have no setter. When available, TypeScript supplies the type of an unannotated setter parameter. |
+| **Getter and Setter** | Uses TypeScript's accessor refactoring for each checked field in one workspace edit. A readonly field gets a getter. |
+| **Implement Members** · ⌃I | Uses TypeScript's implement-interface and inherited-abstract-member quick fixes. It can query those fixes without visible diagnostics. The checklist includes only the members supplied by the fixes. |
+| **Override Methods** · ⌃O | Resolves the base declarations with TypeScript and lists inherited instance methods. Already declared, abstract, private and static methods are omitted. Selected methods forward arguments to `super` and preserve protected visibility and overloads in TypeScript. |
+| **Test File…** | Opens an existing counterpart, including a matching `.spec` file or a file in `__tests__`. Otherwise it creates a sibling `<name>.test.<ext>` with a skeleton for the detected runner. The row is disabled when creation needs a runner the project does not declare or install. The row is hidden in test files. |
+
+Use Space to toggle a member, ⌘A to select all enabled members or ⇧⌘A to
+clear the selection. Enter inserts the checked members. Escape returns to
+Generate. Undo applies to the whole insertion. A generated test file is a
+workspace edit. Press ⌘Z and confirm to move it to Trash.
+
+Computed or unresolved base classes cannot list overrides. Server-backed
+rows show a reason when the server is unavailable. Outside a class the
+popup shows Test File… when relevant. When no row applies, it shows
+**Nothing to generate here**.

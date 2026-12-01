@@ -6,4 +6,7 @@ pub enum RefactorGenScene {
     PostfixPopup,
     PostfixChooser,
     SettingsPostfix,
+    GeneratePopup,
+    GenerateChecklist,
+    GenerateEmpty,
 }

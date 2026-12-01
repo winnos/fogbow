@@ -3339,6 +3339,36 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "generate-popup",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::GeneratePopup),
+        ],
+    },
+    Scene {
+        name: "generate-checklist",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::GenerateChecklist),
+        ],
+    },
+    Scene {
+        name: "generate-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::GenerateEmpty),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

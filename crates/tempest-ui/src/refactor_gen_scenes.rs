@@ -46,6 +46,35 @@ impl Foundation {
             self.arrange_postfix_scene(scene, window, cx);
             return;
         }
+        if matches!(
+            scene,
+            RefactorGenScene::GeneratePopup
+                | RefactorGenScene::GenerateChecklist
+                | RefactorGenScene::GenerateEmpty
+        ) {
+            let start = if scene == RefactorGenScene::GenerateEmpty {
+                0
+            } else {
+                self.documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .to_string()
+                    .find("balance")
+                    .expect("account scene field")
+            };
+            self.focus_editor(window, cx);
+            self.select_at(start, false, false, cx);
+            self.open_generate(window, cx);
+            if scene == RefactorGenScene::GenerateChecklist {
+                self.accept_generate(0, window, cx);
+            }
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+            return;
+        }
         let selected = match scene {
             RefactorGenScene::SurroundPopupTs => "console.log(\"Reading:\", celsius)",
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
@@ -54,6 +83,9 @@ impl Foundation {
             RefactorGenScene::PostfixPopup
             | RefactorGenScene::PostfixChooser
             | RefactorGenScene::SettingsPostfix => unreachable!(),
+            RefactorGenScene::GeneratePopup
+            | RefactorGenScene::GenerateChecklist
+            | RefactorGenScene::GenerateEmpty => unreachable!(),
         };
         let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
         let start = buffer
@@ -97,6 +129,14 @@ impl Foundation {
                         dialog.page == crate::state::settings_dialog::Page::PostfixTemplates
                     })
                 }
+                RefactorGenScene::GeneratePopup | RefactorGenScene::GenerateEmpty => {
+                    self.owned_popup() == Some(&Owned::Generate)
+                        && self.refactor_gen.list_bounds.get().width > 0.
+                }
+                RefactorGenScene::GenerateChecklist => {
+                    self.owned_popup() == Some(&Owned::GenerateMembers)
+                        && self.refactor_gen.list_bounds.get().width > 0.
+                }
             }
     }
 
@@ -109,6 +149,8 @@ impl Foundation {
             RefactorGenScene::PostfixPopup
             | RefactorGenScene::PostfixChooser
             | RefactorGenScene::SettingsPostfix => "postfix.ts",
+            RefactorGenScene::GeneratePopup | RefactorGenScene::GenerateChecklist => "account.ts",
+            RefactorGenScene::GenerateEmpty => "account.test.ts",
         };
         Some(
             self.canonical_file_operation_root
@@ -246,6 +288,8 @@ mod tests {
             "src/refactor-gen/surround.ts",
             "src/refactor-gen/surround-view.tsx",
             "src/refactor-gen/postfix.ts",
+            "src/refactor-gen/account.ts",
+            "src/refactor-gen/account.test.ts",
         ] {
             let path = root.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -303,6 +347,23 @@ mod tests {
                         view.refactor_gen.list_bounds.get(),
                     );
                     assert!(view.lsp_session.is_none(), "{}", scene.name);
+                    match kind {
+                        RefactorGenScene::GeneratePopup => {
+                            let items = &view.popup.as_ref().unwrap().state.items;
+                            assert_eq!(items.len(), 7);
+                            assert!(items.iter().any(|item| item.enabled && item.text == "Test File…"));
+                        }
+                        RefactorGenScene::GenerateChecklist => {
+                            let items = &view.popup.as_ref().unwrap().state.items;
+                            assert_eq!(items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["balance", "name"]);
+                        }
+                        RefactorGenScene::GenerateEmpty => {
+                            let items = &view.popup.as_ref().unwrap().state.items;
+                            assert_eq!(items.len(), 1);
+                            assert_eq!(items[0].text, "Nothing to generate here");
+                        }
+                        _ => {}
+                    }
                 });
                 if let Some(selector) = match kind {
                     RefactorGenScene::SurroundPopupTs | RefactorGenScene::SurroundPopupTsx => {
@@ -312,6 +373,10 @@ mod tests {
                     RefactorGenScene::PostfixPopup => Some("completion-popup"),
                     RefactorGenScene::PostfixChooser => Some("postfix-expression-popup"),
                     RefactorGenScene::SettingsPostfix => Some("settings-postfix-page"),
+                    RefactorGenScene::GeneratePopup | RefactorGenScene::GenerateEmpty => {
+                        Some("generate-popup")
+                    }
+                    RefactorGenScene::GenerateChecklist => Some("generate-checklist"),
                 } {
                     assert!(
                         work.bounds(selector).is_some(),
@@ -321,6 +386,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 6);
+        assert_eq!(count, 9);
     }
 }

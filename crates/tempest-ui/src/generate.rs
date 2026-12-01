@@ -188,7 +188,12 @@ impl Foundation {
         effect
     }
 
-    fn accept_generate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn accept_generate(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.refactor_gen.generate.as_ref() else {
             return;
         };
