@@ -80,6 +80,7 @@ pub struct CodeStyle {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrettierValues {
     pub tab_width: Option<u32>,
+    pub invalid_tab_width: bool,
     pub use_tabs: Option<bool>,
     pub single_quote: Option<bool>,
     pub semi: Option<bool>,
@@ -89,8 +90,10 @@ pub struct PrettierValues {
 
 impl PrettierValues {
     pub fn from_config(config: &Value) -> Self {
+        let tab_width = indent_columns(&config["tabWidth"]);
         Self {
-            tab_width: indent_columns(&config["tabWidth"]),
+            tab_width,
+            invalid_tab_width: config["tabWidth"].is_number() && tab_width.is_none(),
             use_tabs: config["useTabs"].as_bool(),
             single_quote: config["singleQuote"].as_bool(),
             semi: config["semi"].as_bool(),
@@ -158,29 +161,38 @@ pub struct EslintInput {
 impl EslintInput {
     pub fn from_rules(rules: &Value, file: Option<PathBuf>) -> Self {
         Self {
-            quotes: rule_value(rules, "quotes", |value| match value.as_str()? {
-                "single" => Some(Quotes::Single),
-                "double" => Some(Quotes::Double),
-                _ => None,
+            quotes: rule_value(rules, "quotes", Quotes::Double, |value| {
+                match value.as_str()? {
+                    "single" => Some(Quotes::Single),
+                    "double" => Some(Quotes::Double),
+                    _ => None,
+                }
             }),
-            semi: rule_value(rules, "semi", |value| {
+            semi: rule_value(rules, "semi", Semicolons::Insert, |value| {
                 always_or_never(value).map(semicolon_choice)
             }),
-            comma_dangle: rule_value(rules, "comma-dangle", |value| match value.as_str()? {
-                "never" => Some(TrailingCommas::None),
-                "always-multiline" | "only-multiline" => Some(TrailingCommas::Multiline),
-                "always" => Some(TrailingCommas::All),
-                _ => None,
+            comma_dangle: rule_value(rules, "comma-dangle", TrailingCommas::None, |value| {
+                match value.as_str()? {
+                    "never" => Some(TrailingCommas::None),
+                    "always-multiline" | "only-multiline" => Some(TrailingCommas::Multiline),
+                    "always" => Some(TrailingCommas::All),
+                    _ => None,
+                }
             }),
-            indent: rule_value(rules, "indent", |value| {
+            indent: rule_value(rules, "indent", EslintIndent::Spaces(4), |value| {
                 if value.as_str() == Some("tab") {
                     Some(EslintIndent::Tabs)
                 } else {
                     indent_columns(value).map(EslintIndent::Spaces)
                 }
             }),
-            object_curly_spacing: rule_value(rules, "object-curly-spacing", always_or_never),
-            array_bracket_spacing: rule_value(rules, "array-bracket-spacing", always_or_never),
+            object_curly_spacing: rule_value(rules, "object-curly-spacing", false, always_or_never),
+            array_bracket_spacing: rule_value(
+                rules,
+                "array-bracket-spacing",
+                false,
+                always_or_never,
+            ),
             type_imports: active_rule(&rules["@typescript-eslint/consistent-type-imports"]).map(
                 |rule| {
                     rule.get(1).and_then(|options| options["prefer"].as_str())
@@ -209,7 +221,46 @@ impl EslintInput {
 }
 
 fn indent_columns(value: &Value) -> Option<u32> {
-    u32::try_from(value.as_u64()?).ok()
+    u32::try_from(value.as_u64()?)
+        .ok()
+        .filter(|value| (1..=16).contains(value))
+}
+
+#[test]
+fn severity_only_eslint_rules_use_their_defaults() {
+    let rules = serde_json::json!({
+        "semi": [2],
+        "quotes": [1],
+        "indent": [2],
+        "comma-dangle": [2],
+        "object-curly-spacing": [2],
+        "array-bracket-spacing": [2]
+    });
+    assert_eq!(
+        EslintInput::from_rules(&rules, None),
+        EslintInput {
+            quotes: Some(Quotes::Double),
+            semi: Some(Semicolons::Insert),
+            comma_dangle: Some(TrailingCommas::None),
+            indent: Some(EslintIndent::Spaces(4)),
+            object_curly_spacing: Some(false),
+            array_bracket_spacing: Some(false),
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn tool_indent_sizes_outside_the_supported_range_are_ignored() {
+    for (size, expected) in [(0, None), (1, Some(1)), (16, Some(16)), (17, None)] {
+        let prettier = PrettierValues::from_config(&serde_json::json!({"tabWidth": size}));
+        let eslint = EslintInput::from_rules(&serde_json::json!({"indent": [2, size]}), None);
+        assert_eq!(
+            (prettier.tab_width, eslint.indent),
+            (expected, expected.map(EslintIndent::Spaces)),
+            "tool indent size {size}",
+        );
+    }
 }
 
 fn active_rule(rule: &Value) -> Option<&[Value]> {
@@ -220,10 +271,18 @@ fn active_rule(rule: &Value) -> Option<&[Value]> {
     .then_some(rule)
 }
 
-fn rule_value<T>(rules: &Value, name: &str, parse: impl Fn(&Value) -> Option<T>) -> Option<T> {
+fn rule_value<T: Copy>(
+    rules: &Value,
+    name: &str,
+    default: T,
+    parse: impl Fn(&Value) -> Option<T>,
+) -> Option<T> {
     [&rules[format!("@stylistic/{name}")], &rules[name]]
         .into_iter()
-        .find_map(|rule| parse(active_rule(rule)?.get(1)?))
+        .find_map(|rule| match active_rule(rule)?.get(1) {
+            Some(value) => parse(value),
+            None => Some(default),
+        })
 }
 
 fn always_or_never(value: &Value) -> Option<bool> {
@@ -342,15 +401,22 @@ pub fn resolve(inputs: &Inputs<'_>) -> CodeStyle {
         unread: (!inputs.trusted).then_some("folder not trusted"),
     };
     if let Some(prettier) = inputs.prettier.filter(|_| inputs.trusted) {
-        let width_source = if editorconfig.insert_spaces == Some(true)
-            && matches!(editorconfig.indent_size, Some(IndentSize::Columns(_)))
-        {
-            &sources.indent_size
-        } else {
-            &sources.tab_width
-        };
+        let (editorconfig_width, width_source) =
+            match (editorconfig.insert_spaces, editorconfig.indent_size) {
+                (Some(true), Some(IndentSize::Columns(width))) => {
+                    (Some(width), sources.indent_size.as_ref())
+                }
+                _ => (editorconfig.tab_width, sources.tab_width.as_ref()),
+            };
         style.formatter = Formatter::Prettier;
-        style.indent_size = prettier.sourced(|values| values.tab_width, width_source.as_ref(), 2);
+        style.indent_size = prettier.sourced(|values| values.tab_width, width_source, 2);
+        // The merged options can hide a valid EditorConfig width behind an invalid override.
+        if prettier.without_editorconfig.invalid_tab_width
+            && style.indent_size.origin == Origin::PrettierDefault
+            && let Some(width) = editorconfig_width
+        {
+            style.indent_size = from_editorconfig(width, width_source);
+        }
         style.insert_spaces = prettier.sourced(
             |values| values.use_tabs.map(|tabs| !tabs),
             sources
@@ -649,6 +715,57 @@ mod tests {
     }
 
     #[test]
+    fn invalid_tool_indent_sizes_fall_back_to_the_next_source() {
+        let settings = Settings {
+            tab_size: 7,
+            ..Settings::default()
+        };
+        let eslint = EslintInput::from_rules(&json!({"indent": [2, 0]}), None);
+        let style = resolve(&Inputs {
+            eslint: Some(&eslint),
+            ..inputs(&settings)
+        });
+        assert_eq!(style.indent_size.value, 7);
+        assert_eq!(style.indent_size.origin, Origin::Settings);
+
+        // Both Prettier results contain the invalid override, masking EditorConfig.
+        let values = PrettierValues::from_config(&json!({"tabWidth": 17}));
+        let prettier = PrettierInput {
+            with_editorconfig: values.clone(),
+            without_editorconfig: values,
+            file: Some("/project/.prettierrc".into()),
+        };
+        let config_file = "/project/.editorconfig".into();
+        let editorconfig = (
+            EditorConfig {
+                insert_spaces: Some(true),
+                indent_size: Some(IndentSize::Columns(5)),
+                ..Default::default()
+            },
+            Sources {
+                indent_size: Some(Source {
+                    file: config_file,
+                    line: Some(3),
+                }),
+                ..Default::default()
+            },
+        );
+        let style = resolve(&Inputs {
+            editorconfig: Some(&editorconfig),
+            prettier: Some(&prettier),
+            ..inputs(&settings)
+        });
+        assert_eq!(style.indent_size.value, 5);
+        assert_eq!(
+            style.indent_size.origin,
+            Origin::EditorConfig {
+                file: "/project/.editorconfig".into(),
+                line: Some(3),
+            }
+        );
+    }
+
+    #[test]
     fn brackets_are_never_padded_under_prettier() {
         let settings = Settings {
             code_style_space_inside_brackets: true,
@@ -915,14 +1032,6 @@ mod tests {
         assert_eq!(eslint.comma_dangle, None);
         assert_eq!(eslint.indent, Some(EslintIndent::Tabs));
         assert_eq!(eslint.type_imports, Some(true));
-        assert_eq!(
-            EslintInput::from_rules(&json!({"indent": [2, 0]}), None).indent,
-            Some(EslintIndent::Spaces(0))
-        );
-        assert_eq!(
-            PrettierValues::from_config(&json!({"tabWidth": 0})).tab_width,
-            Some(0)
-        );
         assert_eq!(
             EslintInput::from_rules(
                 &json!({"@typescript-eslint/consistent-type-imports": [2]}),
