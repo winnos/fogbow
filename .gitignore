@@ -11,3 +11,7 @@
 /fixtures/ts-sample/stress/
 
 __pycache__/
+/fixtures/web-sample/node_modules/
+/fixtures/web-sample/perf/
+/fixtures/tailwind-v3/node_modules/
+/fixtures/tailwind-v4/node_modules/

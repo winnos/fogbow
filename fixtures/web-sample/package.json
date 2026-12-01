@@ -1,0 +1,10 @@
+{
+  "name": "tempest-web-sample",
+  "private": true,
+  "devDependencies": {
+    "postcss-scss": "4.0.9",
+    "stylelint": "16.26.1",
+    "stylelint-config-standard": "39.0.1",
+    "vscode-langservers-extracted": "4.10.0"
+  }
+}
