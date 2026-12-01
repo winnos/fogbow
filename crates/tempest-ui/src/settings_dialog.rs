@@ -5,6 +5,7 @@ use crate::{
     popup::{QueryPaint, paint_query},
     state::{
         actions::{ActionContext, ActionId},
+        code_style::{Formatter, Row, rows},
         focus::FocusRegion,
         measurement::Target,
         settings_dialog::{Page, SettingsDialog},
@@ -13,6 +14,14 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use tempest_lsp::lifecycle::State;
+
+pub(crate) struct CodeStylePage {
+    pub(crate) header: String,
+    pub(crate) rows: Vec<Row>,
+    pub(crate) unread: bool,
+    pub(crate) refreshing: bool,
+    formatter: Formatter,
+}
 
 impl Foundation {
     pub(crate) fn register_settings_dialog(
@@ -33,6 +42,16 @@ impl Foundation {
                             this.open_settings_dialog(Page::TypeScriptServer, window, cx);
                         },
                     ))
+                },
+            )
+            .when(
+                ActionId::CodeStyleSettings.spec().enabled(context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::CodeStyleSettings, window, cx| {
+                            this.open_settings_dialog(Page::CodeStyle, window, cx);
+                        }),
+                    )
                 },
             )
             .when(self.settings_dialog.is_some(), |el| {
@@ -472,19 +491,120 @@ impl Foundation {
     }
 
     pub(crate) fn code_style_page(&self, a: &ThemeAdapter) -> AnyElement {
+        let page = self.code_style_page_data();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let muted = color(c.text_secondary);
         div()
             .debug_selector(|| "settings-code-style-page".into())
             .flex()
             .flex_col()
-            .gap(length(a.scales.space.step_2))
+            .gap(length(s.space.step_1))
+            .text_size(length(s.typography.ui_sm.size))
+            .line_height(length(s.typography.ui_sm.line))
             .child(page_heading("Code Style", a))
+            .child(div().text_color(muted).child(page.header))
+            .when(page.unread, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "code-style-unread".into())
+                        .text_color(muted)
+                        .child("Prettier and ESLint are not read · folder not trusted"),
+                )
+            })
+            .when(page.refreshing, |el| {
+                el.child(
+                    div()
+                        .text_color(muted)
+                        .child("Refreshing code style…"),
+                )
+            })
             .child(
                 div()
-                    .text_color(color(a.theme.color.text_secondary))
-                    .child("No values yet"),
+                    .flex()
+                    .flex_col()
+                    .child(style_columns("Preference", "Value", "Source", a)
+                        .font_weight(weight(&s.typography.ui_sm_strong)))
+                    .children(page.rows.into_iter().map(|row| {
+                        div()
+                            .debug_selector(move || row.label.into())
+                            .child(style_columns(row.label, row.value, row.source, a))
+                            .children(row.note.map(|note| {
+                                div()
+                                    .debug_selector(move || note.into())
+                                    .text_color(muted)
+                                    .child(note)
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "code-style-precedence".into())
+                    .flex()
+                    .flex_col()
+                    .gap(length(s.space.step_1))
+                    .text_color(muted)
+                    .child(div().font_weight(weight(&s.typography.ui_sm_strong)).child("Precedence"))
+                    .child(match page.formatter {
+                        Formatter::Prettier => "Formatting uses Prettier config, then EditorConfig as read by Prettier, then Prettier defaults. Prettier leaves brackets unpadded.",
+                        Formatter::TypeScript => "Indentation uses EditorConfig, then ESLint, then Tempest settings. Other formatting preferences use ESLint, then Tempest settings.",
+                    })
+                    .child("Type-only imports use ESLint, then Tempest settings. Import paths use Tempest settings. Built-in defaults fill any remaining gaps."),
             )
             .into_any_element()
     }
+
+    pub(crate) fn code_style_page_data(&self) -> CodeStylePage {
+        let (style, refreshing) = self.code_style_snapshot_for_page();
+        let root = self.canonical_file_operation_root.as_deref();
+        let header = self.code_style_document_for_page().map_or_else(
+            || "Project default".into(),
+            |doc| {
+                let path = root
+                    .and_then(|root| doc.path.strip_prefix(root).ok())
+                    .or_else(|| doc.path.file_name().map(std::path::Path::new));
+                let file =
+                    path.map_or_else(|| "Untitled".into(), |path| path.display().to_string());
+                let formatter = match style.formatter {
+                    Formatter::Prettier => "Prettier",
+                    Formatter::TypeScript => "TypeScript",
+                };
+                format!("{file} · formatted by {formatter}")
+            },
+        );
+        CodeStylePage {
+            header,
+            rows: rows(&style, root),
+            unread: style.unread.is_some() && self.server_trust() == Some(false),
+            refreshing,
+            formatter: style.formatter,
+        }
+    }
+}
+
+fn style_columns(
+    label: &'static str,
+    value: impl Into<SharedString>,
+    source: impl Into<SharedString>,
+    a: &ThemeAdapter,
+) -> Div {
+    let space = &a.scales.space;
+    let value: SharedString = value.into();
+    let source: SharedString = source.into();
+    div()
+        .flex()
+        .gap(length(space.step_2))
+        .border_t(length(a.scales.border.hairline))
+        .border_color(color(a.theme.color.border_subtle))
+        .child(div().flex_1().min_w(length(space.step_0)).child(label))
+        .child(div().flex_1().min_w(length(space.step_0)).child(value))
+        .child(
+            div()
+                .flex_1()
+                .min_w(length(space.step_0))
+                .text_color(color(a.theme.color.text_secondary))
+                .child(source),
+        )
 }
 
 fn page_heading(title: &'static str, a: &ThemeAdapter) -> Div {

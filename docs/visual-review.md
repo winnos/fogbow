@@ -1575,3 +1575,12 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `settings-typescript-server-auto` | Squall Light | **Automatic** is checked, the memory field is empty and disabled, and the page shows the automatic running limit and frozen memory readout. | pending-manager |
 | `settings-memory-telex` | Squall Dark | The memory field shows underlined marked text **tiếng**. The frozen memory readout remains visible. | pending-manager |
 | `settings-memory-telex` | Squall Light | The memory field shows underlined marked text **tiếng**. The frozen memory readout remains visible. | pending-manager |
+
+## Code Style settings
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `settings-code-style` | Squall Dark | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
+| `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
+| `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+| `settings-code-style-unread` | Squall Light | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |

@@ -3,6 +3,10 @@ use crate::{
     state::{
         actions::ActionId,
         analysis::{Level, SYNTAX_SERVER},
+        code_style::{
+            self, CodeStyle, EslintInput, ImportPathStyle, Inputs, PrettierInput, PrettierValues,
+            Quotes,
+        },
         diagnostics::{Diagnostic, Severity},
         dock::ToolWindowId,
         documents::Document,
@@ -11,16 +15,21 @@ use crate::{
         project_problems::Status,
         scenes::AnalysisScene,
         server_memory::DEFAULT_MB,
+        settings::Settings,
         settings_dialog::Page,
     },
 };
 use gpui::{Context, EntityInputHandler, Window};
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tempest_lsp::{
     inlay_hints::Kind,
     lifecycle::{Encoding, ServerId, State},
     memory::{Member, Sample},
 };
+use tempest_project::editorconfig::{EditorConfig, IndentSize, Source, Sources};
 use tempest_text::{EditCommand, EditKind};
 
 const LEVEL_FILE: &str = "src/analysis/level.ts";
@@ -44,6 +53,12 @@ impl Foundation {
         self.settings.eslint_enabled = false;
         self.settings.project_errors = scene == AnalysisScene::ProjectErrorsRefresh;
         self.set_power_save(self.settings.project_errors, cx);
+        if matches!(
+            scene,
+            AnalysisScene::CodeStyle | AnalysisScene::CodeStyleUnread
+        ) {
+            self.freeze_code_style_for_driver();
+        }
     }
 
     pub fn arrange_analysis_scene(
@@ -163,7 +178,13 @@ impl Foundation {
                         self.replace_and_mark_text_in_range(Some(0..4), "tiếng", None, window, cx);
                     }
                 }
-                _ => {}
+                AnalysisScene::CodeStyle | AnalysisScene::CodeStyleUnread => {
+                    let root = self.canonical_file_operation_root.as_deref().unwrap();
+                    let style = code_style_scene(scene, root, &self.settings);
+                    self.documents.get_mut(id).unwrap().code_style = Some(Arc::new(style));
+                    self.open_settings_dialog(Page::CodeStyle, window, cx);
+                }
+                AnalysisScene::LevelMenu => {}
             }
             self.flush_analysis();
             self.document_scene_ready = true;
@@ -314,7 +335,17 @@ impl Foundation {
                             }
                     })
             }
-            _ => false,
+            AnalysisScene::CodeStyle | AnalysisScene::CodeStyleUnread => {
+                self.code_style_settled()
+                    && self.server_trust() == Some(scene == AnalysisScene::CodeStyle)
+                    && self
+                        .settings_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.page == Page::CodeStyle)
+                    && doc.code_style.as_ref().is_some_and(|style| {
+                        style.unread.is_some() == (scene == AnalysisScene::CodeStyleUnread)
+                    })
+            }
         }
     }
 
@@ -333,7 +364,7 @@ impl Foundation {
             AnalysisScene::ServerSettings
             | AnalysisScene::ServerSettingsAuto
             | AnalysisScene::ServerSettingsTelex => QUIET_FILE,
-            _ => return None,
+            AnalysisScene::CodeStyle | AnalysisScene::CodeStyleUnread => QUIET_FILE,
         };
         Some(self.canonical_file_operation_root.as_ref()?.join(file))
     }
@@ -363,6 +394,55 @@ impl Foundation {
         };
         self.seed_server_memory(Some(readout(&sample, DEFAULT_MB)));
     }
+}
+
+fn code_style_scene(scene: AnalysisScene, root: &Path, settings: &Settings) -> CodeStyle {
+    let trusted = scene == AnalysisScene::CodeStyle;
+    let mut settings = settings.clone();
+    if trusted {
+        settings.code_style_import_path = ImportPathStyle::Relative;
+    } else {
+        settings.code_style_quotes = Quotes::Double;
+    }
+    let editorconfig = (
+        EditorConfig {
+            indent_size: Some(IndentSize::Columns(4)),
+            insert_spaces: Some(true),
+            ..EditorConfig::default()
+        },
+        Sources {
+            indent_size: Some(Source {
+                file: root.join(".editorconfig"),
+                line: Some(3),
+            }),
+            ..Sources::default()
+        },
+    );
+    let prettier = PrettierInput {
+        with_editorconfig: PrettierValues {
+            tab_width: Some(4),
+            single_quote: Some(true),
+            ..PrettierValues::default()
+        },
+        without_editorconfig: PrettierValues {
+            single_quote: Some(true),
+            ..PrettierValues::default()
+        },
+        file: Some(root.join(".prettierrc")),
+    };
+    let eslint = EslintInput {
+        type_imports: Some(true),
+        file: Some(root.join("eslint.config.js")),
+        ..EslintInput::default()
+    };
+    code_style::resolve(&Inputs {
+        settings: &settings,
+        editorconfig: trusted.then_some(&editorconfig),
+        tab_width: settings.tab_size,
+        prettier: trusted.then_some(&prettier),
+        eslint: trusted.then_some(&eslint),
+        trusted,
+    })
 }
 
 fn seed_typescript(doc: &mut Document, range: std::ops::Range<usize>) {
@@ -418,9 +498,10 @@ mod tests {
                 view.arrange_tree(crate::tree::TreeScene::Main, cx);
             });
             work.settle();
-            work.update(|view, _, cx| view.answer_folder_trust(true, cx));
+            let trusted = kind != AnalysisScene::CodeStyleUnread;
+            work.update(|view, _, cx| view.answer_folder_trust(trusted, cx));
             work.settle();
-            assert_eq!(work.read(|view, _| view.server_trust()), Some(true));
+            assert_eq!(work.read(|view, _| view.server_trust()), Some(trusted));
             assert!(work.read(|view, cx| view.tree_scene_ready(cx)));
 
             let syntax_delay = work.read(|_, cx| {
@@ -551,13 +632,39 @@ mod tests {
                         assert!(work.read(|view, _| view.analysis_scene_ready(kind)));
                     }
                 }
+                AnalysisScene::CodeStyle | AnalysisScene::CodeStyleUnread => {
+                    for appearance in [Appearance::Dark, Appearance::Light] {
+                        work.update(|_, _, cx| cx.set_global(ThemeAdapter::new(appearance)));
+                        work.visual.update(|window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                        let page = work.read(|view, _| {
+                            assert!(view.analysis_scene_ready(kind));
+                            assert!(view.code_style_settled());
+                            assert!(view.text_target().is_none());
+                            view.code_style_page_data()
+                        });
+                        assert_eq!(page.rows.len(), 10);
+                        assert!(!page.refreshing);
+                        for row in page.rows {
+                            assert!(
+                                work.bounds(row.label).is_some(),
+                                "{}: {}",
+                                scene.name,
+                                row.label
+                            );
+                        }
+                        assert_eq!(work.bounds("code-style-unread").is_some(), !trusted);
+                    }
+                }
                 _ => {}
             }
         }
     }
 
     #[gpui::test]
-    fn an_unbuilt_scene_is_never_ready(cx: &mut TestAppContext) {
+    fn a_code_style_scene_is_not_ready_before_its_file_opens(cx: &mut TestAppContext) {
         let project = tempfile::tempdir().unwrap();
         let mut work = Workbench::new(project.path(), cx);
         work.update(|view, window, cx| {

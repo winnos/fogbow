@@ -2782,6 +2782,26 @@ pub const SCENES: &[Scene] = &[
             Step::Analysis(AnalysisScene::ServerSettingsTelex),
         ],
     },
+    Scene {
+        name: "settings-code-style",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::CodeStyle),
+        ],
+    },
+    Scene {
+        name: "settings-code-style-unread",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::CodeStyleUnread),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3385,6 +3405,8 @@ mod tests {
                 AnalysisScene::ServerSettingsAuto,
             ),
             ("settings-memory-telex", AnalysisScene::ServerSettingsTelex),
+            ("settings-code-style", AnalysisScene::CodeStyle),
+            ("settings-code-style-unread", AnalysisScene::CodeStyleUnread),
         ];
         let registered: Vec<_> = SCENES
             .iter()

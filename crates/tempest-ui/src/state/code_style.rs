@@ -472,6 +472,11 @@ pub fn rows(style: &CodeStyle, root: Option<&Path>) -> Vec<Row> {
             &style.space_inside_brackets.origin,
         ),
         row(
+            "Import quote",
+            "Same as quote style".into(),
+            &style.quotes.origin,
+        ),
+        row(
             "Type-only imports",
             yes_no(style.type_only_imports.value),
             &style.type_only_imports.origin,
@@ -1019,6 +1024,30 @@ mod tests {
             assert_eq!(row.value, value);
             assert_eq!(row.source, source);
         }
+    }
+
+    #[test]
+    fn rows_cover_every_key_once() {
+        let settings = Settings::default();
+        let style = resolve(&inputs(&settings));
+        assert_eq!(
+            rows(&style, None)
+                .iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>(),
+            [
+                "Indent size",
+                "Indent style",
+                "Quotes",
+                "Semicolons",
+                "Trailing commas",
+                "Spaces inside braces",
+                "Spaces inside brackets",
+                "Import quote",
+                "Type-only imports",
+                "Import path style",
+            ]
+        );
     }
 }
 

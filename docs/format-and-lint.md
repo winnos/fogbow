@@ -184,3 +184,19 @@ Statement uses the effective indentation and semicolon rule.
 
 The TypeScript formatter has no trailing-comma option. Prettier applies its
 own trailing-comma setting when it formats.
+
+### Code Style page
+
+Choose **Code Style…** from the Command Palette or select **Editor → Code Style**
+in the Settings dialog. The read-only page shows the active JavaScript or
+TypeScript file’s effective preferences, formatter and sources. With no covered
+file active, it shows the project defaults.
+
+Source paths are relative to the project root. EditorConfig sources include the
+line number when available. A registry value shows **Tempest settings** when
+it differs from its default and **default** when it matches. In an untrusted
+folder, the page shows why Prettier and ESLint configuration was skipped.
+
+During a refresh, the page marks the previous values as refreshing. It shows
+settings and defaults until the first resolution. The trailing-comma row
+identifies the TypeScript formatter’s limitation.

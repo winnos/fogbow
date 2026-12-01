@@ -403,6 +403,7 @@ fn enabled_rule_table() {
         SelectToBlockEnd,
         CompleteStatement,
         TypeScriptServerSettings,
+        CodeStyleSettings,
     ]
     .into_iter()
     .collect();
@@ -448,6 +449,7 @@ fn enabled_rule_table() {
         Structure,
         RecentLocations,
         TypeScriptServerSettings,
+        CodeStyleSettings,
     ]
     .into_iter()
     .collect();
@@ -1612,6 +1614,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         TypeScriptServerMenu,
         RestartServerWithMoreMemory,
         TypeScriptServerSettings,
+        CodeStyleSettings,
     ]
     .into_iter()
     .collect();

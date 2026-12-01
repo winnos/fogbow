@@ -480,6 +480,7 @@ expanded when recent projects are available.
 | `RestartServerWithMoreMemory` | Restart TypeScript Server with More Memory | Unbound | Built |
 | `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
 | `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
+| `CodeStyleSettings` | Code Style… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -758,3 +759,9 @@ To change the heap limit, enter a whole number of megabytes from 1 to 65536
 or choose **Automatic** to let Node set the limit. Click **Apply** or press
 Enter in the memory field to save the setting. Use **Restart TypeScript Server**
 to start a new server with the saved limit.
+
+Open **Code Style…** from the Command Palette to see the active file’s effective
+values and their sources. The read-only page is also available under
+**Editor → Code Style** in the Settings dialog. See the
+[Code Style page](format-and-lint.md#code-style-page) for project defaults and
+configuration changes.

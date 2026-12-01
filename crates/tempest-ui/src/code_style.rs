@@ -114,6 +114,9 @@ pub(crate) struct Host {
     formatting: Option<PendingRead>,
     eslint: Option<PendingRead>,
     server_styles: HashMap<DocumentId, Style>,
+    // Settings can show the last resolved values during a read.
+    last_page_styles: HashMap<DocumentId, (PathBuf, Arc<CodeStyle>)>,
+    frozen_for_driver: bool,
 }
 
 impl Host {
@@ -214,7 +217,8 @@ impl Foundation {
     }
 
     pub(crate) fn sync_code_style(&mut self, cx: &mut Context<Self>) {
-        if self.code_quality.is_shutting_down()
+        if self.code_style.frozen_for_driver
+            || self.code_quality.is_shutting_down()
             || self.project_switch_waiting
             || self.lsp_restart_running
         {
@@ -225,6 +229,13 @@ impl Foundation {
         let eslint = trusted && self.settings.eslint_enabled;
         let root = self.canonical_file_operation_root.as_ref();
         let host = &mut self.code_style;
+        let same_project = host
+            .scope
+            .as_ref()
+            .is_some_and(|scope| Some(&scope.root) == root && scope.trusted == trusted);
+        if !same_project {
+            host.last_page_styles.clear();
+        }
         if !host.scope.as_ref().is_some_and(|scope| {
             Some(&scope.root) == root
                 && scope.trusted == trusted
@@ -245,6 +256,10 @@ impl Foundation {
         let Some(root) = root else {
             return;
         };
+        if host.last_page_styles.len() > self.documents.tabs.len() {
+            host.last_page_styles
+                .retain(|id, _| self.documents.get(*id).is_some());
+        }
         let mut formatting_request = None;
         let mut eslint_request = None;
         if let Some(PendingRead::Reading(read)) = &host.formatting
@@ -260,6 +275,7 @@ impl Foundation {
         let generation = host.generation;
         for doc in &mut self.documents.tabs {
             if doc.file.is_none() || doc.view.is_some() || !doc.path.starts_with(root) {
+                host.last_page_styles.remove(&doc.id);
                 doc.code_style = None;
                 continue;
             }
@@ -310,7 +326,13 @@ impl Foundation {
             match (&doc.code_style, &entry.resolved) {
                 (Some(current), Some(next)) if Arc::ptr_eq(current, next) => {}
                 (None, None) => {}
-                _ => doc.code_style = entry.resolved.clone(),
+                (_, next) => {
+                    doc.code_style = next.clone();
+                    if let Some(style) = &doc.code_style {
+                        host.last_page_styles
+                            .insert(doc.id, (doc.path.clone(), style.clone()));
+                    }
+                }
             }
         }
         if let Some((target, editorconfig, prettier)) = formatting_request {
@@ -553,10 +575,55 @@ impl Foundation {
     }
 
     pub fn code_style_for_page(&self) -> CodeStyle {
-        let active = self.documents.active().filter(|doc| script(doc));
+        let active = self.code_style_document_for_page();
         if let Some(style) = active.and_then(|doc| doc.code_style.as_deref()) {
             return style.clone();
         }
+        self.fallback_code_style_for_page(active)
+    }
+
+    pub(crate) fn code_style_document_for_page(&self) -> Option<&Document> {
+        self.documents.active().filter(|doc| script(doc))
+    }
+
+    pub(crate) fn previous_code_style_for_page(&self) -> Option<&CodeStyle> {
+        let doc = self.code_style_document_for_page()?;
+        let root = self.canonical_file_operation_root.as_ref()?;
+        let scope = self.code_style.scope.as_ref()?;
+        if scope.root != *root
+            || self.server_trust() != Some(true)
+            || !scope.trusted
+            || !doc.path.starts_with(root)
+            || doc.code_style.is_some()
+        {
+            return None;
+        }
+        let (path, style) = self.code_style.last_page_styles.get(&doc.id)?;
+        (*path == doc.path).then_some(style.as_ref())
+    }
+
+    pub(crate) fn code_style_snapshot_for_page(&self) -> (CodeStyle, bool) {
+        if let Some(style) = self.previous_code_style_for_page() {
+            return (style.clone(), true);
+        }
+        if !self.code_style.frozen_for_driver
+            && self.server_trust() == Some(true)
+            && self.code_style_document_for_page().is_some_and(|doc| {
+                doc.file.is_some()
+                    && doc.view.is_none()
+                    && doc.code_style.is_none()
+                    && self
+                        .canonical_file_operation_root
+                        .as_ref()
+                        .is_some_and(|root| doc.path.starts_with(root))
+            })
+        {
+            return (self.fallback_code_style_for_page(None), true);
+        }
+        (self.code_style_for_page(), false)
+    }
+
+    fn fallback_code_style_for_page(&self, active: Option<&Document>) -> CodeStyle {
         let fallback = active
             .and_then(|doc| doc.editorconfig.clone())
             .map(|config| (config, Sources::default()));
@@ -604,6 +671,10 @@ impl Foundation {
             style.insert_spaces.value = indentation.insert_spaces;
         }
         style
+    }
+
+    pub(crate) fn freeze_code_style_for_driver(&mut self) {
+        self.code_style.frozen_for_driver = true;
     }
 }
 
