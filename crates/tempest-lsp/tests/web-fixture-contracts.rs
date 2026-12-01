@@ -391,3 +391,121 @@ async fn probe_edit(source: &Path, major: u8, version: &str) {
     );
     server.shutdown().await;
 }
+
+#[test]
+fn web_pinned_css_server_contract() {
+    let path = "styles/app.css";
+    let root = pinned_web_root();
+    let text = fs::read_to_string(root.join(path)).unwrap();
+    check_pinned_web_contract(
+        tempest_lsp::web::ServerKind::Css,
+        root,
+        path,
+        "css",
+        format!("{text}\n.card {{ tempest-invalid-property: 1; }}\n"),
+    );
+}
+
+#[test]
+fn web_pinned_html_server_contract() {
+    let path = "index.html";
+    let root = pinned_web_root();
+    let text = fs::read_to_string(root.join(path)).unwrap();
+    check_pinned_web_contract(
+        tempest_lsp::web::ServerKind::Html,
+        root,
+        path,
+        "html",
+        text.replace(
+            "</head>",
+            "<style>.card { tempest-invalid-property: 1; }</style></head>",
+        ),
+    );
+}
+
+fn pinned_web_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/web-sample")
+        .canonicalize()
+        .unwrap()
+}
+
+fn check_pinned_web_contract(
+    kind: tempest_lsp::web::ServerKind,
+    root: PathBuf,
+    path: &str,
+    language_id: &str,
+    text: String,
+) {
+    use tempest_lsp::{discovery::Discovery, lifecycle, web};
+
+    let launcher = root.join(format!(
+        "node_modules/.bin/vscode-{language_id}-language-server"
+    ));
+    assert!(
+        launcher.is_file(),
+        "Run fixtures/web-sample/prepare.sh first"
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let document = uri(&root.join(path));
+    runtime.block_on(async {
+        timeout(DEADLINE, async {
+            for provide_formatter in [false, true] {
+                let mut options = web::options(kind, root.clone(), uri(&root), true);
+                if !provide_formatter {
+                    options.initialization_options = Some(json!({}));
+                }
+                let discovery = web::discover(kind, &root, true, &options.path);
+                let Discovery::Found(found) = &discovery else {
+                    panic!("{kind:?} pinned discovery failed: {discovery:?}");
+                };
+                assert_eq!(found.command, launcher.canonicalize().unwrap());
+                let (mut server, mut events) = lifecycle::Server::start(discovery, options);
+                while !matches!(pinned_lifecycle_event(&mut events).await, lifecycle::Event::State { state: lifecycle::State::Ready { .. }, .. }) {}
+                let connection = server.connection().unwrap();
+                let caps = &connection.capabilities;
+                assert!(caps.completion.is_some() && caps.hover);
+                assert_eq!(caps.formatting, provide_formatter);
+                assert_eq!(caps.range_formatting, provide_formatter);
+                let option = if provide_formatter { "true" } else { "absent" };
+                println!("{kind:?} provideFormatter={option}: documentFormattingProvider={}, documentRangeFormattingProvider={}", caps.formatting, caps.range_formatting);
+                if provide_formatter {
+                    connection.router.notify("textDocument/didOpen", json!({"textDocument": {
+                        "uri": document, "languageId": language_id, "version": 1, "text": text,
+                    }})).await.unwrap();
+                    let batch = loop {
+                        if let lifecycle::Event::Diagnostics(batch) = pinned_lifecycle_event(&mut events).await {
+                            break batch;
+                        }
+                    };
+                    assert_eq!(batch.uri, document);
+                    assert_eq!(batch.server, server.id());
+                    let diagnostic = batch.diagnostics.iter().find(|item| item.code == Some(json!("unknownProperties")))
+                        .unwrap_or_else(|| panic!("{kind:?} pushed diagnostics: {:?}", batch.diagnostics));
+                    assert_eq!(diagnostic.message, "Unknown property: 'tempest-invalid-property'");
+                    println!("{kind:?} textDocument/publishDiagnostics without client pull capability: unknownProperties — {}", diagnostic.message);
+                }
+                server.shutdown().await;
+            }
+        }).await.unwrap_or_else(|_| panic!("{kind:?} pinned server contract timed out"));
+    });
+}
+
+async fn pinned_lifecycle_event(
+    events: &mut mpsc::UnboundedReceiver<tempest_lsp::lifecycle::Event>,
+) -> tempest_lsp::lifecycle::Event {
+    use tempest_lsp::lifecycle::{Event, State};
+
+    let event = events.recv().await.expect("pinned server ended");
+    if let Event::State {
+        state: State::Stopped(reason),
+        ..
+    } = &event
+    {
+        panic!("pinned server stopped: {reason}");
+    }
+    event
+}
