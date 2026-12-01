@@ -2465,3 +2465,55 @@ fn invoked_move_is_ineligible_at_a_local_name_even_when_typescript_offers_it() {
         assert!(!actions.iter().any(is_move), "{actions:?}");
     });
 }
+
+#[test]
+fn move_symbol_is_offered_at_the_name_end_and_for_an_exact_name_selection() {
+    use tempest_ui::state::move_symbol::{Moved, retain_eligible_actions};
+
+    run(async {
+        let copy = copy_fixture();
+        let root = copy.path().canonicalize().unwrap();
+        let file = "src/edit-assist/name-range.ts";
+        fs::write(root.join(file), "export function outer() {}\n").unwrap();
+        let source = Source::read(&root, file);
+        let mut probe = Probe::start(&root).await;
+        probe.open(&source).await;
+        let buffer = Buffer::new(&source.text);
+        let start = source.text.find("outer").unwrap();
+        let end = start + "outer".len();
+        let mut offered = Vec::new();
+        for range in [end..end, start..end] {
+            let mut actions = code_action::request(
+                probe.connection(),
+                &source.uri,
+                Range {
+                    start: Encoding::Utf16.position(&buffer, range.start),
+                    end: Encoding::Utf16.position(&buffer, range.end),
+                },
+                &[],
+                &["refactor"],
+                Trigger::Invoked,
+            )
+            .await
+            .unwrap();
+            let has_move = |actions: &[code_action::Action]| {
+                actions.iter().any(|action| {
+                    matches!(
+                        action.kind.as_deref(),
+                        Some("refactor.move.file" | "refactor.move.newFile")
+                    )
+                })
+            };
+            assert!(
+                has_move(&actions),
+                "TypeScript did not offer Move at {range:?}"
+            );
+            retain_eligible_actions(&mut actions, || {
+                Moved::scan(&source.path, &buffer, None, range).is_some()
+            });
+            offered.push(has_move(&actions));
+        }
+        probe.stop().await;
+        assert_eq!(offered, [true, true]);
+    });
+}

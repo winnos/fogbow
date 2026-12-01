@@ -263,20 +263,19 @@ impl Moved {
     ) -> Option<Self> {
         let tree = tree.or_else(|| parse(path, buffer))?;
         let module = top_level::scan(&tree, buffer);
-        let statement_at_name = if range.is_empty() {
-            Some(
-                &module
-                    .declarations
-                    .iter()
-                    .find(|declaration| declaration.name_range.contains(&range.start))?
-                    .range,
-            )
-        } else {
-            if !top_level::covers_statements(&tree, &range) {
-                return None;
-            }
-            None
-        };
+        let statement_at_name = module
+            .declarations
+            .iter()
+            .find(|declaration| {
+                declaration.name_range.start <= range.start
+                    && range.end <= declaration.name_range.end
+            })
+            .map(|declaration| &declaration.range);
+        if statement_at_name.is_none()
+            && (range.is_empty() || !top_level::covers_statements(&tree, &range))
+        {
+            return None;
+        }
         let selected = |statement: &Range<usize>| {
             if let Some(at_name) = statement_at_name {
                 statement == at_name
@@ -696,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn moved_names_come_from_complete_statements_or_a_binding_at_the_caret() {
+    fn moved_names_come_from_complete_statements_or_a_range_on_a_binding() {
         let path = Path::new("a.ts");
         let source = "const { one, two } = shape;\nexport function* three() {}";
         let buffer = Buffer::new(source);
@@ -709,9 +708,15 @@ mod tests {
             ["one", "two", "three"]
         );
         let caret = source.find("two").unwrap();
-        assert_eq!(moved(caret..caret).unwrap().names, ["one", "two"]);
+        for range in [
+            caret..caret,
+            caret + 1..caret + 2,
+            caret..caret + 3,
+            caret + 3..caret + 3,
+        ] {
+            assert_eq!(moved(range).unwrap().names, ["one", "two"]);
+        }
         assert!(moved(0..source.len() - 1).is_none());
-        assert!(moved(caret..caret + "two".len()).is_none());
         let initializer = source.find("shape").unwrap();
         assert!(moved(initializer..initializer).is_none());
     }

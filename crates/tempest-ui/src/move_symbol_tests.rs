@@ -714,3 +714,19 @@ fn applying_a_move_to_a_new_file_then_undo_removes_it_and_redo_restores_it(
         assert_eq!(fs::read_to_string(&destination).unwrap(), SOURCE);
     });
 }
+
+#[gpui::test]
+fn move_symbol_is_disabled_in_the_native_menu_at_a_local_name(cx: &mut TestAppContext) {
+    let clock = cx.executor().clone();
+    run_at(cx, &[MOVE], NESTED, "local", |work, _, _| {
+        work.until("automatic actions populate the native menu mask", |work| {
+            clock.advance_clock(Duration::from_millis(250));
+            work.read(|view, _| view.action_context().refactor_families.is_some())
+        });
+        assert!(
+            !work.read(|view, _| view.action_context().refactor_families.unwrap()
+                & crate::state::refactor_menu::Family::Move.bit()
+                != 0)
+        );
+    });
+}

@@ -51,16 +51,18 @@ pub(crate) fn register(
 
 impl Foundation {
     pub(crate) fn refactor_menu_context(&self, context: &mut ActionContext) {
-        context.refactor_families = self
-            .intentions_target()
-            .as_ref()
-            .and_then(|target| self.cached_intentions(target))
-            .map(|actions| {
+        context.refactor_families = self.intentions_target().as_ref().and_then(|target| {
+            let actions = self.cached_intentions(target)?;
+            Some(
                 Family::ALL
                     .into_iter()
-                    .filter(|family| actions.iter().any(|action| family.matches(action)))
-                    .fold(0, |mask, family| mask | family.bit())
-            });
+                    .filter(|family| {
+                        actions.iter().any(|action| family.matches(action))
+                            && (*family != Family::Move || self.move_symbol_eligible(target))
+                    })
+                    .fold(0, |mask, family| mask | family.bit()),
+            )
+        });
     }
 
     /// A disabled native row has no action handler. Give its direct key the
