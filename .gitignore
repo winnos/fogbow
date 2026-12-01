@@ -11,3 +11,5 @@
 /fixtures/ts-sample/stress/
 
 __pycache__/
+
+/fixtures/large-log/

@@ -3307,6 +3307,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::LogEmpty)],
     },
+    Scene {
+        name: "perf-git-log",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4091,4 +4097,13 @@ fn log_filter_scenes_are_registered() {
         assert!(!scene.tree_required);
         assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_git_log_is_registered() {
+    let scene = find("perf-git-log").unwrap();
+    assert!(!scene.tree_required);
+    assert!(!scene.tooltip_required);
+    assert!(matches!(scene.steps, [Step::ShowShell]));
 }

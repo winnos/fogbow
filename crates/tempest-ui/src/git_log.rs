@@ -556,6 +556,7 @@ impl Foundation {
                             .flex_1()
                             .min_h(length(s.space.step_0))
                             .child(list)
+                            .children(self.perf_git_log_paint(count))
                             .into_any_element()
                     }),
             )

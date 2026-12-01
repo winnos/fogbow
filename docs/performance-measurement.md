@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-edit-assist perf-large-untracked perf-power-save]`. The TypeScript workloads require the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-edit-assist perf-large-untracked perf-power-save perf-git-log]`. The TypeScript workloads require the pinned,
 clean TypeScript fixture. The runner records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1738,3 +1738,28 @@ is omitted. The harness requires a completed record with 100 valid samples
 in each phase. This workload uses in-memory data and measures editor input
 and rendering with each mode active. Server response times and Power Save
 transition time are outside the measured phases.
+
+## Git Log on 100,000 commits
+
+Generate the fixture with `sh scripts/prepare-large-log.sh`, then run
+`scripts/perf.sh <label> perf-git-log` on the frozen binary. The opt-in workload
+requires a main display with a known refresh rate and has a 120-second process
+budget. The isolated repository pins HEAD at
+`7fa20df5d4cf0c127525d3d75a09d072587cf60b` and includes 37 authors and a merge
+every 50 commits. The harness rejects a fixture that contains a commit graph.
+
+The driver opens the Git window on Log, scrolls within its first 2,000 rows for
+300 submitted frames, and then scrolls to the last loaded row to trigger each
+successive page. The final submission must contain 100,000 loaded rows. Without
+a commit graph, each `--topo-order --skip` page walks the whole history, so
+`log_all_pages_ms` grows as the number of pages times the cost of a full walk.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `log_first_page_ms` | Log opening to the first submitted frame that painted commits | 1,000 ms |
+| `log_scroll_frame_p95` | Draw start to submission for 300 frames with a changed scroll offset in the first page | 10 ms |
+| `log_page_adopt_frame_p95` | Draw start to submission for the first frame that painted each of the 49 subsequent pages | 16 ms |
+| `log_all_pages_ms` | Log opening to the first submission with all 100,000 rows loaded | |
+| `log_rss_delta_mb` | App resident memory after the final submission minus the reading before Log opens, in decimal MB | 200 MB |
+
+All five rows are informational. Both frame p95s use nearest rank.
