@@ -1300,6 +1300,16 @@ fn enabled_rule_table() {
             OpenInOtherSplit,
             ColumnSelectionMode,
             ToggleSoftWrap,
+            ShowHistory,
+            RevertToRevision,
+            ShowHistoryForSelection,
+            PutLabel,
+            RecentChanges,
+            FilterHistory,
+            RunFile,
+            CompileTypeScript,
+            RunInstall,
+            DismissInstallNotice,
             MoveSymbol,
         ]))
         .copied()
@@ -1640,6 +1650,16 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         OpenInOtherSplit,
         ColumnSelectionMode,
         ToggleSoftWrap,
+        ShowHistory,
+        RevertToRevision,
+        ShowHistoryForSelection,
+        PutLabel,
+        RecentChanges,
+        FilterHistory,
+        RunFile,
+        CompileTypeScript,
+        RunInstall,
+        DismissInstallNotice,
         PasteSimple,
         CyclicExpandWord,
         CyclicExpandWordBackward,
@@ -1876,6 +1896,178 @@ fn attach_requires_a_project_and_no_live_session() {
             );
         }
     }
+}
+
+#[test]
+fn show_history_requires_a_history_target() {
+    let id = ActionId::from_identifier("ShowHistory").expect("show history action");
+    let mut context = ActionContext::default();
+    assert!(!id.spec().enabled(&context, true));
+    context.history_target = true;
+    assert!(id.spec().enabled(&context, true));
+    assert!(!id.spec().enabled(&context, false));
+}
+
+#[test]
+fn reverting_a_revision_uses_its_target_instead_of_the_tabs_read_only_flag() {
+    let id = ActionId::from_identifier("RevertToRevision").unwrap();
+    let mut context = ActionContext {
+        read_only: true,
+        ..Default::default()
+    };
+    assert!(!id.spec().enabled(&context, true));
+    context.history_revision = true;
+    assert!(id.spec().enabled(&context, true));
+    assert!(!id.spec().enabled(&context, false));
+}
+
+#[test]
+fn show_history_for_selection_requires_a_selection_target() {
+    let spec = ActionId::ShowHistoryForSelection.spec();
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.history_selection = true;
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    assert!(spec.shortcut.is_none());
+    assert!(spec.palette_listable);
+}
+
+#[test]
+fn put_label_requires_a_history_recorder() {
+    let spec = ActionId::PutLabel.spec();
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.history_ready = true;
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    assert!(spec.shortcut.is_none());
+    assert!(spec.palette_listable);
+}
+
+#[test]
+fn recent_changes_requires_history_and_a_free_query() {
+    let spec = ActionId::RecentChanges.spec();
+    let context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    let context = ActionContext {
+        history_ready: true,
+        ..context
+    };
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    for blocked in [
+        ActionContext {
+            popup_open: true,
+            ..context
+        },
+        ActionContext {
+            dialog_open: true,
+            ..context
+        },
+        ActionContext {
+            composing: true,
+            ..context
+        },
+    ] {
+        assert!(!spec.enabled(&blocked, true));
+    }
+    assert_eq!(spec.shortcut.unwrap().keystroke(), "alt-shift-c");
+    assert!(spec.palette_listable);
+}
+
+#[test]
+fn filter_revisions_is_listed_for_the_history_view() {
+    let spec = ActionId::FilterHistory.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            history_view: true,
+            ..Default::default()
+        },
+        true
+    ));
+}
+
+#[test]
+fn run_file_has_a_shortcut_and_yields_to_composition_and_overlays() {
+    let spec = ActionId::RunFile.spec();
+    assert_eq!(spec.shortcut.unwrap().keystroke(), "ctrl-shift-r");
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    let context = ActionContext {
+        run_file: true,
+        run_file_available: true,
+        ..Default::default()
+    };
+    assert!(spec.enabled(&context, true));
+    assert!(!spec.enabled(&context, false));
+    for blocked in [
+        ActionContext {
+            composing: true,
+            ..context
+        },
+        ActionContext {
+            dialog_open: true,
+            ..context
+        },
+        ActionContext {
+            popup_open: true,
+            ..context
+        },
+        ActionContext {
+            run_file_available: false,
+            ..context
+        },
+    ] {
+        assert!(!spec.enabled(&blocked, true));
+    }
+}
+
+#[test]
+fn compile_typescript_uses_the_trusted_project_context() {
+    let spec = ActionId::CompileTypeScript.spec();
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            compile_typescript: true,
+            ..ActionContext::default()
+        },
+        true
+    ));
+    assert!(spec.palette_listable);
+}
+
+#[test]
+fn run_install_uses_install_availability_without_a_shortcut() {
+    let spec = ActionId::RunInstall.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            install_available: true,
+            ..Default::default()
+        },
+        true,
+    ));
+}
+
+#[test]
+fn dismiss_install_notice_requires_an_offer_without_a_shortcut() {
+    let spec = ActionId::DismissInstallNotice.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            install_notice: true,
+            ..Default::default()
+        },
+        true,
+    ));
 }
 
 #[test]

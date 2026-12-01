@@ -362,6 +362,46 @@ mod sticky_lines_tests;
 
 pub mod view_perf;
 
+mod local_history;
+#[cfg(test)]
+mod local_history_tests;
+
+mod local_history_vcs;
+
+#[cfg(test)]
+mod local_history_view_tests;
+
+pub(crate) use diff_view::local_history_view;
+
+pub mod history_run_scenes;
+
+mod owned_popup;
+
+mod local_history_label;
+#[cfg(test)]
+mod owned_popup_tests;
+
+mod recent_changes;
+#[cfg(test)]
+mod recent_changes_tests;
+
+mod run_hooks;
+mod run_typescript;
+#[cfg(test)]
+mod run_typescript_tests;
+
+mod compile_typescript;
+#[cfg(test)]
+mod compile_typescript_tests;
+
+mod tsconfig_chooser;
+
+pub mod install_notice;
+#[cfg(test)]
+mod install_notice_tests;
+
+mod about;
+
 #[cfg(test)]
 mod smart_paste_tests;
 

@@ -275,6 +275,11 @@ impl Workbench {
         HistoryStore::open(&path, Retention::default()).unwrap()
     }
 
+    fn flush_history(&self) {
+        self.read(|view, _| view.history_recorder().unwrap())
+            .flush_for_test();
+    }
+
     fn select_replace_row(&mut self, row: usize) {
         self.update(|view, window, cx| {
             view.focus_find_window(Focus::Tree, window, cx);
@@ -419,13 +424,18 @@ fn replacing_two_occurrences_of_a_closed_file_one_after_the_other_applies_both(
         work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.stale), (1, 0)));
     }
     let path = work.root.path().join("a[1].ts");
+    work.flush_history();
     let revisions = history.revisions(&path).unwrap();
-    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions.len(), 3);
     assert_eq!(
         history.content(&path, revisions[0].id).unwrap(),
+        b"replacement replacement"
+    );
+    assert_eq!(
+        history.content(&path, revisions[1].id).unwrap(),
         b"replacement hit"
     );
-    assert_eq!(history.content(&path, revisions[1].id).unwrap(), b"hit hit");
+    assert_eq!(history.content(&path, revisions[2].id).unwrap(), b"hit hit");
 }
 
 #[gpui::test]
@@ -463,12 +473,16 @@ fn closed_replace_accepts_an_already_recorded_preimage(cx: &mut TestAppContext) 
     work.replaced();
     assert_eq!(work.disk("a.ts"), "new");
     work.outcome(|outcome| assert_eq!((outcome.replaced, outcome.no_history), (1, 0)));
-    assert_eq!(history.revisions(&path).unwrap().len(), 1);
+    work.flush_history();
+    let revisions = history.revisions(&path).unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[1].id, revision.id);
+    assert_eq!(history.content(&path, revisions[0].id).unwrap(), b"new");
     assert_eq!(history.content(&path, revision.id).unwrap(), b"hit");
 }
 
 #[gpui::test]
-fn closed_file_confirmation_precedes_one_atomic_write_and_history_revision(
+fn closed_file_confirmation_precedes_one_atomic_write_and_history_revisions(
     cx: &mut TestAppContext,
 ) {
     use std::io::Read as _;
@@ -508,10 +522,15 @@ fn closed_file_confirmation_precedes_one_atomic_write_and_history_revision(
     let mut before_bytes = Vec::new();
     before.read_to_end(&mut before_bytes).unwrap();
     assert_eq!(before_bytes, b"hit\r\nhit\r\n");
+    work.flush_history();
     let revisions = history.revisions(&path).unwrap();
-    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions.len(), 2);
     assert_eq!(
         history.content(&path, revisions[0].id).unwrap(),
+        b"new\r\nnew\r\n"
+    );
+    assert_eq!(
+        history.content(&path, revisions[1].id).unwrap(),
         before_bytes
     );
     assert_eq!(work.buffer("b.ts"), ("new".into(), true));

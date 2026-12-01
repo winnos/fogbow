@@ -85,6 +85,8 @@ pub enum Step {
     Nav(NavScene),
     Insight(InsightScene),
     View(ViewScene),
+    HistoryRun(super::history_run_scenes::HistoryRunScene),
+    About,
     Assist(AssistScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2788,6 +2790,174 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::ShowShell],
     },
     Scene {
+        name: "history-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::File),
+        ],
+    },
+    Scene {
+        name: "history-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Empty),
+        ],
+    },
+    Scene {
+        name: "history-folder",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Folder),
+        ],
+    },
+    Scene {
+        name: "history-selection",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Selection),
+        ],
+    },
+    Scene {
+        name: "history-put-label",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::PutLabel),
+        ],
+    },
+    Scene {
+        name: "recent-changes",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RecentChanges),
+        ],
+    },
+    Scene {
+        name: "recent-changes-filtered",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RecentChangesFiltered),
+        ],
+    },
+    Scene {
+        name: "history-filter",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Filter),
+        ],
+    },
+    Scene {
+        name: "run-ts-node",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RunTsNode),
+        ],
+    },
+    Scene {
+        name: "run-ts-tsx",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RunTsTsx),
+        ],
+    },
+    Scene {
+        name: "compile-ts-problems",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::CompileTsProblems),
+        ],
+    },
+    Scene {
+        name: "tsconfig-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::TsconfigChooser),
+        ],
+    },
+    Scene {
+        name: "tsconfig-chooser-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::TsconfigChooserTelex),
+        ],
+    },
+    Scene {
+        name: "install-notice",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::InstallNotice),
+        ],
+    },
+    Scene {
+        name: "install-notice-right-dock",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::InstallNoticeRightDock),
+        ],
+    },
+    Scene {
+        name: "perf-history",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "dialog-about",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::About,
+        ],
+    },
+    Scene {
         name: "word-expansion-carets",
         tree_required: true,
         tooltip_required: false,
@@ -3546,6 +3716,13 @@ mod tests {
         let scene = find("perf-editor-view").expect("editor view perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn perf_history_is_registered() {
+        let scene = find("perf-history").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
     }
 
     #[test]

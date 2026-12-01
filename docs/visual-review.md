@@ -1589,6 +1589,60 @@ Telex. The mark and candidate window should follow that display row.
 Scroll across the end of a nested scope and check that its header leaves the stack.
 Hover and click a pinned header to jump to its first row, then scroll again.
 
+### File History scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `history-file` | pending-manager | pending-manager | The Project tree and History tab are visible. Three save rows have distinct times. The newest revision has full-width selection, and the diff shows the changed retry budget. |
+| `history-empty` | pending-manager | pending-manager | The History tab shows **No history for this file yet** in the Revisions pane. The diff pane has no rows. |
+| `history-folder` | pending-manager | pending-manager | The Project tree and folder History tab are visible. The Delete group is expanded. The deleted file has full-width selection, its stored text is compared with an empty pane, and **Restore** is visible. |
+| `history-selection` | pending-manager | pending-manager | Local History shows only revisions that edited the selected retry line. The diff shows that line on both sides, with a revert chevron and **Revert Selection**. |
+| `history-put-label` | pending-manager | pending-manager | The Put Label card is open over the editor with the Project tree visible. The single field shows the underlined Telex composition **tiếng**. |
+
+### Recent Changes
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `recent-changes` | pending-manager | pending-manager | Recent Changes is open over the editor and Project tree. The newest label is selected. File paths, group file counts and relative times are legible. |
+| `recent-changes-filtered` | pending-manager | pending-manager | The filter shows the underlined Telex composition **tiếng** and the list shows the matching project label. |
+
+### History filter
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `history-filter` | pending-manager | pending-manager | The Revisions pane shows **tiếng** underlined in its filter field. One matching revision remains selected and its diff is visible. |
+
+### Run TypeScript
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `run-ts-node` | pending-manager | pending-manager | The Project tree and `main.ts` are visible. The Run console starts with the Node.js type-stripping explanation and shows the sample output and exit status. |
+| `run-ts-tsx` | pending-manager | pending-manager | The Run console explains that the project uses tsx because the detected Node.js version lacks type stripping. The sample output and exit status are visible. |
+
+### Compile TypeScript
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `compile-ts-problems` | pending-manager | pending-manager | Project Errors shows the Compile source, a project-relative file group and two navigable compiler diagnostics. |
+| `tsconfig-chooser` | pending-manager | pending-manager | The chooser shows three project-relative configs above the editor and Project tree. The first row has full-width selection. |
+| `tsconfig-chooser-telex` | pending-manager | pending-manager | The filter shows the underlined composition **áp**. Only `packages/api/tsconfig.json` remains. |
+
+### Install notice
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `install-notice` | pending-manager | pending-manager | The notice sits above the status bar and inside the right stripe, over an open editor with the bottom dock closed. The reason, **Run npm install**, **Dismiss**, and corner close control are visible. |
+| `install-notice-right-dock` | pending-manager | pending-manager | The notice sits over NPM Scripts with a clear gap to the right stripe and status bar. The Project tree and editor are visible, and the bottom dock is closed. |
+
+### Brand mark
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `welcome` | pending-manager | pending-manager | The Tempest mark sits left of the title, tinted with the accent colour. |
+| `dialog-about` | pending-manager | pending-manager | The About dialog shows the Tempest mark in the accent colour beside the title, with the version below and one OK button. |
+| `welcome-search` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title while the recent-project search is active. |
+| `welcome-empty` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title when there are no recent projects. |
+
 ## M3 edit assist review
 
 ### Cyclic word expansion

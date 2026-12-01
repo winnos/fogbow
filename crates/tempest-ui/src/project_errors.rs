@@ -1,5 +1,5 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -18,7 +18,7 @@ use crate::{
     state::{
         dialog::Dialog,
         documents::DocumentId,
-        project_problems::{ProjectProblems, Status},
+        project_problems::{ProjectProblems, Source, Status},
         typescript::expand_tsdk,
     },
 };
@@ -36,6 +36,7 @@ struct Scope {
 #[derive(Default)]
 pub(crate) struct ProjectCheck {
     pub(crate) problems: ProjectProblems,
+    pub(crate) tsconfig: Option<PathBuf>,
     scope: Option<Scope>,
     observed_save: u64,
     pending: bool,
@@ -66,6 +67,7 @@ impl Foundation {
     }
 
     pub(crate) fn sync_project_errors(&mut self, cx: &mut Context<Self>) {
+        self.sync_install_notice(cx);
         if self.code_quality.is_shutting_down() {
             return;
         }
@@ -73,6 +75,13 @@ impl Foundation {
         let save = self.documents.successful_save_revision();
         let check = &mut self.code_quality.project;
         if check.scope.as_ref() != Some(&scope) {
+            if check
+                .scope
+                .as_ref()
+                .is_some_and(|previous| previous.root != scope.root)
+            {
+                check.tsconfig = None;
+            }
             if check.scope.as_ref().is_none_or(|previous| {
                 previous.root != scope.root || previous.enabled != scope.enabled
             }) {
@@ -80,6 +89,7 @@ impl Foundation {
             }
             check.stop();
             check.problems.clear();
+            check.problems.source = Source::Check;
             check.observed_save = save;
             check.problems.status = if scope.root.is_none() {
                 Status::Done
@@ -94,6 +104,18 @@ impl Foundation {
                 Status::Checking
             };
             check.scope = Some(scope);
+        }
+
+        if let Some(config) = self.runs.hooks.started_compile.take() {
+            check.stop();
+            check.tsconfig = Some(config);
+            check.observed_save = save;
+            if check.problems.status == Status::Checking {
+                check.problems.status = Status::Done;
+            }
+        }
+        if self.runs.hooks.active_compile.is_some() {
+            return;
         }
 
         let scope = check.scope.as_ref().unwrap();
@@ -135,6 +157,10 @@ impl Foundation {
         check.pending = false;
         check.running = Some(cancel.clone());
         check.problems.status = Status::Checking;
+        let tsconfig = check
+            .tsconfig
+            .clone()
+            .unwrap_or_else(|| Path::new("tsconfig.json").into());
         #[cfg(test)]
         let limit = check.timeout.unwrap_or(LIMIT);
         #[cfg(not(test))]
@@ -148,6 +174,7 @@ impl Foundation {
             .spawn(move || {
                 let result = check_typescript_project(
                     &root,
+                    &tsconfig,
                     tsdk.as_deref(),
                     trusted,
                     &path,
@@ -185,6 +212,7 @@ impl Foundation {
         let check = &mut self.code_quality.project;
         check.running = None;
         if !cancel.load(Ordering::Relaxed) {
+            check.problems.source = Source::Check;
             check.problems.status = match outcome {
                 Ok(rows) => {
                     check.problems.replace(rows);

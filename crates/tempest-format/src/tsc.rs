@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::atomic::AtomicBool,
     time::Duration,
 };
@@ -55,6 +55,7 @@ impl std::error::Error for TscError {}
 
 pub fn check_typescript_project(
     root: &Path,
+    tsconfig: &Path,
     tsdk: Option<&Path>,
     trusted: bool,
     path_env: &OsStr,
@@ -67,20 +68,7 @@ pub fn check_typescript_project(
     let cwd = root
         .canonicalize()
         .map_err(|error| TscError::Failed(error.to_string()))?;
-    if !cwd.join("tsconfig.json").is_file() {
-        return Err(TscError::MissingConfig);
-    }
-    let compiler = match tsdk {
-        Some(lib) => cwd
-            .join(lib)
-            .parent()
-            .ok_or(TscError::MissingCompiler)?
-            .join("bin/tsc"),
-        None => cwd.join("node_modules/typescript/bin/tsc"),
-    };
-    if !compiler.is_file() {
-        return Err(TscError::MissingCompiler);
-    }
+    let compiler = typescript_compiler(&cwd, tsconfig, tsdk)?;
     let node = tempest_process::find_executable_in(OsStr::new("node"), path_env, &cwd)
         .ok_or(TscError::MissingNode)?;
     let output = collect_cancellable(
@@ -91,7 +79,7 @@ pub fn check_typescript_project(
                 READ_ONLY_TSC.into(),
                 "--".into(),
                 compiler.into_os_string(),
-                "tsconfig.json".into(),
+                tsconfig.as_os_str().to_owned(),
             ]
             .into(),
             cwd: cwd.clone(),
@@ -206,4 +194,33 @@ fn header(line: &str) -> Option<Header<'_>> {
     let digits = code.strip_prefix("TS")?;
     (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .then_some((location, code, message))
+}
+
+/// Resolve the compiler for a project-relative configuration under a canonical root.
+pub fn typescript_compiler(
+    root: &Path,
+    tsconfig: &Path,
+    tsdk: Option<&Path>,
+) -> Result<PathBuf, TscError> {
+    if !tsconfig
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        || !root.join(tsconfig).is_file()
+    {
+        return Err(TscError::MissingConfig);
+    }
+    let compiler = if let Some(lib) = tsdk {
+        root.join(lib)
+            .parent()
+            .map(|dir| dir.join("bin/tsc"))
+            .filter(|path| path.is_file())
+    } else {
+        root.join(tsconfig)
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(root))
+            .map(|dir| dir.join("node_modules/typescript/bin/tsc"))
+            .find(|path| path.is_file())
+    };
+    compiler.ok_or(TscError::MissingCompiler)
 }

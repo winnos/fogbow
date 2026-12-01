@@ -700,6 +700,10 @@ impl Foundation {
         cx.notify();
     }
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
+        if self.owned_popup().is_some() {
+            self.sync_owned_popup(cx);
+            return;
+        }
         if self.everywhere().is_some() {
             self.sync_search_everywhere(cx);
             return;
@@ -839,6 +843,9 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.owned_popup().is_some() {
+            return self.owned_popup_key(event, window, cx);
+        }
         if self.everywhere().is_some() {
             return self.search_everywhere_key(event, window, cx);
         }
@@ -1129,6 +1136,9 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let popup = self.popup.as_ref()?;
+        if self.owned_popup().is_some() {
+            return self.render_owned_popup(a, window, cx);
+        }
         if popup.usages.is_some() {
             return self.render_usages_popup(popup, a, window, cx);
         }
@@ -1680,6 +1690,17 @@ pub(crate) fn paint_query(
     window: &mut Window,
     cx: &mut App,
 ) -> Bounds<Pixels> {
+    paint_query_with_ellipsis(view, query, bounds, window, cx, false)
+}
+
+pub(crate) fn paint_query_with_ellipsis(
+    view: &Foundation,
+    query: QueryPaint<'_>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+    ellipsis: bool,
+) -> Bounds<Pixels> {
     let input = query.input;
     let a = cx.global::<ThemeAdapter>();
     let s = &a.scales;
@@ -1795,7 +1816,34 @@ pub(crate) fn paint_query(
             ));
         }
     });
+    let ellipsis_left = ellipsis && scroll > zero;
+    let ellipsis_right = ellipsis && shaped.width - scroll > clip.size.width;
+    if ellipsis_left || ellipsis_right {
+        let glyph = crate::ime::shape_field_text("…".into(), ink, window, cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for x in [
+                ellipsis_left.then_some(clip.left() - glyph.width),
+                ellipsis_right.then_some(clip.right()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                glyph
+                    .paint(point(x, origin.y), line, TextAlign::Left, None, window, cx)
+                    .expect("picker ellipsis paint");
+            }
+        });
+    }
+    #[cfg(test)]
+    QUERY_PAINT.with(|paint| *paint.borrow_mut() = (text, ellipsis_left, ellipsis_right));
     let at = crate::measurement::now();
     crate::measurement::record(|m| m.edit_painted(query.target, at));
     text_bounds
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static QUERY_PAINT: std::cell::RefCell<(String, bool, bool)> = const {
+        std::cell::RefCell::new((String::new(), false, false))
+    };
 }

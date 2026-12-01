@@ -1013,3 +1013,61 @@ fn first_visit_persists_the_inherited_layout_without_an_edit(cx: &mut TestAppCon
     assert_eq!(layout["docks"]["bottom"]["active"], "run");
     assert_eq!(layout["docks"]["bottom"]["visible"], true);
 }
+
+#[gpui::test]
+fn choosing_a_folder_supersedes_an_external_open_queued_during_the_prompt(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let external = workbench.new.with_file_name("external");
+    fs::create_dir(&external).unwrap();
+    tempest_project::TrustStore::load(&workbench.directory)
+        .trust(&workbench.new)
+        .unwrap();
+
+    cx.dispatch_action(workbench.window.into(), actions::OpenFolder);
+    assert!(cx.did_prompt_for_paths());
+    let view = workbench.foundation(cx);
+    workbench
+        .window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.request_opened_folder(external.clone(), window, cx);
+                assert_eq!(view.pending_opened_folder.as_ref(), Some(&external));
+            });
+        })
+        .unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![workbench.new.clone()]));
+    cx.run_until_parked();
+    workbench.draw(cx);
+    cx.run_until_parked();
+
+    workbench.assert_project(&workbench.new, cx);
+    assert_eq!(
+        Store::load(workbench.directory).paths(),
+        [workbench.new, workbench.old]
+    );
+}
+
+#[gpui::test]
+fn closing_a_project_supersedes_an_external_open_queued_during_about(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let view = workbench.foundation(cx);
+    cx.dispatch_action(workbench.window.into(), actions::About);
+    workbench
+        .window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                assert!(view.about_dialog_visible());
+                view.request_opened_folder(workbench.new.clone(), window, cx);
+                assert_eq!(view.pending_opened_folder.as_ref(), Some(&workbench.new));
+                view.dismiss_about(cx);
+                view.request_close_project(window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    workbench.draw(cx);
+    cx.run_until_parked();
+
+    assert_welcome(workbench.window, cx);
+    assert_eq!(Store::load(workbench.directory).paths(), [workbench.old]);
+}

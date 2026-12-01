@@ -1907,6 +1907,8 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editor_view: Option<EditorViewReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub edit_assist: Option<EditAssistReadings>,
 }
 
@@ -2377,6 +2379,9 @@ impl Measurement {
         }
         if let Some(run) = &mut self.inlay {
             run.submitted(draw_start, submitted);
+        }
+        if let Some(history) = &mut self.history {
+            history.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
@@ -4408,6 +4413,113 @@ impl InlayReadings {
 
 mod editor_view;
 pub use editor_view::{EditorViewFrame, EditorViewPaint, EditorViewReadings};
+
+/// Local History model, worker handoff and submitted list frame timings.
+#[derive(Debug, Default, Serialize)]
+pub struct HistoryReadings {
+    pub complete: bool,
+    pub revision_count: usize,
+    pub event_count: usize,
+    pub external_change_count: usize,
+    pub vcs_file_count: usize,
+    pub rebuild_ms: Vec<f64>,
+    pub scroll_ms: Vec<f64>,
+    pub filter_ms: Vec<f64>,
+    pub external_ui_ms: Vec<f64>,
+    pub vcs_ms: Option<f64>,
+    #[serde(skip)]
+    painted: Option<(usize, f32, f64)>,
+    #[serde(skip)]
+    last_scroll_y: Option<f32>,
+}
+
+impl HistoryReadings {
+    pub const REVISIONS: usize = 5_000;
+    pub const EVENTS: usize = 10_000;
+    pub const EXTERNAL_CHANGES: usize = 5_000;
+    pub const VCS_FILES: usize = 1_000;
+    pub const SCROLL_SAMPLES: usize = 300;
+    pub const OPERATION_SAMPLES: usize = 20;
+
+    pub(crate) fn painted(&mut self, rows: usize, y: f32, at: f64) {
+        self.painted = Some((rows, y, at));
+    }
+
+    pub fn fixture_rendered(&self) -> bool {
+        self.revision_count == Self::REVISIONS
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), &'static str> {
+        if !self.fixture_rendered()
+            || self.event_count != Self::EVENTS
+            || self.external_change_count != Self::EXTERNAL_CHANGES
+            || self.vcs_file_count != Self::VCS_FILES
+            || self.scroll_ms.len() != Self::SCROLL_SAMPLES
+            || self.rebuild_ms.len() != Self::OPERATION_SAMPLES
+            || self.filter_ms.len() != Self::OPERATION_SAMPLES
+            || self.external_ui_ms.len() != Self::OPERATION_SAMPLES
+            || self.vcs_ms.is_none()
+        {
+            return Err("incomplete History workload");
+        }
+        self.complete = true;
+        Ok(())
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some((rows, y, at)) = self.painted.take() else {
+            return;
+        };
+        if at > submitted {
+            self.painted = Some((rows, y, at));
+            return;
+        }
+        if at < started {
+            return;
+        }
+        self.revision_count = rows;
+        if !self.fixture_rendered() {
+            self.last_scroll_y = None;
+            return;
+        }
+        if self.scroll_ms.len() < Self::SCROLL_SAMPLES
+            && self.last_scroll_y.is_some_and(|last| last != y)
+        {
+            self.scroll_ms.push(submitted - started);
+        }
+        self.last_scroll_y = Some(y);
+    }
+}
+
+#[test]
+fn history_samples_require_a_submitted_list_with_a_changed_scroll_offset() {
+    let mut m = Measurement {
+        history: Some(Default::default()),
+        ..Measurement::default()
+    };
+    let paint = |m: &mut Measurement, rows, y, at| {
+        m.history.as_mut().unwrap().painted(rows, y, at);
+    };
+    paint(&mut m, 4_999, 0., 2.);
+    m.submitted(1., 3., None, None);
+    assert!(!m.history.as_ref().unwrap().fixture_rendered());
+
+    paint(&mut m, 5_000, 0., 5.);
+    m.submitted(4., 6., None, None);
+    assert!(m.history.as_ref().unwrap().fixture_rendered());
+    assert!(m.history.as_ref().unwrap().scroll_ms.is_empty());
+
+    paint(&mut m, 5_000, 200., 9.);
+    m.submitted(7., 8., None, None);
+    assert!(m.history.as_ref().unwrap().scroll_ms.is_empty());
+    m.submitted(8., 10., None, None);
+
+    paint(&mut m, 5_000, 200., 12.);
+    m.submitted(11., 13., None, None);
+    paint(&mut m, 5_000, 300., 14.);
+    m.submitted(15., 16., None, None);
+    assert_eq!(m.history.unwrap().scroll_ms, [2.]);
+}
 
 mod edit_assist;
 pub use edit_assist::{EditAssistReadings, EditAssistSample};

@@ -1644,6 +1644,27 @@ count is taken from the rows measured when the driver checks it. The harness
 checks the continuation count, completion marker and sample minimums. All six readings are
 informational and appear as `NOT MEASURED` when the scenario is omitted.
 
+## Local History and Recent Changes
+
+Run `scripts/perf.sh <label> perf-history` with the frozen release binary.
+The driver builds revision and Recent Changes lists in memory. It scrolls the
+actual virtualized History list and records 300 submitted frames with a changed
+scroll position. The external-change phase queues 20 synthetic watcher batches
+through the History recorder and measures the foreground handoff. The worker
+records the paths in an isolated store. The VCS phase uses a temporary local
+Git worktree and times the same capped snapshot used before Checkout and Update.
+
+| Reading | Workload and statistic | Report above |
+|---|---|---|
+| `history_list_rebuild_ms` | Rebuild from 5,000 file revisions, p95 of 20 samples | 16 ms |
+| `history_list_scroll_frame_p95` | Draw start to submission across 300 changed scroll frames, p95 | 10 ms |
+| `recent_changes_filter_ms` | Filter rows built from 10,000 project events, p95 of 20 samples | 16 ms |
+| `history_external_snapshot_ui_ms` | Hand off 5,000 external changes to the worker, p95 of 20 samples | 4 ms |
+| `history_vcs_snapshot_ms` | Snapshot 1,000 untracked candidates, including Git status, capture of 500 files and recording the omitted count | — |
+
+All five readings are informational. The harness requires a completed workload
+and all sample sets. Compile TypeScript uses the existing Problems tree rows.
+
 ## Edit assist
 
 Run `scripts/perf.sh <label> perf-edit-assist` with the frozen binary, the

@@ -288,3 +288,62 @@ fn declaration_above_the_project_root_does_not_count() {
         Unavailable::NotDeclared
     );
 }
+
+#[test]
+fn declared_and_installed_tsx_is_discovered() {
+    let temp = project();
+    let root = temp.path();
+    let node = node_on_path(root);
+    manifest(root, r#"{"devDependencies":{"tsx":"4.20.0"}}"#);
+    let bin = stub_tool(root, "tsx", "exit 0");
+    let resolved = discover(
+        Tool::Tsx,
+        root,
+        Path::new("src/main.ts"),
+        true,
+        Some(node.as_os_str()),
+    )
+    .unwrap();
+    assert_eq!(resolved.bin, bin);
+    assert_eq!(resolved.cwd, root.canonicalize().unwrap());
+}
+
+#[test]
+fn undeclared_tsx_is_unavailable_even_with_a_bin() {
+    let temp = project();
+    let root = temp.path();
+    let node = node_on_path(root);
+    manifest(root, "{}");
+    stub_tool(root, "tsx", "exit 0");
+    assert_eq!(
+        discover(
+            Tool::Tsx,
+            root,
+            Path::new("src/main.ts"),
+            true,
+            Some(node.as_os_str())
+        )
+        .unwrap_err(),
+        Unavailable::NotDeclared
+    );
+}
+
+#[test]
+fn hoisted_ts_node_is_discovered_from_its_nested_package() {
+    let temp = project();
+    let root = temp.path();
+    let node = node_on_path(root);
+    let package = root.join("packages/app");
+    manifest(&package, r#"{"dependencies":{"ts-node":"10.9.2"}}"#);
+    let bin = stub_tool(root, "ts-node", "exit 0");
+    let resolved = discover(
+        Tool::TsNode,
+        root,
+        &package.join("src/main.ts"),
+        true,
+        Some(node.as_os_str()),
+    )
+    .unwrap();
+    assert_eq!(resolved.bin, bin);
+    assert_eq!(resolved.cwd, package.canonicalize().unwrap());
+}

@@ -11,9 +11,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tempest_diff::{Hunk, diff_lines};
-use tempest_project::atomic;
+use tempest_project::{atomic, path_key};
 
-const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A per-user history store shared by all projects under the given app-support directory.
 pub struct HistoryStore {
@@ -32,6 +32,14 @@ pub(crate) struct Entry {
 
 impl HistoryStore {
     pub fn open(app_support: &Path, retention: Retention) -> Result<Self, HistoryError> {
+        Self::open_with_clock(app_support, retention, SystemTime::now)
+    }
+
+    pub(crate) fn open_with_clock(
+        app_support: &Path,
+        retention: Retention,
+        clock: fn() -> SystemTime,
+    ) -> Result<Self, HistoryError> {
         create_durable_dir(app_support, 0o777)?;
         let history = app_support.join("local-history");
         create_durable_dir(&history, 0o700)?;
@@ -42,7 +50,7 @@ impl HistoryStore {
         let store = Self {
             root: root.canonicalize()?,
             retention,
-            clock: SystemTime::now,
+            clock,
             last_prune: Mutex::new(None),
         };
         let lock = store.lock_file()?;
@@ -68,36 +76,44 @@ impl HistoryStore {
     }
 
     fn record_locked(&self, index: &Path, bytes: &[u8]) -> Result<Option<Revision>, HistoryError> {
-        let mut entries = match read_index(index) {
-            Ok(entries) => entries.unwrap_or_default(),
-            Err(HistoryError::Corrupt(_)) => {
-                quarantine(index, self.now_ms())?;
-                Vec::new()
-            }
-            Err(error) => return Err(error),
-        };
-        let object = hash(bytes);
-        let len = bytes.len() as u64;
-        match self.read_blob(&object, len) {
-            Ok(_) => {}
-            Err(HistoryError::Corrupt(_)) => {
-                let shard = self.root.join("objects").join(&object[..2]);
-                create_durable_dir(&shard, 0o777)?;
-                atomic::write(&shard.join(&object[2..]), bytes)?;
-            }
-            Err(error) => return Err(error),
-        }
+        let mut entries = self.index_for_record(index)?;
+        let object = self.store_blob(bytes)?;
         if entries.first().is_some_and(|entry| entry.object == object) {
             return Ok(None);
         }
         let revision = Revision {
             id: self.allocate_id()?,
             saved_at_ms: self.now_ms(),
-            len,
+            len: bytes.len() as u64,
         };
         entries.insert(0, Entry { revision, object });
         write_index(index, &entries)?;
         Ok(Some(revision))
+    }
+
+    pub(crate) fn index_for_record(&self, index: &Path) -> Result<Vec<Entry>, HistoryError> {
+        match read_index(index) {
+            Ok(entries) => Ok(entries.unwrap_or_default()),
+            Err(HistoryError::Corrupt(_)) => {
+                quarantine(index, self.now_ms())?;
+                Ok(Vec::new())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn store_blob(&self, bytes: &[u8]) -> Result<String, HistoryError> {
+        let object = hash(bytes);
+        match self.read_blob(&object, bytes.len() as u64) {
+            Ok(_) => {}
+            Err(HistoryError::Corrupt(_)) => {
+                let shard = self.root.join("objects").join(&object[..2]);
+                create_durable_dir(&shard, 0o777)?;
+                atomic_write(&shard.join(&object[2..]), bytes)?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(object)
     }
 
     /// List revisions in reverse order of recording.
@@ -189,7 +205,7 @@ impl HistoryStore {
             .as_millis() as u64
     }
 
-    fn index_path(&self, path: &Path) -> io::Result<PathBuf> {
+    pub(crate) fn index_path(&self, path: &Path) -> io::Result<PathBuf> {
         let name = path.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "history path has no file name")
         })?;
@@ -197,14 +213,11 @@ impl HistoryStore {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let key = hash(
-            parent
-                .canonicalize()?
-                .join(name)
-                .as_os_str()
-                .as_encoded_bytes(),
-        );
-        Ok(self.root.join("files").join(format!("{key}.json")))
+        Ok(self.index_path_for_key(&path_key(&parent.canonicalize()?.join(name))))
+    }
+
+    pub(crate) fn index_path_for_key(&self, key: &str) -> PathBuf {
+        self.root.join("files").join(format!("{key}.json"))
     }
 
     pub(crate) fn object_path(&self, object: &str) -> PathBuf {
@@ -214,7 +227,7 @@ impl HistoryStore {
             .join(&object[2..])
     }
 
-    fn read_blob(&self, object: &str, len: u64) -> Result<Vec<u8>, HistoryError> {
+    pub(crate) fn read_blob(&self, object: &str, len: u64) -> Result<Vec<u8>, HistoryError> {
         let blob = self.object_path(object);
         let file = match File::open(&blob) {
             Ok(file) => file,
@@ -235,13 +248,19 @@ impl HistoryStore {
     }
 
     fn allocate_id(&self) -> Result<u64, HistoryError> {
+        let id = self.next_id(self.last_id()?)?;
+        self.reserve_through(id)?;
+        Ok(id)
+    }
+
+    pub(crate) fn last_id(&self) -> Result<u64, HistoryError> {
         let counter = self.root.join("last-id");
-        let last = match fs::read(&counter) {
+        match fs::read(&counter) {
             Ok(bytes) => std::str::from_utf8(&bytes)
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
                 .filter(|id| *id > 0)
-                .ok_or_else(|| corrupt(&counter, "invalid revision counter"))?,
+                .ok_or_else(|| corrupt(&counter, "invalid revision counter")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // Existing indexes may contain IDs even if their contents are unreadable.
                 if fs::read_dir(self.root.join("files"))?
@@ -249,23 +268,28 @@ impl HistoryStore {
                     .transpose()?
                     .is_some()
                 {
-                    return Err(corrupt(&counter, "missing revision counter"));
+                    Err(corrupt(&counter, "missing revision counter"))
+                } else {
+                    Ok(0)
                 }
-                0
             }
-            Err(error) => return Err(error.into()),
-        };
-        let id = last
-            .checked_add(1)
-            .ok_or_else(|| corrupt(&counter, "revision IDs exhausted"))?;
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn next_id(&self, last: u64) -> Result<u64, HistoryError> {
+        last.checked_add(1)
+            .ok_or_else(|| corrupt(&self.root.join("last-id"), "revision IDs exhausted"))
+    }
+
+    pub(crate) fn reserve_through(&self, id: u64) -> io::Result<()> {
         // Reserve the ID durably before publishing any revision that uses it.
-        atomic::write(&counter, id.to_string().as_bytes())?;
-        Ok(id)
+        atomic_write(&self.root.join("last-id"), id.to_string().as_bytes())
     }
 }
 
 // Publish a directory entry durably before using it to publish children.
-fn create_durable_dir(path: &Path, mode: u32) -> io::Result<()> {
+pub(crate) fn create_durable_dir(path: &Path, mode: u32) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return fs::create_dir_all(path);
     };
@@ -293,7 +317,21 @@ fn diff_contents(old: &[u8], new: &[u8]) -> Result<Vec<Hunk>, HistoryError> {
     Ok(diff_lines(old, new))
 }
 
+#[cfg(test)]
+thread_local! {
+    static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_index_reads(run: impl FnOnce()) -> usize {
+    INDEX_READS.set(0);
+    run();
+    INDEX_READS.get()
+}
+
 pub(crate) fn read_index(path: &Path) -> Result<Option<Vec<Entry>>, HistoryError> {
+    #[cfg(test)]
+    INDEX_READS.update(|reads| reads + 1);
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Err(corrupt(path, "expected a regular index file")),
@@ -304,13 +342,7 @@ pub(crate) fn read_index(path: &Path) -> Result<Option<Vec<Entry>>, HistoryError
     let entries: Vec<Entry> =
         serde_json::from_slice(&bytes).map_err(|error| corrupt(path, error))?;
     if entries.iter().any(|entry| {
-        entry.object.len() != 64
-            || !entry
-                .object
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            || entry.revision.id == 0
-            || entry.revision.len > MAX_FILE_BYTES
+        !valid_hash(&entry.object) || entry.revision.id == 0 || entry.revision.len > MAX_FILE_BYTES
     }) || entries
         .windows(2)
         .any(|pair| pair[0].revision.id <= pair[1].revision.id)
@@ -322,7 +354,31 @@ pub(crate) fn read_index(path: &Path) -> Result<Option<Vec<Entry>>, HistoryError
 
 pub(crate) fn write_index(path: &Path, entries: &[Entry]) -> io::Result<()> {
     let bytes = serde_json::to_vec(entries)?;
-    atomic::write(path, &bytes)
+    atomic_write(path, &bytes)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    ATOMIC_WRITES.with_borrow_mut(|writes| {
+        if let Some(writes) = writes {
+            writes.push(path.to_owned());
+        }
+    });
+    atomic::write(path, bytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ATOMIC_WRITES: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_atomic_writes(run: impl FnOnce()) -> Vec<PathBuf> {
+    ATOMIC_WRITES.with(|writes| {
+        writes.replace(Some(Vec::new()));
+        run();
+        writes.take().unwrap()
+    })
 }
 
 fn quarantine(path: &Path, now_ms: u64) -> io::Result<()> {
@@ -350,6 +406,13 @@ fn quarantine(path: &Path, now_ms: u64) -> io::Result<()> {
 
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) fn corrupt(path: &Path, detail: impl std::fmt::Display) -> HistoryError {

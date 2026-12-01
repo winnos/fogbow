@@ -497,6 +497,11 @@ impl Foundation {
             row.disabled_reason = reason;
             row
         }));
+        if tempest_run::typescript::is_runnable(key.path()) {
+            let mut row = Row::choice("Run File with Node".into(), rows.len());
+            row.enabled = self.run_file_available();
+            rows.push(row);
+        }
         let target = MenuTarget {
             document: doc.id,
             version: doc.version,
@@ -518,6 +523,18 @@ impl Foundation {
             return;
         };
         self.clear_menu(cx);
+        if index == target.chains.len() * 2 {
+            if let Some(doc) = self.documents.active()
+                && doc.id == target.document
+                && doc.version == target.version
+                && doc
+                    .key()
+                    .is_some_and(|key| tempest_run::typescript::is_runnable(key.path()))
+            {
+                self.run_file(window, cx);
+            }
+            return;
+        }
         let debug = index >= target.chains.len();
         let index = if debug {
             index - target.chains.len()

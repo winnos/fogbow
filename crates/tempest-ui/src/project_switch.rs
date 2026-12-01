@@ -232,9 +232,44 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_switch_project(ActionId::OpenRecent.spec(), cx) {
+        if self.can_switch_project(ActionId::OpenRecent.spec(), cx) {
+            self.pending_opened_folder = None;
+            self.switch_to_project_folder(path, window, cx);
+        }
+    }
+
+    pub(crate) fn sync_opened_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_opened_folder.is_some()
+            && self.can_switch_project(ActionId::OpenRecent.spec(), cx)
+            && let Some(path) = self.pending_opened_folder.take()
+        {
+            self.switch_to_project_folder(path, window, cx);
+        }
+    }
+
+    pub(crate) fn replay_opened_folder_when_idle(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending_opened_folder.is_none()
+            || !self.can_switch_project(ActionId::OpenRecent.spec(), cx)
+        {
             return;
         }
+        // A switch started after drawing can invalidate the window for its next frame.
+        let view = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = view.update(cx, |view, cx| view.sync_opened_folder(window, cx));
+        });
+    }
+
+    fn switch_to_project_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_menu(cx);
         let project = match path.canonicalize() {
             Ok(project) if project.is_dir() => project,
@@ -259,6 +294,7 @@ impl Foundation {
 
     pub(crate) fn request_close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_switch_project(ActionId::CloseProject.spec(), cx) {
+            self.pending_opened_folder = None;
             self.clear_menu(cx);
             self.queue_project_switch(SwitchTarget::Welcome, window, cx);
         }
@@ -300,9 +336,12 @@ impl Foundation {
         let outgoing = cx.weak_entity();
         let environment = self.terminal_environment.clone();
         let replace = move |window: &mut Window, cx: &mut App| {
-            let Ok(dock_layout) = outgoing.update(cx, |view, _| {
+            let Ok((dock_layout, pending_opened_folder)) = outgoing.update(cx, |view, _| {
                 view.flush_dock_layout();
-                (!view.is_projectless_workbench()).then(|| view.dock_layout())
+                (
+                    (!view.is_projectless_workbench()).then(|| view.dock_layout()),
+                    view.pending_opened_folder.take(),
+                )
             }) else {
                 return;
             };
@@ -337,6 +376,7 @@ impl Foundation {
                     view.mark_dock_layout_dirty(cx);
                 }
                 view.terminal_environment = environment;
+                view.pending_opened_folder = pending_opened_folder;
             });
             window.replace_root(cx, |window, cx| Root::new(view, window, cx));
             window.set_window_title(&title);
@@ -347,12 +387,16 @@ impl Foundation {
             .into_iter()
             .map(|exit| track_exit(exit, cx))
             .collect();
+        self.project_switch_waiting = true;
         if exits.is_empty() {
             window.defer(cx, replace);
         } else {
-            self.project_switch_waiting = true;
+            // The exit signals come from worker threads outside GPUI's executor.
+            let reaped = cx.background_spawn(async move {
+                futures::executor::block_on(join_all(exits));
+            });
             cx.spawn_in(window, async move |this, cx| {
-                join_all(exits).await;
+                reaped.await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if !this.quit_started {
                         window.defer(cx, replace);

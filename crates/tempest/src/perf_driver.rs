@@ -3501,6 +3501,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-structure-nav" => Some(run_structure_nav),
         "perf-inlay" => Some(run_inlay),
         "perf-editor-view" => Some(editor_view::run_editor_view),
+        "perf-history" => Some(run_history),
         "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         _ => None,
     }
@@ -4653,5 +4654,107 @@ fn scroll_inlay(window: &mut Window, view: Entity<Foundation>) {
 }
 
 mod editor_view;
+
+#[test]
+fn the_in_memory_driver_routes_perf_history_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-history").unwrap();
+    let run = in_memory_workload(scene.name).expect("in-memory History driver");
+    assert!(std::ptr::fn_addr_eq(run, run_history as InMemoryWorkload));
+}
+
+fn run_history<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use measurement::HistoryPerfFixture;
+    use tempest_ui::state::measurement::HistoryReadings as Readings;
+
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_history(cx))
+                .unwrap_or_else(|| fail("the in-memory History fixture"));
+        })
+        .expect("History perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |_| history_measured(Readings::fixture_rendered),
+            "5,000 submitted History rows",
+        )
+        .await;
+        cx.update(|window, _| scroll_history(window, view.clone(), 1))
+            .expect("History scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| history_measured(|history| history.scroll_ms.len() == Readings::SCROLL_SAMPLES),
+            "300 submitted History scroll frames",
+        )
+        .await;
+
+        let scratch = tempfile::tempdir().expect("temporary History perf fixtures");
+        let path = scratch.path().to_owned();
+        let fixture = cx
+            .background_executor()
+            .spawn(async move { HistoryPerfFixture::prepare(path) })
+            .await
+            .unwrap_or_else(|error| fail(&error));
+        let external = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                view.read(cx)
+                    .measure_perf_history_external(&fixture)
+                    .unwrap_or_else(|| fail("the external snapshot handoff"))
+            })
+            .expect("History external snapshot window");
+        external
+            .await
+            .expect("History worker completion")
+            .unwrap_or_else(|error| fail(&error));
+        cx.background_executor()
+            .spawn(async move {
+                let result = fixture.snapshot_vcs();
+                drop(scratch);
+                result
+            })
+            .await
+            .unwrap_or_else(|error| fail(&error));
+
+        cx.update(|window, cx| {
+            require_foreground(window);
+            measurement::collect(cx);
+            view.read(cx)
+                .finish_perf_history()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("History perf shutdown");
+    })
+}
+
+fn history_measured(
+    check: impl FnOnce(&tempest_ui::state::measurement::HistoryReadings) -> bool,
+) -> bool {
+    measurement::record(|m| m.history.as_ref().is_some_and(check)).unwrap_or(false)
+}
+
+fn scroll_history(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    use tempest_ui::state::measurement::HistoryReadings;
+
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if history_measured(|history| history.scroll_ms.len() == HistoryReadings::SCROLL_SAMPLES) {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_history(step, cx))
+            .unwrap_or_else(|| fail("the active History list"));
+        scroll_history(window, view, step + 1);
+        window.refresh();
+    });
+}
 
 mod edit_assist;

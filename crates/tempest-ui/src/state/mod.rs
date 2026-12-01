@@ -162,6 +162,20 @@ pub mod wrap;
 
 pub mod sticky;
 
+pub mod local_history;
+
+pub(crate) mod history_run_menu;
+
+pub mod history_run_scenes;
+
+pub mod recent_changes;
+
+pub(crate) mod tsconfig;
+
+pub(crate) mod install_notice;
+
+pub const BRAND_MARK_PATH: &str = "brand/tempest-mark.svg";
+
 pub mod smart_paste;
 
 pub mod word_expansion;

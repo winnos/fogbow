@@ -18,7 +18,7 @@ use std::{
     fmt, fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -212,6 +212,49 @@ pub(super) fn check_destination(root: &Path, path: &Path) -> io::Result<()> {
     vacant(path)
 }
 
+pub(super) fn check_restore_destination(root: &Path, path: &Path) -> io::Result<()> {
+    if !path.strip_prefix(root).is_ok_and(|relative| {
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+    }) || !fs::symlink_metadata(root)?.is_dir()
+        || checked_path(root, path)? != path
+    {
+        return Err(io::Error::other("The restore path changed"));
+    }
+    vacant(path)
+}
+
+fn create_restore_parents(
+    root: &Path,
+    path: &Path,
+    created: &mut Vec<(PathBuf, Stamp)>,
+) -> io::Result<()> {
+    check_restore_destination(root, path)?;
+    let mut parent = root.to_owned();
+    let relative = path.parent().unwrap().strip_prefix(root).unwrap();
+    for component in relative.components() {
+        parent.push(component);
+        if checked_path(root, &parent)? != parent {
+            return Err(io::Error::other("The restore parent changed"));
+        }
+        match fs::symlink_metadata(&parent) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&parent)?;
+                created.push((parent.clone(), Stamp::at(&parent)?));
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "The restore parent is not a project directory",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_rename_destination(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     let result = check_destination(root, to);
     if result.is_ok() || from == to || from.parent() != to.parent() {
@@ -361,6 +404,7 @@ impl SaveRequest {
 pub struct Application {
     plan: EditPlan,
     entry: Entry,
+    restore_parents: Vec<(PathBuf, Stamp)>,
 }
 
 impl Application {
@@ -439,7 +483,18 @@ impl Application {
                     check_open_paths(documents, path)?;
                 } else {
                     check_merge_paths(documents, path)?;
-                    check_destination(&plan.root, path)?;
+                    if plan.restore_bytes.contains_key(path) {
+                        check_restore_destination(&plan.root, path)?;
+                        if documents
+                            .tabs
+                            .iter()
+                            .any(|doc| doc.view.is_none() && doc.matches_file_path(path))
+                        {
+                            return Err(io::Error::other("The restore destination is open"));
+                        }
+                    } else {
+                        check_destination(&plan.root, path)?;
+                    }
                     if let Some(copy) = &plan.tree_copy {
                         existing_at(&copy.from, &copy.stamp)?;
                         if !copy_tabs(documents, path).is_empty() {
@@ -479,11 +534,19 @@ impl Application {
     ) -> Result<Self, ApplyError> {
         Self::validate(&plan, documents)?;
         let entry = Entry::new(plan.label.clone(), plan.root.clone());
-        let mut application = Self { plan, entry };
+        let mut application = Self {
+            plan,
+            entry,
+            restore_parents: Vec::new(),
+        };
         if let Err(error) = application.apply_open(documents, now) {
             return Err(application.rollback_error(documents, now, error));
         }
         Ok(application)
+    }
+
+    pub(crate) fn plan(&self) -> &EditPlan {
+        &self.plan
     }
 
     fn apply_open(&mut self, documents: &mut Documents, now: Duration) -> Result<(), ApplyError> {
@@ -497,8 +560,21 @@ impl Application {
             let selections = doc.selections.clone();
             let moved = map_selections(&selections, &file.changes);
             let tx = Transaction::new(file.changes.clone(), selections, moved);
-            doc.apply(&tx, EditKind::Isolated, now)
-                .map_err(|reason| ApplyError::at(path, reason))?;
+            if let Some(revision) = &file.history_revision {
+                let ending = if revision
+                    .split_once('\n')
+                    .is_some_and(|(first, _)| first.ends_with('\r'))
+                {
+                    tempest_text::LineEnding::Crlf
+                } else {
+                    tempest_text::LineEnding::Lf
+                };
+                doc.apply_joined(&tx, None, Some(ending))
+                    .map_err(|reason| ApplyError::at(path, reason))?;
+            } else {
+                doc.apply(&tx, EditKind::Isolated, now)
+                    .map_err(|reason| ApplyError::at(path, reason))?;
+            }
             self.entry.files.push(FileRecord {
                 path: path.to_owned(),
                 before: Arc::from(file.before.serialize().into_bytes()),
@@ -519,6 +595,13 @@ impl Application {
     }
 
     pub fn write_disk(&mut self) -> Result<(), ApplyError> {
+        self.write_disk_with(|_, _| None::<fn()>)
+    }
+
+    pub(crate) fn write_disk_with<Receipt: FnOnce()>(
+        &mut self,
+        before_write: impl Fn(&Path, &[u8]) -> Option<Receipt>,
+    ) -> Result<(), ApplyError> {
         for file in &self.plan.files {
             let Target::Disk { .. } = &file.target else {
                 continue;
@@ -532,13 +615,21 @@ impl Application {
             if !line_endings_round_trip(&file.before, &before) {
                 return Err(ApplyError::at(path, SaveError::Conflict));
             }
-            let mut buffer = file.before.snapshot();
-            apply_to_buffer(&mut buffer, file.changes.clone())
-                .map_err(|reason| ApplyError::at(path, reason))?;
-            let after: Arc<[u8]> = buffer.serialize().into_bytes().into();
+            let after: Arc<[u8]> = if let Some(revision) = &file.history_revision {
+                Arc::from(revision.as_bytes())
+            } else {
+                let mut buffer = file.before.snapshot();
+                apply_to_buffer(&mut buffer, file.changes.clone())
+                    .map_err(|reason| ApplyError::at(path, reason))?;
+                buffer.serialize().into_bytes().into()
+            };
             let mut stamp = original.clone();
+            let receipt = before_write(path, &after);
             let result = write_bytes(path, &mut stamp, &before, &after);
             if result.is_ok() || stamp != original {
+                if let Some(receipt) = receipt {
+                    receipt();
+                }
                 self.entry.files.push(FileRecord {
                     path: path.to_owned(),
                     before,
@@ -600,11 +691,20 @@ impl Application {
     }
 
     pub fn apply_ops(&mut self) -> Result<(), ApplyError> {
+        self.apply_ops_with(|_, _| None::<fn()>, |_, _| None::<fn()>)
+    }
+
+    pub(crate) fn apply_ops_with<Write: FnOnce(), Rename: FnOnce()>(
+        &mut self,
+        before_write: impl Fn(&Path, &[u8]) -> Option<Write>,
+        before_rename: impl Fn(&Path, &Path) -> Option<Rename>,
+    ) -> Result<(), ApplyError> {
         for op in &self.plan.ops {
             let (path, _) = op.paths();
             if let Some(copy) = &self.plan.tree_copy {
-                let copied = publish_copy(&self.plan.root, copy, path, &self.plan.files)
-                    .map_err(|err| ApplyError::at(path, err))?;
+                let copied =
+                    publish_copy(&self.plan.root, copy, path, &self.plan.files, &before_write)
+                        .map_err(|err| ApplyError::at(path, err))?;
                 self.entry.resources.push(ResourceRecord {
                     op: op.clone(),
                     stamp: None,
@@ -617,21 +717,37 @@ impl Application {
                 FsOp::Rename { from, to } => {
                     let current = self.rename_baseline(from).verify()?;
                     check_rename_destination(&self.plan.root, from, to)
-                        .and_then(|()| file_ops::exclusive_rename(from, to))
                         .map_err(|err| ApplyError::at(path, err))?;
+                    let receipt = before_rename(from, to);
+                    file_ops::exclusive_rename(from, to)
+                        .map_err(|err| ApplyError::at(path, err))?;
+                    if let Some(receipt) = receipt {
+                        receipt();
+                    }
                     // Exclusive rename preserves the identity and metadata.
                     (current, None)
                 }
                 FsOp::Create { path } => {
-                    let mut buffer = Buffer::default();
-                    if let Some(file) = self.plan.files.iter().find(|file| file.key.path() == path)
-                    {
-                        apply_to_buffer(&mut buffer, file.changes.clone())
+                    let bytes = if let Some(bytes) = self.plan.restore_bytes.get(path) {
+                        create_restore_parents(&self.plan.root, path, &mut self.restore_parents)
                             .map_err(|err| ApplyError::at(path, err))?;
-                    }
-                    let bytes: Arc<[u8]> = buffer.serialize().into_bytes().into();
+                        bytes.clone()
+                    } else {
+                        let mut buffer = Buffer::default();
+                        if let Some(file) =
+                            self.plan.files.iter().find(|file| file.key.path() == path)
+                        {
+                            apply_to_buffer(&mut buffer, file.changes.clone())
+                                .map_err(|err| ApplyError::at(path, err))?;
+                        }
+                        buffer.serialize().into_bytes().into()
+                    };
+                    let receipt = before_write(path, &bytes);
                     let stamp = write_new(&self.plan.root, path, &bytes)
                         .map_err(|err| ApplyError::at(path, err))?;
+                    if let Some(receipt) = receipt {
+                        receipt();
+                    }
                     (stamp, Some(bytes))
                 }
             };
@@ -712,8 +828,15 @@ impl Application {
         documents: &mut Documents,
         now: Duration,
     ) -> Result<ReplayReport, ApplyError> {
-        self.entry
-            .replay(documents, Direction::Undo, ReplayMode::Rollback, now)
+        let result = self
+            .entry
+            .replay(documents, Direction::Undo, ReplayMode::Rollback, now);
+        for (path, created) in self.restore_parents.into_iter().rev() {
+            if Stamp::at(&path).is_ok_and(|current| current.same_item(&created)) {
+                let _ = fs::remove_dir(path);
+            }
+        }
+        result
     }
 
     fn rollback_error(
@@ -859,29 +982,32 @@ impl CopiedItem {
     }
 }
 
-fn publish_copy(
+fn publish_copy<Write: FnOnce()>(
     root: &Path,
     copy: &TreeCopy,
     path: &Path,
     edits: &[FilePlan],
+    before_write: &impl Fn(&Path, &[u8]) -> Option<Write>,
 ) -> io::Result<CopiedItem> {
     check_destination(root, path)?;
     existing_at(&copy.from, &copy.stamp)?;
     let stage = create_stage(path.parent().unwrap())?;
-    let result = stage_copy(root, copy, path, edits, &stage.join("item"));
+    let result = stage_copy(root, copy, path, edits, &stage.join("item"), before_write);
     let _ = fs::remove_dir_all(stage);
     result
 }
 
-fn stage_copy(
+fn stage_copy<Write: FnOnce()>(
     root: &Path,
     copy: &TreeCopy,
     path: &Path,
     edits: &[FilePlan],
     staged: &Path,
+    before_write: &impl Fn(&Path, &[u8]) -> Option<Write>,
 ) -> io::Result<CopiedItem> {
     copy_saved_item(&copy.from, staged)?;
     existing_at(&copy.from, &copy.stamp)?;
+    let mut receipts = Vec::new();
     for file in edits {
         let item = file_ops::renamed_path(file.key.path(), path, staged)
             .ok_or_else(|| io::Error::other("An import edit is outside the copy"))?;
@@ -893,12 +1019,17 @@ fn stage_copy(
             ));
         }
         apply_to_buffer(&mut buffer, file.changes.clone()).map_err(io::Error::other)?;
-        fs::write(item, buffer.serialize())?;
+        let after = buffer.serialize();
+        fs::write(item, &after)?;
+        receipts.extend(before_write(file.key.path(), after.as_bytes()));
     }
     let fingerprints = RandomState::new();
     let manifest = copy_manifest(staged, &fingerprints)?;
     check_destination(root, path)?;
     file_ops::exclusive_rename(staged, path)?;
+    for published in receipts {
+        published();
+    }
     Ok(CopiedItem {
         manifest,
         fingerprints,

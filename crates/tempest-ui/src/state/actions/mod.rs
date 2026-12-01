@@ -179,6 +179,17 @@ pub struct ActionContext {
     pub can_split: bool,
     pub editor_group_tab_count: Option<usize>,
     pub can_soft_wrap: bool,
+    pub history_target: bool,
+    pub history_revision: bool,
+    pub history_list_focused: bool,
+    pub history_selection: bool,
+    pub history_ready: bool,
+    pub history_view: bool,
+    pub run_file: bool,
+    pub run_file_available: bool,
+    pub compile_typescript: bool,
+    pub install_available: bool,
+    pub install_notice: bool,
     pub text_field_target: bool,
     pub editor_region: bool,
 }
@@ -713,6 +724,46 @@ fn can_move_tab(c: &ActionContext) -> bool {
 
 fn soft_wrap(c: &ActionContext) -> bool {
     active(c) && c.can_soft_wrap
+}
+
+fn history_target(c: &ActionContext) -> bool {
+    c.history_target
+}
+
+fn history_revision(c: &ActionContext) -> bool {
+    c.history_revision
+}
+
+fn history_selection(c: &ActionContext) -> bool {
+    c.history_selection
+}
+
+fn history_ready(c: &ActionContext) -> bool {
+    c.history_ready
+}
+
+fn can_open_recent_changes(c: &ActionContext) -> bool {
+    c.history_ready && !c.popup_open && !c.dialog_open && !c.composing
+}
+
+fn history_view(c: &ActionContext) -> bool {
+    c.history_view
+}
+
+fn run_file(c: &ActionContext) -> bool {
+    c.run_file && c.run_file_available && !c.composing && !c.dialog_open && !c.popup_open
+}
+
+fn compile_typescript(context: &ActionContext) -> bool {
+    context.compile_typescript
+}
+
+fn install_available(context: &ActionContext) -> bool {
+    context.install_available
+}
+
+fn install_notice(context: &ActionContext) -> bool {
+    context.install_notice
 }
 
 fn paste_simple(c: &ActionContext) -> bool {

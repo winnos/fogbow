@@ -689,6 +689,48 @@ fn the_gutter_menu_offers_debug_after_run(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_typescript_test_gutter_also_runs_the_file_with_node(cx: &mut TestAppContext) {
+    use crate::state::menu::Effect;
+
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = example(&fixture).with_extension("ts");
+    fs::rename(file.with_extension("js"), &file).unwrap();
+    let node = fixture.project.with_file_name("bin").join("node");
+    fs::write(
+        &node,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.1.0; else echo \"$1\" > ran-file; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+    let view = open(&fixture, &file, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+            assert_eq!(
+                rows.iter().map(|row| row.title()).collect::<Vec<_>>(),
+                ["Run 'adds'", "Debug 'adds'", "Run File with Node"]
+            );
+            assert!(rows[2].enabled);
+            view.menu_effect(Effect::Pick(2), window, cx);
+        });
+    });
+    crate::run_tests::wait(cx, |cx| {
+        view.read_with(cx, |view, _| {
+            view.runs
+                .model
+                .current()
+                .is_some_and(|run| matches!(run.state, crate::state::runs::State::Exited(_)))
+        })
+    });
+    assert_eq!(
+        fs::read_to_string(fixture.project.join("ran-file")).unwrap(),
+        "example.test.ts\n"
+    );
+}
+
+#[gpui::test]
 fn choosing_debug_launches_the_runner_entry_with_the_name_filter(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
     crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();

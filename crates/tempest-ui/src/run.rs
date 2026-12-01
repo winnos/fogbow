@@ -46,6 +46,9 @@ pub(crate) struct RunPanel {
     pub(crate) path_probe: Option<crate::run_environment::Probe>,
     pub scene: Option<(crate::state::scenes::Step, Instant)>,
     pub header_timer: Option<Task<()>>,
+    pub(crate) hooks: crate::run_hooks::State,
+    pub(crate) typescript: crate::run_typescript::State,
+    pub(crate) install: crate::install_notice::State,
 }
 
 pub(crate) struct Console {
@@ -68,6 +71,7 @@ impl Console {
 struct Control {
     killed: AtomicBool,
     killer: Mutex<Option<Killer>>,
+    capture: std::sync::OnceLock<crate::run_hooks::Capture>,
 }
 
 struct Process {
@@ -116,6 +120,7 @@ enum Update {
 
 impl RunPanel {
     pub(crate) fn kill_all(&mut self) -> Vec<BoxFuture<'static, ()>> {
+        self.hooks.clear();
         self.header_timer = None;
         self.model.clear();
         let mut exits: Vec<_> = self
@@ -168,7 +173,7 @@ impl Foundation {
     pub(crate) fn selected_run_identity(&self, entry: &RunConfiguration) -> Identity {
         match self.run_configs.selected {
             Some(Selection::Saved(_)) => Identity::Saved(entry.name.clone()),
-            _ => Identity::from(&entry.target),
+            _ => crate::run_hooks::temporary_identity(entry),
         }
     }
 
@@ -312,6 +317,7 @@ impl Foundation {
     }
 
     pub(crate) fn close_run(&mut self, id: RunId, cx: &mut Context<Self>) {
+        self.runs.hooks.forget(id);
         self.services.selection.removing(&self.runs.model, id);
         self.runs.model.remove(id);
         if let Some(console) = self.runs.consoles.remove(&id)
@@ -326,6 +332,7 @@ impl Foundation {
     }
 
     fn spawn_run(&mut self, id: RunId, cx: &mut Context<Self>) {
+        crate::run_hooks::sync_file_note(&mut self.runs, &self.run_configs, id);
         let run = self.runs.model.get_mut(id).unwrap();
         let root = self.project_root.clone().unwrap();
         let trust_dir = self
@@ -348,6 +355,7 @@ impl Foundation {
             let mut emulator = console.grid.emulator.lock();
             emulator.reset();
             emulator.advance(Stream::Stdout, b"\x1b[?25l");
+            self.runs.hooks.write_note(id, &target, &mut emulator);
         }
         console.grid.dirty.take();
         let grid = console.grid.clone();
@@ -358,6 +366,7 @@ impl Foundation {
             cx,
         );
         let control = Arc::new(Control::default());
+        self.runs.hooks.begin_capture(id, &control.capture);
         let (cancel, cancellation) = oneshot::channel();
         let (exited, exit) = oneshot::channel();
         let (updates, mut receiver) = mpsc::unbounded();
@@ -423,7 +432,9 @@ impl Foundation {
                 run.url.get_or_insert(url);
             }
             Update::Finished(state) => {
+                let finished = crate::run_hooks::finish_state(run, &state);
                 run.state = state;
+                self.run_finished(id, &finished, cx);
                 let console = self.runs.consoles.get_mut(&id).unwrap();
                 console.process = None;
                 if std::mem::take(&mut console.restart) && self.can_start_run() {
@@ -580,6 +591,7 @@ fn drain(
                 Event::Stdout(bytes) => (Stream::Stdout, bytes),
                 Event::Stderr(bytes) => (Stream::Stderr, bytes),
             };
+            crate::run_hooks::capture_stdout(control.capture.get(), stream, &bytes);
             if let Some(url) = urls.feed(stream, &bytes) {
                 let _ = updates.unbounded_send(Update::Url(url));
             }

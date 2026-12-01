@@ -73,6 +73,8 @@ use their defaults. For example:
 | `editor.softWrap.files` | `"*.md; *.markdown; *.txt; *.rst"` | Wrap matching file names by default. Separate globs with semicolons. |
 | `editor.stickyLines.enabled` | `true` | Pin enclosing scope headers at the top of the editor while scrolling. |
 | `editor.stickyLines.max` | `5` | Maximum number of pinned scope headers (1–10). |
+| `localHistory.maxAgeDays` | `7` | Integer from 1 through 365, in days |
+| `localHistory.maxSizeMB` | `256` | Integer from 16 through 4096, in MiB total for all projects |
 | `clipboard.history.size` | `25` | Integer from 1 through 2000. Number of copied texts kept for Paste from History. |
 | `clipboard.history.persist` | `false` | Boolean. Keep the clipboard history on disk between sessions. When false it stays in memory only. |
 <!-- /settings -->
@@ -486,6 +488,16 @@ expanded when recent projects are available.
 | `OpenInOtherSplit` | Open in Other Split | Unbound | Built |
 | `ColumnSelectionMode` | Column Selection Mode | `cmd-*` | Built |
 | `ToggleSoftWrap` | Soft Wrap | Unbound | Built |
+| `ShowHistory` | Show History | Unbound | Built |
+| `RevertToRevision` | Revert to This Revision | Unbound | Built |
+| `ShowHistoryForSelection` | Show History for Selection | Unbound | Built |
+| `PutLabel` | Put Label… | Unbound | Built |
+| `RecentChanges` | Recent Changes | `alt-shift-c` | Built |
+| `FilterHistory` | Filter Revisions | Unbound | Built |
+| `RunFile` | Run File | `ctrl-shift-r` | Built |
+| `CompileTypeScript` | Compile TypeScript | Unbound | Built |
+| `RunInstall` | Run Install | Unbound | Built |
+| `DismissInstallNotice` | Dismiss Install Notice | Unbound | Built |
 | `PasteSimple` | Paste Simple | `alt-shift-cmd-v` | Built |
 | `CyclicExpandWord` | Cyclic Expand Word | `alt-/` | Built |
 | `CyclicExpandWordBackward` | Cyclic Expand Word (Backward) | `alt-?` | Built |
@@ -692,6 +704,16 @@ toggling the setting re-enables automatic checks.
 
 [Compiler selection and project limits](format-and-lint.md#project-check)
 
+Choose **Compile TypeScript** from the Command Palette in a trusted project,
+or right-click a `tsconfig*.json` file in the Project tree to compile it directly.
+The project's compiler runs in the Run tool window with `--noEmit --pretty false`.
+Its completed diagnostics replace the rows in **Problems → Project Errors**.
+The header shows the selected configuration, for example `Compile: tsconfig.json`,
+even when the automatic check is off.
+The next automatic check after a save uses the chosen configuration for this
+project session. With project references, `tsc -p` can report TS6305 if the
+referenced outputs have yet to be built.
+
 ## Code quality bindings
 
 Choose **Edit → Fix All ESLint Problems** or search for the action in the command
@@ -749,3 +771,109 @@ Each split has its own override. Large File mode disables wrapping.
 Up and Down follow the rows you see. Command+Left, Command+Right, Home and End
 move to the edges of the current display row. Wraps preserve the file text and
 its logical line numbers.
+
+## Local History
+
+Tempest stores saved project file revisions under
+`~/Library/Application Support/Tempest/local-history/v1/`. Each project has an
+event log in `projects/`. File contents are stored once and shared across
+projects. Snapshots can contain sensitive text from the original files.
+
+`localHistory.maxAgeDays` sets the retention age. `localHistory.maxSizeMB` sets
+the size limit for all projects combined. Both settings reject 0. Tempest skips
+snapshots of files larger than 8 MiB and files containing NUL bytes or invalid
+UTF-8.
+
+Open **Local History** → **Show History** from the editor context menu, choose
+**Show History** on a file in the Project tree, or find **Show History** in the
+Command Palette. The History tab shows
+the file's revisions beside a diff against its current text, including unsaved
+edits. Expand a group of saves to compare its individual revisions. Use F7
+and ⇧F7 to move between changes.
+
+Select **Revert to This Revision** to replace the file's text, or click a
+chevron in the diff to revert just that change. A revert leaves an open file
+unsaved and writes a closed file to disk. Undo restores the previous text in
+one step. Local History records the text before the revert.
+
+Select text in one range and open **Local History** → **Show History for
+Selection**, or use the Command Palette. Tempest tracks the selected lines
+back through consecutive revisions and lists the stored edits that touched
+them. **Revert Selection** and the diff chevrons edit only the tracked lines.
+
+Choose **Local History** → **Put Label…** in the editor context menu or find
+**Put Label…** in the Command Palette to add a project-wide label. Type a
+single-line name and press Enter to record it, or Escape to close the card.
+
+Press ⌥⇧C or choose **Recent Changes** in the Command Palette to find project
+labels, refactorings, version control operations, reverts, and external
+changes. Type to filter by label or path. Select a result to open its revision
+or an expanded change group in Local History. Choose **Revert Group** to
+restore the stored versions of all files in that group.
+
+The default Option-Shift-C binding replaces typing **Ç** in Tempest while the
+shortcut is available. Press it again to close the popup.
+
+Click **Filter revisions** in a History tab or choose **Filter Revisions** from
+the Command Palette. Type any part of the stored file text to narrow the
+revisions. Folder history keeps change groups whose stored files contain the
+text. Press ↑ or ↓ to compare revisions while typing. Enter returns focus to
+the revision list and keeps the filter. Escape clears the text, and Escape on
+an empty field returns focus to the list.
+
+Local History pruning evicts expired revisions and removes the oldest remaining
+revisions as needed to meet the size limit, even when a file has only one revision.
+
+## Run and Compile TypeScript
+
+In a trusted project, choose **Run File** in the Command Palette, press
+Control-Shift-R, or choose **Run 'filename'** in the editor or Project tree
+context menu. Tempest runs the on-disk `.ts`, `.mts`, or `.cts` file from its
+nearest package folder and opens its console in **Run**. Non-test TypeScript
+files do not have a run gutter marker.
+
+Tempest uses Node.js type stripping by default on Node 22.18+ within the 22.x
+series and on Node 23.6 and later. It passes `--experimental-strip-types` on
+22.6–22.17 and 23.0–23.5. On older versions, it looks for a declared and
+installed project-local `tsx`, then `ts-node`. If neither is available, Tempest
+shows which tools or Node versions you can install.
+
+Node's built-in stripping requires explicit import extensions and ignores
+`tsconfig.json` paths. It cannot run TypeScript syntax that needs
+transformation, including enums, namespaces with runtime code, parameter
+properties, and decorators. Running `ts-node` in an ESM package requires its
+ESM loader. The Run console explains the chosen runner at the top.
+
+To use a different command, save the temporary configuration with **Save
+Configuration**, then edit its command line under **Edit Configurations**.
+**Run File** uses that command when you run the file again.
+
+**Compile TypeScript** in the Command Palette uses the only config in the
+nearest directory that contains one. When several configs could apply, the
+chooser lists project-relative paths closest to the active file first. Type to
+filter, use the arrow keys to select, and press Enter or click a row to compile
+it. Escape closes the chooser. You can also choose **Compile TypeScript** from
+the Project tree context menu on a `tsconfig*.json` file to compile it directly.
+
+## Install notice
+
+In a trusted project, Tempest checks the root package on open, on manifest or
+lockfile changes, and when an install in **Run** exits. npm, pnpm, and Yarn
+Classic look for `node_modules` and their respective install markers
+(`.package-lock.json`, `.modules.yaml`, and `.yarn-integrity`). Yarn Berry
+looks for `.yarn/install-state.gz` and supports projects that use Plug’n’Play
+without `node_modules`. A missing marker or a marker over two seconds older
+than the newest input is stale. pnpm includes `pnpm-workspace.yaml` in its
+inputs. Bun checks for `node_modules`.
+
+Tempest remembers the dependency fingerprint of a fresh or successful
+install. Missing `node_modules` brings the notice back even at that
+fingerprint, unless it was dismissed there. Dismissal also lasts across reopen
+for that fingerprint. Changing
+dependency fields or lockfile content can bring back the notice. Touches,
+scripts-only edits, and formatting preserve the fingerprint.
+
+Choose **Run Install** in the Command Palette or on the root `package.json`
+in the Project tree to run the detected manager in **Run**, including after
+dismissal. An install completed in a terminal clears the notice at the next
+check or when you choose **Run Install**.

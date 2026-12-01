@@ -248,6 +248,7 @@ pub struct Foundation {
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
     pub(crate) editor_aids_enabled: bool,
     pub(crate) editor_panes: crate::editor_groups::Panes,
+    pub(crate) pending_opened_folder: Option<PathBuf>,
     pub(crate) word_expansion: Option<crate::state::word_expansion::Session>,
     pub(crate) paste_history: Option<crate::paste_history::Session>,
     pub(crate) move_symbol: Option<crate::move_symbol::Session>,
@@ -473,6 +474,7 @@ impl Foundation {
             complete_after_accept: None,
             editor_aids_enabled: true,
             editor_panes: Default::default(),
+            pending_opened_folder: None,
             word_expansion: None,
             paste_history: None,
             move_symbol: None,
@@ -858,6 +860,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.attach_history_events(&project, cx);
         self.reset_git_project();
         self.project = Some(project);
         cx.notify();
@@ -1552,7 +1555,7 @@ impl Foundation {
         }
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
-        self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+        self.replace_dialog(Some(crate::state::dialog::Dialog::about(
             ActionId::About.spec().title.into(),
             format!("Tempest {}", env!("CARGO_PKG_VERSION")),
         )));
@@ -1914,6 +1917,7 @@ impl Render for Foundation {
         }
         self.clear_replaced_trash_prompt();
         self.sync_project_switch(window, cx);
+        self.replay_opened_folder_when_idle(window, cx);
         self.sync_vcs_cancel();
         self.sync_popup(cx);
         self.sync_find(window, cx);
@@ -3038,6 +3042,7 @@ impl Render for Foundation {
             .children(self.render_clone_dialog(a, cx))
             .children(self.render_symbol_rename_dialog(a, cx))
             .children(self.render_move_dialog(a, cx))
+            .children(self.render_install_notice(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }
@@ -3481,5 +3486,24 @@ impl Foundation {
             self.editor_aids_enabled = enabled;
             cx.notify();
         }
+    }
+}
+
+impl Foundation {
+    /// Handles a folder opened outside Tempest through the usual project switch.
+    pub fn request_opened_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_opened_folder = Some(path);
+        self.sync_opened_folder(window, cx);
+        cx.notify();
+    }
+
+    /// Supply a controlled tool search path before opening documents in a scene.
+    pub fn set_scene_language_server_path(&mut self, path: std::ffi::OsString) {
+        self.lsp_environment.path = path;
     }
 }
