@@ -412,6 +412,7 @@ fn enabled_rule_table() {
         PasteFromHistory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        PostfixTemplateSettings,
     ]
     .into_iter()
     .collect();
@@ -458,6 +459,7 @@ fn enabled_rule_table() {
         RecentLocations,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        PostfixTemplateSettings,
     ]
     .into_iter()
     .collect();
@@ -1733,6 +1735,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         TypeScriptServerSettings,
         CodeStyleSettings,
         SurroundWith,
+        PostfixTemplateSettings,
     ]
     .into_iter()
     .collect();
@@ -2223,4 +2226,12 @@ fn surround_with_is_registered_for_writable_script_editors() {
     assert!(spec.enabled(&context, true));
     context.read_only = true;
     assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn postfix_template_settings_is_an_unbound_palette_action() {
+    let spec = ActionId::PostfixTemplateSettings.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(spec.enabled(&ActionContext::default(), true));
 }

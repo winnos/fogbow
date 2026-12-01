@@ -472,3 +472,5 @@ mod surround;
 mod surround_tests;
 
 mod postfix;
+
+mod settings_postfix;

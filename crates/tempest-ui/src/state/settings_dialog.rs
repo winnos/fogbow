@@ -8,6 +8,7 @@ const INVALID_MEMORY: &str = "Enter a whole number of megabytes";
 pub enum Page {
     TypeScriptServer,
     CodeStyle,
+    PostfixTemplates,
 }
 
 pub struct SettingsDialog {
@@ -19,6 +20,9 @@ pub struct SettingsDialog {
     pub(crate) auto: bool,
     pub(crate) error: Option<String>,
     pub(crate) memory_scroll: Cell<f32>,
+    completion_expanded: bool,
+    pub(crate) postfix_selected: usize,
+    pub(crate) postfix_error: Option<String>,
 }
 
 impl SettingsDialog {
@@ -42,6 +46,9 @@ impl SettingsDialog {
             auto: setting_mb == 0,
             error: None,
             memory_scroll: Cell::default(),
+            completion_expanded: true,
+            postfix_selected: 0,
+            postfix_error: None,
         }
     }
 
@@ -73,6 +80,7 @@ impl SettingsDialog {
         match page {
             Page::CodeStyle => self.editor_expanded,
             Page::TypeScriptServer => self.languages_expanded,
+            Page::PostfixTemplates => self.completion_expanded,
         }
     }
 
@@ -80,6 +88,7 @@ impl SettingsDialog {
         let expanded = match page {
             Page::CodeStyle => &mut self.editor_expanded,
             Page::TypeScriptServer => &mut self.languages_expanded,
+            Page::PostfixTemplates => &mut self.completion_expanded,
         };
         *expanded = !*expanded;
     }

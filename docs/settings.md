@@ -525,6 +525,7 @@ expanded when recent projects are available.
 | `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
 | `CodeStyleSettings` | Code Style… | Unbound | Built |
 | `SurroundWith` | Surround With… | `alt-cmd-t` | Built |
+| `PostfixTemplateSettings` | Postfix Templates… | Unbound | Built |
 
 <!-- /actions -->
 

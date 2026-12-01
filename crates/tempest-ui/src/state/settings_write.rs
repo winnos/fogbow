@@ -95,6 +95,34 @@ fn edit_key(source: &str, key: &str, value: Option<String>) -> Result<String, Co
     Ok(edited)
 }
 
+pub(crate) fn toggle_postfix(
+    source: &str,
+    template: Option<&super::postfix::Template>,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let (key, value) = match template {
+        None => (
+            "editor.postfix.enabled",
+            (!before.postfix_enabled).to_string(),
+        ),
+        Some(template) => {
+            let mut keys = super::postfix::disabled(&before.postfix_disabled);
+            if !keys.remove(template.key) {
+                keys.insert(template.key);
+            }
+            let mut keys: Vec<_> = keys.into_iter().collect();
+            keys.sort_unstable();
+            (
+                "editor.postfix.disabled",
+                serde_json::to_string(&keys.join(";")).expect("JSON string"),
+            )
+        }
+    };
+    let edited = edit_key(source, key, Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 fn punctuation(source: &str, span: Range<usize>, token: u8) -> Option<usize> {
     let end = span.end;
     let mut rest = &source[span];

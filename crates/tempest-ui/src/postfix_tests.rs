@@ -258,3 +258,30 @@ fn chooser_selects_the_outer_expression_at_each_matching_caret(cx: &mut TestAppC
     assert_eq!(h.text(), source);
     h.shutdown();
 }
+
+#[gpui::test]
+fn disabling_a_template_on_its_settings_page_removes_its_completion_row(cx: &mut TestAppContext) {
+    let mut h = setup(cx, "ready.if", &["ifValue"]);
+    let config = tempfile::tempdir().unwrap();
+    h.owner.update(&mut h.v, |view, _| {
+        view.config_directory = Some(config.path().to_owned());
+    });
+    h.open();
+    wait(&mut h, ".if");
+    h.v.dispatch_action(crate::actions::PostfixTemplateSettings);
+    h.frame();
+    h.v.simulate_keystrokes("down space escape");
+    h.open();
+    h.until(|view| {
+        let list = view
+            .documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .unwrap();
+        !list.postfix_pending && labels(list) == ["ifValue"]
+    });
+    h.shutdown();
+}

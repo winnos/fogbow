@@ -710,3 +710,43 @@ fn ime_text_goes_to_the_memory_field_even_with_the_debug_console_focused_behind_
         );
     });
 }
+
+#[gpui::test]
+fn postfix_settings_append_their_group_and_persist_keyboard_toggles(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("settings.json");
+    std::fs::write(
+        &path,
+        "{\n  // keep\n  \"editor.postfix.disabled\": \"log\",\n}\n",
+    )
+    .unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.update(|view, _, cx| {
+        view.config_directory = Some(config.path().to_owned());
+        view.apply_settings(crate::foundation::read_settings(config.path()), cx);
+    });
+    open(&mut work);
+    let languages = work.bounds("settings-languages-group").unwrap();
+    let completion = work.bounds("settings-completion-group").unwrap();
+    assert!(completion.origin.y >= languages.bottom());
+    work.click("settings-postfix-templates");
+    assert!(work.bounds("settings-postfix-page").is_some());
+    assert!(work.bounds("settings-postfix-row-1").is_some());
+    work.keys("down space");
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(stored.contains("// keep"));
+    assert!(stored.contains("\"if;log\""));
+    work.read(|view, _| {
+        assert_eq!(view.settings.postfix_disabled, "if;log");
+        assert_eq!(view.settings_dialog.as_ref().unwrap().postfix_selected, 1);
+    });
+    work.keys("up space");
+    work.read(|view, _| assert!(!view.settings.postfix_enabled));
+    let source = std::fs::read_to_string(&path).unwrap();
+    let loaded = settings::load(&settings::Settings::default(), Some(&source)).unwrap();
+    assert!(!loaded.postfix_enabled);
+    assert_eq!(loaded.postfix_disabled, "if;log");
+    work.keys("space escape");
+    assert!(work.read(|view, _| view.settings.postfix_enabled));
+}

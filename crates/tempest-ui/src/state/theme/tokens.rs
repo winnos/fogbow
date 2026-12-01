@@ -423,6 +423,7 @@ tokens!(Metric {
     settings_dialog_page_list_width: f32 => "settings-dialog.page-list.width",
     refactor_gen_popup_width: f32 => "refactor-gen.popup.width",
     refactor_gen_popup_mnemonic_width: f32 => "refactor-gen.popup.mnemonic.width",
+    settings_postfix_key_width: f32 => "settings-postfix.key.width",
 });
 
 tokens!(UiFont {
