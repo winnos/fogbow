@@ -401,3 +401,33 @@ pub mod install_notice;
 mod install_notice_tests;
 
 mod about;
+
+#[cfg(test)]
+mod smart_paste_tests;
+
+mod paste_simple;
+
+mod word_expansion;
+#[cfg(test)]
+mod word_expansion_tests;
+
+pub mod clipboard_history;
+#[cfg(test)]
+mod clipboard_history_tests;
+
+#[cfg(target_os = "macos")]
+mod pasteboard;
+
+mod paste_history;
+#[cfg(test)]
+mod paste_history_tests;
+
+mod move_symbol;
+#[cfg(test)]
+mod move_symbol_tests;
+
+pub mod assist_scenes;
+#[cfg(test)]
+mod assist_scenes_tests;
+
+mod assist_perf;

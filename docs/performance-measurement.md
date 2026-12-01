@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-edit-assist]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1664,3 +1664,26 @@ Git worktree and times the same capped snapshot used before Checkout and Update.
 
 All five readings are informational. The harness requires a completed workload
 and all sample sets. Compile TypeScript uses the existing Problems tree rows.
+
+## Edit assist
+
+Run `scripts/perf.sh <label> perf-edit-assist` with the frozen binary, the
+pinned TypeScript checkout and the prepared `fixtures/ts-sample` fixture. The
+driver opens `perf/huge.js` from the source checkout and inserts the word-cycle
+candidates in memory. It opens the copied `stress/` directory as the project so
+its 5,000 TypeScript files are eligible for the chooser. One file is the source,
+leaving 4,999 destinations after the chooser removes it.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `word_expansion_press_p95` | 100 Option-slash presses to submission with the expanded word | 10 ms |
+| `word_expansion_exhaust_ms` | One expansion handler call for a prefix with no match within the scan budget | 100 ms |
+| `paste_history_filter_keystroke_p95` | 100 keys alternating between one match and zero matches to submission with the current query's results | 10 ms |
+| `paste_history_scroll_frame_p95` | Draw start to submission for 300 frames that move the full history list | 10 ms |
+| `move_chooser_filter_keystroke_p95` | 100 keys to submission with the current query's matches over 4,999 TypeScript destinations | 10 ms |
+
+The history fixture seeds 2,000 distinct 64 KiB entries in memory. The filter
+checks each entry's bounded search prefix. The first query warms the search keys
+before sampling. The scenario uses the fixed pasteboard probe and leaves the
+system clipboard and history store untouched. All five readings are
+informational and appear as `NOT MEASURED` when the scenario is omitted.

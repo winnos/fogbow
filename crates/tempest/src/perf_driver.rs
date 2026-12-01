@@ -3502,6 +3502,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-inlay" => Some(run_inlay),
         "perf-editor-view" => Some(editor_view::run_editor_view),
         "perf-history" => Some(run_history),
+        "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         _ => None,
     }
 }
@@ -4755,3 +4756,5 @@ fn scroll_history(window: &mut Window, view: Entity<Foundation>, step: usize) {
         window.refresh();
     });
 }
+
+mod edit_assist;

@@ -833,6 +833,13 @@ EDITOR_VIEW_INFORMATIONAL_ROWS = {
     'column_block_keystroke_p95': 10,
     'split_scroll_frame_p95': 10,
 }
+EDIT_ASSIST_INFORMATIONAL_ROWS = {
+    'word_expansion_press_p95': 10,
+    'word_expansion_exhaust_ms': 100,
+    'paste_history_filter_keystroke_p95': 10,
+    'paste_history_scroll_frame_p95': 10,
+    'move_chooser_filter_keystroke_p95': 10,
+}
 
 def fold_readings(record):
     if record is None:
@@ -1212,6 +1219,39 @@ def history_readings(record):
     if not search_timing(vcs):
         raise RuntimeError('history_vcs_snapshot_ms requires a valid timing')
     values['history_vcs_snapshot_ms'] = vcs
+    return values
+
+
+def edit_assist_readings(record):
+    if record is None:
+        return dict.fromkeys(EDIT_ASSIST_INFORMATIONAL_ROWS)
+    workload = record.get('edit_assist') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-edit-assist requires a completed workload record')
+    for field, expected, description in [
+        ('history_entries', 2000, '2000 history entries'),
+        ('history_entry_bytes', 65536, 'history entries of 65536 bytes each'),
+        ('chooser_files', 4999, '4999 chooser files'),
+    ]:
+        count = workload.get(field)
+        if type(count) is not int or count != expected:
+            raise RuntimeError(f'perf-edit-assist requires {description}')
+    exhaust = workload.get('word_expansion_exhaust_ms')
+    if not search_timing(exhaust):
+        raise RuntimeError('word_expansion_exhaust_ms has an invalid timing')
+    values = {'word_expansion_exhaust_ms': exhaust}
+    for name, field, minimum in [
+        ('word_expansion_press_p95', 'word_expansion_press_ms', 100),
+        ('paste_history_filter_keystroke_p95', 'paste_history_filter_ms', 100),
+        ('paste_history_scroll_frame_p95', 'paste_history_scroll_ms', 300),
+        ('move_chooser_filter_keystroke_p95', 'move_chooser_filter_ms', 100),
+    ]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
 
 
@@ -1625,7 +1665,8 @@ def compare(limits, values, snippet=None):
                             *STRUCTURE_NAV_INFORMATIONAL_ROWS.items(),
                             *INLAY_INFORMATIONAL_ROWS.items(),
                             *EDITOR_VIEW_INFORMATIONAL_ROWS.items(),
-                            *HISTORY_INFORMATIONAL_ROWS.items()]:
+                            *HISTORY_INFORMATIONAL_ROWS.items(),
+                            *EDIT_ASSIST_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1647,7 +1688,8 @@ def compare(limits, values, snippet=None):
               or name in STRUCTURE_NAV_INFORMATIONAL_ROWS
               or name in INLAY_INFORMATIONAL_ROWS
               or name in EDITOR_VIEW_INFORMATIONAL_ROWS
-              or name in HISTORY_INFORMATIONAL_ROWS) and name in values:
+              or name in HISTORY_INFORMATIONAL_ROWS
+              or name in EDIT_ASSIST_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1710,7 +1752,7 @@ def arguments():
                                       'perf-json-validate',
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
-                                      'perf-editor-view', 'perf-history'}:
+                                      'perf-editor-view', 'perf-history', 'perf-edit-assist'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1811,6 +1853,8 @@ def run_diagnostic(destination, fixture, identity, window, options, display):
     file = (options.file or 'src/compiler/checker.ts') if scenario == 'perf-file' else None
     memory = (options.memory_kind or 'large') if scenario == 'perf-memory' else None
     path = fixture if memory == 'sample' or (file and file.startswith('perf/')) else LARGE
+    if scenario == 'perf-edit-assist':
+        path = fixture / 'stress'
     record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
                                              display=display, window=window, fresh_since=fresh, diagnostic=options),
                       destination, scenario, window)
@@ -1857,6 +1901,7 @@ def run_set(destination, scenarios, identity, window, options):
     inlay = None
     editor_view = None
     history = None
+    edit_assist = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1882,6 +1927,8 @@ def run_set(destination, scenarios, identity, window, options):
             projects = [('large', LARGE)] if scenario != 'perf-structure-nav' else []
             if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
                 projects.append(('sample', fixture))
+            if scenario == 'perf-edit-assist':
+                projects = [('stress', fixture / 'stress')]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -1915,6 +1962,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-inlay': inlay = result
                 elif scenario == 'perf-editor-view': editor_view = result
                 elif scenario == 'perf-history': history = result
+                elif scenario == 'perf-edit-assist': edit_assist = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1940,6 +1988,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(inlay_readings(inlay))
     values.update(editor_view_readings(editor_view))
     values.update(history_readings(history))
+    values.update(edit_assist_readings(edit_assist))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

@@ -166,7 +166,7 @@ pub struct ActionContext {
     pub can_rename_symbol: bool,
     pub symbol_rename_active: bool,
     pub rename_dialog_text: bool,
-    pub refactor_families: Option<u8>,
+    pub refactor_families: Option<u16>,
     pub tree_item_selected: bool,
     pub move_dialog_text: bool,
     pub problems_window_focused: bool,
@@ -190,6 +190,8 @@ pub struct ActionContext {
     pub compile_typescript: bool,
     pub install_available: bool,
     pub install_notice: bool,
+    pub text_field_target: bool,
+    pub editor_region: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -232,6 +234,7 @@ impl ActionSpec {
                 | ActionId::Cut
                 | ActionId::Copy
                 | ActionId::Paste
+                | ActionId::PasteSimple
                 | ActionId::SelectAll
         );
         (!context.dialog_open
@@ -761,4 +764,16 @@ fn install_available(context: &ActionContext) -> bool {
 
 fn install_notice(context: &ActionContext) -> bool {
     context.install_notice
+}
+
+fn paste_simple(c: &ActionContext) -> bool {
+    writable(c) && (c.editor_region || c.text_field_target)
+}
+
+fn paste_from_history(c: &ActionContext) -> bool {
+    writable(c) && c.editor_region
+}
+
+fn move_symbol(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Move)
 }

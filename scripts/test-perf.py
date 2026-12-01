@@ -2448,6 +2448,120 @@ class HistoryTests(unittest.TestCase):
             self.assertIn('history_vcs_snapshot_ms | informational | 1234.000 ms', table)
 
 
+class EditAssistTests(unittest.TestCase):
+    def record(self):
+        return {'edit_assist': {
+            'complete': True,
+            'history_entries': 2000,
+            'history_entry_bytes': 65536,
+            'chooser_files': 4999,
+            'word_expansion_press_ms': list(range(1, 101)),
+            'word_expansion_exhaust_ms': 42,
+            'paste_history_filter_ms': [3] * 100,
+            'paste_history_scroll_ms': [4] * 285 + [40] * 15,
+            'move_chooser_filter_ms': [7] * 100,
+        }}
+
+    def test_edit_assist_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-edit-assist', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'assist', 'perf-edit-assist']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-edit-assist'])
+
+    def test_edit_assist_readings_use_their_samples(self):
+        self.assertEqual(perf.edit_assist_readings(self.record()), {
+            'word_expansion_press_p95': 95,
+            'word_expansion_exhaust_ms': 42,
+            'paste_history_filter_keystroke_p95': 3,
+            'paste_history_scroll_frame_p95': 4,
+            'move_chooser_filter_keystroke_p95': 7,
+        })
+
+    def test_edit_assist_rows_are_informational_with_thresholds(self):
+        values = dict.fromkeys(perf.edit_assist_readings(self.record()), 101)
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            threshold = 100 if name == 'word_expansion_exhaust_ms' else 10
+            self.assertIn(f'{name} | informational | 101.000 ms | informational; '
+                          f'above report threshold {threshold} ms', rows)
+
+    def test_edit_assist_rejects_incomplete_or_invalid_records(self):
+        for field, value, message in [
+            ('complete', False, 'completed workload'),
+            ('history_entries', 1999, '2000 history entries'),
+            ('history_entry_bytes', 4096, '65536 bytes'),
+            ('chooser_files', 4998, '4999 chooser files'),
+            ('chooser_files', 4999.0, '4999 chooser files'),
+            ('word_expansion_press_ms', [1] * 99, 'at least 100 valid samples'),
+            ('word_expansion_exhaust_ms', float('inf'), 'invalid timing'),
+            ('paste_history_filter_ms', [1] * 99 + [True], 'invalid timings'),
+            ('paste_history_scroll_ms', [1] * 299, 'at least 300 valid samples'),
+            ('move_chooser_filter_ms', [1] * 99 + [float('nan')], 'invalid timings'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['edit_assist'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.edit_assist_readings(record)
+
+    def test_edit_assist_rows_are_not_measured_when_omitted(self):
+        values = perf.edit_assist_readings(None)
+        self.assertEqual(values, dict.fromkeys(perf.edit_assist_readings(self.record())))
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            self.assertIn(f'{name} | informational | n/a | NOT MEASURED', rows)
+
+    def test_run_set_uses_the_copied_stress_folder_as_the_project(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            stress = base / 'fixtures/ts-sample/stress'
+            stress.mkdir(parents=True)
+            source = 'export const value = 0;\n'
+            (stress / 'entry-00000.ts').write_text(source)
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+            (base / 'scripts').mkdir()
+            (base / 'scripts/perf-targets.txt').touch()
+            display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
+
+            def commands(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            def run(scenario, project, *args, **kwargs):
+                self.assertEqual(scenario, 'perf-edit-assist')
+                self.assertEqual(project.name, 'stress')
+                self.assertNotEqual(project, stress)
+                self.assertEqual((project / 'entry-00000.ts').read_text(), source)
+                return self.record()
+
+            with patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=commands), \
+                    patch.object(perf, 'run', side_effect=run) as launch, \
+                    perf.Window('edit-assist', 1) as window:
+                scenarios = ['perf-edit-assist']
+                identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+                options = SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False,
+                                          scenarios=scenarios, file=None, memory_kind=None)
+                table, missed = perf.run_set(
+                    base, scenarios, identity, window, options)
+                options.diagnostic = True
+                diagnostic = perf.run_set(base, scenarios, identity, window, options)
+            self.assertEqual(launch.call_count, 4)
+            self.assertEqual(diagnostic['record'], self.record())
+            self.assertFalse(missed)
+            self.assertIn('paste_history_scroll_frame_p95 | informational | 4.000 ms', table)
+
+
 if __name__ == '__main__':
     import sys
 

@@ -137,12 +137,19 @@ fn initialize_carries_forced_tsserver_path_when_given() {
     server.forced_tsserver_path = Some("/external/TypeScript/lib/tsserver.js".into());
     assert_eq!(
         initialize_params(&options(Path::new("/test")), &server)["initializationOptions"],
-        json!({"maxTsServerMemory":4096,"tsserver":{"path":"/external/TypeScript/lib/tsserver.js"}})
+        json!({"maxTsServerMemory":4096,"supportsMoveToFileCodeAction":true,"tsserver":{"path":"/external/TypeScript/lib/tsserver.js"}})
     );
     assert!(
         initialize_params(&options(Path::new("/test")), &found())["initializationOptions"]
             .get("tsserver")
             .is_none()
+    );
+}
+#[test]
+fn initialize_opts_in_to_move_to_file() {
+    assert_eq!(
+        initialize_params(&options(Path::new("/test")), &found())["initializationOptions"]["supportsMoveToFileCodeAction"],
+        true
     );
 }
 #[test]

@@ -119,6 +119,10 @@ pub fn rank<'a>(query: &str, candidates: impl IntoIterator<Item = &'a str>) -> V
     results
 }
 
+pub fn fold_text(text: &str) -> String {
+    fold(text, 0).text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -249,6 +249,9 @@ pub struct Foundation {
     pub(crate) editor_aids_enabled: bool,
     pub(crate) editor_panes: crate::editor_groups::Panes,
     pub(crate) pending_opened_folder: Option<PathBuf>,
+    pub(crate) word_expansion: Option<crate::state::word_expansion::Session>,
+    pub(crate) paste_history: Option<crate::paste_history::Session>,
+    pub(crate) move_symbol: Option<crate::move_symbol::Session>,
 }
 
 impl Foundation {
@@ -266,6 +269,22 @@ impl Foundation {
                 this.cancel_symbol_rename(cx);
                 this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
+            }
+        })
+        .detach();
+        cx.on_blur(&focus_handle, window, |this, _, _| {
+            this.end_word_expansion()
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.end_word_expansion();
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                crate::clipboard_history::sync(cx);
             }
         })
         .detach();
@@ -456,6 +475,9 @@ impl Foundation {
             editor_aids_enabled: true,
             editor_panes: Default::default(),
             pending_opened_folder: None,
+            word_expansion: None,
+            paste_history: None,
+            move_symbol: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -633,6 +655,7 @@ impl Foundation {
             Ok(settings) => {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 crate::theme_adapter::apply_settings(&settings, cx);
+                crate::clipboard_history::apply_settings(&settings, cx);
                 self.settings = settings;
                 self.settings_error = None;
                 if tsdk_changed && self.lsp_session.is_some() {
@@ -763,6 +786,7 @@ impl Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         self.break_edit_run();
+        self.word_expansion = None;
         self.focus.set(region);
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| {
@@ -1418,6 +1442,14 @@ impl Foundation {
                         "Type a file name"
                     } else if view.attach_picker_live() {
                         crate::attach_picker::QUERY_PLACEHOLDER
+                    } else if view.paste_history().is_some() {
+                        "Filter clipboard history"
+                    } else if let Some(session) = view.move_symbol() {
+                        if session.path_mode {
+                            "Project-relative file path"
+                        } else {
+                            "Filter destination files"
+                        }
                     } else {
                         "Type a command name"
                     };
@@ -1679,6 +1711,8 @@ impl Foundation {
             can_reveal: self.can_reveal,
             dock_visible: self.dock.any_visible(),
             dock_focused: self.dock_focused(),
+            text_field_target: self.text_target().is_some(),
+            editor_region: self.focus.owns(FocusRegion::Editor),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
@@ -2031,6 +2065,9 @@ impl Render for Foundation {
             .map(|el| crate::editor_groups::register(el, &context, cx))
             .map(|el| crate::column::register(el, &context, cx))
             .map(|el| crate::soft_wrap::register(el, &context, cx))
+            .map(|el| crate::paste_simple::register(el, &context, cx))
+            .map(|el| crate::word_expansion::register(el, &context, cx))
+            .map(|el| crate::paste_history::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2798,6 +2835,20 @@ impl Render for Foundation {
                 }
                 if event.keystroke.key == "escape"
                     && this.recent_locations().is_some()
+                    && this.popup_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.paste_history().is_some()
+                    && this.popup_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.move_symbol().is_some()
                     && this.popup_key(event, window, cx)
                 {
                     cx.stop_propagation();

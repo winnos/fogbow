@@ -234,7 +234,7 @@ fn preferred_fixes_lead_sections_and_duplicate_or_disabled_actions_are_dropped(
                 fix,
                 error,
                 disabled,
-                inline(&path, "Move to a new file", "refactor.move.newFile", "var"),
+                inline(&path, "Inline function", "refactor.inline.function", "var"),
                 inline(
                     &path,
                     "Inline declaration",

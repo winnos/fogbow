@@ -427,14 +427,16 @@ impl Foundation {
                     });
                 }
             }
-            ActionId::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(
-                path.to_string_lossy().into_owned(),
-            )),
+            ActionId::CopyPath => crate::clipboard_history::write(
+                ClipboardItem::new_string(path.to_string_lossy().into_owned()),
+                cx,
+            ),
             ActionId::CopyRelativePath => {
                 if let Some(path) = root.and_then(|root| relative_path(&root, &path)) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        path.to_string_lossy().into_owned(),
-                    ));
+                    crate::clipboard_history::write(
+                        ClipboardItem::new_string(path.to_string_lossy().into_owned()),
+                        cx,
+                    );
                 }
             }
             ActionId::RevealInFinder => cx.reveal_path(&path),

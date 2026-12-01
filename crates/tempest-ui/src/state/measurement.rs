@@ -1908,6 +1908,8 @@ pub struct Measurement {
     pub editor_view: Option<EditorViewReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_assist: Option<EditAssistReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2447,6 +2449,9 @@ impl Measurement {
         }
         if let Some(editor_view) = &mut self.editor_view {
             editor_view.submitted(draw_start, submitted);
+        }
+        if let Some(edit_assist) = &mut self.edit_assist {
+            edit_assist.submitted(draw_start, submitted);
         }
     }
     pub fn memory(&mut self, name: String, resident_mb: f64) {
@@ -4515,3 +4520,6 @@ fn history_samples_require_a_submitted_list_with_a_changed_scroll_offset() {
     m.submitted(15., 16., None, None);
     assert_eq!(m.history.unwrap().scroll_ms, [2.]);
 }
+
+mod edit_assist;
+pub use edit_assist::{EditAssistReadings, EditAssistSample};

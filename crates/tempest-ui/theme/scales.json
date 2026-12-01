@@ -288,6 +288,8 @@
     "recent-locations.snippet.lines": 4,
     "history.list.width": 300,
     "notice.card.width": 320,
-    "welcome.mark.size": 48
+    "welcome.mark.size": 48,
+    "paste-history.width": 680,
+    "paste-history.preview.lines": 8
   }
 }

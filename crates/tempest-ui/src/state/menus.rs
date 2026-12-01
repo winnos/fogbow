@@ -120,6 +120,8 @@ pub const MENUS: &[Menu] = &[
             A(Cut),
             A(Copy),
             A(Paste),
+            A(PasteFromHistory),
+            A(PasteSimple),
             A(SelectAll),
             A(ColumnSelectionMode),
             S,
@@ -210,6 +212,7 @@ pub const MENUS: &[Menu] = &[
             A(InlineSymbol),
             A(ConvertExport),
             A(ConvertParametersToObject),
+            A(MoveSymbol),
         ],
     },
     Menu {
@@ -261,9 +264,11 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(MENUS[2].rows[7], A(ColumnSelectionMode)));
+        assert!(matches!(MENUS[2].rows[6], A(PasteFromHistory)));
+        assert!(matches!(MENUS[2].rows[7], A(PasteSimple)));
+        assert!(matches!(MENUS[2].rows[9], A(ColumnSelectionMode)));
         assert!(matches!(
-            MENUS[2].rows[9],
+            MENUS[2].rows[11],
             Submenu {
                 title: Heading::Action(Find),
                 ..
@@ -321,6 +326,8 @@ mod tests {
                 Cut,
                 Copy,
                 Paste,
+                PasteFromHistory,
+                PasteSimple,
                 SelectAll,
                 ColumnSelectionMode,
                 Find,
@@ -375,6 +382,7 @@ mod tests {
                 InlineSymbol,
                 ConvertExport,
                 ConvertParametersToObject,
+                MoveSymbol,
                 RunSelected,
                 Stop,
                 Rerun,
