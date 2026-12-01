@@ -1,6 +1,6 @@
 //! Indent pasted text relative to its landing position.
 use super::{documents::Indentation, indent};
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 use tempest_text::Buffer;
 
 pub(crate) const MAX_INDENT_GROWTH: usize = 4 * 1024 * 1024;
@@ -13,7 +13,7 @@ pub struct Landing {
 
 pub struct PasteAdjustment<'a> {
     pub(crate) text: Cow<'a, str>,
-    pub(crate) clear_to: Option<usize>,
+    pub(crate) blank_indent: Option<Range<usize>>,
 }
 
 pub fn adjust<'a>(
@@ -25,7 +25,7 @@ pub fn adjust<'a>(
 ) -> PasteAdjustment<'a> {
     let unchanged = || PasteAdjustment {
         text: Cow::Borrowed(text),
-        clear_to: None,
+        blank_indent: None,
     };
     if !landing.linewise && !text.contains('\n') {
         return unchanged();
@@ -39,17 +39,14 @@ pub fn adjust<'a>(
             .map(|line| (line, leading_indent(line.bytes(), tab_width)))
     };
     // A selection can start after the first line's indentation.
-    let Some(reference) = source_lines()
+    let reference = source_lines()
         .enumerate()
         .filter(|&(index, (line, indent))| {
             !line[indent.bytes..].chars().all(char::is_whitespace)
                 && (index > 0 || landing.linewise || indent.bytes > 0)
         })
         .map(|(_, (_, indent))| indent.columns)
-        .min()
-    else {
-        return unchanged();
-    };
+        .min();
 
     let row = buffer.byte_to_line(landing.at);
     let row_start = buffer.line_to_byte(row);
@@ -68,6 +65,11 @@ pub fn adjust<'a>(
             }
         }
     }
+    let blank_indent = (blank && !landing.linewise).then_some(row_start..row_start + indent.bytes);
+    if reference.is_none() && blank_indent.is_none() {
+        return unchanged();
+    }
+    let reference = reference.unwrap_or(0);
     let in_indent = offset <= indent.bytes;
     let target = if blank {
         blank_line_indent(buffer, row, style, tab_width).unwrap_or(indent.columns)
@@ -82,20 +84,14 @@ pub fn adjust<'a>(
         !indent.has_tab
     };
     let trailing_newline = text.ends_with('\n');
-    let clear_to =
-        (blank && trailing_newline && !landing.linewise).then_some(row_start + indent.bytes);
     // A replacement can carry the landing indentation onto its final line.
     let trailing_indent = if trailing_newline && !landing.linewise && in_indent && !blank {
         target
     } else {
         0
     };
-    let first_line_indent = if blank {
-        target.saturating_sub(caret_column)
-    } else {
-        0
-    };
 
+    let first_line_indent = if blank { target } else { 0 };
     let shifted_lines = || {
         source_lines().enumerate().map(|(index, (line, indent))| {
             let columns = if line[indent.bytes..].chars().all(char::is_whitespace) {
@@ -116,7 +112,7 @@ pub fn adjust<'a>(
     {
         return PasteAdjustment {
             text: Cow::Borrowed(text),
-            clear_to,
+            blank_indent,
         };
     }
 
@@ -161,7 +157,7 @@ pub fn adjust<'a>(
     }
     PasteAdjustment {
         text: Cow::Owned(result),
-        clear_to,
+        blank_indent,
     }
 }
 

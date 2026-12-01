@@ -220,3 +220,66 @@ fn paste_simple_of_a_whole_line_copy_inserts_it_above_verbatim(cx: &mut TestAppC
         "one undo did not restore the document"
     );
 }
+
+#[gpui::test]
+fn smart_paste_replaces_the_entire_indent_of_a_blank_landing(cx: &mut TestAppContext) {
+    for (original, prefix, at, payload, expected) in [
+        (
+            "def f():\n    \n",
+            "def f():\n",
+            4,
+            "x = 1\ny = 2\n",
+            "x = 1\ny = 2\n\n",
+        ),
+        (
+            "start();\n    \nend();\n",
+            "start();\n",
+            4,
+            "one\ntwo\n",
+            "one\ntwo\n\nend();\n",
+        ),
+        (
+            "start();\n    \nend();\n",
+            "start();\n",
+            2,
+            "one\n\n",
+            "one\n\n\nend();\n",
+        ),
+    ] {
+        let (_temp, owner, mut v) = setup(cx, original.as_bytes());
+        owner.update(&mut v, |view, cx| {
+            view.select_at(prefix.len() + at, false, false, cx)
+        });
+        copy_text(&mut v, payload);
+        v.simulate_keystrokes("cmd-v");
+        assert!(
+            state(&owner, &v).0 == format!("{prefix}{expected}"),
+            "blank landing was not fully replaced at column {at}"
+        );
+        v.simulate_keystrokes("cmd-z");
+        assert!(state(&owner, &v).0 == original);
+    }
+}
+
+#[gpui::test]
+fn smart_paste_aligns_each_copy_from_carets_inside_one_blank_row(cx: &mut TestAppContext) {
+    let before = "    start();\n";
+    let original = format!("{before}    \nend();\n");
+    let (_temp, owner, mut v) = setup(cx, original.as_bytes());
+    for (last, terminator) in [(3, "\n"), (4, "\n"), (4, "")] {
+        crate::caret_tests::set_selections(
+            &owner,
+            &mut v,
+            &[
+                Selection::caret(before.len() + 1),
+                Selection::caret(before.len() + last),
+            ],
+        );
+        copy_text(&mut v, &format!("one\ntwo\nthree{terminator}"));
+        v.simulate_keystrokes("cmd-v");
+        let block = "    one\n    two\n    three";
+        assert!(state(&owner, &v).0 == format!("{before}{block}\n{block}{terminator}\nend();\n"));
+        v.simulate_keystrokes("cmd-z");
+        assert!(state(&owner, &v).0 == original);
+    }
+}

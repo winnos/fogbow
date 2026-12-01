@@ -108,7 +108,7 @@ pub(crate) fn paste_with(
         adjust.map_or(
             PasteAdjustment {
                 text: Cow::Borrowed(text),
-                clear_to: None,
+                blank_indent: None,
             },
             |adjust| adjust(Landing { at, linewise }, text),
         )
@@ -146,26 +146,70 @@ pub(crate) fn paste_with(
             selections.selections.len()
         ];
         let mut ordered = selections.in_document_order().enumerate().peekable();
+        let mut replaced_blank_indent = false;
+        let mut previous_end = 0;
         while let Some((order, (index, selection))) = ordered.next() {
             let text = if distribute { lines[order] } else { &text };
             let mut range = selection.range();
-            let PasteAdjustment { text, clear_to } = adjusted(range.start, false, text);
-            // Do not extend a replacement across the next selection on the same line.
-            if let Some(end) = clear_to
-                && ordered
-                    .peek()
-                    .is_none_or(|(_, (_, next))| end < next.range().start)
-            {
-                range.end = range.end.max(end);
+            let PasteAdjustment { text, blank_indent } = adjusted(range.start, false, text);
+            let mut text = text.into_owned();
+            let caret = text.len();
+            if let Some(indent) = blank_indent {
+                // Partition the row's whitespace among the pastes in document order.
+                let next = ordered.peek().map(|(_, (_, next))| next.range().start);
+                range.start = indent.start.max(previous_end).min(range.start);
+                range.end = range
+                    .end
+                    .max(next.map_or(indent.end, |at| at.min(indent.end)));
+                if next.is_some_and(|at| at <= indent.end) && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                replaced_blank_indent = true;
             }
+            previous_end = range.end;
             replacements[index] = Replacement {
                 range,
-                selection_in_text: Selection::caret(text.len()),
-                text: text.into_owned(),
+                selection_in_text: Selection::caret(caret),
+                text,
             };
         }
-        replace_each(buffer, selections, &replacements)
+        if replaced_blank_indent {
+            replace_blank_indents(buffer, selections, &replacements)
+        } else {
+            replace_each(buffer, selections, &replacements)
+        }
     }
+}
+
+fn replace_blank_indents(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    replacements: &[Replacement],
+) -> Result<Transaction, TextError> {
+    // A caret at the end of the indent can produce an insertion touching the
+    // previous replacement. Keep both changes so each caret pastes its block.
+    let mut after = selections.clone();
+    let mut changes = Vec::with_capacity(replacements.len());
+    let (mut old_cursor, mut new_cursor) = (0, 0);
+    for (index, selection) in selections.in_document_order() {
+        let replacement = &replacements[index];
+        buffer.slice(selection.range())?;
+        buffer.slice(replacement.range.clone())?;
+        if replacement.range.start < old_cursor {
+            return replace_each(buffer, selections, replacements);
+        }
+        let change = Change::new(replacement.range.clone(), &replacement.text);
+        let start = new_cursor + (change.range.start - old_cursor);
+        let separator_len = replacement.text.len() - replacement.selection_in_text.head;
+        old_cursor = change.range.end;
+        new_cursor = start + change.text().len();
+        after.selections[index] = Selection::caret(new_cursor - separator_len);
+        if !change.range.is_empty() || !change.text().is_empty() {
+            changes.push(change);
+        }
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
 }
 
 fn mapped_transaction(
