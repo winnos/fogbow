@@ -59,7 +59,7 @@ use their defaults. For example:
 | `prettier.enabled` | `true` | Use the project's Prettier for Reformat Code when the project declares it. |
 | `actionsOnSave.optimizeImports` | `false` | Organize imports when saving with ⌘S. |
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
-| `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
+| `actionsOnSave.reformat` | `false` | Reformat JavaScript and TypeScript with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 | `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
@@ -85,6 +85,7 @@ use their defaults. For example:
 | `codeStyle.spaceInsideBrackets` | `false` | Boolean. Add spaces inside nonempty brackets. |
 | `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
+| `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -756,11 +757,13 @@ active JavaScript or TypeScript editor.
 
 ## Actions on save
 
-The three `actionsOnSave.*` settings default to off. On ⌘S, Tempest runs the
+The `actionsOnSave.*` settings default to off. On ⌘S, Tempest runs the
 enabled actions in order and then applies EditorConfig cleanup before writing
 the file. The order is Optimize Imports, ESLint Fix, then Reformat. One ⌘Z
 undoes the changes made by the run. Save All, save-on-close and quit saves use
-the ordinary save flow.
+the ordinary save flow. Enable `actionsOnSave.reformatWeb` to reformat CSS,
+SCSS, Less and HTML on ⌘S. The `actionsOnSave.reformat` setting controls
+JavaScript and TypeScript.
 
 If you edit the file or start a composition during a run, Tempest discards the
 pending result and saves the snapshot from the last applied step. Your later

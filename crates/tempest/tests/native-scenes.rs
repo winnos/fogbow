@@ -758,3 +758,43 @@ fn signal_quit_reaps_the_css_language_server_process_group() {
         "CSS server group {group} survived SIGTERM"
     );
 }
+
+#[test]
+fn pinned_css_language_server_completion_scene_settles_and_sigterm_reaps_it() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    assert!(
+        sample
+            .join("node_modules/.bin/vscode-css-language-server")
+            .is_file(),
+        "Run fixtures/web-sample/prepare.sh first"
+    );
+    let mut scene = Scene::start_fixture("web-css-completion-live", &sample);
+    scene.wait_ready();
+    scene.record_groups();
+    let css_group = scene
+        .groups
+        .iter()
+        .copied()
+        .find(|group| {
+            let process = Command::new("/bin/ps")
+                .args(["-p", &group.to_string(), "-o", "command="])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&process.stdout).contains("vscode-css-language-server")
+        })
+        .expect("the ready scene has a live CSS server process group");
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(css_group),
+        "CSS group {css_group} survived SIGTERM"
+    );
+}

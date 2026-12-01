@@ -360,6 +360,10 @@ impl Foundation {
             self.json_schema_for(key.document)?;
             return Some(key.current(self.lsp_epoch, Some(JSON_GENERATION)));
         }
+        if crate::state::web_lsp::primary(&doc.path).is_some() {
+            let (server, generation) = self.web_feature_identity(doc.id)?;
+            return Some(key.current(server, Some(generation)));
+        }
         Some(key.current(
             self.lsp_epoch,
             self.lsp_status.connection.as_ref().map(|c| c.generation),
@@ -495,6 +499,18 @@ impl Foundation {
             }
             return;
         }
+        if self
+            .documents
+            .get(key.document)
+            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some())
+        {
+            if self.hover_documentation.requested.as_ref() != Some(&key)
+                && self.web_hover_available(key.document)
+            {
+                self.request_hover(key, false, cx);
+            }
+            return;
+        }
         if self.hover_documentation.requested.as_ref() == Some(&key)
             || !self.lsp_attached.contains_key(&key.document)
             || !self
@@ -578,6 +594,22 @@ impl Foundation {
             }
             return;
         }
+        if self
+            .documents
+            .get(key.document)
+            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some())
+        {
+            if let Some(incoming) = self.request_web_hover(&key) {
+                let ticket = self.hover_documentation.slot.begin(&current);
+                self.await_hover_answer(
+                    key,
+                    ticket,
+                    async move { hover_answer(incoming.await, invoked) },
+                    cx,
+                );
+            }
+            return;
+        }
         let Some(connection) = &self.lsp_status.connection else {
             return;
         };
@@ -606,7 +638,7 @@ impl Foundation {
         );
     }
 
-    fn await_hover_answer(
+    pub(crate) fn await_hover_answer(
         &mut self,
         key: WordKey,
         ticket: Ticket,
@@ -1028,13 +1060,18 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return HoverArrangement::Unavailable;
         };
-        let Some(document_key) = self.lsp_attached.get(&doc.id).cloned() else {
-            return HoverArrangement::Unavailable;
+        let web = crate::state::web_lsp::primary(&doc.path).is_some();
+        let available = if web {
+            self.web_hover_available(doc.id)
+        } else {
+            self.lsp_attached.contains_key(&doc.id)
+                && self
+                    .lsp_status
+                    .connection
+                    .as_ref()
+                    .is_some_and(|c| c.capabilities.hover)
         };
-        let Some(connection) = &self.lsp_status.connection else {
-            return HoverArrangement::Unavailable;
-        };
-        if !connection.capabilities.hover {
+        if !available {
             return HoverArrangement::Unavailable;
         }
         let key = WordKey {
@@ -1043,8 +1080,10 @@ impl Foundation {
             range: doc.selections.selections[0].head..doc.selections.selections[0].head,
             selections: doc.selections.clone(),
         };
-        let current = key.current(self.lsp_epoch, Some(connection.generation));
-        let generation = connection.generation;
+        let Some(current) = self.hover_current(&key) else {
+            return HoverArrangement::Unavailable;
+        };
+        let generation = current.generation.unwrap_or_default();
         self.hover_request = None;
         self.hover_documentation.clear();
         self.diagnostic_hover.show_at_caret(
@@ -1057,13 +1096,15 @@ impl Foundation {
         let large = matches!(probe, HoverProbe::Large);
         let incoming = if large {
             None
+        } else if web {
+            self.request_web_hover(&key)
         } else {
             let Some(session) = &self.lsp_session else {
                 return HoverArrangement::Unavailable;
             };
             let (reply, incoming) = tokio::sync::oneshot::channel();
             session.send(Command::Request {
-                key: Some(document_key),
+                key: self.lsp_attached.get(&key.document).cloned(),
                 version: key.version,
                 generation,
                 query: Query::Hover {

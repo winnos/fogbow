@@ -100,7 +100,11 @@ enum Pending {
 
 impl Foundation {
     pub(crate) fn start_save_actions(&mut self, id: DocumentId, cx: &mut Context<Self>) -> bool {
-        let steps = Step::plan(&self.settings);
+        let web = self
+            .documents
+            .get(id)
+            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some());
+        let steps = Step::plan(&self.settings, web);
         let Some(&step) = steps.first() else {
             return false;
         };
@@ -295,10 +299,11 @@ impl Foundation {
         }
         cx.notify();
         if step != Step::Cleanup
-            && self
-                .documents
-                .get(id)
-                .is_some_and(|doc| !is_script_path(&doc.path))
+            && self.documents.get(id).is_some_and(|doc| {
+                !(is_script_path(&doc.path)
+                    || step == Step::Reformat
+                        && crate::state::web_lsp::primary(&doc.path).is_some())
+            })
         {
             return Some(Pending::Edit(Task::ready(Ok(ComputedEdit::new(
                 version,

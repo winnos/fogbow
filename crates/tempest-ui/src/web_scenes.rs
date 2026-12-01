@@ -19,6 +19,7 @@ const UNKNOWN_PROPERTY: &str = "tempest-invalid-property";
 impl Foundation {
     pub fn prepare_web_scene_driver(&mut self) {
         self.lsp_shutdown_started = true;
+        self.web_lsp.seeded_features = true;
         self.settings.eslint_enabled = false;
     }
 
@@ -46,7 +47,11 @@ impl Foundation {
 
     pub fn web_scene_ready(&self, scene: WebScene) -> bool {
         self.web_document_ready(scene.file())
-            && (self.lsp_shutdown_started || self.web_lsp_settled())
+            && (if self.web_lsp.seeded_features {
+                self.completion_requests_settled() && self.hover_request.is_none()
+            } else {
+                self.web_lsp_settled()
+            })
             && match scene {
                 WebScene::CssDiagnostics => {
                     self.problems_window_showing()
@@ -77,6 +82,13 @@ impl Foundation {
                         && self.structure.model.visible().selected().is_some()
                 }
                 WebScene::CssDefinitionChooser => self.web_definition_chooser_ready(),
+                WebScene::CssCompletion => self.json_completion_ready("color", false),
+                WebScene::HtmlCompletion => self.json_completion_ready("class", false),
+                WebScene::CssHover => {
+                    self.arrange_hover_scene_ready(false)
+                        && self.diagnostic_card_bounds.get().width > 0.
+                }
+                WebScene::CssCompletionLive => self.json_completion_ready("display", false),
                 _ => true,
             }
     }
@@ -180,6 +192,12 @@ impl Foundation {
             WebScene::CssDefinitionChooser if self.web_definition_chooser_ready() => {
                 self.hold_scene_caret(cx);
             }
+            WebScene::CssCompletion | WebScene::HtmlCompletion | WebScene::CssCompletionLive => {
+                self.arrange_web_completion_scene(scene, window, cx);
+            }
+            WebScene::CssHover if !self.diagnostic_hover.shown() => {
+                self.arrange_web_hover_scene(cx);
+            }
             _ => {}
         }
     }
@@ -239,5 +257,99 @@ impl Foundation {
                     symbols.kind == crate::state::symbols::SymbolList::Targets
                         && symbols.rows.len() == 2
                 })
+    }
+}
+
+impl Foundation {
+    fn arrange_web_completion_scene(
+        &mut self,
+        scene: WebScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let live = scene == WebScene::CssCompletionLive;
+        let doc = self.documents.active().unwrap();
+        if doc.completion.showing.is_some()
+            || doc.completion.requesting.is_some()
+            || (live && !self.web_lsp_settled())
+        {
+            return;
+        }
+        let (target, prefix, labels, kind): (_, _, &[_], _) = match scene {
+            WebScene::HtmlCompletion => (
+                "class=\"card\"",
+                "",
+                &["class", "id", "role", "tabindex", "title"],
+                10,
+            ),
+            WebScene::CssCompletion => (
+                "color: var(--accent);",
+                "col",
+                &[
+                    "color",
+                    "color-scheme",
+                    "column-count",
+                    "column-gap",
+                    "column-width",
+                ],
+                10,
+            ),
+            _ => ("color: var(--accent);", "disp", &[], 10),
+        };
+        let source = doc.buffer.as_ref().unwrap().to_string();
+        if let Some(start) = source.find(target) {
+            self.focus_editor(window, cx);
+            self.select_at(start, false, false, cx);
+            self.select_at(start + target.len(), true, false, cx);
+            self.edit(EditCommand::Insert(prefix), EditKind::Isolated, cx);
+            self.hold_scene_caret(cx);
+            if !live {
+                let version = self.documents.active().unwrap().version;
+                self.seed_web_completion(
+                    crate::web_completion::scene_answer(version, labels, kind),
+                    start,
+                    cx,
+                );
+            }
+        } else if live {
+            self.trigger_completion(cx);
+            self.hold_scene_caret(cx);
+        }
+    }
+
+    fn arrange_web_hover_scene(&mut self, cx: &mut Context<Self>) {
+        use crate::state::{hover::WordKey, lsp::HoverAnswer};
+        use tempest_lsp::hover::{Markup, MarkupKind};
+
+        let doc = self.documents.active().unwrap();
+        let source = doc.buffer.as_ref().unwrap().to_string();
+        let Some(byte) = source.find("color: var(--accent)") else {
+            return;
+        };
+        self.select_at(byte + 1, false, false, cx);
+        let doc = self.documents.active().unwrap();
+        let key = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range: byte + 1..byte + 1,
+            selections: doc.selections.clone(),
+        };
+        let current = self.hover_current(&key).unwrap();
+        self.diagnostic_hover.show_at_caret(
+            None,
+            Some(key.clone()),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        let ticket = self.hover_documentation.slot.begin(&current);
+        self.await_hover_answer(key, ticket, async {
+            Some(HoverAnswer {
+                contents: vec![Markup {
+                    kind: MarkupKind::Markdown,
+                    text: "**color**\n\nSets the foreground color of an element’s text and text decorations.\n\n```css\ncolor: rebeccapurple;\n```".into(),
+                }],
+                range: None,
+            })
+        }, cx);
+        self.hold_scene_caret(cx);
     }
 }

@@ -1846,6 +1846,7 @@ impl Foundation {
         self.problems_window_action_context(&mut context);
         self.eslint_action_context(&mut context);
         self.reformat_action_context(&mut context);
+        self.web_language_action_context(&mut context);
         self.save_actions_action_context(&mut context);
         if self.breakpoint_popover_focused() {
             context.can_toggle_breakpoint = false;

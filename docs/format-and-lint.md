@@ -106,8 +106,12 @@ After ESLint stops following a second crash, the status bar shows the reason.
 
 ## Reformat Code
 
-Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript or
-TypeScript editor. One Undo restores the original text.
+Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript,
+TypeScript, CSS, SCSS, Less or HTML editor. One Undo restores the original text.
+
+For CSS, SCSS, Less and HTML, Tempest uses declared Prettier first, then the
+primary CSS or HTML language server when Prettier is disabled or undeclared.
+The server needs range formatting support to reformat a selection.
 
 The TypeScript formatter requires a ready server. With a selection, Tempest
 applies only edits inside the selection. The formatter receives the effective
@@ -129,11 +133,13 @@ step as the text changes. An ignored file stays unchanged.
 Prettier requires a trusted project, Node.js on PATH and an installed
 project-local Prettier. When Prettier is unavailable or fails, Tempest keeps
 the buffer unchanged and shows the reason in the status bar. Set
-`prettier.enabled` to false to use the TypeScript formatter instead.
+`prettier.enabled` to false to use the primary language server's formatter.
 
 The editor's [actions on save](settings.md#actions-on-save) share the editor's
 Optimize Imports, ESLint worker and formatter entry points. The
 `tempest-format::run_on_save` helper described above is a separate library API.
+CSS, SCSS, Less and HTML reformat on ⌘S when `actionsOnSave.reformatWeb` is on.
+This setting defaults to off.
 
 The status bar shows the current step and its position, such as
 `Save: Reformat (3/4)`. Click × to skip the remaining tool steps.

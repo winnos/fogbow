@@ -110,3 +110,48 @@ fn web_language_server_scenes_paint_their_ready_surfaces_in_both_themes(cx: &mut
         }
     }
 }
+
+#[gpui::test]
+fn web_completion_and_hover_scenes_paint_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use std::time::{Duration, Instant};
+
+    cx.executor().allow_parking();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        for (scene, selector) in [
+            (WebScene::CssCompletion, "completion-popup"),
+            (WebScene::HtmlCompletion, "completion-popup"),
+            (WebScene::CssHover, "hover-documentation"),
+        ] {
+            let mut work = Workbench::new(&root, cx);
+            work.visual.update(|window, cx| {
+                window.activate_window();
+                cx.set_global(ThemeAdapter::new(appearance));
+            });
+            work.update(|view, _, _| view.prepare_web_scene_driver());
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                work.update(|view, window, cx| view.arrange_web_scene(scene, window, cx));
+                crate::web_completion_tests::frame(&mut work);
+                if work.read(|view, _| view.web_scene_ready(scene)) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{appearance:?} {scene:?} was never ready"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                work.bounds(selector).is_some(),
+                "{appearance:?} {scene:?} {selector}"
+            );
+            work.read(|view, _| {
+                assert!(view.web_lsp.seeded_features);
+                assert!(view.lsp_session.is_none());
+                assert!(!view.web_lsp_settled());
+            });
+        }
+    }
+}

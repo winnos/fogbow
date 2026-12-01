@@ -151,7 +151,7 @@ settings_schema! {
     prettier_enabled: bool, "prettier.enabled", Boolean, true, None, "Use the project's Prettier for Reformat Code and on-save reformat when the project declares it.";
     actions_on_save_optimize_imports: bool, "actionsOnSave.optimizeImports", Boolean, false, None, "Organize imports when saving with ⌘S.";
     actions_on_save_eslint_fix: bool, "actionsOnSave.eslintFix", Boolean, false, None, "Apply ESLint fixes when saving with ⌘S.";
-    actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat with Prettier or the TypeScript formatter when saving with ⌘S.";
+    actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat JavaScript and TypeScript with Prettier or the TypeScript formatter when saving with ⌘S.";
     json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
     breadcrumbs_enabled: bool, "editor.breadcrumbs.enabled", Boolean, true, None, "Show the current TypeScript or JavaScript symbol path beside the editor.";
     breadcrumbs_placement: BreadcrumbsPlacement, "editor.breadcrumbs.placement", BreadcrumbsPlacement, BreadcrumbsPlacement::Bottom, None, "Place the breadcrumb strip at the bottom or top of the editor.";
@@ -177,6 +177,7 @@ settings_schema! {
     code_style_space_inside_brackets: bool, "codeStyle.spaceInsideBrackets", Boolean, false, None, "Pad the inside of nonempty brackets with spaces.";
     code_style_type_only_imports: bool, "codeStyle.typeOnlyImports", Boolean, false, None, "Prefer type-only auto-imports when a type is requested.";
     code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
+    actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -427,6 +428,7 @@ mod tests {
             "codeStyle.spaceInsideBrackets",
             "codeStyle.typeOnlyImports",
             "codeStyle.importPathStyle",
+            "actionsOnSave.reformatWeb",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

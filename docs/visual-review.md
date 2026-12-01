@@ -1759,3 +1759,11 @@ the candidate window follows the active field.
 | `web-html-structure` | Squall Light | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
 | `web-css-definition-chooser` | Squall Dark | F12 on the CSS selector shows the SCSS and Less targets with project-relative paths. | pending-manager |
 | `web-css-definition-chooser` | Squall Light | F12 on the CSS selector shows the SCSS and Less targets with project-relative paths. | pending-manager |
+| `web-css-completion` | Squall Dark | The completion list shows `color` and CSS properties matching `col`. | pending-manager |
+| `web-css-completion` | Squall Light | The completion list shows `color` and CSS properties matching `col`. | pending-manager |
+| `web-html-completion` | Squall Dark | The completion list shows HTML attributes on the opening `main` tag. | pending-manager |
+| `web-html-completion` | Squall Light | The completion list shows HTML attributes on the opening `main` tag. | pending-manager |
+| `web-css-hover` | Squall Dark | The hover card shows the description of `color` and a CSS example. | pending-manager |
+| `web-css-hover` | Squall Light | The hover card shows the description of `color` and a CSS example. | pending-manager |
+| `web-css-completion-live` | Squall Dark | The pinned CSS server suggests `display` in `styles/app.css`. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-css-completion-live` | Squall Light | The pinned CSS server suggests `display` in `styles/app.css`. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |

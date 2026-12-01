@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 
 
 def send(**message):
@@ -21,7 +22,14 @@ while header := sys.stdin.buffer.readline():
         log.write(json.dumps(message) + "\n")
     method = message.get("method")
     if method == "initialize":
-        send(id=message["id"], result={"capabilities": {"textDocumentSync": 2}})
+        can_format = not os.path.exists("no-web-formatter")
+        send(id=message["id"], result={"capabilities": {
+            "textDocumentSync": 2,
+            "completionProvider": {"resolveProvider": True, "triggerCharacters": [":", "<"]},
+            "hoverProvider": True,
+            "documentFormattingProvider": can_format,
+            "documentRangeFormattingProvider": can_format,
+        }})
     elif method in ("textDocument/didOpen", "textDocument/didChange"):
         document = message["params"]["textDocument"]
         uri = document["uri"]
@@ -41,6 +49,34 @@ while header := sys.stdin.buffer.readline():
         })
     elif method == "textDocument/didClose":
         del languages[message["params"]["textDocument"]["uri"]]
+    elif method in ("textDocument/completion", "textDocument/hover",
+                    "textDocument/formatting", "textDocument/rangeFormatting"):
+        params = message["params"]
+        uri = params["textDocument"]["uri"]
+        language = languages[uri]
+        if method == "textDocument/completion":
+            if language == "html":
+                label = "img" if params["position"]["line"] == 0 else "class"
+            else:
+                label = "red" if params["context"].get("triggerCharacter") == ":" else "color"
+            result = [{"label": label, "data": {"origin": language}}]
+        elif method == "textDocument/hover":
+            deadline = time.monotonic() + 4
+            while os.path.exists("hold-web-hover") and time.monotonic() < deadline:
+                time.sleep(.01)
+            result = {"contents": {"kind": "markdown", "value": f"**{language} hover**"}}
+        else:
+            with open("web-format-edits.json") as edits:
+                result = json.load(edits)
+        send(id=message["id"], result=result)
+    elif method == "completionItem/resolve":
+        item = message["params"]
+        origin = item["data"]["origin"]
+        if origin in languages.values():
+            item["documentation"] = {"kind": "markdown", "value": f"**{origin} resolved**"}
+            send(id=message["id"], result=item)
+        else:
+            send(id=message["id"], error={"code": -32602, "message": "Wrong origin"})
     elif method == "shutdown":
         send(id=message["id"], result=None)
     elif method == "exit":

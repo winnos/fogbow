@@ -476,6 +476,11 @@ impl Foundation {
                 && doc.read_only_reason.is_none()
                 && self.json_schema_for(doc.id).is_some();
         }
+        if let Some(doc) = self.documents.active()
+            && crate::state::web_lsp::primary(&doc.path).is_some()
+        {
+            return self.web_completion_available(doc);
+        }
         self.composition().is_none()
             && self.lsp_session.is_some()
             && self.completion_server_available()
@@ -551,6 +556,10 @@ impl Foundation {
         }
         let id = current.document.unwrap();
         let json = self.json_dialect_for(id).is_some();
+        let web = self
+            .documents
+            .active()
+            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some());
         if json {
             if self.json_schema_for(id).is_none() {
                 self.close_completion();
@@ -587,7 +596,7 @@ impl Foundation {
             || !doc.mode.language_features_enabled()
             || doc.buffer.is_none()
             || doc.read_only_reason.is_some()
-            || (!json && self.lsp_status.connection.is_none())
+            || (!json && current.generation.is_none())
         {
             self.close_completion();
             return;
@@ -692,6 +701,7 @@ impl Foundation {
         let note = doc.completion.note.take().filter(|note| {
             note.document == id && note.version == doc.version && note.caret == caret
         });
+        let doc = self.documents.get(id).unwrap();
         let trigger = note.as_ref().and_then(|note| {
             if json {
                 let follows_colon = || {
@@ -706,10 +716,7 @@ impl Foundation {
                 return (matches!(note.last, '"' | ':') || (note.last == ' ' && follows_colon()))
                     .then_some(note.last);
             }
-            self.lsp_status
-                .connection
-                .as_ref()
-                .and_then(|c| c.capabilities.completion.as_ref())
+            self.completion_options(id)
                 .filter(|options| options.trigger.contains(&note.last))
                 .map(|_| note.last)
         });
@@ -750,7 +757,7 @@ impl Foundation {
                 rerequest = Some(list.manual);
             }
         } else if let Some(request) = &doc.completion.requesting {
-            if completion::query(buffer, request.word_start, caret).is_none()
+            if completion::query_with(buffer, request.word_start, caret, web).is_none()
                 || (caret == request.word_start && request.origin_caret > request.word_start)
             {
                 self.close_completion();
@@ -759,7 +766,7 @@ impl Foundation {
             // Typed-ahead notes belong to this request, not to a second automatic one.
             return;
         } else if let Some(note) = note {
-            if completion_auto && completion::identifier_grapheme(&note.last.to_string()) {
+            if completion_auto && completion::completion_grapheme(&note.last.to_string(), web) {
                 self.completion_ui.timer_id = self.completion_ui.timer_id.wrapping_add(1);
                 let timer = self.completion_ui.timer_id;
                 let epoch = *self
@@ -930,7 +937,9 @@ impl Foundation {
             index: row.item,
         };
         let changed = self.completion_ui.selected != Some(identity);
-        let documentation = if json && changed {
+        let can_resolve = !json && self.completion_can_resolve(current.document.unwrap(), list);
+        let inline = json || (list.web_origin.is_some() && !can_resolve);
+        let documentation = if inline && changed {
             list.payload[identity.index as usize].documentation.clone()
         } else {
             None
@@ -944,7 +953,7 @@ impl Foundation {
                 let _ = owner.update(cx, |_, cx| cx.notify());
             });
         }
-        if json {
+        if inline {
             if let Some(documentation) = documentation {
                 self.completion_ui.resolved_view = Some((
                     identity,
@@ -986,13 +995,7 @@ impl Foundation {
             *state = ResolveState::Failed(ResolveFailure::Displaced);
             return;
         }
-        if !self
-            .lsp_status
-            .connection
-            .as_ref()
-            .and_then(|c| c.capabilities.completion.as_ref())
-            .is_some_and(|c| c.resolve)
-        {
+        if !can_resolve {
             *state = ResolveState::Failed(ResolveFailure::Unsupported);
             return;
         }
@@ -1009,8 +1012,10 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.sync_language_server(cx);
-        let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+        let id = current.document.unwrap();
+        let doc = self.documents.get_mut(id).unwrap();
         let list = doc.completion.showing.as_mut().unwrap();
+        let origin = list.web_origin;
         let raw = list.payload[identity.index as usize].raw.clone();
         let main = match &list.ranges[identity.index as usize].main {
             MainEdit::Range(range) => doc.completion.log.map(range.clone(), list.request_version),
@@ -1022,13 +1027,15 @@ impl Foundation {
             .unwrap()
             .start(ticket.epoch, ticket.version);
         let (reply, incoming) = tokio::sync::oneshot::channel();
-        self.lsp_session.as_ref().unwrap().send(Command::Request {
-            key: self.lsp_attached.get(&doc.id).cloned(),
-            version: ticket.version,
-            generation: ticket.generation,
-            query: Query::Resolve { raw, identity },
-            reply,
-        });
+        if let Some((session, key, _)) = self.completion_target(id, origin) {
+            session.send(Command::Request {
+                key,
+                version: ticket.version,
+                generation: ticket.generation,
+                query: Query::Resolve { raw, identity },
+                reply,
+            });
+        }
         crate::measurement::record(|m| {
             m.completion_resolve_requested(
                 (identity.list, identity.index),
@@ -1078,10 +1085,11 @@ impl Foundation {
         };
         let doc = self.documents.active().unwrap();
         let caret = doc.selections.selections[0].head;
+        let web = crate::state::web_lsp::primary(&doc.path).is_some();
         let Some(start) = (if matches!(trigger, Trigger::Character(_)) {
             Some(caret)
         } else {
-            completion::word_start(doc.buffer.as_ref().unwrap(), caret)
+            completion::word_start_with(doc.buffer.as_ref().unwrap(), caret, web)
         }) else {
             return;
         };
@@ -1091,10 +1099,11 @@ impl Foundation {
             }
             return;
         }
-        let Some(key) = self.lsp_attached.get(&doc.id).cloned() else {
+        let id = doc.id;
+        let Some((_, key, origin)) = self.completion_target(id, None) else {
             return;
         };
-        let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+        let doc = self.documents.get_mut(id).unwrap();
         let request = doc.completion.begin(&current, start, caret, manual);
         let list_id = doc.completion.next_list_id();
         doc.completion.clear_note();
@@ -1103,8 +1112,11 @@ impl Foundation {
         self.completion_ui.answer = None;
         let (reply, incoming) = tokio::sync::oneshot::channel();
         crate::measurement::record(|m| m.completion_request(list_id, crate::measurement::now()));
-        self.lsp_session.as_ref().unwrap().send(Command::Request {
-            key: Some(key),
+        let Some((session, _, _)) = self.completion_target(id, origin) else {
+            return;
+        };
+        session.send(Command::Request {
+            key,
             version: request.ticket.version,
             generation: request.ticket.generation,
             query: Query::Completion {
@@ -1123,7 +1135,11 @@ impl Foundation {
                         cx.background_executor()
                             .spawn({
                                 let request = request.clone();
-                                async move { List::prepare(list_id, &request, answer) }
+                                async move {
+                                    let mut list = List::prepare(list_id, &request, answer);
+                                    list.web_origin = origin;
+                                    list
+                                }
                             })
                             .await,
                     )
@@ -1139,8 +1155,19 @@ impl Foundation {
 
     fn completion_current(&self) -> Option<Current> {
         let mut current = self.signature_current()?;
-        if self.json_dialect_for(current.document?).is_some() {
+        let id = current.document?;
+        if self.json_dialect_for(id).is_some() {
             current.generation = Some(JSON_GENERATION);
+        } else if self
+            .documents
+            .get(id)
+            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some())
+        {
+            let identity = self.web_feature_identity(id);
+            current.generation = identity.map(|(_, generation)| generation);
+            if let Some((server, _)) = identity {
+                current.session = server;
+            }
         }
         Some(current)
     }
@@ -1289,12 +1316,7 @@ impl Foundation {
         let document = doc.id;
         let identity = item.identity;
         let can_resolve = self.json_dialect_for(document).is_none()
-            && self
-                .lsp_status
-                .connection
-                .as_ref()
-                .and_then(|c| c.capabilities.completion.as_ref())
-                .is_some_and(|c| c.resolve);
+            && self.completion_can_resolve(document, list);
         let mut resolve = list
             .resolve
             .get(&row.item)
@@ -1313,7 +1335,7 @@ impl Foundation {
         }
         if can_resolve && matches!(resolve, ResolveState::NotRequested) {
             self.cancel_completion_resolve();
-            let Some(current) = self.signature_current() else {
+            let Some(current) = self.completion_current() else {
                 return false;
             };
             self.send_completion_resolve(identity, &current, cx);
@@ -1999,3 +2021,29 @@ thread_local! { pub(crate) static ROW_RUNS: std::cell::RefCell<Vec<(usize,Vec<Te
 
 #[cfg(test)]
 thread_local! { pub(crate) static ROW_LAYOUTS: std::cell::RefCell<Vec<(usize,TextLayout)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+impl Foundation {
+    pub(crate) fn completion_requests_settled(&self) -> bool {
+        self.completion_ui.request.is_none()
+            && self.completion_ui.resolve.is_none()
+            && self.completion_ui.resolved.is_none()
+    }
+
+    pub(crate) fn seed_web_completion(
+        &mut self,
+        answer: crate::state::lsp::CompletionAnswer,
+        start: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.completion_current().unwrap();
+        let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+        let caret = doc.selections.selections[0].head;
+        let request = doc.completion.begin(&current, start, caret, true);
+        let list_id = doc.completion.next_list_id();
+        self.completion_ui.answer = Some((
+            request.ticket.clone(),
+            Some(List::prepare(list_id, &request, answer)),
+        ));
+        cx.notify();
+    }
+}

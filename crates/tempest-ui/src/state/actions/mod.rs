@@ -199,6 +199,8 @@ pub struct ActionContext {
     pub web_language_document: bool,
     pub web_servers_restartable: bool,
     pub local_definition: bool,
+    pub can_web_complete: bool,
+    pub can_web_hover: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -378,13 +380,13 @@ fn signature_command(c: &ActionContext) -> bool {
 }
 fn completion_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || (c.server_ready && c.can_complete))
+        && (c.json_schema || c.can_web_complete || (c.server_ready && c.can_complete))
         && !c.read_only
         && !c.large_file
 }
 fn hover_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || (c.server_ready && c.can_hover))
+        && (c.json_schema || c.can_web_hover || (c.server_ready && c.can_hover))
         && c.selection_count == 1
         && !c.large_file
 }

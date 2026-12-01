@@ -11,7 +11,7 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    pub(crate) fn plan(settings: &Settings) -> Vec<Self> {
+    pub(crate) fn plan(settings: &Settings, web: bool) -> Vec<Self> {
         let mut steps = Vec::new();
         if settings.actions_on_save_optimize_imports {
             steps.push(Self::OptimizeImports);
@@ -19,7 +19,12 @@ impl Step {
         if settings.actions_on_save_eslint_fix {
             steps.push(Self::EslintFix);
         }
-        if settings.actions_on_save_reformat {
+        let reformat = if web {
+            settings.actions_on_save_reformat_web
+        } else {
+            settings.actions_on_save_reformat
+        };
+        if reformat {
             steps.push(Self::Reformat);
         }
         if !steps.is_empty() {
@@ -63,7 +68,7 @@ mod tests {
 
     #[test]
     fn the_plan_filters_disabled_steps_and_puts_cleanup_last() {
-        assert!(Step::plan(&Settings::default()).is_empty());
+        assert!(Step::plan(&Settings::default(), false).is_empty());
         for bits in 0..8 {
             let settings = Settings {
                 actions_on_save_optimize_imports: bits & 1 != 0,
@@ -86,7 +91,7 @@ mod tests {
                     Step::Cleanup,
                 ],
             ];
-            assert_eq!(Step::plan(&settings), expected[bits]);
+            assert_eq!(Step::plan(&settings, false), expected[bits]);
         }
     }
 }

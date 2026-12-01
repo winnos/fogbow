@@ -3389,6 +3389,46 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::CssDefinitionChooser),
         ],
     },
+    Scene {
+        name: "web-css-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssCompletion),
+        ],
+    },
+    Scene {
+        name: "web-html-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlCompletion),
+        ],
+    },
+    Scene {
+        name: "web-css-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssHover),
+        ],
+    },
+    Scene {
+        name: "web-css-completion-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssCompletionLive),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

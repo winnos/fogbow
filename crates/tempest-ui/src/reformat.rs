@@ -61,7 +61,7 @@ fn formattable(doc: &Document) -> bool {
         && doc.valid_utf8
         && doc.mode.language_features_enabled()
         && doc.buffer.is_some()
-        && is_script_path(&doc.path)
+        && (is_script_path(&doc.path) || crate::state::web_lsp::primary(&doc.path).is_some())
 }
 
 pub(crate) fn options(doc: &Document, settings: &Settings) -> FormattingOptions {
@@ -147,7 +147,14 @@ impl Foundation {
             .documents
             .active()
             .filter(|doc| formattable(doc))
-            .is_some_and(|doc| server_can_format || self.prettier_selected_for(doc));
+            .is_some_and(|doc| {
+                let can_format = if crate::state::web_lsp::primary(&doc.path).is_some() {
+                    self.web_formatter_available(doc)
+                } else {
+                    server_can_format
+                };
+                can_format || self.prettier_selected_for(doc)
+            });
     }
 
     pub(crate) fn prettier_selected_for(&self, doc: &Document) -> bool {
@@ -197,7 +204,7 @@ impl Foundation {
         };
         if !self.settings.prettier_enabled || self.canonical_file_operation_root.is_none() {
             return (
-                self.tsserver_format_edit(id, selection, include_cleanup, cx),
+                self.server_format_edit(id, selection, include_cleanup, cx),
                 None,
             );
         }
@@ -213,7 +220,7 @@ impl Foundation {
                     {
                         return Err(StepFailure::Stale);
                     }
-                    Ok(this.tsserver_format_edit(id, selection, include_cleanup, cx))
+                    Ok(this.server_format_edit(id, selection, include_cleanup, cx))
                 })
                 .unwrap_or(Err(StepFailure::Stale))?;
             request.await
@@ -327,7 +334,7 @@ impl Foundation {
         (task, Some(cancel))
     }
 
-    fn tsserver_format_edit(
+    fn server_format_edit(
         &mut self,
         id: DocumentId,
         selection: Option<Range<usize>>,
@@ -335,31 +342,50 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> Task<Result<ComputedEdit, StepFailure>> {
         self.sync_language_server(cx);
-        let unavailable = || Task::ready(Err(StepFailure::Unavailable(UNAVAILABLE.into())));
+        let web = self
+            .documents
+            .get(id)
+            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some());
+        let unavailable = || {
+            let reason = if web {
+                crate::web_reformat::UNAVAILABLE
+            } else {
+                UNAVAILABLE
+            };
+            Task::ready(Err(StepFailure::Unavailable(reason.into())))
+        };
         let Some(doc) = self.documents.get(id) else {
             return unavailable();
         };
         let Some(version) = self.quality_edit_version(id) else {
             return unavailable();
         };
-        let Some(key) = doc
-            .key()
-            .filter(|key| self.lsp_attached.get(&id) == Some(*key))
-        else {
+        let target = if web {
+            self.web_document_server(id)
+                .map(|(session, connection, key, _)| (session, connection, key))
+        } else {
+            self.lsp_session
+                .as_ref()
+                .zip(self.lsp_status.connection.as_ref())
+                .zip(
+                    doc.key()
+                        .filter(|key| self.lsp_attached.get(&id) == Some(*key)),
+                )
+                .map(|((session, connection), key)| (session, connection, key))
+        };
+        let Some((session, connection, key)) = target else {
             return unavailable();
         };
-        let Some((session, connection)) = self
-            .lsp_session
-            .as_ref()
-            .zip(self.lsp_status.connection.as_ref())
-        else {
-            return unavailable();
-        };
-        if !connection.capabilities.formatting {
+        if !connection.capabilities.formatting && !(web && selection.is_some()) {
             return unavailable();
         }
         if selection.is_some() && !connection.capabilities.range_formatting {
-            return Task::ready(Err(StepFailure::Unavailable(NO_RANGE_FORMATTING.into())));
+            let reason = if web {
+                crate::web_reformat::NO_RANGE_FORMATTING
+            } else {
+                NO_RANGE_FORMATTING
+            };
+            return Task::ready(Err(StepFailure::Unavailable(reason.into())));
         }
         let Some(snapshot) = doc.server_snapshot() else {
             return unavailable();

@@ -41,6 +41,14 @@ pub fn grapheme_boundary(buffer: &Buffer, byte: usize) -> bool {
         .is_ok_and(|right| right.selection.head == byte)
 }
 pub fn word_start(buffer: &Buffer, caret: usize) -> Option<usize> {
+    word_start_with(buffer, caret, false)
+}
+
+pub(crate) fn completion_grapheme(text: &str, web: bool) -> bool {
+    identifier_grapheme(text) || (web && text == "-")
+}
+
+pub(crate) fn word_start_with(buffer: &Buffer, caret: usize, web: bool) -> Option<usize> {
     if !grapheme_boundary(buffer, caret) {
         return None;
     }
@@ -50,7 +58,7 @@ pub fn word_start(buffer: &Buffer, caret: usize) -> Option<usize> {
             .ok()?
             .selection
             .head;
-        if !identifier_grapheme(&buffer.slice(previous..start).ok()?.to_string()) {
+        if !completion_grapheme(&buffer.slice(previous..start).ok()?.to_string(), web) {
             break;
         }
         if caret - previous > 256 {
@@ -61,6 +69,10 @@ pub fn word_start(buffer: &Buffer, caret: usize) -> Option<usize> {
     Some(start)
 }
 pub fn query(buffer: &Buffer, start: usize, caret: usize) -> Option<String> {
+    query_with(buffer, start, caret, false)
+}
+
+pub(crate) fn query_with(buffer: &Buffer, start: usize, caret: usize, web: bool) -> Option<String> {
     if caret < start
         || caret - start > 256
         || !grapheme_boundary(buffer, start)
@@ -70,7 +82,7 @@ pub fn query(buffer: &Buffer, start: usize, caret: usize) -> Option<String> {
     }
     let text = buffer.slice(start..caret).ok()?.to_string();
     text.graphemes(true)
-        .all(identifier_grapheme)
+        .all(|grapheme| completion_grapheme(grapheme, web))
         .then_some(text)
 }
 
@@ -308,6 +320,7 @@ pub struct List {
     pub manual: bool,
     pub displaced: bool,
     pub resolve: HashMap<u32, ResolveState>,
+    pub(crate) web_origin: Option<tempest_lsp::lifecycle::ServerId>,
 }
 impl List {
     pub fn ranking(&self) -> Ranking {
@@ -354,10 +367,12 @@ impl List {
             manual: request.manual,
             displaced: request.displaced,
             resolve: HashMap::new(),
+            web_origin: None,
         }
     }
     pub fn set_query(&mut self, buffer: &Buffer, caret: usize) -> bool {
-        let Some(query) = query(buffer, self.word_start, caret) else {
+        let Some(query) = query_with(buffer, self.word_start, caret, self.web_origin.is_some())
+        else {
             return false;
         };
         if query != self.query {

@@ -527,3 +527,18 @@ F12 builds or refreshes the index on a cancellable utility worker. Open dirty
 stylesheets supply their buffer contents. The walk respects `.gitignore` and
 skips symlinks, `node_modules` and common build output directories. Sass
 `pkg:` imports, remote imports and Less plugins are outside the local index.
+
+### Web completion, hover and formatting
+
+Trigger Completion (⌃Space) opens suggestions from the CSS server in CSS, SCSS
+and Less, or from the HTML server in HTML. The editor also opens suggestions
+automatically when completion is enabled and the server recognizes the typed
+character or prefix. Point at a property, tag or attribute, or use Show Hover
+(F1), to read the server's documentation. Power Save pauses automatic
+completion and pointer documentation. Both commands remain available.
+
+Reformat Code (⌥⌘L) uses the project's declared Prettier when enabled. When
+Prettier is disabled or undeclared, Tempest uses the primary language server.
+Enable `actionsOnSave.reformatWeb` to run the same formatter on ⌘S.
+
+See [Reformat Code](format-and-lint.md#reformat-code).

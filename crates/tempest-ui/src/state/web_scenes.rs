@@ -11,6 +11,10 @@ pub enum WebScene {
     CssStructure,
     HtmlStructure,
     CssDefinitionChooser,
+    CssCompletion,
+    HtmlCompletion,
+    CssHover,
+    CssCompletionLive,
 }
 
 impl WebScene {
@@ -27,6 +31,8 @@ impl WebScene {
             Self::CssStructure => "styles/theme.scss",
             Self::HtmlStructure => "index.html",
             Self::CssDefinitionChooser => "styles/app.css",
+            Self::CssCompletion | Self::CssHover | Self::CssCompletionLive => "styles/app.css",
+            Self::HtmlCompletion => "index.html",
         }
     }
 }

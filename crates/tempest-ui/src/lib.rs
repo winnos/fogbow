@@ -480,3 +480,13 @@ mod web_definition_tests;
 mod web_outline;
 #[cfg(test)]
 mod web_outline_tests;
+
+mod web_completion;
+#[cfg(test)]
+mod web_completion_tests;
+mod web_hover;
+#[cfg(test)]
+mod web_hover_tests;
+mod web_reformat;
+#[cfg(test)]
+mod web_reformat_tests;

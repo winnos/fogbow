@@ -21,6 +21,7 @@ pub(crate) struct Host {
     restarting: Vec<ServerKind>,
     pub(crate) widget: crate::web_status::Widget,
     pub(crate) scene_status: Option<(ServerKind, State)>,
+    pub(crate) seeded_features: bool,
 }
 
 struct WebSession {
@@ -208,21 +209,23 @@ impl Foundation {
         cx.notify();
     }
 
-    /// The active web document has received diagnostics for its synced snapshot.
+    /// The active web document has diagnostics for its snapshot and no outstanding UI request.
     pub fn web_lsp_settled(&self) -> bool {
-        self.documents.active().is_some_and(|doc| {
-            primary(&doc.path)
-                .and_then(|(kind, _)| self.web_lsp.sessions.get(&kind))
-                .is_some_and(|web| {
-                    web.status.connection.is_some()
-                        && web.attached.get(&doc.id).is_some_and(|key| {
-                            web.versions
-                                .get(key)
-                                .is_some_and(|&(local, _)| local == doc.version)
-                                && web.published.get(key) == Some(&doc.version)
-                        })
-                })
-        })
+        self.completion_requests_settled()
+            && self.hover_request.is_none()
+            && self.documents.active().is_some_and(|doc| {
+                primary(&doc.path)
+                    .and_then(|(kind, _)| self.web_lsp.sessions.get(&kind))
+                    .is_some_and(|web| {
+                        web.status.connection.is_some()
+                            && web.attached.get(&doc.id).is_some_and(|key| {
+                                web.versions
+                                    .get(key)
+                                    .is_some_and(|&(local, _)| local == doc.version)
+                                    && web.published.get(key) == Some(&doc.version)
+                            })
+                    })
+            })
     }
 
     pub(crate) fn take_web_language_servers_for_shutdown(&mut self) -> Vec<Session> {
@@ -302,5 +305,58 @@ impl Foundation {
         })
         .detach();
         cx.notify();
+    }
+}
+
+impl Foundation {
+    pub(crate) fn web_document_server(
+        &self,
+        id: DocumentId,
+    ) -> Option<(
+        &Session,
+        &tempest_lsp::lifecycle::Connection,
+        &DocumentKey,
+        ServerId,
+    )> {
+        let doc = self.documents.get(id)?;
+        let (kind, _) = primary(&doc.path)?;
+        let web = self.web_lsp.sessions.get(&kind)?;
+        let key = doc
+            .key()
+            .filter(|key| web.attached.get(&id) == Some(*key))?;
+        (doc.web_edits.is_some() && doc.valid_utf8 && doc.mode.language_features_enabled())
+            .then_some((
+                &web.session,
+                web.status.connection.as_ref()?,
+                key,
+                web.status.server?,
+            ))
+    }
+}
+
+pub(crate) const SCENE_GENERATION: u64 = u64::MAX;
+
+impl Foundation {
+    pub(crate) fn web_language_action_context(
+        &self,
+        context: &mut crate::state::actions::ActionContext,
+    ) {
+        if let Some((_, connection, _, _)) = self
+            .documents
+            .active
+            .and_then(|id| self.web_document_server(id))
+        {
+            context.can_web_complete =
+                !context.symbol_rename_active && connection.capabilities.completion.is_some();
+            context.can_web_hover = connection.capabilities.hover;
+        }
+    }
+
+    pub(crate) fn web_feature_identity(&self, id: DocumentId) -> Option<(u64, u64)> {
+        if self.web_lsp.seeded_features {
+            return Some((0, SCENE_GENERATION));
+        }
+        let (_, connection, _, server) = self.web_document_server(id)?;
+        Some((server.0, connection.generation))
     }
 }
