@@ -118,9 +118,16 @@
     "debug.console-stderr": "#F4B970",
     "editor.inlay-hint": "#8790A3",
     "editor.inlay-hint-background": "#1C212A",
+    "debug.console-error": "#FF9B9B",
+    "editor.indent-guide": "#2B313E",
+    "editor.indent-guide-active": "#465066",
+    "editor-group.splitter": "#20252E",
+    "editor-group.splitter-hover": "#465066",
+    "editor.sticky-background": "#101319",
+    "editor.sticky-hover": "#212733",
+    "editor.sticky-separator": "#465066",
     "status.power-save": "#97C89D",
-    "status.memory-warning": "#F0A35E",
-    "debug.console-error": "#FF9B9B"
+    "status.memory-warning": "#F0A35E"
   },
   "syntax": {
     "keyword": {

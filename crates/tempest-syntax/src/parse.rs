@@ -1,7 +1,10 @@
+use std::sync::{Arc, OnceLock};
 use tempest_text::{AppliedTransaction, Buffer};
 use tree_sitter::{InputEdit, Parser, Point, Tree};
 
-use crate::LanguageConfig;
+use crate::{FoldCandidate, LanguageConfig};
+
+type RegionCache = Arc<OnceLock<Arc<Vec<FoldCandidate>>>>;
 
 /// Owned per-document parser and tree, movable to a background executor.
 /// Apply every record in order (including undo/redo), then reparse the latest
@@ -11,11 +14,12 @@ pub struct SyntaxState {
     parser: Parser,
     tree: Tree,
     implicit_comment_invalidation: bool,
+    regions: RegionCache,
 }
 
 /// An immutable published tree. Its parser remains owned by the background job.
 #[derive(Clone)]
-pub struct TreeSnapshot(pub(crate) Tree);
+pub struct TreeSnapshot(pub(crate) Tree, pub(crate) RegionCache);
 
 impl TreeSnapshot {
     /// Parse a command's post-edit buffer using the tree for its pre-edit version.
@@ -31,11 +35,12 @@ impl TreeSnapshot {
             parser,
             tree: self.0,
             implicit_comment_invalidation: language.id == "javascript",
+            regions: Arc::default(),
         };
         for record in records {
             state.apply(record);
         }
-        Ok(Self(state.parse_incrementally(buffer)))
+        Ok(Self(state.parse_incrementally(buffer), Arc::default()))
     }
 }
 
@@ -53,6 +58,7 @@ impl SyntaxState {
             // The JavaScript grammar's external ASI scanner can change the
             // ownership of a trailing comment after reusing an initializer.
             implicit_comment_invalidation: language.id == "javascript",
+            regions: Arc::default(),
         })
     }
 
@@ -61,7 +67,7 @@ impl SyntaxState {
     }
 
     pub fn snapshot(&self) -> TreeSnapshot {
-        TreeSnapshot(self.tree.clone())
+        TreeSnapshot(self.tree.clone(), Arc::clone(&self.regions))
     }
 
     pub fn apply(&mut self, record: &AppliedTransaction) {
@@ -81,9 +87,13 @@ impl SyntaxState {
                 ),
             });
         }
+        if !record.edits.is_empty() {
+            self.regions = Arc::default();
+        }
     }
 
     pub fn reparse(&mut self, buffer: &Buffer) {
+        self.regions = Arc::default();
         // Error recovery can choose a different structure when reusing subtrees.
         // Keep the canonical fresh-parse result while code is syntactically broken.
         if !self.tree.root_node().has_error() {

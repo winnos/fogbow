@@ -160,6 +160,15 @@ settings_schema! {
     inlay_variable_types: bool, "editor.inlayHints.variableTypes", Boolean, false, None, "Show inferred variable types.";
     inlay_return_types: bool, "editor.inlayHints.returnTypes", Boolean, true, None, "Show inferred function return types.";
     inlay_enum_values: bool, "editor.inlayHints.enumValues", Boolean, true, None, "Show inferred enum member values.";
+    indent_guides: bool, "editor.indentGuides", Boolean, true, None, "Show indentation guides and highlight the enclosing block.";
+    soft_wrap: bool, "editor.softWrap", Boolean, false, None, "Wrap editor lines at the available width.";
+    soft_wrap_files: String, "editor.softWrap.files", String, "*.md; *.markdown; *.txt; *.rst".into(), None, "Wrap matching file names by default. Separate globs with semicolons.";
+    sticky_lines: bool, "editor.stickyLines.enabled", Boolean, true, None, "Pin enclosing scope headers at the top of the editor while scrolling.";
+    sticky_lines_max: u32, "editor.stickyLines.max", Integer, 5, Some((1.0, 10.0)), "Maximum number of pinned scope headers (1–10).";
+    local_history_max_age_days: u32, "localHistory.maxAgeDays", Integer, 7, Some((1.0, 365.0)), "Number of days to keep local history.";
+    local_history_max_size_mb: u32, "localHistory.maxSizeMB", Integer, 256, Some((16.0, 4096.0)), "Local history size cap in MiB, total for all projects.";
+    clipboard_history_size: u32, "clipboard.history.size", Integer, 25, Some((1.0, 2000.0)), "Number of copied texts kept for Paste from History (1–2000).";
+    clipboard_history_persist: bool, "clipboard.history.persist", Boolean, false, None, "Keep the clipboard history on disk between sessions. When off it stays in memory only.";
     typescript_max_memory: u32, "typescript.tsserver.maxMemory", Integer, super::server_memory::DEFAULT_MB, Some((0.0, 65536.0)), "TypeScript server heap limit in MB. Use 0 for Auto. Restart the server to apply changes.";
     code_style_quotes: super::code_style::Quotes, "codeStyle.quotes", Quotes, super::code_style::Quotes::Auto, None, "Quote style for JavaScript and TypeScript, including imports.";
     code_style_semicolons: super::code_style::Semicolons, "codeStyle.semicolons", Semicolons, super::code_style::Semicolons::Auto, None, "Preserve, insert, or remove semicolons.";
@@ -401,6 +410,15 @@ mod tests {
             "editor.inlayHints.variableTypes",
             "editor.inlayHints.returnTypes",
             "editor.inlayHints.enumValues",
+            "editor.indentGuides",
+            "editor.softWrap",
+            "editor.softWrap.files",
+            "editor.stickyLines.enabled",
+            "editor.stickyLines.max",
+            "localHistory.maxAgeDays",
+            "localHistory.maxSizeMB",
+            "clipboard.history.size",
+            "clipboard.history.persist",
             "typescript.tsserver.maxMemory",
             "codeStyle.quotes",
             "codeStyle.semicolons",
@@ -553,6 +571,41 @@ mod tests {
         .unwrap_err();
         assert!(error.message.contains("editor.breadcrumbs.placement"));
         assert!(error.message.contains("unknown variant"));
+    }
+
+    #[test]
+    fn soft_wrap_settings_parse_and_default() {
+        let defaults = Settings::default();
+        assert!(!defaults.soft_wrap);
+        assert_eq!(defaults.soft_wrap_files, "*.md; *.markdown; *.txt; *.rst");
+        let settings = load(
+            &defaults,
+            Some(r#"{"editor.softWrap":true,"editor.softWrap.files":"*.log; *.adoc"}"#),
+        )
+        .unwrap();
+        assert!(settings.soft_wrap);
+        assert_eq!(settings.soft_wrap_files, "*.log; *.adoc");
+    }
+
+    #[test]
+    fn clipboard_history_size_is_limited_to_one_through_two_thousand() {
+        let previous = previous();
+        assert_eq!(Settings::default().clipboard_history_size, 25);
+        assert!(!Settings::default().clipboard_history_persist);
+        for size in [0, 2001] {
+            let source = format!(r#"{{"clipboard.history.size":{size}}}"#);
+            let error = load(&previous, Some(&source)).unwrap_err();
+            assert!(error.message.contains("between 1 and 2000"));
+        }
+        for size in [1, 2000] {
+            let source = format!(r#"{{"clipboard.history.size":{size}}}"#);
+            assert_eq!(
+                load(&previous, Some(&source))
+                    .unwrap()
+                    .clipboard_history_size,
+                size
+            );
+        }
     }
 
     #[test]

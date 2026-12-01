@@ -9,6 +9,8 @@ use std::{
 pub enum Tool {
     Prettier,
     Eslint,
+    Tsx,
+    TsNode,
 }
 
 impl Tool {
@@ -16,6 +18,8 @@ impl Tool {
         match self {
             Self::Prettier => "prettier",
             Self::Eslint => "eslint",
+            Self::Tsx => "tsx",
+            Self::TsNode => "ts-node",
         }
     }
 }

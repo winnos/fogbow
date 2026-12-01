@@ -102,6 +102,9 @@ impl EventEmitter<PackageManifestChanged> for ProjectTree {}
 
 pub(crate) struct PackageManifestChanged;
 
+pub(crate) struct ProjectFilesChanged(pub Arc<[tempest_project::ProjectChange]>);
+impl EventEmitter<ProjectFilesChanged> for ProjectTree {}
+
 impl EventEmitter<StyleConfigChanged> for ProjectTree {}
 
 pub(crate) struct StyleConfigChanged;
@@ -355,6 +358,12 @@ impl ProjectTree {
         event: Result<ProjectEvent, WatchError>,
         cx: &mut Context<Self>,
     ) {
+        // A rescan and the watcher's ready signal carry no changed paths.
+        if let Ok(ProjectEvent::Changes(changes)) = &event
+            && !changes.is_empty()
+        {
+            cx.emit(ProjectFilesChanged(changes.clone().into()));
+        }
         if matches!(&event, Ok(ProjectEvent::Rescan))
             || matches!(&event, Ok(ProjectEvent::Changes(changes))
                 if changes.iter().any(|change| change.path.file_name().is_some_and(|name| name == "package.json")))

@@ -122,7 +122,10 @@ pub const MENUS: &[Menu] = &[
             A(Cut),
             A(Copy),
             A(Paste),
+            A(PasteFromHistory),
+            A(PasteSimple),
             A(SelectAll),
+            A(ColumnSelectionMode),
             S,
             Submenu {
                 title: Heading::Action(Find),
@@ -170,6 +173,7 @@ pub const MENUS: &[Menu] = &[
             A(ZoomIn),
             A(ZoomOut),
             A(ActualSize),
+            A(ToggleSoftWrap),
             S,
             System(SystemItem::FullScreen),
         ],
@@ -210,6 +214,7 @@ pub const MENUS: &[Menu] = &[
             A(InlineSymbol),
             A(ConvertExport),
             A(ConvertParametersToObject),
+            A(MoveSymbol),
         ],
     },
     Menu {
@@ -261,8 +266,11 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(MENUS[2].rows[6], A(PasteFromHistory)));
+        assert!(matches!(MENUS[2].rows[7], A(PasteSimple)));
+        assert!(matches!(MENUS[2].rows[9], A(ColumnSelectionMode)));
         assert!(matches!(
-            MENUS[2].rows[8],
+            MENUS[2].rows[11],
             Submenu {
                 title: Heading::Action(Find),
                 ..
@@ -321,7 +329,10 @@ mod tests {
                 Cut,
                 Copy,
                 Paste,
+                PasteFromHistory,
+                PasteSimple,
                 SelectAll,
+                ColumnSelectionMode,
                 Find,
                 FindNext,
                 Replace,
@@ -348,6 +359,7 @@ mod tests {
                 ZoomIn,
                 ZoomOut,
                 ActualSize,
+                ToggleSoftWrap,
                 Back,
                 Forward,
                 GoToDefinition,
@@ -373,6 +385,7 @@ mod tests {
                 InlineSymbol,
                 ConvertExport,
                 ConvertParametersToObject,
+                MoveSymbol,
                 RunSelected,
                 Stop,
                 Rerun,

@@ -98,20 +98,24 @@ impl Foundation {
             return;
         };
         let pending = Pending::new(&session.repo, operation);
-        if self.git_write(
-            operation.title(),
-            true,
-            move |repo, progress, cancel| run(repo, operation, progress, cancel),
-            move |this, result, cx| {
-                this.vcs.sync = None;
-                let (feedback, reload) =
-                    result.unwrap_or_else(|error| (Feedback::error(operation, error, None), false));
-                if reload {
-                    this.refresh_vcs_documents(cx);
-                }
-                this.show_vcs_feedback(feedback);
-            },
-        ) {
+        let job = move |repo: &Repository, progress: &mut dyn FnMut(Progress), cancel: &Cancel| {
+            run(repo, operation, progress, cancel)
+        };
+        let done = move |this: &mut Self, result: Result<_, SyncError>, cx: &mut Context<Self>| {
+            this.vcs.sync = None;
+            let (feedback, reload) =
+                result.unwrap_or_else(|error| (Feedback::error(operation, error, None), false));
+            if reload {
+                this.refresh_vcs_documents(cx);
+            }
+            this.show_vcs_feedback(feedback);
+        };
+        let sent = if operation == SyncOperation::Update {
+            self.git_mutation(operation.title(), true, job, done)
+        } else {
+            self.git_write(operation.title(), true, job, done)
+        };
+        if sent {
             self.vcs.sync = Some(pending);
             cx.notify();
         }

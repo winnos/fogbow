@@ -857,3 +857,43 @@ fn a_shifted_capital_while_composing_then_a_shift_tap_opens_nothing(cx: &mut Tes
     work.tap_shift();
     assert!(work.read(|v| v.popup.is_none()));
 }
+
+#[gpui::test]
+fn shift_enter_in_search_everywhere_opens_in_the_other_split(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.write("target.ts", "const target = 1;");
+    work.visual.dispatch_action(crate::actions::SplitRight);
+    let (origin_group, origin_tab, target_group) = work.read(|view| {
+        let documents = &view.documents;
+        let origin = documents.groups.focused();
+        (
+            origin,
+            documents.active.unwrap(),
+            documents.groups.other(origin).unwrap(),
+        )
+    });
+    work.open();
+    work.keys("tab tab");
+    work.query("target");
+    work.until(|w| {
+        w.model(|m| {
+            matches!(
+                m.selected_row(),
+                Some(Row::Result {
+                    source: Tab::Files,
+                    ..
+                })
+            )
+        })
+    });
+    work.keys("shift-enter");
+    work.until(|w| w.read(|view| view.popup.is_none() && view.documents_ready()));
+    work.read(|view| {
+        let docs = &view.documents;
+        let opened = docs.active().unwrap();
+        assert!(opened.path.ends_with("target.ts"));
+        assert_eq!(docs.groups.focused(), target_group);
+        assert_eq!(docs.groups.showing(opened.id), [target_group]);
+        assert_eq!(docs.groups.group(origin_group).unwrap().tabs, [origin_tab]);
+    });
+}

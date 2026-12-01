@@ -54,10 +54,39 @@ impl Bulb {
                     }
                     bulb = Some(Self::Available);
                 }
-                Some("refactor") => bulb = Some(Self::Available),
+                Some("refactor")
+                    if !action
+                        .kind
+                        .as_deref()
+                        .is_some_and(|kind| kind.starts_with("refactor.move.")) =>
+                {
+                    bulb = Some(Self::Available);
+                }
                 _ => (),
             }
         }
         bulb
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_refactors_alone_do_not_light_the_bulb() {
+        let mut actions = ["refactor.move.file", "refactor.move.newFile"].map(|kind| Action {
+            title: "Move".into(),
+            kind: Some(kind.into()),
+            preferred: false,
+            edit: None,
+            command: None,
+            raw: serde_json::json!({"kind":kind}).into(),
+        });
+        assert!(actions.iter().all(Action::is_supported));
+        assert!(Bulb::from_actions(&actions, None).is_none());
+
+        actions[0].kind = Some("refactor.inline.variable".into());
+        assert!(Bulb::from_actions(&actions, None) == Some(Bulb::Available));
     }
 }

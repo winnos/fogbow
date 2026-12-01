@@ -1091,8 +1091,16 @@ impl Folds {
     }
 
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
+        self.edited_with_header_policy(records, false);
+    }
+
+    pub(crate) fn edited_with_header_policy(
+        &mut self,
+        records: &[AppliedTransaction],
+        preserve_headers: bool,
+    ) {
         for record in records {
-            self.edit(record, false);
+            self.edit(record, preserve_headers);
         }
     }
 
@@ -1102,7 +1110,7 @@ impl Folds {
         preview
     }
 
-    fn edit(&mut self, record: &AppliedTransaction, preview: bool) {
+    fn edit(&mut self, record: &AppliedTransaction, preserve_headers: bool) {
         self.compact();
         let Some(last) = self.by_end.last() else {
             return;
@@ -1148,7 +1156,8 @@ impl Folds {
                 let start = event.is_none();
                 if let Some(range) = &range
                     && (point > range.end
-                        || (point == range.end && (!start || (preview && newline_neutral))))
+                        || (point == range.end
+                            && (!start || (preserve_headers && newline_neutral))))
                 {
                     break;
                 }

@@ -17,6 +17,7 @@ use crate::{
     anchored::AnchoredLayer,
     editor::changes::MarkerPress,
     foundation::Foundation,
+    local_history_vcs::expect_git_write,
     state::{
         actions::{ActionContext, ActionId},
         anchored::Side,
@@ -649,6 +650,7 @@ impl Foundation {
             return;
         };
         let history = session.history.clone();
+        let recorder = self.history_recorder();
         let (id, version, path, operation) = (
             request.document,
             request.version,
@@ -659,7 +661,13 @@ impl Foundation {
             let (file, hunk) = fresh_hunk(repo, &request)?;
             match operation {
                 Operation::Stage => repo.stage_hunk(&file, hunk).map_err(WriteError::Git),
-                Operation::Rollback => repo.rollback_hunks(&history, &file, &[hunk]).map(|_| ()).map_err(WriteError::Rollback),
+                Operation::Rollback => {
+                    repo.rollback_hunks_with_publication(&history, &file, &[hunk], |path, bytes, before| {
+                        expect_git_write(recorder.as_ref(), path, bytes, before, "Rollback Change")
+                    })
+                    .map_err(WriteError::Rollback)?;
+                    Ok(())
+                }
             }
         }, move |this, result, cx| {
             match result {

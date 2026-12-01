@@ -79,12 +79,13 @@ fn right_click_outside_the_selection_moves_the_caret(cx: &mut TestAppContext) {
                 Some(ActionId::Cut),
                 Some(ActionId::Copy),
                 Some(ActionId::Paste),
+                Some(ActionId::PasteFromHistory),
                 Some(ActionId::FindUsages),
             ]
         );
         assert_eq!(
             rows.iter().map(|row| row.enabled).collect::<Vec<_>>(),
-            [false, false, true, true, true, false]
+            [false, false, true, true, true, true, false]
         );
     });
     dismiss(&mut v);
@@ -133,7 +134,7 @@ fn editor_menu_disables_cut_and_paste_in_read_only_tabs(cx: &mut TestAppContext)
             .rows;
         assert_eq!(
             rows.iter().map(|row| row.enabled).collect::<Vec<_>>(),
-            [false, false, false, true, false, false]
+            [false, false, false, true, false, false, false]
         );
     });
     v.simulate_keystrokes("down enter");

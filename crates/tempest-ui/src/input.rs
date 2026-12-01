@@ -31,6 +31,13 @@ pub(crate) struct EditorInput {
     pub composition_generation: u64,
     pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
     pub line_bounds: Option<Bounds<Pixels>>,
+    pub column_drag: Option<crate::editor::column::ColumnDrag>,
+    pub wrap_navigation: Option<(
+        DocumentId,
+        crate::state::editor_groups::GroupId,
+        u64,
+        crate::state::wrap::Navigation,
+    )>,
 }
 impl EditorInput {
     pub(crate) fn new(executor_epoch: Instant) -> Self {
@@ -50,6 +57,8 @@ impl EditorInput {
             composition_generation: 0,
             bounds: None,
             line_bounds: None,
+            column_drag: None,
+            wrap_navigation: None,
         }
     }
 }
@@ -228,22 +237,56 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        self.paste_item_with(item, true, cx);
+    }
+    pub(crate) fn paste_item_with(
+        &mut self,
+        item: ClipboardItem,
+        smart: bool,
+        cx: &mut Context<Self>,
+    ) {
+        crate::clipboard_history::sync(cx);
         let Some(text) = item.text() else {
             return;
         };
         if let Some(input) = self.text_target() {
+            if matches!(
+                self.owned_popup(),
+                Some(crate::owned_popup::Owned::PutLabel)
+            ) && text.contains(['\r', '\n'])
+            {
+                return;
+            }
             let text = if input.multiline {
                 text.replace("\r\n", "\n").replace('\r', "\n")
             } else {
                 crate::state::line_input::pasted_text(&text)
             };
             self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+        } else if self.column_paste(&text, item.metadata().map(String::as_str), cx) {
         } else if let Some(tx) = self.documents.active().and_then(|doc| {
-            crate::state::clipboard::paste(
-                doc.buffer.as_ref()?,
+            let buffer = doc.buffer.as_ref()?;
+            let style = doc.indentation(&self.settings);
+            use crate::state::smart_paste;
+            let max_growth =
+                smart_paste::MAX_INDENT_GROWTH / doc.selections.selections.len().max(1);
+            let blank_search = smart_paste::BlankLineSearch::default();
+            let adjust: &crate::state::clipboard::PasteAdjuster<'_> = &|landing, text| {
+                smart_paste::adjust_with_search(
+                    buffer,
+                    landing,
+                    text,
+                    &style,
+                    max_growth,
+                    &blank_search,
+                )
+            };
+            crate::state::clipboard::paste_with(
+                buffer,
                 &doc.selections,
                 &text,
                 item.metadata().map(String::as_str),
+                smart.then_some(adjust),
             )
             .ok()
         }) {
@@ -366,10 +409,15 @@ impl Foundation {
                     crate::state::clipboard::copy_with(buffer, &doc.selections, Some(&unit)).ok()
                 });
                 if let Some((text, metadata, tx)) = copied {
-                    cx.write_to_clipboard(match metadata {
-                        Some(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
-                        None => ClipboardItem::new_string(text),
-                    });
+                    crate::clipboard_history::write(
+                        match metadata {
+                            Some(metadata) => {
+                                ClipboardItem::new_string_with_metadata(text, metadata)
+                            }
+                            None => ClipboardItem::new_string(text),
+                        },
+                        cx,
+                    );
                     if id == ActionId::Cut {
                         self.apply_editor_transaction(tx, EditKind::Isolated, cx);
                     }
@@ -470,7 +518,7 @@ impl Foundation {
                     .slice(input.selections.selections[0].range())
                     .unwrap()
                     .to_string();
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                crate::clipboard_history::write(ClipboardItem::new_string(text), cx);
                 if id == ActionId::Cut {
                     self.edit(EditCommand::Insert(""), EditKind::Isolated, cx);
                 }

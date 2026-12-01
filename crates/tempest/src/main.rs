@@ -40,6 +40,7 @@ fn main() {
     let project = std::env::args_os()
         .nth(1)
         .filter(|_| !welcome_scene)
+        .filter(|path| !is_process_serial_number(path))
         .map(|path| {
             let project = std::fs::canonicalize(path).unwrap_or_else(|error| {
                 eprintln!("Cannot open project folder: {error}");
@@ -109,6 +110,10 @@ fn main() {
     });
     tempest_ui::measurement::mark("before application");
     let application = gpui_platform::application();
+    let (send_open_urls, mut open_urls) = futures::channel::mpsc::unbounded();
+    application.on_open_urls(move |urls| {
+        let _ = send_open_urls.unbounded_send(urls);
+    });
     tempest_ui::measurement::mark("application created");
     application.with_assets(Assets).run(move |cx: &mut App| {
         cx.spawn(async move |cx| {
@@ -155,6 +160,17 @@ fn main() {
         }
         tempest_ui::measurement::mark("menus installed");
         tempest_ui::actions::install_keymap(keymap, menus::refresh, cx);
+        let probe = if scene.is_none() {
+            tempest_ui::clipboard_history::native_probe()
+        } else {
+            Box::new(tempest_ui::clipboard_history::FixedProbe)
+        };
+        tempest_ui::clipboard_history::install(
+            probe,
+            trust_directory.clone(),
+            settings.as_ref().ok(),
+            cx,
+        );
         theme_adapter::register_fonts(cx);
         tempest_ui::measurement::mark("fonts registered");
         cx.on_window_closed(|cx, _| {
@@ -212,6 +228,9 @@ fn main() {
                 };
                 tempest_ui::measurement::mark("view created");
                 tempest_ui::measurement::start(window, cx);
+                if scene.is_none() {
+                    cx.set_global(tempest_ui::install_notice::Armed);
+                }
                 let scene = scene.filter(|_| has_project || welcome_scene);
                 if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {
                     scene_driver::start(window, view.clone(), scene, trust_directory, cx);
@@ -223,6 +242,16 @@ fn main() {
             },
         )
         .expect("open native foundation window");
+        cx.spawn(async move |cx| {
+            use futures::StreamExt;
+
+            while let Some(urls) = open_urls.next().await {
+                if let Some(path) = urls.iter().find_map(|url| folder_from_open_url(url)) {
+                    cx.update(|app| open_folder_in_window(path, app));
+                }
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     signal_handle.close();
@@ -272,5 +301,248 @@ mod tests {
             theme_adapter::capture_size(),
         );
         assert_eq!(align_window_origin(bounds), bounds);
+    }
+}
+
+fn folder_from_open_url(url: &str) -> Option<std::path::PathBuf> {
+    let path = url.strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    if !path.starts_with('/') || path.contains(['?', '#']) {
+        return None;
+    }
+
+    let mut encoded = path.bytes();
+    let mut decoded = Vec::with_capacity(path.len());
+    while let Some(byte) = encoded.next() {
+        if byte == b'%' {
+            let high = char::from(encoded.next()?).to_digit(16)?;
+            let low = char::from(encoded.next()?).to_digit(16)?;
+            let byte = (high * 16 + low) as u8;
+            if byte == b'/' {
+                return None;
+            }
+            decoded.push(byte);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    let path = std::path::PathBuf::from(String::from_utf8(decoded).ok()?);
+    path.is_dir().then_some(path)
+}
+
+fn open_folder_in_window(path: std::path::PathBuf, cx: &mut App) {
+    use tempest_ui::foundation::Foundation;
+
+    let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Root>())
+    else {
+        return;
+    };
+    let _ = window.update(cx, |root, window, cx| {
+        window.activate_window();
+        // The current workbench owns project switching even when nothing has focus.
+        if let Ok(view) = root.view().clone().downcast::<Foundation>() {
+            view.update(cx, |view, cx| {
+                view.request_opened_folder(path, window, cx);
+            });
+        }
+    });
+}
+
+fn is_process_serial_number(argument: &std::ffi::OsStr) -> bool {
+    let Some(serial) = argument.as_encoded_bytes().strip_prefix(b"-psn_") else {
+        return false;
+    };
+    let mut parts = serial.splitn(2, |byte| *byte == b'_');
+    let digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+    parts.next().is_some_and(digits) && parts.next().is_some_and(digits)
+}
+
+#[cfg(test)]
+mod open_url_tests {
+    use super::*;
+    use gpui::{Entity, TestAppContext, WindowHandle};
+    use std::{fs, path::Path};
+    use tempest_ui::{foundation::Foundation, state::theme::Appearance};
+
+    #[test]
+    fn launch_argument_only_filters_process_serial_numbers() {
+        use std::ffi::OsStr;
+
+        assert!(is_process_serial_number(OsStr::new("-psn_0_12345")));
+        for folder in ["-psn_notes", "-psn_0_", "-psn__1", "-psn_0_1_2"] {
+            assert!(!is_process_serial_number(OsStr::new(folder)), "{folder}");
+        }
+    }
+
+    #[test]
+    fn folder_from_open_url_rejects_encoded_path_separators() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("one/two")).unwrap();
+        for encoded in ["%2F", "%2f"] {
+            let url = format!("file://{}/one{encoded}two", temp.path().display());
+            assert_eq!(folder_from_open_url(&url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn folder_from_open_url_accepts_plain_spaces_and_vietnamese_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, encoded) in [
+            ("plain", "plain"),
+            ("with spaces", "with%20spaces"),
+            ("dự án", "d%E1%BB%B1%20%C3%A1n"),
+        ] {
+            let path = temp.path().join(name);
+            fs::create_dir(&path).unwrap();
+            let url = format!("file://{}/{encoded}", temp.path().display());
+            assert_eq!(folder_from_open_url(&url), Some(path));
+        }
+    }
+
+    #[test]
+    fn folder_from_open_url_rejects_remote_malformed_and_non_directory_urls() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("regular.ts"), "").unwrap();
+        let path = temp.path().display();
+        for url in [
+            format!("https://example.invalid{path}"),
+            format!("file://remote{path}"),
+            format!("file://{path}/bad%2"),
+            format!("file://{path}/bad%FF"),
+            format!("file://{path}/regular.ts"),
+            format!("file://{path}/missing"),
+        ] {
+            assert_eq!(folder_from_open_url(&url), None, "{url}");
+        }
+    }
+
+    fn workbench(window: WindowHandle<Root>, cx: &mut TestAppContext) -> Entity<Foundation> {
+        window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view().clone().downcast::<Foundation>().unwrap()
+        })
+    }
+
+    fn assert_folder_is_waiting_for_trust(
+        window: WindowHandle<Root>,
+        expected: &Path,
+        cx: &mut TestAppContext,
+    ) {
+        workbench(window, cx).read_with(cx, |view, cx| {
+            assert!(view.trust_dialog_visible());
+            assert_eq!(
+                project_switch::recent_projects(cx)
+                    .first()
+                    .map(|path| path.as_path()),
+                Some(expected)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn open_folder_replays_only_the_latest_request_after_about_closes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let support = root.join("support");
+        let first = root.join("first");
+        let second = root.join("second");
+        let third = root.join("third");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        fs::create_dir(&third).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(app);
+            project_switch::install_for_launch(support.clone(), None, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let view =
+                project_switch::build_welcome_root(window, cx, support, Ok(Default::default()));
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                window.blur(cx);
+                assert!(window.focused(cx).is_none());
+            })
+            .unwrap();
+
+        let view = workbench(window, cx);
+        view.update(cx, |view, cx| view.request_about(cx));
+        cx.update(|app| open_folder_in_window(first.clone(), app));
+        cx.update(|app| open_folder_in_window(second.clone(), app));
+        cx.run_until_parked();
+        view.read_with(cx, |view, app| {
+            assert!(view.about_dialog_visible());
+            assert!(project_switch::recent_projects(app).is_empty());
+        });
+
+        view.update(cx, |view, cx| view.dismiss_about(cx));
+        cx.run_until_parked();
+        assert_folder_is_waiting_for_trust(window, &second, cx);
+        cx.read(|app| {
+            assert_eq!(
+                project_switch::recent_projects(app),
+                std::slice::from_ref(&second)
+            )
+        });
+
+        cx.update(|app| open_folder_in_window(first.clone(), app));
+        cx.run_until_parked();
+        assert_folder_is_waiting_for_trust(window, &second, cx);
+        workbench(window, cx).update(cx, |view, cx| view.answer_folder_trust(false, cx));
+        cx.run_until_parked();
+        assert_folder_is_waiting_for_trust(window, &first, cx);
+
+        workbench(window, cx).update(cx, |view, cx| view.answer_folder_trust(false, cx));
+        cx.run_until_parked();
+        cx.update(|app| {
+            open_folder_in_window(second.clone(), app);
+            open_folder_in_window(third.clone(), app);
+        });
+        cx.run_until_parked();
+        if cx.read(|app| project_switch::recent_projects(app).first() == Some(&second)) {
+            assert_folder_is_waiting_for_trust(window, &second, cx);
+            workbench(window, cx).update(cx, |view, cx| view.answer_folder_trust(false, cx));
+            cx.run_until_parked();
+        }
+        assert_folder_is_waiting_for_trust(window, &third, cx);
+    }
+
+    #[gpui::test]
+    fn an_opened_folder_reached_through_a_symlink_opens_its_canonical_path(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let support = root.join("support");
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&project, &alias).unwrap();
+        let delivered = folder_from_open_url(&format!("file://{}", alias.display())).unwrap();
+        assert_eq!(delivered, alias);
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(app);
+            project_switch::install_for_launch(support.clone(), None, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let view =
+                project_switch::build_welcome_root(window, cx, support, Ok(Default::default()));
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+
+        cx.update(|app| open_folder_in_window(delivered, app));
+        cx.run_until_parked();
+        assert_folder_is_waiting_for_trust(window, &project, cx);
     }
 }

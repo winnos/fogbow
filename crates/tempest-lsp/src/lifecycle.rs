@@ -194,6 +194,7 @@ fn initialize_params(options: &Options, found: &Found) -> Value {
     {
         init["tsserver"] = json!({"path":path});
     }
+    init["supportsMoveToFileCodeAction"] = json!(true);
     json!({
         "processId": std::process::id(), "rootUri": options.root_uri,
         "capabilities": capabilities::client(),

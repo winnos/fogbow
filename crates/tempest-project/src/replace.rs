@@ -54,6 +54,14 @@ pub fn replace_in_files_with_publish(
     request: &ReplaceRequest,
     publish: impl Fn(atomic::StagedWrite, FileFingerprint) -> io::Result<bool>,
 ) -> Result<Vec<FileReplaceResult>, SearchError> {
+    replace_in_files_with_staged_bytes(request, |write, fingerprint, _| publish(write, fingerprint))
+}
+
+/// Delegate the final rename with the exact bytes written to the staged file.
+pub fn replace_in_files_with_staged_bytes(
+    request: &ReplaceRequest,
+    publish: impl Fn(atomic::StagedWrite, FileFingerprint, Vec<u8>) -> io::Result<bool>,
+) -> Result<Vec<FileReplaceResult>, SearchError> {
     let root = request.root.canonicalize().map_err(SearchError::Root)?;
     fs::read_dir(&root).map_err(SearchError::Root)?;
     let query =
@@ -87,7 +95,7 @@ fn apply_file(
     selection: &FileSelection,
     query: &SearchQuery,
     template: &ReplaceTemplate,
-    publish: &impl Fn(atomic::StagedWrite, FileFingerprint) -> io::Result<bool>,
+    publish: &impl Fn(atomic::StagedWrite, FileFingerprint, Vec<u8>) -> io::Result<bool>,
 ) -> io::Result<ReplaceOutcome> {
     let path = selected_path(root, &selection.path)?;
     let destination = path.canonicalize()?;
@@ -155,7 +163,7 @@ fn apply_file(
 
     let staged = atomic::stage(&destination, &output)?;
     if !destination_is_current(&path, &destination, selection.fingerprint)?
-        || !publish(staged, selection.fingerprint)?
+        || !publish(staged, selection.fingerprint, output)?
     {
         return Ok(ReplaceOutcome::Stale);
     }

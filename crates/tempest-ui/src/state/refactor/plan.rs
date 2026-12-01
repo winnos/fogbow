@@ -35,6 +35,7 @@ pub struct EditPlan {
     pub(super) rename_stamps: HashMap<PathBuf, Stamp>,
     pub(super) tree_copy: Option<TreeCopy>,
     pub(super) resource_confirmations: Vec<Conflict>,
+    pub(super) restore_bytes: HashMap<PathBuf, Arc<[u8]>>,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +66,7 @@ pub struct FilePlan {
     pub annotation: Option<String>,
     pub annotations: Vec<Option<String>>,
     pub(crate) before: Buffer,
+    pub(crate) history_revision: Option<Arc<str>>,
     pub(super) stamp: Option<Stamp>,
     pub(super) open_mtime: Option<SystemTime>,
 }
@@ -269,6 +271,13 @@ impl Sources {
 }
 
 impl EditPlan {
+    /// Open history targets stay unsaved while retaining their disk conflict stamp.
+    pub(crate) fn keep_open_edits_unsaved(&mut self) {
+        for file in &mut self.files {
+            file.open_mtime = None;
+        }
+    }
+
     pub(crate) fn push_tree_rename(&mut self, from: PathBuf, to: PathBuf) -> Result<(), Conflict> {
         if to.starts_with(&from) {
             return Err(Conflict::blocking(&to, "Cannot move this item into itself"));
@@ -302,7 +311,14 @@ impl EditPlan {
             rename_stamps: HashMap::new(),
             tree_copy: None,
             resource_confirmations: Vec::new(),
+            restore_bytes: HashMap::new(),
         })
+    }
+
+    pub(crate) fn push_restore(&mut self, path: PathBuf, bytes: Arc<[u8]>) -> Result<(), Conflict> {
+        self.push_op_checked(FsOp::Create { path: path.clone() }, true)?;
+        self.restore_bytes.insert(path, bytes);
+        Ok(())
     }
 
     pub(crate) fn push_tree_copy(&mut self, from: PathBuf, to: PathBuf) -> Result<(), Conflict> {
@@ -371,14 +387,27 @@ impl EditPlan {
 
     /// Add a resource operation from the tree or the server to this plan.
     pub fn push_op(&mut self, op: FsOp) -> Result<(), Conflict> {
+        self.push_op_checked(op, false)
+    }
+
+    fn push_op_checked(&mut self, op: FsOp, restore: bool) -> Result<(), Conflict> {
         let (from, to) = op.paths();
         let canonical = |path: &Path| {
             checked_path(&self.root, path).map_err(|reason| Conflict::blocking(path, reason))
         };
-        let first = canonical(from)?;
+        let first = if restore {
+            super::apply::check_restore_destination(&self.root, from)
+                .map_err(|reason| Conflict::blocking(from, reason))?;
+            from.to_owned()
+        } else {
+            canonical(from)?
+        };
         let second = to.map(canonical).transpose()?;
         let dest = second.as_deref().unwrap_or(&first);
-        check_destination(&self.root, dest).map_err(|reason| Conflict::blocking(dest, reason))?;
+        if !restore {
+            check_destination(&self.root, dest)
+                .map_err(|reason| Conflict::blocking(dest, reason))?;
+        }
         if let Some(to) = &second
             && (first == self.root || to.starts_with(&first))
         {
@@ -961,6 +990,7 @@ fn load(path: &Path, created: bool, sources: &Sources, remaining: usize) -> io::
         key,
         target,
         before,
+        history_revision: None,
         stamp,
         open_mtime,
         changes: Vec::new(),
@@ -1128,6 +1158,7 @@ impl EditPlan {
                 key: FileKey::Created(root.join(format!("measure-refactor/file-{file:03}.ts"))),
                 target: Target::Created,
                 before: before.snapshot(),
+                history_revision: None,
                 changes: changes.clone(),
                 annotations: vec![None; changes.len()],
                 annotation: None,
@@ -1147,6 +1178,7 @@ impl EditPlan {
             rename_stamps: HashMap::new(),
             tree_copy: None,
             resource_confirmations: Vec::new(),
+            restore_bytes: HashMap::new(),
         }
     }
 }

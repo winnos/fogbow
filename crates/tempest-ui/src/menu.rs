@@ -92,17 +92,25 @@ impl Foundation {
 
     pub fn request_tab_menu(
         &mut self,
+        group: crate::state::editor_groups::GroupId,
         id: crate::state::documents::DocumentId,
         pointer: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.action_context().dialog_open || self.documents.get(id).is_none() {
+        if self.action_context().dialog_open
+            || !self
+                .documents
+                .groups
+                .group(group)
+                .is_some_and(|group| group.tabs.contains(&id))
+        {
             return;
         }
         self.break_edit_run();
         self.clear_menu(cx);
         self.diagnostic_hover.hide();
         self.tab_menu_target = Some(id);
+        self.editor_panes.menu_group = Some(group);
         self.menu_generation += 1;
         self.menu = Some(Session {
             state: MenuState::new(crate::state::menu::tab_rows(&self.action_context())),
@@ -134,6 +142,7 @@ impl Foundation {
         let bounds = self.tab_bounds.borrow().get(&id).copied();
         if let Some(bounds) = bounds {
             self.request_tab_menu(
+                self.documents.groups.focused(),
                 id,
                 point(
                     length(bounds.x + bounds.width / 2.),
@@ -185,8 +194,17 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.clear_menu(cx);
         self.menu_generation += 1;
+        let context = self.action_context();
+        let file_name = self
+            .documents
+            .active()
+            .and_then(|doc| doc.key()?.path().file_name()?.to_str());
+        let mut rows = crate::state::menu::editor_rows(&context);
+        rows.extend(crate::state::history_run_menu::editor_extra(
+            &context, file_name,
+        ));
         self.menu = Some(Session {
-            state: MenuState::new(crate::state::menu::editor_rows(&self.action_context())),
+            state: MenuState::new(rows),
             anchor: Rect {
                 x: pointer.x.into(),
                 y: pointer.y.into(),
@@ -240,11 +258,29 @@ impl Foundation {
             });
         }
         self.menu_generation += 1;
+        let context = crate::state::actions::ActionContext {
+            history_target: self.history_tree_target(&request).is_some(),
+            ..self.action_context()
+        };
+        let file_name = request
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let mut rows = crate::state::menu::tree_rows(request.folder, request.expanded);
+        rows.extend(crate::state::history_run_menu::tree_extra(
+            &context,
+            file_name,
+            request.folder,
+        ));
+        rows.extend(crate::state::history_run_menu::install_tree_row(
+            &context,
+            &request.path,
+            self.project_root.as_deref(),
+            request.folder,
+        ));
         self.menu = Some(Session {
-            state: MenuState::new(crate::state::menu::tree_rows(
-                request.folder,
-                request.expanded,
-            )),
+            state: MenuState::new(rows),
             anchor: request.pointer,
             protected: Some(request.label),
             widget: false,
@@ -391,14 +427,16 @@ impl Foundation {
                     });
                 }
             }
-            ActionId::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(
-                path.to_string_lossy().into_owned(),
-            )),
+            ActionId::CopyPath => crate::clipboard_history::write(
+                ClipboardItem::new_string(path.to_string_lossy().into_owned()),
+                cx,
+            ),
             ActionId::CopyRelativePath => {
                 if let Some(path) = root.and_then(|root| relative_path(&root, &path)) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        path.to_string_lossy().into_owned(),
-                    ));
+                    crate::clipboard_history::write(
+                        ClipboardItem::new_string(path.to_string_lossy().into_owned()),
+                        cx,
+                    );
                 }
             }
             ActionId::RevealInFinder => cx.reveal_path(&path),

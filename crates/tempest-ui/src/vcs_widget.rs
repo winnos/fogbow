@@ -355,7 +355,7 @@ impl Foundation {
         job: impl FnOnce(&tempest_git::Repository) -> Result<(), GitError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.git_write(
+        self.git_mutation(
             operation,
             false,
             move |repo, _, _| job(repo),

@@ -63,6 +63,21 @@ consecutive imports hide all rows after the first import's header.
 | Copy Reference, Go to Line, language-server positions, diagnostics, Problems | Use file line numbers. Go to Line reveals the destination. |
 | Toggle Comment, Reindent Lines, Indent, Outdent | Act per covered buffer row. |
 
+## Custom regions
+
+Name a region on its opening comment and close it with a matching end
+comment. For example, use `//#region Helpers` and `//#endregion`, or
+`// <editor-fold desc="Helpers">` and `// </editor-fold>`.
+`// #region` / `// #endregion` and `//region` / `//endregion` also work.
+Use the equivalent single-line block comments in languages that support
+them, such as `/* #region Helpers */` and `/* #endregion */`.
+
+Regions can nest. The first recognized opening marker chooses the style
+for the whole file. Unmatched markers are ignored. The opening line
+stays visible with its name and a `⋯` placeholder, and the end marker
+folds with the body. Use the gutter chevron or the existing Fold, Unfold,
+Fold All and Unfold All commands.
+
 ## Availability and limits
 
 Folds stay with an open tab, including after a rename or move. A language

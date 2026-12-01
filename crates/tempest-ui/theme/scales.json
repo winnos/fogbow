@@ -286,9 +286,14 @@
     "inlay-hint.gap": 2,
     "quick-definition.width": 680,
     "quick-definition.max-rows": 16,
+    "recent-locations.snippet.lines": 4,
+    "history.list.width": 300,
+    "notice.card.width": 320,
+    "welcome.mark.size": 48,
+    "paste-history.width": 680,
+    "paste-history.preview.lines": 8,
     "settings-dialog.width": 680,
     "settings-dialog.height": 360,
-    "settings-dialog.page-list.width": 184,
-    "recent-locations.snippet.lines": 4
+    "settings-dialog.page-list.width": 184
   }
 }

@@ -530,6 +530,8 @@ impl Foundation {
         self.focus_region(FocusRegion::Query, window, cx);
         self.popup_generation += 1;
         self.recent_locations = None;
+        self.paste_history = None;
+        self.move_symbol = None;
     }
     pub(crate) fn show_branch_popup(
         &mut self,
@@ -569,6 +571,8 @@ impl Foundation {
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup_generation += 1;
         self.recent_locations = None;
+        self.paste_history = None;
+        self.move_symbol = None;
         self.popup = None;
         self.close_line_input(cx);
         self.focus_editor(window, cx);
@@ -679,6 +683,7 @@ impl Foundation {
                     Err(error) => {
                         eprintln!("quick open index: {error}");
                         this.search_everywhere_indexed(false, true);
+                        this.move_symbol_index_failed(&walk.1);
                         if let Some(popup) = &mut this.popup
                             && popup.files.as_ref().is_some_and(|files| {
                                 !files.recent && files.root == walk.1 && files.index.is_none()
@@ -695,6 +700,10 @@ impl Foundation {
         cx.notify();
     }
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
+        if self.owned_popup().is_some() {
+            self.sync_owned_popup(cx);
+            return;
+        }
         if self.everywhere().is_some() {
             self.sync_search_everywhere(cx);
             return;
@@ -712,6 +721,14 @@ impl Foundation {
         }
         if self.recent_locations().is_some() {
             self.sync_recent_locations(cx);
+            return;
+        }
+        if self.paste_history().is_some() {
+            self.sync_paste_history(cx);
+            return;
+        }
+        if self.move_symbol().is_some() {
+            self.sync_move_symbol(cx);
             return;
         }
         self.sync_symbol_query(cx);
@@ -826,6 +843,9 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.owned_popup().is_some() {
+            return self.owned_popup_key(event, window, cx);
+        }
         if self.everywhere().is_some() {
             return self.search_everywhere_key(event, window, cx);
         }
@@ -843,6 +863,12 @@ impl Foundation {
         }
         if self.recent_locations().is_some() {
             return self.recent_locations_key(event, window, cx);
+        }
+        if self.paste_history().is_some() {
+            return self.paste_history_key(event, window, cx);
+        }
+        if self.move_symbol().is_some() {
+            return self.move_symbol_key(event, window, cx);
         }
         let key = event.keystroke.key.as_str();
         if self
@@ -894,6 +920,9 @@ impl Foundation {
             }
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
+                if self.move_symbol().is_some() {
+                    return self.accept_move_symbol_row(index, window, cx);
+                }
                 if self.attach_picker_live() {
                     return self.accept_attach_picker_row(index, window, cx);
                 }
@@ -1107,11 +1136,20 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let popup = self.popup.as_ref()?;
+        if self.owned_popup().is_some() {
+            return self.render_owned_popup(a, window, cx);
+        }
         if popup.usages.is_some() {
             return self.render_usages_popup(popup, a, window, cx);
         }
         if self.recent_locations().is_some() {
             return self.render_recent_locations(popup, a, window, cx);
+        }
+        if self.paste_history().is_some() {
+            return self.render_paste_history(popup, a, window, cx);
+        }
+        if self.move_symbol().is_some() {
+            return self.render_move_symbol(popup, a, window, cx);
         }
         let s = &a.scales;
         let c = &a.theme.color;
@@ -1652,6 +1690,17 @@ pub(crate) fn paint_query(
     window: &mut Window,
     cx: &mut App,
 ) -> Bounds<Pixels> {
+    paint_query_with_ellipsis(view, query, bounds, window, cx, false)
+}
+
+pub(crate) fn paint_query_with_ellipsis(
+    view: &Foundation,
+    query: QueryPaint<'_>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+    ellipsis: bool,
+) -> Bounds<Pixels> {
     let input = query.input;
     let a = cx.global::<ThemeAdapter>();
     let s = &a.scales;
@@ -1767,7 +1816,34 @@ pub(crate) fn paint_query(
             ));
         }
     });
+    let ellipsis_left = ellipsis && scroll > zero;
+    let ellipsis_right = ellipsis && shaped.width - scroll > clip.size.width;
+    if ellipsis_left || ellipsis_right {
+        let glyph = crate::ime::shape_field_text("…".into(), ink, window, cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for x in [
+                ellipsis_left.then_some(clip.left() - glyph.width),
+                ellipsis_right.then_some(clip.right()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                glyph
+                    .paint(point(x, origin.y), line, TextAlign::Left, None, window, cx)
+                    .expect("picker ellipsis paint");
+            }
+        });
+    }
+    #[cfg(test)]
+    QUERY_PAINT.with(|paint| *paint.borrow_mut() = (text, ellipsis_left, ellipsis_right));
     let at = crate::measurement::now();
     crate::measurement::record(|m| m.edit_painted(query.target, at));
     text_bounds
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static QUERY_PAINT: std::cell::RefCell<(String, bool, bool)> = const {
+        std::cell::RefCell::new((String::new(), false, false))
+    };
 }

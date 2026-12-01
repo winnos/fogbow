@@ -490,6 +490,15 @@ fn visual_finding_c2_welcome_identity_and_empty_action(cx: &mut TestAppContext) 
         .visual
         .debug_bounds("welcome-app-name")
         .expect("welcome must show the app name");
+    let mark = work
+        .visual
+        .debug_bounds("welcome-mark")
+        .expect("welcome must show the brand mark");
+    let mark_size = work
+        .visual
+        .update(|_, app| length(app.global::<ThemeAdapter>().scales.metric.welcome_mark_size));
+    assert_eq!(mark.size.width, mark_size);
+    assert!(mark.right() < name.left());
     let version = work
         .visual
         .debug_bounds("welcome-version")

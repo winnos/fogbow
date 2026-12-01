@@ -213,6 +213,7 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::Rename, "f6", SHIFT, "ProjectTree"),
     contextual_with(ActionId::ToggleFindInSelection, "l", ALT | CMD, "Find"),
     FIND_REPLACE_ALL,
+    contextual_with(ActionId::OpenInOtherSplit, "enter", SHIFT, "ProjectTree"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -1044,5 +1045,17 @@ fn find_context_owns_alt_enter_and_case_while_ctrl_cmd_g_is_global() {
         defaults
             .effective_shortcut(ActionId::ToggleFindCaseSensitive)
             .is_none()
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn alt_tab_is_passed_through_in_the_terminal() {
+    let strokes = Keymap::default().terminal_passthrough();
+    assert!(strokes.iter().any(|stroke| stroke.keystroke() == "alt-tab"));
+    assert!(
+        strokes
+            .iter()
+            .any(|stroke| stroke.keystroke() == "alt-shift-tab")
     );
 }

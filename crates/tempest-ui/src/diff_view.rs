@@ -36,6 +36,8 @@ use crate::{
 pub(crate) struct Host {
     tabs: HashMap<DocumentId, TabUi>,
     filters: HashMap<PathBuf, bool>,
+    pub(crate) local_history: crate::local_history::Host,
+    pub(crate) owned_popup: Option<(u64, crate::owned_popup::Owned)>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -54,6 +56,7 @@ pub(crate) struct TabUi {
     pub(crate) perf: bool,
     #[cfg(test)]
     pub(crate) shaped: Rc<std::cell::RefCell<std::collections::BTreeSet<usize>>>,
+    pub(crate) history: local_history_view::HistoryUi,
 }
 
 impl TabUi {
@@ -145,6 +148,7 @@ impl Foundation {
             context.editor_focused = false;
             context.read_only = true;
         }
+        self.local_history_action_context(context);
     }
 
     pub(crate) fn show_active_diff(&mut self, cx: &mut Context<Self>) {
@@ -243,13 +247,20 @@ impl Foundation {
     }
 
     pub(crate) fn sync_diff_tab(&mut self, cx: &mut Context<Self>) {
+        self.sync_local_history(cx);
         self.diff
             .tabs
             .retain(|id, _| self.documents.get(*id).is_some_and(|doc| doc.is_diff()));
         let Some(doc) = self.documents.active() else {
             return;
         };
-        let Some(tab) = doc.diff() else { return };
+        if doc.local_history().is_some() {
+            self.sync_local_history_tab(cx);
+            return;
+        }
+        let Some(GitView::Diff(tab)) = &doc.view else {
+            return;
+        };
         let id = doc.id;
         let request = self.diff_request(tab);
         let ui = self.diff.tabs.entry(id).or_default();
@@ -407,16 +418,33 @@ impl Foundation {
 
     pub(crate) fn git_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let doc = self.documents.active()?;
+        if doc.local_history().is_some() {
+            return self.local_history_view(a, cx);
+        }
         let tab = doc.diff()?;
         let ui = self.diff.tabs.get(&doc.id)?;
-        let s = &a.scales;
-        let c = &a.theme.color;
         let relative = self
             .git
             .session
             .as_ref()
             .and_then(|session| tab.path.strip_prefix(session.repo.worktree()).ok())
             .unwrap_or(&tab.path);
+        Some(self.diff_pane(tab, ui, relative, "Loading diff…", None, cx))
+    }
+
+    fn diff_pane(
+        &self,
+        tab: &DiffTab,
+        ui: &TabUi,
+        relative: &Path,
+        placeholder: &str,
+        change_control: Option<ChangeControl>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let path = relative.to_string_lossy().into_owned();
         let height = s.typography.code_md.line;
         let data = tab.content.as_ref().and_then(|result| result.as_ref().ok());
         let rows = data.map(|data| data.layout(tab.mode));
@@ -446,7 +474,11 @@ impl Foundation {
                     .flex_1()
                     .min_w(length(s.space.step_0))
                     .text_ellipsis()
-                    .child(relative.to_string_lossy().into_owned()),
+                    .debug_selector({
+                        let path = path.clone();
+                        move || format!("diff-path:{path}")
+                    })
+                    .child(path),
             )
             .child(
                 div()
@@ -499,30 +531,28 @@ impl Foundation {
                     .text_system()
                     .ch_advance(font, length(s.typography.code_md.size))
                     .unwrap_or(length(s.typography.code_md.size));
-                render_rows(Arc::clone(data), tab.mode, ui, advance, a)
+                render_rows(Arc::clone(data), tab.mode, ui, advance, a, change_control)
             }
             other => div()
                 .px(length(s.space.step_2))
                 .py(length(s.space.step_2))
                 .text_color(color(c.text_secondary))
                 .child(match other {
-                    None => "Loading diff…".to_owned(),
+                    None => placeholder.to_owned(),
                     Some(Err(error)) => error.clone(),
                     Some(Ok(_)) => "No changes".to_owned(),
                 })
                 .into_any_element(),
         };
-        Some(
-            div()
-                .id("git-diff")
-                .debug_selector(|| "git-diff".into())
-                .size_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(header)
-                .child(body),
-        )
+        div()
+            .id("git-diff")
+            .debug_selector(|| "git-diff".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(body)
     }
 }
 
@@ -601,12 +631,15 @@ pub(crate) fn diff_button(
         .child(label)
 }
 
-fn render_rows(
+type ChangeControl = Box<dyn Fn(usize, &gpui::App) -> Option<AnyElement>>;
+
+pub(crate) fn render_rows(
     data: Arc<DiffRows>,
     mode: DiffMode,
     ui: &TabUi,
     advance: Pixels,
     a: &ThemeAdapter,
+    change_control: Option<ChangeControl>,
 ) -> AnyElement {
     let s = &a.scales;
     let c = &a.theme.color;
@@ -641,14 +674,19 @@ fn render_rows(
     let hunks = data.hunks;
     #[cfg(test)]
     let shaped = Rc::clone(&ui.shaped);
-    let list = uniform_list("diff-rows", row_count, move |range, _, _| {
+    let list = uniform_list("diff-rows", row_count, move |range, _, cx| {
         #[cfg(test)]
         shaped.borrow_mut().extend(range.clone());
         let x = scroll_horizontal.offset().x;
         range
             .map(|index| {
-                let row = data.layout(mode).rows[index];
-                style.row(index, row, &data, split, x)
+                let rows = data.layout(mode);
+                let row = rows.rows[index];
+                let control = change_control.as_ref().and_then(|control| {
+                    let change = rows.changes.binary_search(&index).ok()?;
+                    control(change, cx)
+                });
+                style.row(index, row, &data, split, x, control)
             })
             .collect()
     })
@@ -823,7 +861,15 @@ impl RowStyle {
             )
     }
 
-    fn row(self, index: usize, row: Row, data: &DiffRows, split: bool, x: Pixels) -> AnyElement {
+    fn row(
+        self,
+        index: usize,
+        row: Row,
+        data: &DiffRows,
+        split: bool,
+        x: Pixels,
+        control: Option<AnyElement>,
+    ) -> AnyElement {
         let changed = row.kind != RowKind::Context;
         let fill = |line: Option<u32>, ink| {
             if line.is_none() {
@@ -841,7 +887,8 @@ impl RowStyle {
             .h(self.height)
             .w_full()
             .flex();
-        if split {
+        let grid = grid.when(control.is_some(), |grid| grid.relative());
+        let row = if split {
             grid.child(
                 div()
                     .w(gpui::relative(0.5))
@@ -862,14 +909,14 @@ impl RowStyle {
                     .child(self.number(row.right, changed, if changed { " +" } else { "" }))
                     .child(self.text(line_text(&data.right, row.right), x, "diff-right-text")),
             )
-            .into_any_element()
         } else {
             let text = row
                 .right
                 .map(|line| data.right.line(line))
                 .unwrap_or_else(|| line_text(&data.left, row.left));
             self.unified_row(grid, row, text, x, None, None)
-        }
+        };
+        row.children(control).into_any_element()
     }
 
     pub(crate) fn preview_row(
@@ -892,6 +939,7 @@ impl RowStyle {
             staging,
             Some(index),
         )
+        .into_any_element()
     }
 
     pub(crate) fn hunk_header(
@@ -932,7 +980,7 @@ impl RowStyle {
         x: Pixels,
         staging: Option<Staging>,
         preview_index: Option<usize>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let changed = row.kind != RowKind::Context;
         grid.when(changed, |el| {
             el.bg(if row.kind == RowKind::Removed {
@@ -972,7 +1020,6 @@ impl RowStyle {
                     el.debug_selector(move || format!("commit-preview-text-{index}"))
                 }),
         )
-        .into_any_element()
     }
 }
 
@@ -1011,4 +1058,8 @@ pub(crate) fn register(
             }),
         )
     })
+    .map(|el| crate::local_history_view::register(el, context, cx))
 }
+
+#[path = "local_history_view.rs"]
+pub(crate) mod local_history_view;

@@ -3,7 +3,7 @@ use std::ops::Range;
 use tempest_text::Buffer;
 use tree_sitter::{Node, TreeCursor};
 
-use crate::{TreeSnapshot, is_json_family};
+use crate::{TreeSnapshot, is_json_family, regions};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FoldCandidate {
@@ -180,7 +180,7 @@ pub fn import_group_at(tree: &TreeSnapshot, byte: usize) -> Option<FoldCandidate
 }
 
 /// The header owns its outermost candidate. In the body, prefer the import
-/// group or the innermost eligible enclosing node.
+/// group or the innermost eligible enclosing node, then look for a region.
 pub fn fold_at(
     tree: &TreeSnapshot,
     buffer: &Buffer,
@@ -209,19 +209,35 @@ pub fn fold_at(
         })
     };
     let group = import_group_at(tree, byte).or_else(|| import_group_at(tree, tail));
+    let regions = regions::candidates(tree, buffer, language);
+    let first_on_row = regions.partition_point(|candidate| candidate.start < start);
+    let next_row = buffer.line_to_byte(row + 1);
     eligible_row_candidate(
         buffer,
         row,
         ancestors(byte)
             .chain(ancestors(tail))
             .filter_map(|node| node_candidate(&kinds, node, buffer))
-            .chain(group.iter().cloned()),
+            .chain(group.iter().cloned())
+            .chain(
+                regions[first_on_row..]
+                    .iter()
+                    .take_while(|candidate| candidate.start < next_row)
+                    .cloned(),
+            ),
     )
     .or_else(|| group.filter(|group| group.start <= byte && byte < group.end))
     .or_else(|| {
         ancestors(byte)
             .filter_map(|node| node_candidate(&kinds, node, buffer))
             .find(|candidate| byte < candidate.end && eligible(candidate, buffer))
+    })
+    .or_else(|| {
+        regions[..first_on_row]
+            .iter()
+            .rev()
+            .find(|candidate| byte < candidate.end && eligible(candidate, buffer))
+            .cloned()
     })
 }
 
@@ -285,6 +301,16 @@ fn candidates(
     };
     let mut raw = Vec::new();
     walk_candidates(tree.0.root_node(), buffer, &kinds, windows, &mut raw);
+    let count = raw.len();
+    raw.extend(
+        regions::candidates(tree, buffer, language)
+            .iter()
+            .filter(|candidate| header_in_windows(buffer, candidate.start, windows))
+            .cloned(),
+    );
+    if raw.len() != count {
+        raw.sort_by_key(|candidate| candidate.start);
+    }
     raw
 }
 

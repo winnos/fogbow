@@ -71,6 +71,7 @@ pub(crate) struct IntentionsPopup {
     query_scroll: Cell<f32>,
     bounds: Rc<Cell<Rect>>,
     preview_bounds: Rc<Cell<Rect>>,
+    window: Option<gpui::AnyWindowHandle>,
 }
 
 #[derive(Default)]
@@ -115,6 +116,7 @@ pub(crate) enum PreviewState {
     Unavailable,
     Error(String),
     Ready(Rc<Prepared>),
+    Hint(&'static str),
 }
 
 pub(crate) struct Prepared {
@@ -205,6 +207,7 @@ impl IntentionsPopup {
             query_scroll: Cell::default(),
             bounds: Rc::default(),
             preview_bounds: Rc::default(),
+            window: None,
         }
     }
 
@@ -323,6 +326,7 @@ impl Foundation {
             cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
         );
         popup.at_bulb = at_bulb;
+        popup.window = Some(window.window_handle());
         popup.mode = mode;
         popup.list.rename = !matches!(mode, Mode::Family(_)) && self.rename_target().is_some();
         popup.list.refactor_families = mode == Mode::Refactor;
@@ -334,7 +338,7 @@ impl Foundation {
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)
         {
-            let actions: Vec<_> = actions
+            let mut actions: Vec<_> = actions
                 .iter()
                 .filter(|action| match mode {
                     Mode::Context => action.is_supported(),
@@ -342,6 +346,9 @@ impl Foundation {
                 })
                 .cloned()
                 .collect();
+            crate::state::move_symbol::retain_eligible_actions(&mut actions, || {
+                self.move_symbol_eligible(&target)
+            });
             if !actions.is_empty() {
                 popup.list.replace(actions, "");
             }
@@ -576,12 +583,20 @@ impl Foundation {
         mut actions: Vec<Action>,
         cx: &mut Context<Self>,
     ) {
+        crate::state::move_symbol::retain_eligible_actions(&mut actions, || {
+            self.move_symbol_eligible(&target)
+        });
         if let Mode::Family(family) = mode {
             let mut choices = family.choices(actions);
             match choices.len() {
                 0 => {
                     self.close_intentions(cx);
                     self.refactor_unavailable(family, cx);
+                }
+                1 if family == crate::state::refactor_menu::Family::Move
+                    && !crate::move_symbol::needs_target(&choices[0]) =>
+                {
+                    self.adopt_intentions(choices, cx);
                 }
                 1 => self.deliver_intention_for_apply(target, choices.remove(0), cx),
                 _ => {
@@ -660,6 +675,10 @@ impl Foundation {
             popup.preview = PreviewState::Scope;
             return;
         }
+        if crate::move_symbol::needs_target(&entry.choices[0]) {
+            popup.preview = PreviewState::Hint(crate::state::move_symbol::HINT);
+            return;
+        }
         let Some(target) = popup.target.clone() else {
             return;
         };
@@ -696,6 +715,11 @@ impl Foundation {
             let answer = incoming.await;
             let preview = match answer {
                 Ok(Ok(Answer::Delivered(delivered))) => {
+                    let delivered = if action.kind.as_deref() == Some("refactor.move.newFile") {
+                        crate::state::move_symbol::prepare_delivery(delivered)
+                    } else {
+                        delivered
+                    };
                     let task = this
                         .update(cx, |this, cx| {
                             if !this.ensure_current_intentions(cx) {
@@ -774,7 +798,7 @@ impl Foundation {
         }
     }
 
-    fn resolve_intention(
+    pub(crate) fn resolve_intention(
         &self,
         delivered: Delivered,
         target: &Target,
@@ -873,6 +897,13 @@ impl Foundation {
                 self.close_intentions(cx);
                 self.intention_failed(error, cx);
             }
+            PreviewState::Hint(_) => {
+                if let Some(target) = popup.target.clone()
+                    && let Some(action) = entry.choices.first().cloned()
+                {
+                    self.deliver_intention_for_apply(target, action, cx);
+                }
+            }
         }
     }
 
@@ -882,6 +913,28 @@ impl Foundation {
         action: Action,
         cx: &mut Context<Self>,
     ) {
+        if crate::state::move_symbol::is_move(&action) && !self.move_symbol_eligible(&target) {
+            self.close_intentions(cx);
+            self.refactor_unavailable(crate::state::refactor_menu::Family::Move, cx);
+            return;
+        }
+        if crate::move_symbol::needs_target(&action) {
+            let window = self.intentions.as_ref().and_then(|popup| popup.window);
+            self.close_intentions(cx);
+            if let Some(window) = window {
+                let owner = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            if this.intentions_target().as_ref() == Some(&target) {
+                                this.open_move_symbol(target, action, window, cx);
+                            }
+                        });
+                    });
+                });
+            }
+            return;
+        }
         let versions = self
             .intentions
             .as_ref()
@@ -1436,6 +1489,7 @@ impl Foundation {
                     .debug_selector(|| "intentions-preview-unavailable".into()),
             ),
             PreviewState::Error(error) => pane.child(self.intention_status(error.clone(), a)),
+            PreviewState::Hint(message) => pane.child(self.intention_status(*message, a)),
             PreviewState::Ready(prepared) if prepared.needs_dock() => {
                 let clicked = prepared.clone();
                 let count = prepared.affected_files;

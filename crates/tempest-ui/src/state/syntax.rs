@@ -145,13 +145,21 @@ struct CompletedSyntax {
 }
 
 impl DocumentSyntax {
-    pub(crate) fn sync_language(
+    pub(crate) fn sync_language<'a>(
         &mut self,
         folds: &mut Folds,
+        parked: impl IntoIterator<Item = &'a mut Folds>,
         language: Option<&'static str>,
     ) -> bool {
         let parser_changed = self.set_language(language);
-        folds.set_language(language) || parser_changed
+        let mut changed = folds.set_language(language) || parser_changed;
+        for folds in parked {
+            if parser_changed {
+                folds.clear();
+            }
+            changed |= folds.set_language(language);
+        }
+        changed
     }
 
     fn set_language(&mut self, language: Option<&'static str>) -> bool {
@@ -317,8 +325,15 @@ impl DocumentSyntax {
 }
 
 impl SyntaxJob {
-    pub(crate) fn with_fold_validation(mut self, folds: &super::folds::Folds) -> Self {
-        self.suspect_windows = folds.suspect_windows(&self.buffer);
+    pub(crate) fn with_fold_validation<'a>(
+        mut self,
+        folds: impl IntoIterator<Item = &'a Folds>,
+    ) -> Self {
+        // The syntax query unions and deduplicates the collected windows.
+        self.suspect_windows = folds
+            .into_iter()
+            .flat_map(|folds| folds.suspect_windows(&self.buffer))
+            .collect();
         self
     }
 

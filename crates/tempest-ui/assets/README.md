@@ -82,3 +82,15 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/highlighting-syntax.svg | Original drawing for Tempest | 1 | cfd008013ba8d72f57f918bfee908b16164dcea7e46317fad9d2df7fffd7a96b | MIT OR Apache-2.0, 24-unit outline |
 | icons/highlighting-none.svg | Original drawing for Tempest | 1 | 33e3a7bb4687211c4a9516bf58f3db74f9ae9fe01ed6cf0bc2f573ce3dd704da | MIT OR Apache-2.0, 24-unit outline |
 | icons/power-save.svg | Original drawing for Tempest | 1 | e47f586ced773961f9ddb8945887b5d610904e075a5bca5db8660248a853e249 | MIT OR Apache-2.0, 24-unit outline |
+
+## Tempest brand
+
+Only `brand/tempest-mark.svg` is compiled into Tempest. The lockup uses live text
+with the system font stack declared in the SVG.
+
+| Asset | Source | Version | SHA-256 | Licence |
+|---|---|---|---|---|
+| brand/tempest-mark.svg | Drawn for this project; scripts/make-brand.py | 1 | 4bd959c2a039cfcf341589b221f512b351250d50ff0e5c962bcd8e693ef4d9af | MIT OR Apache-2.0 |
+| brand/tempest-mark-color.svg | Drawn for this project; scripts/make-brand.py | 1 | 8ecb1c823fb97e7d4ff94d98c3e7d69631392d820e0b9e866fd306a9aa79de7a | MIT OR Apache-2.0 |
+| brand/tempest-wordmark.svg | Drawn for this project; scripts/make-brand.py | 1 | 693e3017854b4b7ea0991835d8e14fb23a9ea2270a06f8721e283181906ae0a5 | MIT OR Apache-2.0 |
+| brand/tempest-app-icon.svg | Drawn for this project; scripts/make-brand.py | 1 | 6153ca17c6ab658b9e0e13c43b0c1b3f9b5e55f314ed6b151db9c578947b42db | MIT OR Apache-2.0 |

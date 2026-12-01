@@ -152,6 +152,42 @@ pub mod inlay_hints;
 pub mod quick_definition;
 pub mod type_info;
 
+pub mod indent_guides;
+
+pub mod editor_groups;
+
+pub mod column;
+
+pub mod wrap;
+
+pub mod sticky;
+
+pub mod local_history;
+
+pub(crate) mod history_run_menu;
+
+pub mod history_run_scenes;
+
+pub mod recent_changes;
+
+pub(crate) mod tsconfig;
+
+pub(crate) mod install_notice;
+
+pub const BRAND_MARK_PATH: &str = "brand/tempest-mark.svg";
+
+pub mod smart_paste;
+
+pub mod word_expansion;
+
+pub mod clipboard_history;
+
+pub mod clipboard_store;
+
+pub mod paste_history;
+
+pub mod move_symbol;
+
 pub mod analysis;
 pub mod analysis_store;
 pub mod server_memory;

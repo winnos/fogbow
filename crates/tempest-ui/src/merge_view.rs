@@ -18,6 +18,7 @@ use crate::{
     actions,
     diff_view::{RowStyle, diff_button},
     foundation::Foundation,
+    local_history_vcs::expect_git_write,
     state::{
         actions::{ActionContext, ActionId},
         dialog::{Button, Choice, Dialog},
@@ -516,6 +517,7 @@ impl Foundation {
             return;
         };
         let history = Arc::clone(&session.history);
+        let recorder = self.history_recorder();
         let entry = merge.entry.clone();
         let expected = merge.original.clone();
         let path = doc.path.clone();
@@ -523,7 +525,15 @@ impl Foundation {
             "Mark Resolved",
             false,
             move |repo, _, _| {
-                repo.resolve_conflict(&entry, &history, &expected, &bytes)?;
+                repo.resolve_conflict_with_publication(
+                    &entry,
+                    &history,
+                    &expected,
+                    &bytes,
+                    |path, bytes, before| {
+                        expect_git_write(recorder.as_ref(), path, bytes, before, "Resolve Conflict")
+                    },
+                )?;
                 Ok(read_disk(path))
             },
             move |this, result: Result<_, GitError>, cx| {

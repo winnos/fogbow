@@ -84,6 +84,10 @@ pub enum Step {
     DockTerminalDebuggerOffer,
     Nav(NavScene),
     Insight(InsightScene),
+    View(ViewScene),
+    HistoryRun(super::history_run_scenes::HistoryRunScene),
+    About,
+    Assist(AssistScene),
     Analysis(AnalysisScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +282,34 @@ pub enum InsightScene {
     QuickDefinition,
     QuickDefinitionMulti,
     QuickDefinitionEmpty,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewScene {
+    RegionsFolded,
+    RegionsUnfolded,
+    IndentGuides,
+    SplitRight,
+    SplitDown,
+    ColumnBlock,
+    ColumnBlockTelex,
+    SoftWrap,
+    SoftWrapMarkdown,
+    StickyLines,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistScene {
+    WordExpansion,
+    History,
+    HistoryMulti,
+    HistoryTelex,
+    HistoryEmpty,
+    HistoryNoMatch,
+    Chooser,
+    ChooserTelex,
+    ChooserConflict,
+    ChooserNewFile,
 }
 
 #[derive(Debug)]
@@ -2643,6 +2675,425 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::ShowShell],
     },
     Scene {
+        name: "regions-folded",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::RegionsFolded),
+        ],
+    },
+    Scene {
+        name: "regions-unfolded",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::RegionsUnfolded),
+        ],
+    },
+    Scene {
+        name: "indent-guides",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::IndentGuides),
+        ],
+    },
+    Scene {
+        name: "split-right",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SplitRight),
+        ],
+    },
+    Scene {
+        name: "split-down",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SplitDown),
+        ],
+    },
+    Scene {
+        name: "column-block",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::ColumnBlock),
+        ],
+    },
+    Scene {
+        name: "column-block-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::ColumnBlockTelex),
+        ],
+    },
+    Scene {
+        name: "soft-wrap",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SoftWrap),
+        ],
+    },
+    Scene {
+        name: "soft-wrap-markdown",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::SoftWrapMarkdown),
+        ],
+    },
+    Scene {
+        name: "sticky-lines",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::View(ViewScene::StickyLines),
+        ],
+    },
+    Scene {
+        name: "perf-editor-view",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "history-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::File),
+        ],
+    },
+    Scene {
+        name: "history-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Empty),
+        ],
+    },
+    Scene {
+        name: "history-folder",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Folder),
+        ],
+    },
+    Scene {
+        name: "history-selection",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Selection),
+        ],
+    },
+    Scene {
+        name: "history-put-label",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::PutLabel),
+        ],
+    },
+    Scene {
+        name: "recent-changes",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RecentChanges),
+        ],
+    },
+    Scene {
+        name: "recent-changes-filtered",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RecentChangesFiltered),
+        ],
+    },
+    Scene {
+        name: "history-filter",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::Filter),
+        ],
+    },
+    Scene {
+        name: "run-ts-node",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RunTsNode),
+        ],
+    },
+    Scene {
+        name: "run-ts-tsx",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::RunTsTsx),
+        ],
+    },
+    Scene {
+        name: "compile-ts-problems",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::CompileTsProblems),
+        ],
+    },
+    Scene {
+        name: "tsconfig-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::TsconfigChooser),
+        ],
+    },
+    Scene {
+        name: "tsconfig-chooser-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::TsconfigChooserTelex),
+        ],
+    },
+    Scene {
+        name: "install-notice",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::InstallNotice),
+        ],
+    },
+    Scene {
+        name: "install-notice-right-dock",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::HistoryRun(super::history_run_scenes::HistoryRunScene::InstallNoticeRightDock),
+        ],
+    },
+    Scene {
+        name: "perf-history",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "dialog-about",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::About,
+        ],
+    },
+    Scene {
+        name: "word-expansion-carets",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::WordExpansion),
+        ],
+    },
+    Scene {
+        name: "paste-history",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::History),
+        ],
+    },
+    Scene {
+        name: "paste-history-multi",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryMulti),
+        ],
+    },
+    Scene {
+        name: "paste-history-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryTelex),
+        ],
+    },
+    Scene {
+        name: "paste-history-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryEmpty),
+        ],
+    },
+    Scene {
+        name: "paste-history-no-match",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::HistoryNoMatch),
+        ],
+    },
+    Scene {
+        name: "refactor-this-move",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::Refactor(super::refactor_scenes::RefactorScene::RefactorThisMove),
+        ],
+    },
+    Scene {
+        name: "move-symbol-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::Chooser),
+        ],
+    },
+    Scene {
+        name: "move-symbol-chooser-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::ChooserTelex),
+        ],
+    },
+    Scene {
+        name: "move-symbol-conflict",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::ChooserConflict),
+        ],
+    },
+    Scene {
+        name: "move-symbol-new-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Assist(AssistScene::ChooserNewFile),
+        ],
+    },
+    Scene {
+        name: "refactor-preview-move",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Refactor(super::refactor_scenes::RefactorScene::PreviewMove),
+        ],
+    },
+    Scene {
+        name: "perf-edit-assist",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "highlight-level-menu",
         tree_required: true,
         tooltip_required: false,
@@ -3381,6 +3832,118 @@ mod tests {
     #[test]
     fn perf_inlay_is_registered() {
         let scene = find("perf-inlay").expect("inlay hints perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn view_scenes_are_registered_with_steps() {
+        for (name, kind) in [
+            ("regions-folded", ViewScene::RegionsFolded),
+            ("regions-unfolded", ViewScene::RegionsUnfolded),
+            ("indent-guides", ViewScene::IndentGuides),
+            ("split-right", ViewScene::SplitRight),
+            ("split-down", ViewScene::SplitDown),
+            ("column-block", ViewScene::ColumnBlock),
+            ("column-block-telex", ViewScene::ColumnBlockTelex),
+            ("soft-wrap", ViewScene::SoftWrap),
+            ("soft-wrap-markdown", ViewScene::SoftWrapMarkdown),
+            ("sticky-lines", ViewScene::StickyLines),
+        ] {
+            let scene = find(name).expect(name);
+            assert_eq!(scene.steps.last(), Some(&Step::View(kind)), "{name}");
+        }
+        for scene in SCENES
+            .iter()
+            .filter(|scene| scene.steps.iter().any(|step| matches!(step, Step::View(_))))
+        {
+            assert!(
+                matches!(
+                    scene.steps,
+                    [
+                        Step::ShowShell,
+                        Step::MainTree,
+                        Step::FocusEditor,
+                        Step::View(_)
+                    ]
+                ),
+                "{}",
+                scene.name
+            );
+            assert!(
+                scene.tree_required && !scene.tooltip_required,
+                "{}",
+                scene.name
+            );
+        }
+    }
+
+    #[test]
+    fn perf_editor_view_is_registered() {
+        let scene = find("perf-editor-view").expect("editor view perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required && !scene.tooltip_required);
+    }
+
+    #[test]
+    fn perf_history_is_registered() {
+        let scene = find("perf-history").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+        assert!(!scene.tree_required);
+    }
+
+    #[test]
+    fn assist_scenes_are_registered_with_steps() {
+        use crate::state::refactor_scenes::RefactorScene;
+
+        for (name, kind) in [
+            ("word-expansion-carets", AssistScene::WordExpansion),
+            ("paste-history", AssistScene::History),
+            ("paste-history-multi", AssistScene::HistoryMulti),
+            ("paste-history-telex", AssistScene::HistoryTelex),
+            ("paste-history-empty", AssistScene::HistoryEmpty),
+            ("paste-history-no-match", AssistScene::HistoryNoMatch),
+            ("move-symbol-chooser", AssistScene::Chooser),
+            ("move-symbol-chooser-telex", AssistScene::ChooserTelex),
+            ("move-symbol-conflict", AssistScene::ChooserConflict),
+            ("move-symbol-new-file", AssistScene::ChooserNewFile),
+        ] {
+            let scene = find(name).unwrap_or_else(|_| panic!("missing scene {name}"));
+            assert!(scene.tree_required && !scene.tooltip_required, "{name}");
+            assert_eq!(
+                scene.steps,
+                &[
+                    Step::ShowShell,
+                    Step::MainTree,
+                    Step::FocusEditor,
+                    Step::Assist(kind)
+                ],
+                "{name}"
+            );
+        }
+        let entry = find("refactor-this-move").unwrap();
+        assert_eq!(
+            entry.steps,
+            &[
+                Step::ShowShell,
+                Step::Refactor(RefactorScene::RefactorThisMove)
+            ]
+        );
+        let preview = find("refactor-preview-move").unwrap();
+        assert!(preview.tree_required);
+        assert_eq!(
+            preview.steps,
+            &[
+                Step::ShowShell,
+                Step::MainTree,
+                Step::Refactor(RefactorScene::PreviewMove)
+            ]
+        );
+    }
+
+    #[test]
+    fn perf_edit_assist_is_registered() {
+        let scene = find("perf-edit-assist").expect("edit assist perf scene");
         assert_eq!(scene.steps, &[Step::ShowShell]);
         assert!(!scene.tree_required && !scene.tooltip_required);
     }

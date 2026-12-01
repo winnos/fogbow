@@ -140,9 +140,7 @@ pub(crate) fn convert_refactor_edit(
         return Err(Error::Protocol(reason));
     }
     if info.edits.is_empty() {
-        return Err(Error::Protocol(
-            "tsserver returned no refactor edits".into(),
-        ));
+        return Err(Error::Protocol(NO_REFACTOR_EDITS.into()));
     }
 
     let mut edit = WorkspaceEdit::default();
@@ -234,6 +232,8 @@ pub(crate) fn convert_refactor_edit(
     };
     Ok((edit, rename))
 }
+
+pub const NO_REFACTOR_EDITS: &str = "tsserver returned no refactor edits";
 
 #[cfg(test)]
 mod tests {

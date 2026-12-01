@@ -52,6 +52,38 @@ that project (`npm install --save-dev typescript-language-server@6.1.0 typescrip
 or put an existing external installation's `node_modules/.bin` on PATH before
 launching Tempest. Tempest does not install a server itself.
 
+## Tempest.app
+
+```sh
+scripts/bundle-app.sh
+```
+
+The script builds `target/release/bundle/Tempest.app` and signs it ad hoc for
+local use. macOS may quarantine a distributed copy. Double-click the bundle in
+Finder, or open a folder in it from a terminal. This command works whether
+Tempest is running or quit. If Tempest is busy, it opens the latest requested
+folder once it can switch projects.
+
+```sh
+open -a "$PWD/target/release/bundle/Tempest.app" /absolute/path/to/project
+```
+
+To pass a project as a command-line argument, quit Tempest first and use an
+absolute folder path. The bundle starts with `/` as its working directory.
+
+```sh
+open "$PWD/target/release/bundle/Tempest.app" --args /absolute/path/to/project
+```
+
+Finder and the Dock launch Tempest with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
+The language server needs Node.js on the app's PATH, and it also needs
+`typescript-language-server` on PATH unless the trusted project supplies its
+own server. See [Folder trust and the language server](#folder-trust-and-the-language-server).
+If Node is missing, the status bar reports “Node.js is not on PATH”. To start
+with your terminal's PATH, quit Tempest and launch it with `open` from that
+terminal. Run, test and debug use your login shell's PATH. The unbundled
+executable uses the generic Dock icon.
+
 ## Folder trust and the language server
 
 On first open, **Don't Trust** is the default. **Trust** persists approval of

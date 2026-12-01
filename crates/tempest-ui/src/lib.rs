@@ -341,6 +341,101 @@ mod type_info;
 #[cfg(test)]
 mod type_info_tests;
 
+pub mod view_scenes;
+#[cfg(test)]
+mod view_scenes_tests;
+
+#[cfg(test)]
+mod indent_guides_tests;
+
+mod editor_groups;
+#[cfg(test)]
+mod editor_groups_tests;
+
+mod column;
+#[cfg(test)]
+mod column_tests;
+
+#[cfg(test)]
+mod soft_wrap_tests;
+
+mod soft_wrap;
+
+#[cfg(test)]
+mod sticky_lines_tests;
+
+pub mod view_perf;
+
+mod local_history;
+#[cfg(test)]
+mod local_history_tests;
+
+mod local_history_vcs;
+
+#[cfg(test)]
+mod local_history_view_tests;
+
+pub(crate) use diff_view::local_history_view;
+
+pub mod history_run_scenes;
+
+mod owned_popup;
+
+mod local_history_label;
+#[cfg(test)]
+mod owned_popup_tests;
+
+mod recent_changes;
+#[cfg(test)]
+mod recent_changes_tests;
+
+mod run_hooks;
+mod run_typescript;
+#[cfg(test)]
+mod run_typescript_tests;
+
+mod compile_typescript;
+#[cfg(test)]
+mod compile_typescript_tests;
+
+mod tsconfig_chooser;
+
+pub mod install_notice;
+#[cfg(test)]
+mod install_notice_tests;
+
+mod about;
+
+#[cfg(test)]
+mod smart_paste_tests;
+
+mod paste_simple;
+
+mod word_expansion;
+#[cfg(test)]
+mod word_expansion_tests;
+
+pub mod clipboard_history;
+#[cfg(test)]
+mod clipboard_history_tests;
+
+#[cfg(target_os = "macos")]
+mod pasteboard;
+
+mod paste_history;
+#[cfg(test)]
+mod paste_history_tests;
+
+mod move_symbol;
+#[cfg(test)]
+mod move_symbol_tests;
+
+pub mod assist_scenes;
+#[cfg(test)]
+mod assist_scenes_tests;
+
+mod assist_perf;
+
 #[cfg(test)]
 mod held_diagnostics_tests;
 

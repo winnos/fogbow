@@ -62,6 +62,7 @@ pub(crate) struct Host {
     pub(crate) perf_marker_document: Option<crate::state::documents::DocumentId>,
     #[cfg(test)]
     pub(crate) watch_native: bool,
+    history_refresh: Option<(Retention, Task<()>)>,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -71,8 +72,9 @@ impl Host {
         self.trust_directory.as_deref()
     }
 
-    pub(crate) fn history(&self) -> Option<Arc<HistoryStore>> {
-        self.session.as_ref().map(|session| session.history.clone())
+    pub(crate) fn history(&self, retention: Retention) -> Option<Arc<HistoryStore>> {
+        let session = self.session.as_ref()?;
+        (session.retention == retention).then(|| session.history.clone())
     }
 }
 type Job = Box<dyn FnOnce(&Repository, &mut dyn FnMut(Progress), &Cancel) -> Done + Send>;
@@ -138,6 +140,7 @@ pub(crate) struct GitSession {
     pub(crate) watch_ready: Receiver<()>,
     #[cfg(test)]
     pub(crate) snapshots: Receiver<()>,
+    retention: Retention,
 }
 
 pub(crate) struct Started {
@@ -146,14 +149,31 @@ pub(crate) struct Started {
 }
 
 impl GitSession {
+    #[cfg(test)]
     pub(crate) fn start(
         repo: Repository,
         git_dir: &Path,
         app_support: &Path,
         watch_native: bool,
     ) -> Result<Started, Off> {
+        Self::start_with_retention(
+            repo,
+            git_dir,
+            app_support,
+            watch_native,
+            Retention::default(),
+        )
+    }
+
+    fn start_with_retention(
+        repo: Repository,
+        git_dir: &Path,
+        app_support: &Path,
+        watch_native: bool,
+        retention: Retention,
+    ) -> Result<Started, Off> {
         let repo = Arc::new(repo);
-        let history = HistoryStore::open(app_support, Retention::default())
+        let history = HistoryStore::open(app_support, retention)
             .map(Arc::new)
             .map_err(|error| Off::Failed(error.to_string()))?;
         let (commands, queue) = mpsc::channel();
@@ -222,6 +242,7 @@ impl GitSession {
                 watch_ready,
                 #[cfg(test)]
                 snapshots,
+                retention,
             },
             receiver,
         })
@@ -426,6 +447,7 @@ impl Foundation {
         self.git.marker_root = Some(found.worktree.clone());
         self.git.state.repo = Repo::Opening;
         let path_env = self.lsp_environment.path.clone();
+        let retention = crate::local_history::retention(&self.settings);
         #[cfg(test)]
         let watch_native = self.git.watch_native;
         // Integration tests link the regular library build.
@@ -435,7 +457,7 @@ impl Foundation {
             let git_dir = found.git_dir.clone();
             let trust = TrustStore::load(&directory);
             let repo = Repository::open(found, &root, &trust, &path_env)?;
-            GitSession::start(repo, &git_dir, &directory, watch_native)
+            GitSession::start_with_retention(repo, &git_dir, &directory, watch_native, retention)
         });
         self.git.opening_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -816,6 +838,7 @@ impl Foundation {
     }
 
     pub(crate) fn shutdown_git(&mut self) -> Option<BoxFuture<'static, ()>> {
+        self.git.history_refresh = None;
         let mut session = self.git.session.take()?;
         self.git.event_task = None;
         let exited = session.exited.take()?;
@@ -823,6 +846,48 @@ impl Foundation {
         Some(Box::pin(async move {
             let _ = exited.await;
         }))
+    }
+
+    pub(crate) fn sync_git_history_retention(
+        &mut self,
+        retention: Retention,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(session), Some(directory)) = (&self.git.session, self.git.trust_directory())
+        else {
+            return;
+        };
+        if session.retention == retention {
+            self.git.history_refresh = None;
+            return;
+        }
+        if self
+            .git
+            .history_refresh
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == retention)
+        {
+            return;
+        }
+        let directory = directory.to_owned();
+        let open = cx
+            .background_executor()
+            .spawn(async move { HistoryStore::open(&directory, retention).map(Arc::new) });
+        self.git.history_refresh = Some((
+            retention,
+            cx.spawn(async move |this, cx| {
+                let result = open.await;
+                let _ = this.update(cx, |this, _| match result {
+                    Ok(history) => {
+                        if let Some(session) = &mut this.git.session {
+                            session.history = history;
+                            session.retention = retention;
+                        }
+                    }
+                    Err(error) => log::warn!("Could not reload Git local history: {error}"),
+                });
+            }),
+        ));
     }
 
     pub(crate) fn warn_git_operation_on_quit(&mut self, cx: &mut Context<Self>) -> bool {

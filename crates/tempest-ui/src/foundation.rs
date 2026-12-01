@@ -156,8 +156,10 @@ pub struct Foundation {
     pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
     pub(crate) documents: crate::state::documents::Documents,
     pub(crate) problems: std::rc::Rc<std::cell::RefCell<crate::state::problems::Cache>>,
-    pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
-    pub(crate) tab_scroll: ScrollHandle,
+    pub(crate) hovered_tab: Option<(
+        crate::state::editor_groups::GroupId,
+        crate::state::documents::DocumentId,
+    )>,
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) canonical_file_operation_root: Option<PathBuf>,
     pub(crate) tooltips: TooltipHost,
@@ -244,6 +246,12 @@ pub struct Foundation {
     pub(crate) type_info_request: Option<crate::type_info::Pending>,
     pub(crate) quick_definition: Option<crate::quick_definition::Popup>,
     pub(crate) complete_after_accept: Option<crate::completion::CompleteAfterAccept>,
+    pub(crate) editor_aids_enabled: bool,
+    pub(crate) editor_panes: crate::editor_groups::Panes,
+    pub(crate) pending_opened_folder: Option<PathBuf>,
+    pub(crate) word_expansion: Option<crate::state::word_expansion::Session>,
+    pub(crate) paste_history: Option<crate::paste_history::Session>,
+    pub(crate) move_symbol: Option<crate::move_symbol::Session>,
     pub(crate) analysis: crate::analysis::Host,
     pub(crate) syntax_errors: crate::syntax_errors::Host,
     pub(crate) analysis_status: crate::analysis_status::Status,
@@ -267,6 +275,22 @@ impl Foundation {
                 this.cancel_symbol_rename(cx);
                 this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
+            }
+        })
+        .detach();
+        cx.on_blur(&focus_handle, window, |this, _, _| {
+            this.end_word_expansion()
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.end_word_expansion();
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                crate::clipboard_history::sync(cx);
             }
         })
         .detach();
@@ -375,7 +399,6 @@ impl Foundation {
             lsp_versions: Default::default(),
             documents: Default::default(),
             hovered_tab: None,
-            tab_scroll: ScrollHandle::new(),
             project_root: None,
             canonical_file_operation_root: None,
             project: None,
@@ -456,6 +479,12 @@ impl Foundation {
             type_info_request: None,
             quick_definition: None,
             complete_after_accept: None,
+            editor_aids_enabled: true,
+            editor_panes: Default::default(),
+            pending_opened_folder: None,
+            word_expansion: None,
+            paste_history: None,
+            move_symbol: None,
             analysis: Default::default(),
             syntax_errors: Default::default(),
             analysis_status: Default::default(),
@@ -639,6 +668,7 @@ impl Foundation {
             Ok(settings) => {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 crate::theme_adapter::apply_settings(&settings, cx);
+                crate::clipboard_history::apply_settings(&settings, cx);
                 self.settings = settings;
                 self.code_style_config_changed(cx);
                 self.settings_error = None;
@@ -770,6 +800,7 @@ impl Foundation {
             self.deactivate_dock_panel(window, cx);
         }
         self.break_edit_run();
+        self.word_expansion = None;
         self.focus.set(region);
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| {
@@ -844,6 +875,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.attach_history_events(&project, cx);
         self.reset_git_project();
         cx.subscribe(
             &project,
@@ -1445,6 +1477,14 @@ impl Foundation {
                         "Type a file name"
                     } else if view.attach_picker_live() {
                         crate::attach_picker::QUERY_PLACEHOLDER
+                    } else if view.paste_history().is_some() {
+                        "Filter clipboard history"
+                    } else if let Some(session) = view.move_symbol() {
+                        if session.path_mode {
+                            "Project-relative file path"
+                        } else {
+                            "Filter destination files"
+                        }
                     } else {
                         "Type a command name"
                     };
@@ -1550,7 +1590,7 @@ impl Foundation {
         }
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
-        self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
+        self.replace_dialog(Some(crate::state::dialog::Dialog::about(
             ActionId::About.spec().title.into(),
             format!("Tempest {}", env!("CARGO_PKG_VERSION")),
         )));
@@ -1707,6 +1747,8 @@ impl Foundation {
             can_reveal: self.can_reveal,
             dock_visible: self.dock.any_visible(),
             dock_focused: self.dock_focused(),
+            text_field_target: self.text_target().is_some(),
+            editor_region: self.focus.owns(FocusRegion::Editor),
             highlight_covered: self.highlighting_document().is_some(),
             highlighting_status_hidden: self.analysis_status.hidden,
             server_out_of_memory: self.next_server_memory_limit().is_some(),
@@ -1793,6 +1835,11 @@ impl Foundation {
             context.has_active_tab = self.text_target().is_some();
         }
         self.call_hierarchy_action_context(&mut context);
+        self.editor_view_action_context(&mut context);
+        context.can_soft_wrap = self
+            .documents
+            .active()
+            .is_some_and(crate::soft_wrap::can_wrap);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1911,6 +1958,7 @@ impl Render for Foundation {
         }
         self.clear_replaced_trash_prompt();
         self.sync_project_switch(window, cx);
+        self.replay_opened_folder_when_idle(window, cx);
         self.sync_vcs_cancel();
         self.sync_popup(cx);
         self.sync_find(window, cx);
@@ -2057,6 +2105,12 @@ impl Render for Foundation {
             .map(|el| crate::inlay_hints::register(el, &context, cx))
             .map(|el| crate::type_info::register(el, &context, cx))
             .map(|el| crate::quick_definition::register(el, &context, cx))
+            .map(|el| crate::editor_groups::register(el, &context, cx))
+            .map(|el| crate::column::register(el, &context, cx))
+            .map(|el| crate::soft_wrap::register(el, &context, cx))
+            .map(|el| crate::paste_simple::register(el, &context, cx))
+            .map(|el| crate::word_expansion::register(el, &context, cx))
+            .map(|el| crate::paste_history::register(el, &context, cx))
             .map(|el| crate::analysis::register(el, &context, cx))
             .map(|el| crate::analysis_status::register(el, &context, cx))
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
@@ -2206,19 +2260,19 @@ impl Render for Foundation {
             .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_tab_action(cx);
+                    this.close_editor_tab(cx);
                 }))
             })
             .when(ActionId::CloseOthers.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseOthers, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_group_action(true, cx)
+                    this.close_editor_group_tabs(true, cx)
                 }))
             })
             .when(ActionId::CloseAll.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseAll, _, cx| {
                     this.cancel_symbol_rename(cx);
-                    this.close_group_action(false, cx)
+                    this.close_editor_group_tabs(false, cx)
                 }))
             })
             .when(ActionId::Back.spec().enabled(&context, true), |el| {
@@ -2832,6 +2886,20 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
+                if event.keystroke.key == "escape"
+                    && this.paste_history().is_some()
+                    && this.popup_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.move_symbol().is_some()
+                    && this.popup_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.completion_key(event, window, cx) {
                     cx.stop_propagation();
                     return;
@@ -2956,6 +3024,7 @@ impl Render for Foundation {
                                 )
                             }))
                             .children(self.file_status_elements(a))
+                            .children(self.column_status())
                             .children(
                                 self.documents
                                     .active()
@@ -3023,6 +3092,7 @@ impl Render for Foundation {
             .children(self.render_clone_dialog(a, cx))
             .children(self.render_symbol_rename_dialog(a, cx))
             .children(self.render_move_dialog(a, cx))
+            .children(self.render_install_notice(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }
@@ -3468,5 +3538,34 @@ pub(crate) fn config_identity_poll(
     move |directory| {
         let paths = tempest_syntax::CommentConfigPaths::resolve(directory);
         publish(paths);
+    }
+}
+
+impl Foundation {
+    /// Controls optional editor aids for a scripted session, independently of settings reloads.
+    pub fn set_editor_aids_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.editor_aids_enabled != enabled {
+            self.editor_aids_enabled = enabled;
+            cx.notify();
+        }
+    }
+}
+
+impl Foundation {
+    /// Handles a folder opened outside Tempest through the usual project switch.
+    pub fn request_opened_folder(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_opened_folder = Some(path);
+        self.sync_opened_folder(window, cx);
+        cx.notify();
+    }
+
+    /// Supply a controlled tool search path before opening documents in a scene.
+    pub fn set_scene_language_server_path(&mut self, path: std::ffi::OsString) {
+        self.lsp_environment.path = path;
     }
 }

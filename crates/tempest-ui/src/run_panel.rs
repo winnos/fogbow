@@ -47,6 +47,8 @@ impl Foundation {
         context.temporary_selected = self.run_configs.load_error.is_none()
             && matches!(self.run_configs.selected, Some(Selection::Temporary(_)))
             && self.run_configs.selected().is_some();
+        self.run_file_action_context(context);
+        self.install_action_context(context);
     }
 
     pub(crate) fn register_run_actions(
@@ -107,6 +109,8 @@ impl Foundation {
                 }))
             },
         )
+        .map(|node| crate::run_typescript::register_run_file_actions(node, context, cx))
+        .map(|node| crate::install_notice::register(node, context, cx))
     }
 
     pub(crate) fn sync_run_header_timer(&mut self, cx: &mut Context<Self>) {

@@ -1,3 +1,4 @@
+use crate::state::BRAND_MARK_PATH;
 use gpui::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
@@ -107,17 +108,24 @@ icons!(
     "power-save",
 );
 
+const BRAND_ASSETS: &[(&str, &[u8])] = &[(
+    BRAND_MARK_PATH,
+    include_bytes!("../assets/brand/tempest-mark.svg"),
+)];
+
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         Ok(ICONS
             .iter()
+            .chain(BRAND_ASSETS)
             .find(|(name, _)| *name == path)
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
+            .chain(BRAND_ASSETS)
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| (*name).into())
             .collect())
@@ -143,6 +151,46 @@ mod tests {
         }
         assert!(Assets.load("icons/unknown.svg").unwrap().is_none());
     }
+
+    #[test]
+    fn brand_mark_is_embedded_and_recorded() {
+        let embedded = Assets.load(BRAND_MARK_PATH).unwrap().unwrap();
+        assert!(
+            std::str::from_utf8(&embedded)
+                .unwrap()
+                .contains("currentColor")
+        );
+        assert_eq!(
+            Assets.list("brand/").unwrap(),
+            [SharedString::from(BRAND_MARK_PATH)]
+        );
+
+        let manifest = include_str!("../assets/README.md");
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for path in [
+            BRAND_MARK_PATH,
+            "brand/tempest-mark-color.svg",
+            "brand/tempest-wordmark.svg",
+            "brand/tempest-app-icon.svg",
+        ] {
+            let bytes = std::fs::read(assets_dir.join(path))
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+            if path == BRAND_MARK_PATH {
+                assert_eq!(embedded.as_ref(), bytes.as_slice());
+            }
+            let expected = manifest.lines().find_map(|row| {
+                let mut cells = row.split('|').map(str::trim).skip(1);
+                if cells.next()? == path {
+                    cells.nth(2)
+                } else {
+                    None
+                }
+            });
+            let actual = format!("{:x}", Sha256::digest(bytes));
+            assert_eq!(expected, Some(actual.as_str()), "{path}");
+        }
+    }
+
     #[test]
     fn bundled_font_files_match_recorded_sha256() {
         let manifest = include_str!("../assets/README.md");

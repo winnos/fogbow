@@ -92,7 +92,12 @@ fn tab_menu_acts_on_the_clicked_tab_not_the_active_one(cx: &mut TestAppContext) 
                     Some(ActionId::CloseOthers),
                     Some(ActionId::CloseAll),
                     None,
-                    Some(ActionId::CopyPath)
+                    Some(ActionId::CopyPath),
+                    None,
+                    Some(ActionId::SplitRight),
+                    Some(ActionId::SplitDown),
+                    Some(ActionId::SplitAndMoveRight),
+                    Some(ActionId::SplitAndMoveDown),
                 ]
             );
         });
@@ -324,5 +329,65 @@ fn native_group_actions_use_the_active_tab_and_clean_groups_need_no_dialog(
         assert!(view.documents.tabs.is_empty());
         assert!(view.dialog.is_none());
         assert!(!view.quit_started);
+    });
+}
+
+#[gpui::test]
+fn the_tab_menu_lists_split_rows_and_hides_unsplit_for_one_group(cx: &mut TestAppContext) {
+    use crate::actions;
+    use ActionId::*;
+    let (_temp, owner, mut v) = tabs(cx);
+    menu(&mut v, 2);
+    owner.read_with(&v, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows[6..]
+                .iter()
+                .map(|row| row.action.unwrap())
+                .collect::<Vec<_>>(),
+            [SplitRight, SplitDown, SplitAndMoveRight, SplitAndMoveDown]
+        );
+    });
+    owner.update(&mut v, |view, cx| view.clear_menu(cx));
+    v.dispatch_action(actions::SplitRight);
+    let (left, right) = owner.read_with(&v, |view, _| {
+        let order = view.documents.groups.order();
+        (order[0], order[1])
+    });
+    menu(&mut v, 3);
+    owner.read_with(&v, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows[6..]
+                .iter()
+                .map(|row| (row.action, row.enabled))
+                .collect::<Vec<_>>(),
+            [
+                (Some(SplitRight), true),
+                (Some(SplitDown), true),
+                (Some(SplitAndMoveRight), false),
+                (Some(SplitAndMoveDown), false),
+                (Some(MoveTabToOtherSplit), true),
+                (Some(Unsplit), true),
+                (Some(UnsplitAll), true),
+            ]
+        );
+        assert!(!rows[1].enabled);
+    });
+    owner.update(&mut v, |view, cx| view.clear_menu(cx));
+    let background_tab = format!("group-{left}-document-tab-2").leak();
+    let origin = v.debug_bounds(background_tab).unwrap().center();
+    v.simulate_mouse_down(origin, MouseButton::Right, Modifiers::default());
+    v.run_until_parked();
+    let split = v.debug_bounds("menu-row-0-6").unwrap().center();
+    v.simulate_click(split, Modifiers::default());
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        let groups = &view.documents.groups;
+        let new = groups.focused();
+        assert_eq!(groups.order(), [left, new, right]);
+        assert_eq!(groups.showing(2), [left, new]);
+        assert_eq!(groups.showing(3), [left, right]);
+        assert_eq!(view.documents.active, Some(2));
     });
 }

@@ -608,6 +608,8 @@ impl Foundation {
             .collect();
         let root = self.project_root.clone();
         let mutation_root = self.canonical_file_operation_root.clone();
+        let recorder = self.history_recorder();
+        let plain_rename = reply.is_none();
         #[cfg(test)]
         let before_tree_rename = self.test_before_tree_rename.take();
         #[cfg(test)]
@@ -655,7 +657,13 @@ impl Foundation {
                 if let Some(before_tree_rename) = before_tree_rename {
                     before_tree_rename(&new);
                 }
+                let receipt = recorder.as_ref().and_then(|recorder| {
+                    recorder.expect_rename(&source, &destination, plain_rename)
+                });
                 file_ops::exclusive_rename(&source, &destination).map_err(|e| e.to_string())?;
+                if let Some(receipt) = receipt {
+                    receipt.saved();
+                }
                 #[cfg(test)]
                 if let Some(after_rename) = after_rename {
                     after_rename(&new);
@@ -985,6 +993,7 @@ impl Foundation {
         #[cfg(test)]
         let gate = self.test_trash_gate.take();
         let root = self.canonical_file_operation_root.clone();
+        let recorder = self.history_recorder();
         let task = cx.background_executor().spawn(async move {
             #[cfg(test)]
             if let Some(gate) = gate {
@@ -997,14 +1006,24 @@ impl Foundation {
                         "The selected item changed before it could be moved to Trash",
                     ));
                 }
-                #[cfg(test)]
-                if let Some(directory) = test_trash {
-                    return file_ops::exclusive_rename(
-                        &item,
-                        &directory.join(item.file_name().unwrap()),
-                    );
+                let receipt = recorder
+                    .as_ref()
+                    .and_then(|recorder| recorder.snapshot_trash(&item));
+                let move_item = || {
+                    #[cfg(test)]
+                    if let Some(directory) = test_trash {
+                        return file_ops::exclusive_rename(
+                            &item,
+                            &directory.join(item.file_name().unwrap()),
+                        );
+                    }
+                    crate::trash::move_to_trash(&item).map(drop)
+                };
+                move_item()?;
+                if let Some(receipt) = receipt {
+                    receipt.saved();
                 }
-                crate::trash::move_to_trash(&item).map(drop)
+                Ok(())
             })();
             (target, result)
         });

@@ -166,7 +166,7 @@ pub struct ActionContext {
     pub can_rename_symbol: bool,
     pub symbol_rename_active: bool,
     pub rename_dialog_text: bool,
-    pub refactor_families: Option<u8>,
+    pub refactor_families: Option<u16>,
     pub tree_item_selected: bool,
     pub move_dialog_text: bool,
     pub problems_window_focused: bool,
@@ -175,6 +175,23 @@ pub struct ActionContext {
     pub save_actions_running: bool,
     pub debug_attached: bool,
     pub can_call_hierarchy: bool,
+    pub editor_group_count: usize,
+    pub can_split: bool,
+    pub editor_group_tab_count: Option<usize>,
+    pub can_soft_wrap: bool,
+    pub history_target: bool,
+    pub history_revision: bool,
+    pub history_list_focused: bool,
+    pub history_selection: bool,
+    pub history_ready: bool,
+    pub history_view: bool,
+    pub run_file: bool,
+    pub run_file_available: bool,
+    pub compile_typescript: bool,
+    pub install_available: bool,
+    pub install_notice: bool,
+    pub text_field_target: bool,
+    pub editor_region: bool,
     pub highlight_covered: bool,
     pub project_errors_available: bool,
     pub highlighting_status_hidden: bool,
@@ -221,6 +238,7 @@ impl ActionSpec {
                 | ActionId::Cut
                 | ActionId::Copy
                 | ActionId::Paste
+                | ActionId::PasteSimple
                 | ActionId::SelectAll
         );
         (!context.dialog_open
@@ -376,7 +394,7 @@ fn dirty(c: &ActionContext) -> bool {
     c.dirty_count > 0
 }
 fn others(c: &ActionContext) -> bool {
-    active(c) && c.tab_count > 1
+    active(c) && c.editor_group_tab_count.unwrap_or(c.tab_count) > 1
 }
 fn tabs(c: &ActionContext) -> bool {
     c.tab_count > 0
@@ -690,6 +708,78 @@ fn type_info(c: &ActionContext) -> bool {
 
 fn quick_definition(c: &ActionContext) -> bool {
     caret_plain(c)
+}
+
+fn can_split(c: &ActionContext) -> bool {
+    c.can_split
+}
+
+fn multiple_groups(c: &ActionContext) -> bool {
+    c.editor_group_count > 1 && !c.composing
+}
+
+fn can_split_move(c: &ActionContext) -> bool {
+    can_split(c) && c.editor_group_tab_count.unwrap_or(c.tab_count) > 1
+}
+
+fn can_move_tab(c: &ActionContext) -> bool {
+    multiple_groups(c) && can_split(c)
+}
+
+fn soft_wrap(c: &ActionContext) -> bool {
+    active(c) && c.can_soft_wrap
+}
+
+fn history_target(c: &ActionContext) -> bool {
+    c.history_target
+}
+
+fn history_revision(c: &ActionContext) -> bool {
+    c.history_revision
+}
+
+fn history_selection(c: &ActionContext) -> bool {
+    c.history_selection
+}
+
+fn history_ready(c: &ActionContext) -> bool {
+    c.history_ready
+}
+
+fn can_open_recent_changes(c: &ActionContext) -> bool {
+    c.history_ready && !c.popup_open && !c.dialog_open && !c.composing
+}
+
+fn history_view(c: &ActionContext) -> bool {
+    c.history_view
+}
+
+fn run_file(c: &ActionContext) -> bool {
+    c.run_file && c.run_file_available && !c.composing && !c.dialog_open && !c.popup_open
+}
+
+fn compile_typescript(context: &ActionContext) -> bool {
+    context.compile_typescript
+}
+
+fn install_available(context: &ActionContext) -> bool {
+    context.install_available
+}
+
+fn install_notice(context: &ActionContext) -> bool {
+    context.install_notice
+}
+
+fn paste_simple(c: &ActionContext) -> bool {
+    writable(c) && (c.editor_region || c.text_field_target)
+}
+
+fn paste_from_history(c: &ActionContext) -> bool {
+    writable(c) && c.editor_region
+}
+
+fn move_symbol(c: &ActionContext) -> bool {
+    refactor_family(c, super::refactor_menu::Family::Move)
 }
 
 fn power_save(c: &ActionContext) -> bool {

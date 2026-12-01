@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-power-save]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git perf-find-tree perf-replace-preview perf-usages perf-search-everywhere perf-debug-vars perf-test-tree perf-problems-tree perf-json-validate perf-debug-breakpoints perf-debug-console perf-debug-attach-picker perf-structure-nav perf-inlay perf-editor-view perf-edit-assist perf-power-save]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1612,6 +1612,81 @@ informational and appear as `NOT MEASURED` when the scenario is omitted.
 
 The readings cover layout, paint and edit-driven hint shifts. Server response
 time and the cost of applying asynchronous replies fall outside this workload.
+
+## Editor view
+
+Run `scripts/perf.sh <label> perf-editor-view` with the frozen binary and the
+clean, pinned TypeScript fixture. The driver scrolls and edits
+`src/compiler/checker.ts` through the editor and keeps the typing changes in
+memory. It starts the aids scroll inside `createTypeChecker`, then runs the
+split, wrap and column phases with the aids off. Earlier perf workloads keep
+indent guides and sticky lines off, so the guides and sticky lines reading
+here is the one that measures their cost.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `wrap_scroll_frame_p95` | Draw start to submission for 300 scroll frames with soft wrap on | 10 ms |
+| `wrap_keystroke_p95` | 100 insertion keys from a continuation row to submission with the resulting edit | 10 ms |
+| `wrap_rewrap_ms` | Window resize request to the first submitted `perf/min.js` paint at the narrower text width. That paint measures only the rows around the viewport; later frames complete the rest | 16 ms |
+| `guides_sticky_scroll_frame_p95` | Draw start to submission for 300 scroll frames with indent guides and sticky headers painted | 10 ms |
+| `column_block_keystroke_p95` | 100 insertion keys on a 500-line block to submission with the resulting edit | 10 ms |
+| `split_scroll_frame_p95` | Draw start to submission for 300 scroll frames in one of two panes showing the same file | 10 ms |
+
+The rewrap workload opens the prepared `fixtures/ts-sample/perf/min.js` from
+the source checkout. It must open in Normal mode and already have continuation
+rows before the driver reduces the window width by 20%. A width change
+measures the top text's line, the visible rows and one screen of margin on the
+first frame. Each later frame measures up to 128 KiB of the remaining lines
+until the map is complete, and the top text stays in place as rows land above
+it. The reading therefore covers the synchronous part only. A rewrap above
+16 ms means the visible window itself is too slow to measure. The continuation
+count is taken from the rows measured when the driver checks it. The harness
+checks the continuation count, completion marker and sample minimums. All six readings are
+informational and appear as `NOT MEASURED` when the scenario is omitted.
+
+## Local History and Recent Changes
+
+Run `scripts/perf.sh <label> perf-history` with the frozen release binary.
+The driver builds revision and Recent Changes lists in memory. It scrolls the
+actual virtualized History list and records 300 submitted frames with a changed
+scroll position. The external-change phase queues 20 synthetic watcher batches
+through the History recorder and measures the foreground handoff. The worker
+records the paths in an isolated store. The VCS phase uses a temporary local
+Git worktree and times the same capped snapshot used before Checkout and Update.
+
+| Reading | Workload and statistic | Report above |
+|---|---|---|
+| `history_list_rebuild_ms` | Rebuild from 5,000 file revisions, p95 of 20 samples | 16 ms |
+| `history_list_scroll_frame_p95` | Draw start to submission across 300 changed scroll frames, p95 | 10 ms |
+| `recent_changes_filter_ms` | Filter rows built from 10,000 project events, p95 of 20 samples | 16 ms |
+| `history_external_snapshot_ui_ms` | Hand off 5,000 external changes to the worker, p95 of 20 samples | 4 ms |
+| `history_vcs_snapshot_ms` | Snapshot 1,000 untracked candidates, including Git status, capture of 500 files and recording the omitted count | — |
+
+All five readings are informational. The harness requires a completed workload
+and all sample sets. Compile TypeScript uses the existing Problems tree rows.
+
+## Edit assist
+
+Run `scripts/perf.sh <label> perf-edit-assist` with the frozen binary, the
+pinned TypeScript checkout and the prepared `fixtures/ts-sample` fixture. The
+driver opens `perf/huge.js` from the source checkout and inserts the word-cycle
+candidates in memory. It opens the copied `stress/` directory as the project so
+its 5,000 TypeScript files are eligible for the chooser. One file is the source,
+leaving 4,999 destinations after the chooser removes it.
+
+| Reading | What it measures | Report above |
+|---|---|---|
+| `word_expansion_press_p95` | 100 Option-slash presses to submission with the expanded word | 10 ms |
+| `word_expansion_exhaust_ms` | One expansion handler call for a prefix with no match within the scan budget | 100 ms |
+| `paste_history_filter_keystroke_p95` | 100 keys alternating between one match and zero matches to submission with the current query's results | 10 ms |
+| `paste_history_scroll_frame_p95` | Draw start to submission for 300 frames that move the full history list | 10 ms |
+| `move_chooser_filter_keystroke_p95` | 100 keys to submission with the current query's matches over 4,999 TypeScript destinations | 10 ms |
+
+The history fixture seeds 2,000 distinct 64 KiB entries in memory. The filter
+checks each entry's bounded search prefix. The first query warms the search keys
+before sampling. The scenario uses the fixed pasteboard probe and leaves the
+system clipboard and history store untouched. All five readings are
+informational and appear as `NOT MEASURED` when the scenario is omitted.
 
 ## Power Save typing
 

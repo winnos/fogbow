@@ -2278,6 +2278,289 @@ class InlayTests(unittest.TestCase):
         ])
 
 
+class EditorViewTests(unittest.TestCase):
+    def record(self):
+        return {'editor_view': {
+            'complete': True, 'wrapped_rows': 173, 'wrap_rewrap_ms': 19,
+            'wrap_scroll_ms': [4] * 285 + [14] * 15,
+            'wrap_keystroke_ms': list(range(1, 101)),
+            'guides_sticky_scroll_ms': [7] * 300,
+            'column_block_keystroke_ms': [8] * 100,
+            'split_scroll_ms': [9] * 300,
+        }}
+
+    def test_editor_view_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'editor', 'perf-editor-view']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-editor-view'])
+
+    def test_editor_view_readings_use_their_samples(self):
+        self.assertEqual(perf.editor_view_readings(self.record()), {
+            'wrap_scroll_frame_p95': 4,
+            'wrap_keystroke_p95': 95,
+            'wrap_rewrap_ms': 19,
+            'guides_sticky_scroll_frame_p95': 7,
+            'column_block_keystroke_p95': 8,
+            'split_scroll_frame_p95': 9,
+        })
+
+    def test_editor_view_rows_are_informational_with_thresholds(self):
+        values = dict.fromkeys(perf.editor_view_readings(self.record()), 20)
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            threshold = 16 if name == 'wrap_rewrap_ms' else 10
+            self.assertIn(f'{name} | informational | 20.000 ms | informational; '
+                          f'above report threshold {threshold} ms', rows)
+
+    def test_incomplete_or_short_records_are_rejected(self):
+        for field, value, message in [
+            ('complete', False, 'completed workload'),
+            ('wrap_scroll_ms', [1] * 299, 'requires at least 300 valid samples'),
+            ('wrap_keystroke_ms', [1] * 99, 'requires at least 100 valid samples'),
+            ('guides_sticky_scroll_ms', [1] * 299, 'requires at least 300 valid samples'),
+            ('column_block_keystroke_ms', [1] * 99, 'requires at least 100 valid samples'),
+            ('split_scroll_ms', [1] * 299, 'requires at least 300 valid samples'),
+            ('wrap_rewrap_ms', float('inf'), 'invalid timing'),
+            ('split_scroll_ms', [1] * 299 + [float('nan')], 'invalid timing'),
+        ]:
+            with self.subTest(field=field, message=message):
+                record = self.record()
+                record['editor_view'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.editor_view_readings(record)
+
+    def test_wrap_rewrap_requires_wrapped_rows(self):
+        for count in [0, None, True, -1]:
+            with self.subTest(count=count):
+                record = self.record()
+                record['editor_view']['wrapped_rows'] = count
+                with self.assertRaisesRegex(RuntimeError, 'continuation rows'):
+                    perf.editor_view_readings(record)
+
+    def test_rows_are_not_measured_without_the_scenario(self):
+        values = perf.editor_view_readings(None)
+        self.assertEqual(values, dict.fromkeys(perf.editor_view_readings(self.record())))
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            self.assertIn(f'{name} | informational | n/a | NOT MEASURED', rows)
+
+
+class HistoryTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'history': {
+            'complete': True, 'revision_count': 5000, 'event_count': 10000,
+            'external_change_count': 5000, 'vcs_file_count': 1000,
+            'rebuild_ms': list(range(1, 21)), 'scroll_ms': list(range(1, 301)),
+            'filter_ms': list(range(2, 22)), 'external_ui_ms': list(range(3, 23)),
+            'vcs_ms': 1234,
+        }}
+
+    def test_history_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.sh', 'history', 'perf-history']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-history'])
+        self.assertNotIn('perf-history', perf.SCENARIOS)
+
+    def test_complete_history_workload_reports_all_five_rows(self):
+        self.assertEqual(perf.history_readings(self.record()), {
+            'history_list_rebuild_ms': 19,
+            'history_list_scroll_frame_p95': 285,
+            'recent_changes_filter_ms': 20,
+            'history_external_snapshot_ui_ms': 21,
+            'history_vcs_snapshot_ms': 1234,
+        })
+
+    def test_history_requires_complete_workload_and_valid_samples(self):
+        for field, value in [('complete', False), ('revision_count', 4999),
+                             ('event_count', 9999), ('external_change_count', 4999),
+                             ('vcs_file_count', 999), ('rebuild_ms', [1] * 19),
+                             ('scroll_ms', [1] * 299), ('filter_ms', [1] * 19),
+                             ('external_ui_ms', [1] * 19), ('vcs_ms', float('inf')),
+                             ('filter_ms', [1] * 19 + [float('nan')])]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['history'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.history_readings(record)
+        record = self.record()
+        del record['history']['scroll_ms']
+        with self.assertRaises(RuntimeError):
+            perf.history_readings(record)
+
+    def test_history_rows_are_informational_even_above_threshold(self):
+        rows, missed = perf.compare({}, perf.history_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.split(' | ')[0] in perf.HISTORY_INFORMATIONAL_ROWS], [
+            'history_list_rebuild_ms | informational | 19.000 ms | informational; above report threshold 16 ms',
+            'history_list_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'recent_changes_filter_ms | informational | 20.000 ms | informational; above report threshold 16 ms',
+            'history_external_snapshot_ui_ms | informational | 21.000 ms | informational; above report threshold 4 ms',
+            'history_vcs_snapshot_ms | informational | 1234.000 ms | informational',
+        ])
+        rows, missed = perf.compare({}, perf.history_readings(None))
+        self.assertFalse(missed)
+        self.assertTrue(all(f'{name} | informational | n/a | NOT MEASURED' in rows
+                            for name in perf.HISTORY_INFORMATIONAL_ROWS))
+
+    def test_run_set_reports_history_alongside_tree(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / 'fixtures/ts-sample').mkdir(parents=True)
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+            (base / 'scripts').mkdir()
+            (base / 'scripts/perf-targets.txt').write_text('scroll_frame_p95 10 ms\n')
+            display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
+            tree = {'listings': [{'path': '/tests/baselines/reference', 'entries': 10000,
+                                  'visible': 2, 'requested': 1}],
+                    'scroll_samples': [3] * 300, 'scroll_ticks': 300, 'scroll_ticks_missed': 0,
+                    'input_samples': [1]}
+            records = {'perf-tree-large': tree, 'perf-history-large': self.record()}
+
+            def commands(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            def run_pair(_, destination, key, window, **kwargs):
+                return records[key]
+
+            with patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=commands), \
+                    patch.object(perf, 'run_pair', side_effect=run_pair), perf.Window('history', 1) as window:
+                table, missed = perf.run_set(
+                    base, ['perf-tree', 'perf-history'], {'binary': '/frozen/tempest', 'sha256': '1234'},
+                    window, SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False))
+            self.assertFalse(missed)
+            self.assertIn('scroll_frame_p95 | 10 ms | 3.000 ms | met', table)
+            self.assertIn('history_list_scroll_frame_p95 | informational | 285.000 ms', table)
+            self.assertIn('history_vcs_snapshot_ms | informational | 1234.000 ms', table)
+
+
+class EditAssistTests(unittest.TestCase):
+    def record(self):
+        return {'edit_assist': {
+            'complete': True,
+            'history_entries': 2000,
+            'history_entry_bytes': 65536,
+            'chooser_files': 4999,
+            'word_expansion_press_ms': list(range(1, 101)),
+            'word_expansion_exhaust_ms': 42,
+            'paste_history_filter_ms': [3] * 100,
+            'paste_history_scroll_ms': [4] * 285 + [40] * 15,
+            'move_chooser_filter_ms': [7] * 100,
+        }}
+
+    def test_edit_assist_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-edit-assist', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'assist', 'perf-edit-assist']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-edit-assist'])
+
+    def test_edit_assist_readings_use_their_samples(self):
+        self.assertEqual(perf.edit_assist_readings(self.record()), {
+            'word_expansion_press_p95': 95,
+            'word_expansion_exhaust_ms': 42,
+            'paste_history_filter_keystroke_p95': 3,
+            'paste_history_scroll_frame_p95': 4,
+            'move_chooser_filter_keystroke_p95': 7,
+        })
+
+    def test_edit_assist_rows_are_informational_with_thresholds(self):
+        values = dict.fromkeys(perf.edit_assist_readings(self.record()), 101)
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            threshold = 100 if name == 'word_expansion_exhaust_ms' else 10
+            self.assertIn(f'{name} | informational | 101.000 ms | informational; '
+                          f'above report threshold {threshold} ms', rows)
+
+    def test_edit_assist_rejects_incomplete_or_invalid_records(self):
+        for field, value, message in [
+            ('complete', False, 'completed workload'),
+            ('history_entries', 1999, '2000 history entries'),
+            ('history_entry_bytes', 4096, '65536 bytes'),
+            ('chooser_files', 4998, '4999 chooser files'),
+            ('chooser_files', 4999.0, '4999 chooser files'),
+            ('word_expansion_press_ms', [1] * 99, 'at least 100 valid samples'),
+            ('word_expansion_exhaust_ms', float('inf'), 'invalid timing'),
+            ('paste_history_filter_ms', [1] * 99 + [True], 'invalid timings'),
+            ('paste_history_scroll_ms', [1] * 299, 'at least 300 valid samples'),
+            ('move_chooser_filter_ms', [1] * 99 + [float('nan')], 'invalid timings'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['edit_assist'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.edit_assist_readings(record)
+
+    def test_edit_assist_rows_are_not_measured_when_omitted(self):
+        values = perf.edit_assist_readings(None)
+        self.assertEqual(values, dict.fromkeys(perf.edit_assist_readings(self.record())))
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        for name in values:
+            self.assertIn(f'{name} | informational | n/a | NOT MEASURED', rows)
+
+    def test_run_set_uses_the_copied_stress_folder_as_the_project(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            stress = base / 'fixtures/ts-sample/stress'
+            stress.mkdir(parents=True)
+            source = 'export const value = 0;\n'
+            (stress / 'entry-00000.ts').write_text(source)
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+            (base / 'scripts').mkdir()
+            (base / 'scripts/perf-targets.txt').touch()
+            display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
+
+            def commands(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            def run(scenario, project, *args, **kwargs):
+                self.assertEqual(scenario, 'perf-edit-assist')
+                self.assertEqual(project.name, 'stress')
+                self.assertNotEqual(project, stress)
+                self.assertEqual((project / 'entry-00000.ts').read_text(), source)
+                return self.record()
+
+            with patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=commands), \
+                    patch.object(perf, 'run', side_effect=run) as launch, \
+                    perf.Window('edit-assist', 1) as window:
+                scenarios = ['perf-edit-assist']
+                identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+                options = SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False,
+                                          scenarios=scenarios, file=None, memory_kind=None)
+                table, missed = perf.run_set(
+                    base, scenarios, identity, window, options)
+                options.diagnostic = True
+                diagnostic = perf.run_set(base, scenarios, identity, window, options)
+            self.assertEqual(launch.call_count, 4)
+            self.assertEqual(diagnostic['record'], self.record())
+            self.assertFalse(missed)
+            self.assertIn('paste_history_scroll_frame_p95 | informational | 4.000 ms', table)
+
 
 class PowerSaveTests(unittest.TestCase):
     def record(self):
@@ -2327,6 +2610,7 @@ class PowerSaveTests(unittest.TestCase):
             "power_save_off_keystroke_p95 | informational | n/a | NOT MEASURED",
             "power_save_on_keystroke_p95 | informational | n/a | NOT MEASURED",
         ])
+
 
 if __name__ == '__main__':
     import sys

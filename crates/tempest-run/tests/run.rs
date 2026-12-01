@@ -16,3 +16,8 @@ mod scripts;
 #[cfg(unix)]
 #[path = "../../tempest-interpreter/tests/support/mod.rs"]
 mod support;
+#[path = "run/typescript.rs"]
+mod typescript;
+
+#[path = "run/install.rs"]
+mod install;

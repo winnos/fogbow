@@ -1538,6 +1538,154 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `quick-definition-empty` | Squall Dark | The popup at the number literal shows **No definition found**. | pending-manager |
 | `quick-definition-empty` | Squall Light | The popup at the number literal shows **No definition found**. | pending-manager |
 
+## M3 editor view review
+
+### Region scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `regions-folded` | pending-manager | pending-manager | The outer region in `src/editor-view/regions.ts` shows its opening marker, name, right chevron and `⋯` pill. Both bodies and their closing markers are hidden. |
+| `regions-unfolded` | pending-manager | pending-manager | Both regions and their end markers are visible. The caret is inside the outer region, and the hovered fold strip shows down chevrons. |
+
+### Indent guide scene
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `indent-guides` | pending-manager | pending-manager | In `src/editor-view/sticky.ts`, thin guides follow the two-space indent. The stronger guide follows the caret's inner loop through its blank lines and stops at the closing level. |
+
+### Split scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `split-right` | pending-manager | pending-manager | Both side-by-side panes show `sticky.ts`. The left pane shows a selection near the top. The focused right pane shows the caret farther down. The vertical splitter separates the tab strips and editors. |
+| `split-down` | pending-manager | pending-manager | Both stacked panes show `sticky.ts`. The top pane shows a selection near the top of the file and the focused bottom pane shows the caret farther down. The horizontal splitter keeps both tab strips visible. |
+
+### Column block scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `column-block` | pending-manager | pending-manager | The status bar shows **Column**. The rectangular selection crosses spaces, tabs, and CJK and Vietnamese text. The short row shows a caret past the line end. |
+| `column-block-telex` | pending-manager | pending-manager | The status bar shows **Column** and every caret displays underlined `tiế`. The short row is padded through the block column. |
+
+With a live macOS Vietnamese input source, compose on a rectangle that crosses a short line. Check that the candidate window follows the primary caret while all rows display the mark. Enter and Tab affect only the composition. Escape and Command+Z cancel it, preserve the block, and restore virtual space. After a commit, one Command+Z removes the text and its padding.
+
+### Soft wrap scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `soft-wrap` | pending-manager | pending-manager | The TypeScript header wraps with one logical line number and one fold control. The fold pill follows the last display row of the header, and the following long lines wrap at the text width. |
+| `soft-wrap-markdown` | pending-manager | pending-manager | The long paragraphs wrap at the text width, including the Vietnamese paragraph. Each paragraph displays one logical number. |
+
+Resize the editor while scrolled through a long line and check that the text
+at the top stays in view. Click a continuation and compose with Gõ Nhanh or
+Telex. The mark and candidate window should follow that display row.
+
+### Sticky lines scene
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `sticky-lines` | pending-manager | pending-manager | The class, method and conditional headers in `sticky.ts` are pinned below the editor padding. Each has its original line number and syntax colors. One separator sits under the last header. |
+
+Scroll across the end of a nested scope and check that its header leaves the stack.
+Hover and click a pinned header to jump to its first row, then scroll again.
+
+### File History scenes
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `history-file` | pending-manager | pending-manager | The Project tree and History tab are visible. Three save rows have distinct times. The newest revision has full-width selection, and the diff shows the changed retry budget. |
+| `history-empty` | pending-manager | pending-manager | The History tab shows **No history for this file yet** in the Revisions pane. The diff pane has no rows. |
+| `history-folder` | pending-manager | pending-manager | The Project tree and folder History tab are visible. The Delete group is expanded. The deleted file has full-width selection, its stored text is compared with an empty pane, and **Restore** is visible. |
+| `history-selection` | pending-manager | pending-manager | Local History shows only revisions that edited the selected retry line. The diff shows that line on both sides, with a revert chevron and **Revert Selection**. |
+| `history-put-label` | pending-manager | pending-manager | The Put Label card is open over the editor with the Project tree visible. The single field shows the underlined Telex composition **tiếng**. |
+
+### Recent Changes
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `recent-changes` | pending-manager | pending-manager | Recent Changes is open over the editor and Project tree. The newest label is selected. File paths, group file counts and relative times are legible. |
+| `recent-changes-filtered` | pending-manager | pending-manager | The filter shows the underlined Telex composition **tiếng** and the list shows the matching project label. |
+
+### History filter
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `history-filter` | pending-manager | pending-manager | The Revisions pane shows **tiếng** underlined in its filter field. One matching revision remains selected and its diff is visible. |
+
+### Run TypeScript
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `run-ts-node` | pending-manager | pending-manager | The Project tree and `main.ts` are visible. The Run console starts with the Node.js type-stripping explanation and shows the sample output and exit status. |
+| `run-ts-tsx` | pending-manager | pending-manager | The Run console explains that the project uses tsx because the detected Node.js version lacks type stripping. The sample output and exit status are visible. |
+
+### Compile TypeScript
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `compile-ts-problems` | pending-manager | pending-manager | Project Errors shows the Compile source, a project-relative file group and two navigable compiler diagnostics. |
+| `tsconfig-chooser` | pending-manager | pending-manager | The chooser shows three project-relative configs above the editor and Project tree. The first row has full-width selection. |
+| `tsconfig-chooser-telex` | pending-manager | pending-manager | The filter shows the underlined composition **áp**. Only `packages/api/tsconfig.json` remains. |
+
+### Install notice
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `install-notice` | pending-manager | pending-manager | The notice sits above the status bar and inside the right stripe, over an open editor with the bottom dock closed. The reason, **Run npm install**, **Dismiss**, and corner close control are visible. |
+| `install-notice-right-dock` | pending-manager | pending-manager | The notice sits over NPM Scripts with a clear gap to the right stripe and status bar. The Project tree and editor are visible, and the bottom dock is closed. |
+
+### Brand mark
+
+| Scene | Squall Dark | Squall Light | What to check |
+|---|---|---|---|
+| `welcome` | pending-manager | pending-manager | The Tempest mark sits left of the title, tinted with the accent colour. |
+| `dialog-about` | pending-manager | pending-manager | The About dialog shows the Tempest mark in the accent colour beside the title, with the version below and one OK button. |
+| `welcome-search` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title while the recent-project search is active. |
+| `welcome-empty` | pending-manager | pending-manager | The accent-coloured Tempest mark remains beside the title when there are no recent projects. |
+
+## M3 edit assist review
+
+### Cyclic word expansion
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `word-expansion-carets` | pending-manager | pending-manager | Three carets sit at the ends of `azimuthBearing`, `transectWidth` and `contourBand` in the last three comments of `words.ts`. The editor stays unobstructed. |
+
+Press ⌥/ and ⌥⇧/ on a US keyboard with Gõ Nhanh off and again with it on.
+Check that a live composition keeps ownership of both chords. After undo,
+the next ⌥/ starts a new cycle using the restored word as the prefix.
+
+### Paste from History
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `paste-history` | pending-manager | pending-manager | Seven entries appear newest first. The first row shows a line count and its selected state, and the preview shows the three lines of the TypeScript function. |
+| `paste-history-multi` | pending-manager | pending-manager | Three rows show selection. The preview joins them in list order. |
+| `paste-history-telex` | pending-manager | pending-manager | The filter shows underlined `tiế` after `area`. The two matching rows follow the committed query. |
+| `paste-history-empty` | pending-manager | pending-manager | The focused filter sits above **Clipboard history is empty**. |
+| `paste-history-no-match` | pending-manager | pending-manager | The filter retains `azimuth` above **No matching entries**. |
+
+Compose Vietnamese in the filter with Gõ Nhanh and macOS Telex. Check the
+underline and candidate position, then try Enter to commit the mark, Escape to
+discard it and Tab to retain it. The editor and popup selection should stay put.
+The `menu-context-editor` baseline now shows **Paste from History…** after **Paste**.
+
+### Move Symbol
+
+| Scene | Squall Dark | Squall Light | Check |
+|---|---|---|---|
+| `refactor-this-move` | pending-manager | pending-manager | **Move to File…** is selected in Refactor This. Its preview says **Choose a destination file**. |
+| `move-symbol-chooser` | pending-manager | pending-manager | The filter shows `edit-assist`. TypeScript destinations use project-relative paths. |
+| `move-symbol-chooser-telex` | pending-manager | pending-manager | The filter underlines marked `tiế` and retains the results for the committed query. |
+| `move-symbol-conflict` | pending-manager | pending-manager | The chooser shows **area is already declared in src/edit-assist/geometry.ts** below the destination list. |
+| `move-symbol-new-file` | pending-manager | pending-manager | The path field shows `src/edit-assist/geometry.ts` with an inline message that the path already exists. |
+| `refactor-preview-move` | pending-manager | pending-manager | Refactor Preview lists the source `shapes.ts`, the importing file `usage.ts` and the created destination `area.ts`. |
+
+Compose Vietnamese with Gõ Nhanh and macOS Telex in the destination filter and
+the new-file path field. Check that Enter commits the mark and waits for a
+second press to act, Escape first clears the mark and Tab retains it. Check that
+the candidate window follows the active field.
+
 ## Highlighting level and Power Save Mode
 
 | Scene | Appearance | Check | State |

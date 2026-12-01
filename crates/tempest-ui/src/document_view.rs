@@ -434,16 +434,24 @@ impl Foundation {
             self.request_syntax(id, Vec::new(), cx);
         }
         let pipeline_write = matches!(kind, SaveKind::Pipeline { .. });
+        let recorder = self.history_recorder();
         let hunk = match kind {
             SaveKind::Refactor(request, reply) => {
                 let write_request = request.clone();
-                let task = cx
-                    .background_executor()
-                    .spawn(async move { write_request.write_tracked(disk, &buffer) });
+                let task = cx.background_executor().spawn(async move {
+                    let capture = recorder
+                        .and_then(|recorder| recorder.prepare_save(disk.key().path(), &buffer));
+                    (write_request.write_tracked(disk, &buffer), capture)
+                });
                 cx.spawn(async move |this, cx| {
-                    let write = task.await;
+                    let (write, capture) = task.await;
                     let _ = this.update(cx, |this, cx| {
                         let completion = request.complete(&mut this.documents, write);
+                        if completion.0.is_some()
+                            && let Some(capture) = capture
+                        {
+                            capture.saved();
+                        }
                         if completion.1.is_ok() {
                             this.language_server_saved(id, cx);
                             this.prettier_document_saved(id, cx);
@@ -468,8 +476,15 @@ impl Foundation {
             }
         });
         let task = cx.background_executor().spawn(async move {
+            let capture =
+                recorder.and_then(|recorder| recorder.prepare_save(disk.key().path(), &buffer));
             match disk.save(&buffer, force) {
-                Ok(_) => Ok(disk),
+                Ok(_) => {
+                    if let Some(capture) = capture {
+                        capture.saved();
+                    }
+                    Ok(disk)
+                }
                 Err(error) => Err((disk, error)),
             }
         });

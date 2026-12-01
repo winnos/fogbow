@@ -11,6 +11,9 @@ mod parse;
 pub use parse::{SyntaxState, TreeSnapshot};
 mod highlight;
 pub mod structure;
+
+mod regions;
+pub mod sticky;
 pub use highlight::{Highlighter, Span, Token, shift_spans};
 pub use structure::{FoldCandidate, fold_candidates, fold_candidates_all};
 mod usage;
@@ -21,6 +24,7 @@ pub mod probe;
 pub mod members;
 
 pub mod statement;
+pub mod top_level;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {

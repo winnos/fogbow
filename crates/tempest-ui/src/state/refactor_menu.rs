@@ -12,6 +12,7 @@ pub(crate) enum Family {
     Inline,
     Export,
     Destructure,
+    Move,
 }
 
 #[derive(Clone, Copy)]
@@ -22,7 +23,7 @@ enum Scope {
 }
 
 impl Family {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Variable,
         Self::Constant,
         Self::Function,
@@ -31,10 +32,11 @@ impl Family {
         Self::Inline,
         Self::Export,
         Self::Destructure,
+        Self::Move,
     ];
 
-    pub(crate) const fn bit(self) -> u8 {
-        1 << self as u8
+    pub(crate) const fn bit(self) -> u16 {
+        1 << self as u16
     }
 
     pub(crate) fn id(self) -> ActionId {
@@ -47,6 +49,7 @@ impl Family {
             Self::Inline => ActionId::InlineSymbol,
             Self::Export => ActionId::ConvertExport,
             Self::Destructure => ActionId::ConvertParametersToObject,
+            Self::Move => ActionId::MoveSymbol,
         }
     }
 
@@ -60,6 +63,7 @@ impl Family {
             Self::Inline => "refactor.inline.variable",
             Self::Export => "refactor.rewrite.export",
             Self::Destructure => "refactor.rewrite.parameters.toDestructured",
+            Self::Move => "refactor.move",
         };
         action.is_supported()
             && action.kind.as_deref().is_some_and(|candidate| {
@@ -123,3 +127,34 @@ pub(crate) fn is_refactoring(action: &Action) -> bool {
 
 pub(crate) const MOVE_FILE_TITLE: &str = "Move File…";
 pub(crate) const COPY_FILE_TITLE: &str = "Copy File…";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_move_family_matches_both_move_kinds_and_owns_the_ninth_bit() {
+        assert_eq!(Family::ALL.last(), Some(&Family::Move));
+        assert_eq!(Family::Move.bit(), 1 << 8);
+        assert_eq!(Family::Move.id(), ActionId::MoveSymbol);
+        for kind in [
+            "refactor.move.file",
+            "refactor.move.newFile",
+            "refactor.extract.function",
+        ] {
+            let action = Action {
+                title: kind.to_owned(),
+                kind: Some(kind.to_owned()),
+                preferred: false,
+                edit: None,
+                command: None,
+                raw: json!({}).into(),
+            };
+            assert_eq!(
+                Family::Move.matches(&action),
+                kind.starts_with("refactor.move.")
+            );
+        }
+    }
+}
