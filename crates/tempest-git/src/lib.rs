@@ -80,6 +80,7 @@ use tempest_process::ProcessError;
 pub use watch::{GitChange, GitWatcher};
 
 pub use clone::{clone, clone_url_has_password};
+pub use log::LogFilter;
 
 #[derive(Debug)]
 pub enum GitError {

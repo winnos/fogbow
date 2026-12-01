@@ -138,6 +138,8 @@ error text. A first push with one configured remote selects that remote and Git 
 
 `log(LogQuery)` walks from HEAD, from HEAD plus all branch and tag refs, or from explicitly named refs. It returns commit summaries in topological order with a lane, row width and edges to parent and through lanes. `log_more` resumes from the opaque cursor, which keeps the original start commits and lane state. Git supplies the ref decorations when each page is read. Paging re-walks history, and later pages can get slower on repositories without a commit-graph file. Log reads use the 30-second timeout. [Commit log API](../crates/tempest-git/src/log.rs) · [Lane assignment](../crates/tempest-git/src/graph.rs)
 
+`log_filtered` passes the author and commit-message fields of `LogFilter` to Git as case-insensitive literal matches. Path filters use literal paths relative to the worktree and keep the graph connected through Git's rewritten parents. A page with an author or message filter has `graph: false` and flat rows. `log_more_cancellable` resumes with the same filter. Both methods take a `Cancel` and report cancellation as an interrupted I/O error.
+
 ## History
 
 `file_history` follows a file across renames with Git's `--follow`. Some merges can obscure a rename. File history includes combined changes introduced by merge resolutions and pages over commits that produced a path change. Folder history shows merge changes relative to the first parent. `folder_history` returns one entry per changed path in the folder, so its page limit counts commits and a page can contain several entries for one commit. Paths are relative to the worktree.

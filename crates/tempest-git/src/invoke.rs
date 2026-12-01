@@ -98,6 +98,26 @@ impl Git {
         )?)
     }
 
+    pub(crate) fn invoke_read(
+        &self,
+        args: &[OsString],
+        stdin: &[u8],
+        timeout: Option<Duration>,
+        cancel: &Cancel,
+    ) -> Result<Vec<u8>, GitError> {
+        successful_stdout(self.invoke_read_raw(args, stdin, timeout, Some(cancel))?)
+    }
+
+    pub(crate) fn invoke_read_raw(
+        &self,
+        args: &[OsString],
+        stdin: &[u8],
+        timeout: Option<Duration>,
+        cancel: Option<&Cancel>,
+    ) -> Result<Collected, GitError> {
+        self.invoke_raw_with_env(args, stdin, Mode::Read, timeout, &[], cancel)
+    }
+
     /// Collect stdout, stderr and the raw exit code for callers that interpret nonzero exits.
     pub(crate) fn invoke_raw(
         &self,
@@ -247,7 +267,10 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::{Repository, discover, test_support::Fixture};
+    use crate::{
+        Repository, discover,
+        test_support::{Fixture, SleepingHook},
+    };
 
     fn open(fixture: &Fixture, extra: &[(&str, &str)]) -> Result<Repository, GitError> {
         let env = fixture
@@ -389,6 +412,32 @@ mod tests {
             ),
             Err(GitError::TimedOut)
         ));
+    }
+
+    #[test]
+    fn a_cancelled_read_kills_the_child_and_reports_interruption() {
+        let fixture = Fixture::new();
+        let repo = open(&fixture, &[]).unwrap();
+        let child = SleepingHook::watch_pid(fixture.root.join(".git/cancelled-read.pid"));
+        let args = [
+            "-c",
+            "alias.wait=!printf '%s\\n' \"$$\" > .git/cancelled-read.pid; exec /bin/sleep 30",
+            "wait",
+        ]
+        .map(OsString::from);
+        let cancel = Cancel::new();
+        let result = child.cancel_while_running(&cancel, || {
+            repo.git
+                .invoke_read(&args, &[], Some(Duration::from_secs(10)), &cancel)
+        });
+        assert!(
+            matches!(
+                result,
+                Err(GitError::Process(ProcessError::Io(ref error)))
+                    if error.kind() == std::io::ErrorKind::Interrupted
+            ),
+            "{result:?}"
+        );
     }
 }
 

@@ -1,6 +1,8 @@
-use std::ffi::OsString;
+use std::{ffi::OsString, io::ErrorKind, path::PathBuf};
 
-use crate::{Edge, GitError, Repository, graph::Lanes, invoke::Mode};
+use tempest_process::ProcessError;
+
+use crate::{Cancel, Edge, GitError, Repository, graph::Lanes};
 
 pub(crate) const LOG_FORMAT: &str = "%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%D";
 pub(crate) const LOG_FLAGS: &[&str] = &[
@@ -36,6 +38,13 @@ pub struct LogQuery {
     pub limit: usize,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogFilter {
+    pub author: Option<String>,
+    pub text: Option<String>,
+    pub paths: Vec<PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphRow {
     pub commit: CommitSummary,
@@ -49,32 +58,59 @@ pub struct LogCursor {
     starts: Vec<String>,
     skip: usize,
     lanes: Lanes,
+    filter: LogFilter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogPage {
     pub rows: Vec<GraphRow>,
     pub cursor: Option<LogCursor>,
+    pub graph: bool,
 }
 
 impl Repository {
     pub fn log(&self, query: &LogQuery) -> Result<LogPage, GitError> {
-        let starts = self.log_starts(&query.refs)?;
-        self.log_more(
+        self.log_filtered(query, &LogFilter::default(), &Cancel::new())
+    }
+
+    pub fn log_filtered(
+        &self,
+        query: &LogQuery,
+        filter: &LogFilter,
+        cancel: &Cancel,
+    ) -> Result<LogPage, GitError> {
+        check_log_cancelled(cancel)?;
+        let starts = self.log_starts(&query.refs, cancel)?;
+        self.log_more_cancellable(
             &LogCursor {
                 starts,
                 skip: 0,
                 lanes: Lanes::default(),
+                filter: filter.clone(),
             },
             query.limit,
+            cancel,
         )
     }
 
     pub fn log_more(&self, cursor: &LogCursor, limit: usize) -> Result<LogPage, GitError> {
+        self.log_more_cancellable(cursor, limit, &Cancel::new())
+    }
+
+    pub fn log_more_cancellable(
+        &self,
+        cursor: &LogCursor,
+        limit: usize,
+        cancel: &Cancel,
+    ) -> Result<LogPage, GitError> {
+        check_log_cancelled(cancel)?;
+        let filter = &cursor.filter;
+        let graph = filter.author.is_none() && filter.text.is_none();
         if limit == 0 || cursor.starts.is_empty() {
             return Ok(LogPage {
                 rows: Vec::new(),
                 cursor: None,
+                graph,
             });
         }
         let mut args = ["log", "--topo-order", "-z"].map(OsString::from).to_vec();
@@ -85,9 +121,24 @@ impl Repository {
             format!("--skip={}", cursor.skip).into(),
             "--stdin".into(),
         ]);
+        if !graph {
+            args.extend(["-i", "-F"].map(OsString::from));
+        }
+        if let Some(author) = &filter.author {
+            args.push(format!("--author={author}").into());
+        }
+        if let Some(text) = &filter.text {
+            args.push(format!("--grep={text}").into());
+        }
+        if !filter.paths.is_empty() {
+            args.extend(["--parents", "--"].map(OsString::from));
+            args.extend(filter.paths.iter().map(|path| self.pathspec(path)));
+        }
         let mut stdin = cursor.starts.join("\n");
         stdin.push('\n');
-        let output = self.git.invoke(&args, stdin.as_bytes(), Mode::Read, None)?;
+        let output = self
+            .git
+            .invoke_read(&args, stdin.as_bytes(), None, cancel)?;
         let mut commits = parse_log(&output)?.into_iter().peekable();
         let mut lanes = cursor.lanes.clone();
         let mut rows = Vec::new();
@@ -95,34 +146,48 @@ impl Repository {
             let Some(commit) = commits.next() else {
                 break;
             };
-            let placed = lanes.place(&commit.oid, &commit.parents)?;
-            let edges = lanes.edges_to(&placed, commits.peek().map(|next| next.oid.as_str()));
+            let (lane, edges, width) = if graph {
+                let placed = lanes.place(&commit.oid, &commit.parents)?;
+                let edges = lanes.edges_to(&placed, commits.peek().map(|next| next.oid.as_str()));
+                (placed.lane, edges, placed.width)
+            } else {
+                (0, Vec::new(), 0)
+            };
             rows.push(GraphRow {
                 commit,
-                lane: placed.lane,
+                lane,
                 edges,
-                width: placed.width,
+                width,
             });
         }
         let next = commits.peek().map(|_| LogCursor {
             starts: cursor.starts.clone(),
             skip: cursor.skip + rows.len(),
             lanes,
+            filter: filter.clone(),
         });
-        Ok(LogPage { rows, cursor: next })
+        check_log_cancelled(cancel)?;
+        Ok(LogPage {
+            rows,
+            cursor: next,
+            graph,
+        })
     }
 
-    fn log_starts(&self, refs: &LogRefs) -> Result<Vec<String>, GitError> {
+    fn log_starts(&self, refs: &LogRefs, cancel: &Cancel) -> Result<Vec<String>, GitError> {
         match refs {
-            LogRefs::Head => Ok(self.resolve_commit("HEAD")?.into_iter().collect()),
-            LogRefs::All => self.all_log_starts(),
+            LogRefs::Head => Ok(self
+                .resolve_commit_with_cancel("HEAD", Some(cancel))?
+                .into_iter()
+                .collect()),
+            LogRefs::All => self.all_log_starts(cancel),
             LogRefs::Refs(names) => {
                 let mut starts = Vec::new();
                 for name in names {
                     let oid = if name.starts_with('-') || name.is_empty() {
                         None
                     } else {
-                        self.resolve_commit(name)?
+                        self.resolve_commit_with_cancel(name, Some(cancel))?
                     };
                     starts.push(oid.ok_or_else(|| GitError::Failed {
                         code: None,
@@ -135,7 +200,7 @@ impl Repository {
         }
     }
 
-    fn all_log_starts(&self) -> Result<Vec<String>, GitError> {
+    fn all_log_starts(&self, cancel: &Cancel) -> Result<Vec<String>, GitError> {
         let args = [
             "for-each-ref",
             "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype)",
@@ -144,7 +209,7 @@ impl Repository {
             "refs/tags/",
         ]
         .map(OsString::from);
-        let output = self.git.invoke(&args, &[], Mode::Read, None)?;
+        let output = self.git.invoke_read(&args, &[], None, cancel)?;
         let text = String::from_utf8_lossy(&output);
         let mut starts = Vec::new();
         for line in text.lines() {
@@ -153,19 +218,27 @@ impl Repository {
                 [oid, "commit", _, _] if valid_oid(oid) => starts.push((*oid).to_owned()),
                 [_, "tag", oid, "commit"] if valid_oid(oid) => starts.push((*oid).to_owned()),
                 [_, "tag", oid, "tag"] if valid_oid(oid) => {
-                    starts.extend(self.resolve_commit(oid)?);
+                    starts.extend(self.resolve_commit_with_cancel(oid, Some(cancel))?);
                 }
                 [oid, _, _, _] if valid_oid(oid) => {}
                 _ => return Err(GitError::Parse("invalid ref record".into())),
             }
         }
-        starts.extend(self.resolve_commit("HEAD")?);
+        starts.extend(self.resolve_commit_with_cancel("HEAD", Some(cancel))?);
         starts.sort_unstable();
         starts.dedup();
         Ok(starts)
     }
 
     pub(crate) fn resolve_commit(&self, name: &str) -> Result<Option<String>, GitError> {
+        self.resolve_commit_with_cancel(name, None)
+    }
+
+    fn resolve_commit_with_cancel(
+        &self,
+        name: &str,
+        cancel: Option<&Cancel>,
+    ) -> Result<Option<String>, GitError> {
         let revision = format!("{name}^{{commit}}");
         let args = [
             "rev-parse",
@@ -175,7 +248,7 @@ impl Repository {
             &revision,
         ]
         .map(OsString::from);
-        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        let output = self.git.invoke_read_raw(&args, &[], None, cancel)?;
         match output.code {
             Some(0) => {
                 let oid = String::from_utf8_lossy(&output.stdout);
@@ -192,6 +265,16 @@ impl Repository {
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             }),
         }
+    }
+}
+
+fn check_log_cancelled(cancel: &Cancel) -> Result<(), GitError> {
+    if cancel.is_cancelled() {
+        Err(GitError::Process(ProcessError::Io(
+            ErrorKind::Interrupted.into(),
+        )))
+    } else {
+        Ok(())
     }
 }
 
