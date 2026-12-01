@@ -174,3 +174,224 @@ fn the_footer_opens_settings_json(cx: &mut TestAppContext) {
         })
     });
 }
+
+const SOURCE: &str =
+    "{\n  // TypeScript heap limit\n  \"typescript.tsserver.maxMemory\": 4096,\n}\n";
+
+fn configure_memory(work: &mut Workbench, directory: &std::path::Path) -> std::path::PathBuf {
+    let path = directory.join("settings.json");
+    std::fs::write(&path, SOURCE).unwrap();
+    work.update(|view, _, _| view.config_directory = Some(directory.to_owned()));
+    path
+}
+
+fn type_memory(work: &mut Workbench, value: &str) {
+    work.click("settings-memory-field");
+    work.keys("home shift-end");
+    work.visual.simulate_input(value);
+    work.settle();
+}
+
+#[gpui::test]
+fn a_valid_limit_is_written_and_the_server_is_not_restarted(cx: &mut TestAppContext) {
+    with_server(cx, "", |work, fixture| {
+        let config = configure_memory(work, fixture.temp.path());
+        work.update(|view, _, _| view.server_memory.override_mb = None);
+        let file = work.write("memory.ts", "export const value = 1;\n");
+        work.open(&file);
+        work.until("TypeScript did not start", |work| {
+            work.read(|view, _| view.language_server_ready())
+        });
+        let epoch = work.read(|view, _| view.lsp_epoch);
+        open(work);
+        for (value, via_enter) in [("6144", true), ("8192", false)] {
+            type_memory(work, value);
+            if via_enter {
+                work.keys("enter");
+            } else {
+                work.click("settings-memory-apply");
+            }
+            assert_eq!(
+                std::fs::read_to_string(&config).unwrap(),
+                SOURCE.replace("4096", value)
+            );
+            work.read(|view, _| {
+                assert_eq!(
+                    view.settings.typescript_max_memory,
+                    value.parse::<u32>().unwrap()
+                );
+                assert_eq!(view.server_memory.running_limit_mb, Some(4096));
+                assert_eq!(view.lsp_epoch, epoch);
+            });
+            assert!(work.bounds("settings-typescript-restart-note").is_some());
+        }
+        assert_eq!(
+            fixture
+                .messages()
+                .iter()
+                .filter(|m| m["method"] == "initialize")
+                .count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
+fn automatic_writes_zero_and_disables_the_field(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = configure_memory(&mut work, config.path());
+    open(&mut work);
+    work.click("settings-memory-automatic");
+    work.read(|view, _| {
+        let dialog = view.settings_dialog.as_ref().unwrap();
+        assert!(dialog.auto);
+        assert!(dialog.memory.text().is_empty());
+        assert!(view.text_target().is_none());
+    });
+    work.mark("tiếng");
+    work.click("settings-memory-apply");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        SOURCE.replace("4096", "0")
+    );
+    work.keys("escape");
+    open(&mut work);
+    work.read(|view, _| {
+        let dialog = view.settings_dialog.as_ref().unwrap();
+        assert!(dialog.auto && dialog.memory.text().is_empty());
+    });
+}
+
+#[gpui::test]
+fn an_invalid_limit_shows_an_error_and_writes_nothing(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = configure_memory(&mut work, config.path());
+    open(&mut work);
+    type_memory(&mut work, "65537");
+    work.click("settings-memory-apply");
+    assert!(work.bounds("settings-memory-error").is_some());
+    assert_eq!(
+        work.read(|view, _| view.settings_dialog.as_ref().unwrap().error.clone())
+            .as_deref(),
+        Some("Enter a whole number of megabytes")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), SOURCE);
+}
+
+#[gpui::test]
+fn marked_text_renders_in_the_memory_field(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+    work.keys("home shift-end");
+    work.mark("tiếng");
+    let field = work.bounds("settings-memory-field").unwrap();
+    work.read(|view, _| {
+        let memory = &view.settings_dialog.as_ref().unwrap().memory;
+        assert_eq!(memory.text(), "tiếng");
+        assert_eq!(memory.buffer.serialize(), "4096");
+        assert!(field.contains(&view.input.line_bounds.unwrap().center()));
+    });
+    work.update(|view, window, cx| {
+        use gpui::EntityInputHandler;
+        assert_eq!(view.marked_text_range(window, cx), Some(0..5));
+    });
+    work.visual.update(|window, cx| {
+        use crate::theme_adapter::{ThemeAdapter, color, length};
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let theme = cx.global::<ThemeAdapter>();
+        let scale = window.scale_factor();
+        let ink = color(theme.theme.color.text_primary);
+        let hairline = length(theme.scales.border.hairline);
+        let hairline = gpui::Bounds::new(field.origin, gpui::size(hairline, hairline))
+            .scale(scale)
+            .size
+            .height;
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.background == ink.into()
+                && quad.bounds.size.height == hairline
+                && quad.bounds.size.width > hairline
+                && field.scale(scale).contains(&quad.bounds.center())
+        }));
+    });
+}
+
+#[gpui::test]
+fn enter_escape_and_tab_while_composing_act_only_on_the_composition(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = configure_memory(&mut work, config.path());
+    open(&mut work);
+    for (key, mark, committed) in [
+        ("enter", "6144", "6144"),
+        ("escape", "tiếng", "6144"),
+        ("tab", "8192", "8192"),
+    ] {
+        work.keys("home shift-end");
+        work.mark(mark);
+        work.keys("up down");
+        assert!(work.read(|view, _| view.input_composition().is_some()));
+        work.click("settings-memory-apply");
+        assert!(work.read(|view, _| view.input_composition().is_some()));
+        work.keys(key);
+        work.read(|view, _| {
+            let dialog = view.settings_dialog.as_ref().unwrap();
+            assert!(dialog.error.is_none());
+            let target = view.text_target().unwrap();
+            assert!(std::ptr::eq(target, &dialog.memory));
+            assert!(target.composition().is_none());
+            assert_eq!(target.buffer.serialize(), committed);
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            SOURCE,
+            "{key} wrote settings.json"
+        );
+    }
+}
+
+#[gpui::test]
+fn ime_text_goes_to_the_memory_field_even_with_the_debug_console_focused_behind_it(
+    cx: &mut TestAppContext,
+) {
+    use crate::{
+        debug_panel::DebugTab,
+        state::{debug::Phase, dock::ToolWindowId},
+    };
+    use gpui::EntityInputHandler;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+    work.update(|view, window, cx| {
+        view.debug.controller.phase = Phase::Stopped;
+        view.debug.tab = DebugTab::Console;
+        view.toggle_tool_window(ToolWindowId::Debug, window, cx);
+        view.focus_console_input(window, cx);
+        assert!(view.debug_console_focused());
+        view.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+        assert!(
+            view.debug.console_input.input.composition.is_none(),
+            "the console received the memory field's composition"
+        );
+        let memory = &view.settings_dialog.as_ref().unwrap().memory;
+        assert_eq!(memory.composition().unwrap().text, "tiếng");
+        assert!(std::ptr::eq(view.text_target().unwrap(), memory));
+        view.replace_text_in_range(None, "tiếng", window, cx);
+        assert!(view.debug.console_input.input.text().is_empty());
+        assert!(
+            view.settings_dialog
+                .as_ref()
+                .unwrap()
+                .memory
+                .text()
+                .ends_with("tiếng")
+        );
+    });
+}

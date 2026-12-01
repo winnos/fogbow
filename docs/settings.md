@@ -753,3 +753,8 @@ Server** closes the dialog and applies the saved limit.
 
 Press Escape or click **Close** to dismiss the dialog. Click **Open settings.json**
 or press ⌘, to open the editable settings file.
+
+To change the heap limit, enter a whole number of megabytes from 1 to 65536
+or choose **Automatic** to let Node set the limit. Click **Apply** or press
+Enter in the memory field to save the setting. Use **Restart TypeScript Server**
+to start a new server with the saved limit.

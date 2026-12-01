@@ -1304,6 +1304,11 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        if let Some(dialog) = &self.settings_dialog {
+            return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
+                && !dialog.auto)
+                .then_some(&dialog.memory);
+        }
         if self.move_dialog.is_some() {
             return self.move_text();
         }
@@ -1346,6 +1351,12 @@ impl Foundation {
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        if self.settings_dialog.is_some() {
+            let dialog = self.settings_dialog.as_mut()?;
+            return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
+                && !dialog.auto)
+                .then_some(&mut dialog.memory);
+        }
         if self.move_dialog.is_some() {
             return self.move_text_mut();
         }

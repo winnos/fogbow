@@ -1569,3 +1569,9 @@ Re-record these Debug dock baselines in both themes with the third tab visible.
 | `server-out-of-memory-menu` | Squall Light | The notice label anchors a menu with **Restart with More Memory** and **Restart Language Server**. | pending-manager |
 | `server-out-of-memory-largest` | Squall Dark | The notice shows **Already at the largest limit for this Mac** beside the stopped label. | pending-manager |
 | `server-out-of-memory-largest` | Squall Light | The notice shows **Already at the largest limit for this Mac** beside the stopped label. | pending-manager |
+| `settings-typescript-server` | Squall Dark | The memory field shows **4096**, Automatic is unchecked, and the page shows **410 MB** in use, the running limit, **Apply**, and **Restart TypeScript Server**. | pending-manager |
+| `settings-typescript-server` | Squall Light | The memory field shows **4096**, Automatic is unchecked, and the page shows **410 MB** in use, the running limit, **Apply**, and **Restart TypeScript Server**. | pending-manager |
+| `settings-typescript-server-auto` | Squall Dark | **Automatic** is checked, the memory field is empty and disabled, and the page shows the automatic running limit and frozen memory readout. | pending-manager |
+| `settings-typescript-server-auto` | Squall Light | **Automatic** is checked, the memory field is empty and disabled, and the page shows the automatic running limit and frozen memory readout. | pending-manager |
+| `settings-memory-telex` | Squall Dark | The memory field shows underlined marked text **tiếng**. The frozen memory readout remains visible. | pending-manager |
+| `settings-memory-telex` | Squall Light | The memory field shows underlined marked text **tiếng**. The frozen memory readout remains visible. | pending-manager |

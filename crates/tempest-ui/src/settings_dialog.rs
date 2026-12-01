@@ -1,9 +1,12 @@
 use crate::{
     actions,
+    commit_panel::{Check, checkbox},
     foundation::Foundation,
+    popup::{QueryPaint, paint_query},
     state::{
         actions::{ActionContext, ActionId},
         focus::FocusRegion,
+        measurement::Target,
         settings_dialog::{Page, SettingsDialog},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
@@ -72,13 +75,21 @@ impl Foundation {
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
         self.diagnostic_hover.hide();
-        self.settings_dialog = Some(SettingsDialog::open(page, self.focus.owner()));
+        self.settings_dialog = Some(SettingsDialog::open(
+            page,
+            self.focus.owner(),
+            self.settings.typescript_max_memory,
+        ));
         self.focus_region(FocusRegion::Query, window, cx);
+        if self.text_target().is_some() {
+            self.reset_caret(cx);
+        }
         window.notify_text_input_changed(&self.focus_handle);
     }
 
     fn close_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.settings_dialog.take() {
+            self.input.line_bounds = None;
             self.focus_region(dialog.previous_focus, window, cx);
             window.notify_text_input_changed(&self.focus_handle);
         }
@@ -99,10 +110,55 @@ impl Foundation {
         if self.settings_dialog.is_none() || self.dialog.is_some() {
             return false;
         }
-        if event.keystroke.key == "escape" {
-            self.close_settings_dialog(window, cx);
+        let key = &event.keystroke;
+        let input = self.text_target();
+        let marked = input.is_some_and(|input| input.composition().is_some());
+        match key.key.as_str() {
+            "enter" | "tab" if marked => self.commit_composition(),
+            "escape" if marked => self.clear_composition(),
+            "escape" => {
+                self.close_settings_dialog(window, cx);
+                return true;
+            }
+            "enter" if input.is_some() => {
+                self.apply_settings_memory(window, cx);
+                return true;
+            }
+            "up" | "down" => return true,
+            _ if input.is_some() => {
+                if !self.line_input_key(event, cx) {
+                    return key.modifiers.platform || key.modifiers.control;
+                }
+            }
+            _ => return true,
         }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
         true
+    }
+
+    fn apply_settings_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        if dialog.memory.composition().is_some() {
+            return;
+        }
+        let result = dialog.parsed().map_err(str::to_owned).and_then(|mb| {
+            self.write_memory_limit(mb, cx)
+                .map_err(|(message, detail)| format!("{message}. {detail}"))?;
+            Ok(mb)
+        });
+        let dialog = self.settings_dialog.as_mut().unwrap();
+        match result {
+            Ok(mb) => {
+                dialog.set_automatic(mb == 0);
+                if mb == 0 {
+                    self.input.line_bounds = None;
+                }
+            }
+            Err(message) => dialog.error = Some(message),
+        }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
     }
 
     pub(crate) fn render_settings_dialog(
@@ -229,6 +285,7 @@ impl Foundation {
             .flex_col()
             .gap(length(s.space.step_2))
             .child(page_heading("TypeScript Server", a))
+            .child(self.settings_memory_controls(a, cx))
             .when_some(self.visible_server_memory(), |el, reading| {
                 el.child(
                     div()
@@ -267,6 +324,151 @@ impl Foundation {
                 },
             )))
             .into_any_element()
+    }
+
+    fn settings_memory_controls(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        div()
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_1))
+            .child(
+                div()
+                    .text_color(color(c.text_secondary))
+                    .child("Memory limit (MB)"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_2))
+                    .child(self.settings_memory_field(a, cx))
+                    .child(
+                        div()
+                            .id("settings-memory-automatic")
+                            .debug_selector(|| "settings-memory-automatic".into())
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(length(s.space.step_1))
+                            .cursor_pointer()
+                            .child(checkbox(
+                                "settings-memory-checkbox",
+                                if dialog.auto { Check::On } else { Check::Off },
+                                true,
+                                a,
+                            ))
+                            .child("Automatic")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let dialog = this.settings_dialog.as_mut().unwrap();
+                                dialog.set_automatic(!dialog.auto);
+                                this.input.line_bounds = None;
+                                this.reset_caret(cx);
+                                window.notify_text_input_changed(&this.focus_handle);
+                            })),
+                    )
+                    .child(settings_button(
+                        "settings-memory-apply",
+                        "Apply",
+                        dialog.memory.composition().is_none(),
+                        a,
+                        cx,
+                        Self::apply_settings_memory,
+                    )),
+            )
+            .when_some(dialog.error.clone(), |el, message| {
+                el.child(
+                    div()
+                        .debug_selector(|| "settings-memory-error".into())
+                        .text_color(color(c.diag_error))
+                        .child(message),
+                )
+            })
+    }
+
+    fn settings_memory_field(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let owner = cx.entity();
+        div()
+            .id("settings-memory-field")
+            .debug_selector(|| "settings-memory-field".into())
+            .flex_1()
+            .min_w(length(s.space.step_0))
+            .h(length(s.metric.button_height))
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(if dialog.auto {
+                c.border_subtle
+            } else if dialog.error.is_some() {
+                c.diag_error
+            } else {
+                c.focus_ring
+            }))
+            .bg(color(if dialog.auto {
+                c.surface_overlay
+            } else {
+                c.surface_editor
+            }))
+            .when(!dialog.auto, |el| {
+                el.cursor(CursorStyle::IBeam)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            let index = this.character_index_for_point(event.position, window, cx);
+                            this.commit_composition();
+                            if let Some(index) = index {
+                                let input = &mut this.settings_dialog.as_mut().unwrap().memory;
+                                let byte = input.buffer.utf16_offset_to_byte(index);
+                                input.select_pointer(
+                                    byte,
+                                    event.modifiers.shift,
+                                    event.click_count,
+                                );
+                            }
+                            this.reset_caret(cx);
+                            window.notify_text_input_changed(&this.focus_handle);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                let (focus, bounds) = owner.update(cx, |view, cx| {
+                                    let dialog = view.settings_dialog.as_ref().unwrap();
+                                    let bounds = paint_query(
+                                        view,
+                                        QueryPaint {
+                                            input: &dialog.memory,
+                                            placeholder: "",
+                                            scroll: &dialog.memory_scroll,
+                                            target: Target::LineInput {
+                                                session: view.popup_generation,
+                                                revision: dialog.memory.revision,
+                                                generation: view.input.composition_generation,
+                                            },
+                                        },
+                                        bounds,
+                                        window,
+                                        cx,
+                                    );
+                                    view.input.line_bounds = Some(bounds);
+                                    (view.focus_handle.clone(), bounds)
+                                });
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, owner),
+                                    cx,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+            })
     }
 
     pub(crate) fn code_style_page(&self, a: &ThemeAdapter) -> AnyElement {
@@ -365,11 +567,12 @@ fn settings_group(
                         el.hover(|style| style.bg(color(c.fill_hover)))
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(dialog) = &mut this.settings_dialog {
-                            dialog.page = page;
-                            cx.notify();
-                        }
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.commit_composition();
+                        this.settings_dialog.as_mut().unwrap().page = page;
+                        this.input.line_bounds = None;
+                        this.reset_caret(cx);
+                        window.notify_text_input_changed(&this.focus_handle);
                     }))
                     .child(title),
             )

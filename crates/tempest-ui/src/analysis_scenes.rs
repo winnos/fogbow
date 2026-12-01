@@ -10,9 +10,11 @@ use crate::{
         problems_window::Tab,
         project_problems::Status,
         scenes::AnalysisScene,
+        server_memory::DEFAULT_MB,
+        settings_dialog::Page,
     },
 };
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 use std::path::PathBuf;
 use tempest_lsp::{
     inlay_hints::Kind,
@@ -144,6 +146,23 @@ impl Foundation {
                     self.seed_server_out_of_memory(4096, 32768);
                 }
                 AnalysisScene::OutOfMemoryLargest => self.seed_server_out_of_memory(16384, 32768),
+                AnalysisScene::ServerSettings
+                | AnalysisScene::ServerSettingsAuto
+                | AnalysisScene::ServerSettingsTelex => {
+                    let limit = if scene == AnalysisScene::ServerSettingsAuto {
+                        0
+                    } else {
+                        DEFAULT_MB
+                    };
+                    self.settings.typescript_max_memory = limit;
+                    self.server_memory.override_mb = None;
+                    self.seed_analysis_memory(412);
+                    self.server_memory.running_limit_mb = Some(limit);
+                    self.open_settings_dialog(Page::TypeScriptServer, window, cx);
+                    if scene == AnalysisScene::ServerSettingsTelex {
+                        self.replace_and_mark_text_in_range(Some(0..4), "tiếng", None, window, cx);
+                    }
+                }
                 _ => {}
             }
             self.flush_analysis();
@@ -270,6 +289,31 @@ impl Foundation {
             AnalysisScene::OutOfMemoryLargest => {
                 self.out_of_memory_message().is_some() && self.next_server_memory_limit().is_none()
             }
+            AnalysisScene::ServerSettings
+            | AnalysisScene::ServerSettingsAuto
+            | AnalysisScene::ServerSettingsTelex => {
+                self.server_memory.frozen == Some(true)
+                    && (!cfg!(target_os = "macos")
+                        || self
+                            .visible_server_memory()
+                            .is_some_and(|reading| reading.text == "410 MB"))
+                    && self.settings_dialog.as_ref().is_some_and(|dialog| {
+                        dialog.page == Page::TypeScriptServer
+                            && match scene {
+                                AnalysisScene::ServerSettings => {
+                                    !dialog.auto && dialog.memory.text() == "4096"
+                                }
+                                AnalysisScene::ServerSettingsAuto => {
+                                    dialog.auto && dialog.memory.text().is_empty()
+                                }
+                                AnalysisScene::ServerSettingsTelex => dialog
+                                    .memory
+                                    .composition()
+                                    .is_some_and(|mark| mark.text == "tiếng"),
+                                _ => unreachable!(),
+                            }
+                    })
+            }
             _ => false,
         }
     }
@@ -286,13 +330,16 @@ impl Foundation {
             AnalysisScene::OutOfMemory
             | AnalysisScene::OutOfMemoryMenu
             | AnalysisScene::OutOfMemoryLargest => QUIET_FILE,
+            AnalysisScene::ServerSettings
+            | AnalysisScene::ServerSettingsAuto
+            | AnalysisScene::ServerSettingsTelex => QUIET_FILE,
             _ => return None,
         };
         Some(self.canonical_file_operation_root.as_ref()?.join(file))
     }
 
     fn seed_analysis_memory(&mut self, total_mb: u64) {
-        use crate::state::server_memory::{DEFAULT_MB, readout};
+        use crate::state::server_memory::readout;
 
         self.lsp_status.state = Some(State::Ready {
             encoding: Encoding::Utf16,
@@ -336,7 +383,10 @@ fn seed_typescript(doc: &mut Document, range: std::ops::Range<usize>) {
 mod tests {
     use crate::{
         refactor_test_support::Workbench,
-        state::scenes::{AnalysisScene, SCENES, Step},
+        state::{
+            scenes::{AnalysisScene, SCENES, Step},
+            theme::Appearance,
+        },
         theme_adapter::ThemeAdapter,
     };
     use gpui::TestAppContext;
@@ -474,6 +524,33 @@ mod tests {
                     assert!(work.bounds("restart-server-with-more-memory").is_none());
                     assert!(work.bounds("typescript-memory-settings").is_some());
                 }
+                AnalysisScene::ServerSettings
+                | AnalysisScene::ServerSettingsAuto
+                | AnalysisScene::ServerSettingsTelex => {
+                    for appearance in [Appearance::Dark, Appearance::Light] {
+                        work.update(|_, _, cx| cx.set_global(ThemeAdapter::new(appearance)));
+                        work.visual.update(|window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        });
+                        for control in [
+                            "settings-memory-field",
+                            "settings-memory-automatic",
+                            "settings-memory-apply",
+                            "settings-typescript-running-limit",
+                            "settings-typescript-restart",
+                        ] {
+                            assert!(work.bounds(control).is_some(), "{}: {control}", scene.name);
+                        }
+                        assert_eq!(
+                            work.bounds("settings-typescript-readout").is_some(),
+                            cfg!(target_os = "macos"),
+                            "{}",
+                            scene.name,
+                        );
+                        assert!(work.read(|view, _| view.analysis_scene_ready(kind)));
+                    }
+                }
                 _ => {}
             }
         }
@@ -484,9 +561,9 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let mut work = Workbench::new(project.path(), cx);
         work.update(|view, window, cx| {
-            view.arrange_analysis_scene(AnalysisScene::ServerSettings, window, cx);
+            view.arrange_analysis_scene(AnalysisScene::CodeStyle, window, cx);
         });
         work.settle();
-        assert!(!work.read(|view, _| view.analysis_scene_ready(AnalysisScene::ServerSettings)));
+        assert!(!work.read(|view, _| view.analysis_scene_ready(AnalysisScene::CodeStyle)));
     }
 }

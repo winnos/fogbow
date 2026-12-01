@@ -2752,6 +2752,36 @@ pub const SCENES: &[Scene] = &[
             Step::Analysis(AnalysisScene::OutOfMemoryLargest),
         ],
     },
+    Scene {
+        name: "settings-typescript-server",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerSettings),
+        ],
+    },
+    Scene {
+        name: "settings-typescript-server-auto",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerSettingsAuto),
+        ],
+    },
+    Scene {
+        name: "settings-memory-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Analysis(AnalysisScene::ServerSettingsTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -3349,6 +3379,12 @@ mod tests {
                 "server-out-of-memory-largest",
                 AnalysisScene::OutOfMemoryLargest,
             ),
+            ("settings-typescript-server", AnalysisScene::ServerSettings),
+            (
+                "settings-typescript-server-auto",
+                AnalysisScene::ServerSettingsAuto,
+            ),
+            ("settings-memory-telex", AnalysisScene::ServerSettingsTelex),
         ];
         let registered: Vec<_> = SCENES
             .iter()
