@@ -140,15 +140,21 @@ error text. A first push with one configured remote selects that remote and Git 
 
 `log_filtered` passes the author and commit-message fields of `LogFilter` to Git as case-insensitive literal matches. Path filters use literal paths relative to the worktree and keep the graph connected through Git's rewritten parents. A page with an author or message filter has `graph: false` and flat rows. `log_more_cancellable` resumes with the same filter. Both methods take a `Cancel` and report cancellation as an interrupted I/O error.
 
+`commit_details(oid, cancel)` takes a full commit ID and returns its summary, message body, committer name and time, and changed files relative to the first parent. Each `ChangedFile` contains the worktree-relative path, change kind, previous path for a rename or copy, and the full IDs for the two diff sides. A root commit has no left side.
+
 ## History
 
 `file_history` follows a file across renames with Git's `--follow`. Some merges can obscure a rename. File history includes combined changes introduced by merge resolutions and pages over commits that produced a path change. Folder history shows merge changes relative to the first parent. `folder_history` returns one entry per changed path in the folder, so its page limit counts commits and a page can contain several entries for one commit. Paths are relative to the worktree.
 
 `range_history` takes a one-based inclusive range in the working file, maps the unchanged lines to HEAD, and uses `git log -L` to return historical hunks. Added and changed working lines set `uncommitted`. Deleted lines between surviving selected lines do not contribute their own history. An entirely uncommitted selection has no history entries. A merge emitted by Git without a patch still occupies one entry, with the requested path and no hunks. Git's line walk can be slow on long histories. [History API](../crates/tempest-git/src/history.rs)
 
+`range_history_contents` takes the same range in supplied buffer bytes and maps it against the HEAD commit captured at the start of the read. Mapping treats CRLF and LF as equivalent. A path absent from HEAD is entirely uncommitted. Buffer history, `file_history_cancellable`, and `folder_history_cancellable` take a `Cancel` and report cancellation as an interrupted I/O error.
+
 ## Blame
 
 `blame` returns a commit table and one record per attributed line. A line refers to the table by index and stores its original line number, final line number and content. Pass a full commit ID for a historical view or supply bytes for an unsaved buffer. Combining both options returns a `GitError` before Git starts. Whitespace and move options correspond to Git's `-w`, `-M` and `-C`. Git's all-zero ID marks uncommitted lines. When present, the previous commit and path support a follow-up blame. Blame uses a 120-second timeout. [Blame API](../crates/tempest-git/src/blame.rs)
+
+`blame_cancellable` accepts the same options and a `Cancel`. Cancellation reaps the Git child and returns an interrupted I/O error.
 
 ## Stashes
 
@@ -157,6 +163,8 @@ The stack is shared across the repository's worktrees. `stash_save` saves change
 Apply, pop and drop take a stash commit ID. Apply returns the conflicting paths when Git leaves conflicts. Pop leaves the entry on a conflict. After a clean apply with an unsuccessful drop, pop returns `dropped: false` and the reason in `drop_error`. A stale drop includes the dropped ID and restore status so callers can recover without applying again.
 
 Drop re-reads the stack before dropping by index and checks Git's reported commit ID afterwards. If a concurrent change caused Git to drop a different entry, Tempest attempts to restore it once and returns `StaleStash` with the dropped ID and restore status. A restored entry moves to `stash@{0}`. To recover a dropped commit after an unsuccessful restore, run `git stash store -m "<message>" <oid>` while the object is still available. [Stash API](../crates/tempest-git/src/stash.rs)
+
+`stash_push` takes `StashSaveOptions`. Set `keep_index` to retain staged changes in the index and worktree, and `include_untracked` to capture untracked files. `stash_changes(oid, cancel)` requires an ID on the stash stack. It returns tracked changes against the stash base and additions from the untracked parent. These additions have an empty left side and the untracked parent's full ID on the right.
 
 ## Parked changes
 
@@ -219,6 +227,9 @@ receipt. Dropping the watcher stops delivery and requests thread shutdown.
 worktree or absolute within it. Git treats them literally. Missing paths,
 unborn HEAD and unmerged index entries without stage zero return `None`.
 An empty blob returns `Some(Vec::new())`.
+
+`read_commit_blob(oid, path)` takes a full commit ID and uses the same literal path rules.
+A path with no blob at that commit returns `None`.
 
 ## Resolving conflicts
 

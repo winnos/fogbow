@@ -1,10 +1,84 @@
-use std::{ffi::OsString, fs, io, time::Duration};
+use std::{ffi::OsString, fs, io, path::PathBuf, time::Duration};
 
 use tempest_process::ProcessError;
 
-use crate::{Cancel, GitError, Repository, invoke::Mode};
+use crate::{
+    Cancel, CommitSummary, GitError, PathChange, Repository,
+    history::parse_name_status,
+    invoke::Mode,
+    log::{LOG_FLAGS, LOG_FORMAT, parse_summary, valid_oid},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: PathBuf,
+    pub previous_path: Option<PathBuf>,
+    pub change: PathChange,
+    /// Full commit ID for the earlier side, when there is one.
+    pub left: Option<String>,
+    /// Full commit ID for the later side.
+    pub right: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDetails {
+    pub summary: CommitSummary,
+    pub body: String,
+    pub committer_name: String,
+    pub committer_time: i64,
+    pub files: Vec<ChangedFile>,
+}
 
 impl Repository {
+    /// Read a commit's message and changed files relative to its first parent.
+    pub fn commit_details(&self, oid: &str, cancel: &Cancel) -> Result<CommitDetails, GitError> {
+        if !valid_oid(oid) {
+            return Err(commit_id_error());
+        }
+        let mut args = ["-c", "log.follow=false", "show"]
+            .map(OsString::from)
+            .to_vec();
+        args.extend(LOG_FLAGS.iter().map(OsString::from));
+        args.extend([
+            "--no-notes".into(),
+            "--root".into(),
+            "--name-status".into(),
+            "-z".into(),
+            "-M".into(),
+            "--diff-merges=first-parent".into(),
+            format!("--format={LOG_FORMAT}%x00%b%x00%cn%x00%ct").into(),
+            format!("{oid}^{{commit}}").into(),
+            "--".into(),
+        ]);
+        let output = self.git.invoke_read(&args, &[], None, cancel)?;
+        let mut fields = output.splitn(11, |&byte| byte == 0);
+        let summary = parse_summary(&fields.by_ref().take(7).collect::<Vec<_>>())?;
+        if !summary.oid.eq_ignore_ascii_case(oid) {
+            return Err(commit_id_error());
+        }
+        let missing_metadata = || GitError::Parse("incomplete commit details record".into());
+        let body =
+            String::from_utf8_lossy(fields.next().ok_or_else(missing_metadata)?).into_owned();
+        let committer_name =
+            String::from_utf8_lossy(fields.next().ok_or_else(missing_metadata)?).into_owned();
+        let committer_time = String::from_utf8_lossy(fields.next().ok_or_else(missing_metadata)?)
+            .parse()
+            .map_err(|_| GitError::Parse("invalid committer time".into()))?;
+        let records = fields.next().ok_or_else(missing_metadata)?;
+        let files = parse_changed_files(
+            records,
+            summary.parents.first().map(String::as_str),
+            &summary.oid,
+        )?;
+        Ok(CommitDetails {
+            summary,
+            body,
+            committer_name,
+            committer_time,
+            files,
+        })
+    }
+
     /// Commit the staged changes with the supplied message.
     pub fn commit(&self, message: &str) -> Result<(), GitError> {
         self.commit_with_timeout(message, false, None, None)
@@ -88,6 +162,40 @@ impl Repository {
             Err(error) => Err(GitError::Process(ProcessError::Io(error))),
         }
     }
+}
+
+pub(crate) fn commit_id_error() -> GitError {
+    GitError::Failed {
+        code: None,
+        stderr: "Expected a full commit ID".into(),
+    }
+}
+
+pub(crate) fn parse_changed_files(
+    output: &[u8],
+    left: Option<&str>,
+    right: &str,
+) -> Result<Vec<ChangedFile>, GitError> {
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    let records = output
+        .strip_suffix(b"\0")
+        .ok_or_else(|| GitError::Parse("unterminated changed path record".into()))?;
+    let mut fields = records.split(|&byte| byte == 0);
+    let mut files = Vec::new();
+    while let Some(status) = fields.next() {
+        if let Some((change, path, previous_path)) = parse_name_status(status, &mut fields)? {
+            files.push(ChangedFile {
+                path,
+                previous_path,
+                change,
+                left: left.map(str::to_owned),
+                right: right.to_owned(),
+            });
+        }
+    }
+    Ok(files)
 }
 
 #[cfg(all(test, unix))]

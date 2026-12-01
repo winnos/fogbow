@@ -1,6 +1,7 @@
-use std::{fs, path::Path};
+use std::{fs, io::ErrorKind, path::Path};
 
-use tempest_git::{GitError, PathChange};
+use tempest_git::{Cancel, GitError, PathChange};
+use tempest_process::ProcessError;
 
 use crate::support::Fixture;
 
@@ -413,4 +414,124 @@ fn range_history_excludes_edits_of_a_deleted_line_between_selected_lines() {
         .collect::<Vec<_>>();
     assert_eq!(subjects, ["edit retained line", "create"]);
     assert_eq!(history.entries[0].hunks[0].new_start, 3);
+}
+
+#[test]
+fn range_history_contents_maps_a_selection_below_unsaved_inserted_lines() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    f.commit_file("file", "header\nold line\nfooter\n", "create");
+    let changed = f.commit_file("file", "header\nchanged line\nfooter\n", "edit line");
+    let repo = f.open(&f.root);
+    let history = repo
+        .range_history_contents(
+            path,
+            b"unsaved\nheader\nchanged line\nfooter\n",
+            3,
+            3,
+            0,
+            10,
+            &Cancel::new(),
+        )
+        .unwrap();
+    assert!(!history.uncommitted);
+    assert_eq!(history.entries.len(), 2);
+    assert_eq!(history.entries[0].commit.oid, changed);
+    assert_eq!(history.entries[0].hunks[0].new_start, 2);
+}
+
+#[test]
+fn range_history_contents_flags_lines_that_exist_only_in_the_buffer() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    f.commit_file("file", "header\noriginal\nfooter\n", "create");
+    let repo = f.open(&f.root);
+    let buffer = b"header\nreplacement\nfooter\ninserted\n";
+    let cancel = Cancel::new();
+    for line in [2, 4] {
+        let history = repo
+            .range_history_contents(path, buffer, line, line, 0, 10, &cancel)
+            .unwrap();
+        assert!(history.uncommitted);
+        assert!(history.entries.is_empty());
+    }
+    let history = repo
+        .range_history_contents(path, buffer, 2, 4, 0, 10, &cancel)
+        .unwrap();
+    assert!(history.uncommitted);
+    assert_eq!(history.entries.len(), 1);
+    assert_eq!(history.entries[0].hunks[0].new_start, 3);
+}
+
+#[test]
+fn range_history_contents_with_the_head_text_equals_range_history() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    f.commit_file("file", "header\nbefore\nfooter\n", "create");
+    let contents = "header\nafter\nfooter\n";
+    f.commit_file("file", contents, "edit");
+    let repo = f.open(&f.root);
+    let cancel = Cancel::new();
+    for skip in 0..3 {
+        assert_eq!(
+            repo.range_history_contents(path, contents.as_bytes(), 2, 2, skip, 1, &cancel)
+                .unwrap(),
+            repo.range_history(path, 2, 2, skip, 1).unwrap()
+        );
+    }
+}
+
+#[test]
+fn range_history_contents_ignores_line_ending_only_differences() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    f.commit_file("file", "first\r\nsecond\r\nthird\n", "mixed endings");
+    let repo = f.open(&f.root);
+    assert_eq!(
+        repo.range_history_contents(
+            path,
+            b"first\nsecond\r\nthird\r\n",
+            1,
+            3,
+            0,
+            10,
+            &Cancel::new()
+        )
+        .unwrap(),
+        repo.range_history(path, 1, 3, 0, 10).unwrap()
+    );
+}
+
+#[test]
+fn range_history_contents_for_a_file_absent_from_head_is_all_uncommitted() {
+    let f = Fixture::new();
+    f.commit_file("other", "base\n", "base");
+    let path = Path::new("new");
+    let repo = f.open(&f.root);
+    let history = repo
+        .range_history_contents(path, b"new\n", 1, 1, 0, 10, &Cancel::new())
+        .unwrap();
+    assert!(history.uncommitted);
+    assert!(history.entries.is_empty());
+}
+
+#[test]
+fn a_cancelled_file_history_returns_interruption() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    f.commit_file("file", "base\n", "base");
+    let repo = f.open(&f.root);
+    let cancel = Cancel::new();
+    cancel.cancel();
+    fs::remove_file(&f.marker).unwrap();
+    for result in [
+        repo.file_history_cancellable(path, 0, 10, &cancel),
+        repo.folder_history_cancellable(Path::new(""), 0, 10, &cancel),
+    ] {
+        assert!(
+            matches!(result, Err(GitError::Process(ProcessError::Io(ref error))) if error.kind() == ErrorKind::Interrupted),
+            "{result:?}"
+        );
+    }
+    assert!(!f.marker.exists());
 }

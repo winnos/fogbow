@@ -197,3 +197,6 @@ fn path_from_bytes(bytes: Vec<u8>) -> Result<PathBuf, std::string::FromUtf8Error
         String::from_utf8(bytes).map(PathBuf::from)
     }
 }
+
+pub use commit::{ChangedFile, CommitDetails};
+pub use stash::StashSaveOptions;

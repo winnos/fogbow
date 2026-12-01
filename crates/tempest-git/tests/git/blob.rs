@@ -1,6 +1,9 @@
 use std::{fs, path::Path};
 
-use tempest_git::Revision::{Head, Index};
+use tempest_git::{
+    GitError,
+    Revision::{Head, Index},
+};
 
 use crate::support::Fixture;
 
@@ -116,4 +119,46 @@ fn a_project_below_the_worktree_resolves_paths() {
             );
         }
     }
+}
+
+#[test]
+fn reads_a_blob_at_a_commit_and_reports_a_missing_path_as_none() {
+    let f = Fixture::new();
+    let path = Path::new("file[1]");
+    fs::write(f.root.join(path), b"old\0bytes\r\n").unwrap();
+    f.commit_all("add literal path");
+    let old = f.git_text(&["rev-parse", "HEAD"]);
+    fs::remove_file(f.root.join(path)).unwrap();
+    fs::write(f.root.join("file1"), b"glob match").unwrap();
+    f.commit_all("delete literal path");
+    let new = f.git_text(&["rev-parse", "HEAD"]);
+    let repo = f.open(&f.root);
+    assert_eq!(
+        repo.read_commit_blob(&old, &f.root.join(path))
+            .unwrap()
+            .as_deref(),
+        Some(&b"old\0bytes\r\n"[..])
+    );
+    assert_eq!(repo.read_commit_blob(&new, path).unwrap(), None);
+}
+
+#[test]
+fn read_commit_blob_rejects_outside_paths_and_invalid_ids() {
+    let f = Fixture::new();
+    let oid = f.commit_file("file", "base\n", "base");
+    let repo = f.open(&f.root);
+    fs::remove_file(&f.marker).unwrap();
+    for path in [Path::new("../outside"), f.root.parent().unwrap()] {
+        assert!(matches!(
+            repo.read_commit_blob(&oid, path),
+            Err(GitError::OutsideProject)
+        ));
+    }
+    for name in ["HEAD", "--all", &oid[..12]] {
+        assert!(matches!(
+            repo.read_commit_blob(name, Path::new("file")),
+            Err(GitError::Failed { code: None, .. })
+        ));
+    }
+    assert!(!f.marker.exists());
 }

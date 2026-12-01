@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -6,7 +7,7 @@ use std::{
 use tempest_diff::{Hunk, LineKind, parse_unified};
 
 use crate::{
-    CommitSummary, DiffTarget, GitError, Repository,
+    Cancel, CommitSummary, DiffTarget, GitError, Repository,
     invoke::Mode,
     log::{LOG_FLAGS, LOG_FORMAT, parse_summary, valid_oid},
     path_from_bytes,
@@ -52,37 +53,72 @@ impl Repository {
         skip: usize,
         limit: usize,
     ) -> Result<RangeHistory, GitError> {
-        if start_line == 0 || start_line > end_line {
-            return Err(GitError::Failed {
-                code: None,
-                stderr: "Invalid working-file line range".into(),
-            });
-        }
+        let mut mapping = RangeMapping::new(start_line, end_line)?;
         let patches = self.diff(DiffTarget::WorktreeVsHead, Some(path))?;
-        let pathspec = self.pathspec(path);
-        let mut mapping = RangeMapping {
-            start: i64::from(start_line),
-            end: i64::from(end_line) + 1,
-            committed: Vec::new(),
-            uncommitted: false,
-        };
         if let Some(patch) = patches.first() {
             if patch.binary {
-                return Err(GitError::Failed {
-                    code: None,
-                    stderr: "Line history requires a text file".into(),
-                });
+                return Err(binary_range());
             }
             mapping.map(&patch.hunks);
         } else {
             let mut args = ["ls-files", "-z", "--"].map(OsString::from).to_vec();
-            args.push(pathspec.clone());
+            args.push(self.pathspec(path));
             if self.git.invoke(&args, &[], Mode::Read, None)?.is_empty() {
                 mapping.uncommitted = true;
             } else {
                 mapping.unchanged(1, 1, mapping.end);
             }
         }
+        self.range_history_from_mapping(path, mapping, skip, limit, None, &Cancel::default())
+    }
+
+    /// List history for a one-based, inclusive range in an unsaved buffer.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "matches the working-file range API with buffer bytes and cancellation"
+    )]
+    pub fn range_history_contents(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        start_line: u32,
+        end_line: u32,
+        skip: usize,
+        limit: usize,
+        cancel: &Cancel,
+    ) -> Result<RangeHistory, GitError> {
+        let mut mapping = RangeMapping::new(start_line, end_line)?;
+        let path = self.blob_path(path)?;
+        let head = self.resolve_commit_with_cancel("HEAD", Some(cancel))?;
+        let base = match &head {
+            Some(oid) => self.read_blob_at(&path, Some(oid), cancel)?,
+            None => None,
+        };
+        if let Some(base) = base {
+            if base.contains(&0) || contents.contains(&0) {
+                return Err(binary_range());
+            }
+            let hunks = self.diff_buffers_cancellable(
+                &normalize_crlf(&base),
+                &normalize_crlf(contents),
+                cancel,
+            )?;
+            mapping.map(&hunks);
+        } else {
+            mapping.uncommitted = true;
+        }
+        self.range_history_from_mapping(&path, mapping, skip, limit, head.as_deref(), cancel)
+    }
+
+    fn range_history_from_mapping(
+        &self,
+        path: &Path,
+        mapping: RangeMapping,
+        skip: usize,
+        limit: usize,
+        head: Option<&str>,
+        cancel: &Cancel,
+    ) -> Result<RangeHistory, GitError> {
         let mut history = RangeHistory {
             entries: Vec::new(),
             uncommitted: mapping.uncommitted,
@@ -99,12 +135,16 @@ impl Repository {
                 format!("--max-count={limit}").into(),
                 format!("--skip={skip}").into(),
             ]);
+            let pathspec = self.pathspec(path);
             for (start, end) in mapping.committed {
                 let mut range = OsString::from(format!("{start},{end}:"));
                 range.push(&pathspec);
                 args.extend(["-L".into(), range]);
             }
-            let result = self.git.invoke(&args, &[], Mode::Read, None)?;
+            if let Some(oid) = head {
+                args.push(oid.into());
+            }
+            let result = self.git.invoke_read(&args, &[], None, cancel)?;
             let path = path.strip_prefix(&self.worktree).unwrap_or(path);
             history.entries = parse_range_history(&result, path)?;
         }
@@ -118,7 +158,18 @@ impl Repository {
         skip: usize,
         limit: usize,
     ) -> Result<Vec<PathHistoryEntry>, GitError> {
-        self.path_history(path, skip, limit, true)
+        self.file_history_cancellable(path, skip, limit, &Cancel::default())
+    }
+
+    /// List file history with a cancellable rename walk.
+    pub fn file_history_cancellable(
+        &self,
+        path: &Path,
+        skip: usize,
+        limit: usize,
+        cancel: &Cancel,
+    ) -> Result<Vec<PathHistoryEntry>, GitError> {
+        self.path_history(path, skip, limit, true, cancel)
     }
 
     /// List commits touching this folder. The limit counts commits, not entries.
@@ -128,12 +179,23 @@ impl Repository {
         skip: usize,
         limit: usize,
     ) -> Result<Vec<PathHistoryEntry>, GitError> {
+        self.folder_history_cancellable(path, skip, limit, &Cancel::default())
+    }
+
+    /// List folder history with a cancellable walk. The limit counts commits.
+    pub fn folder_history_cancellable(
+        &self,
+        path: &Path,
+        skip: usize,
+        limit: usize,
+        cancel: &Cancel,
+    ) -> Result<Vec<PathHistoryEntry>, GitError> {
         let path = if path.as_os_str().is_empty() {
             Path::new(".")
         } else {
             path
         };
-        self.path_history(path, skip, limit, false)
+        self.path_history(path, skip, limit, false, cancel)
     }
 
     fn path_history(
@@ -142,6 +204,7 @@ impl Repository {
         skip: usize,
         limit: usize,
         follow: bool,
+        cancel: &Cancel,
     ) -> Result<Vec<PathHistoryEntry>, GitError> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -180,7 +243,7 @@ impl Repository {
             self.pathspec(path),
         ]);
         loop {
-            let output = self.git.invoke(&args, &[], Mode::Read, None)?;
+            let output = self.git.invoke_read(&args, &[], None, cancel)?;
             let mut commits = parse_path_history(&output)?;
             let consumed = commits.len();
             commits.retain(|paths| !paths.is_empty());
@@ -217,55 +280,63 @@ fn parse_path_history(output: &[u8]) -> Result<Vec<Vec<PathHistoryEntry>>, GitEr
         let commit = parse_summary(&summary)?;
         let mut entries = Vec::new();
         while let Some(status) = fields.next_if(|field| !is_oid(field)) {
-            let status = status.trim_ascii_start();
-            if status.is_empty() {
-                continue;
+            if let Some((change, path, previous_path)) = parse_name_status(status, &mut fields)? {
+                entries.push(PathHistoryEntry {
+                    commit: commit.clone(),
+                    path,
+                    previous_path,
+                    change,
+                });
             }
-            let change = match status {
-                [b'A'] => PathChange::Added,
-                [b'M' | b'T'] => PathChange::Modified,
-                [b'D'] => PathChange::Deleted,
-                [b'R', score @ ..] if score.iter().all(u8::is_ascii_digit) => PathChange::Renamed,
-                [b'C', score @ ..] if score.iter().all(u8::is_ascii_digit) => PathChange::Copied,
-                combined
-                    if combined
-                        .iter()
-                        .all(|byte| matches!(byte, b'A' | b'D' | b'M' | b'T' | b'R' | b'C')) =>
-                {
-                    if combined.iter().all(|&byte| byte == b'A') {
-                        PathChange::Added
-                    } else if combined.iter().all(|&byte| byte == b'D') {
-                        PathChange::Deleted
-                    } else {
-                        PathChange::Modified
-                    }
-                }
-                _ => return Err(GitError::Parse("invalid path history status".into())),
-            };
-            let mut read_path = || {
-                let bytes = fields
-                    .next()
-                    .filter(|bytes| !bytes.is_empty())
-                    .ok_or_else(|| GitError::Parse("missing path in history record".into()))?;
-                path_from_bytes(bytes.to_vec()).map_err(|error| GitError::Parse(error.to_string()))
-            };
-            let first = read_path()?;
-            let (path, previous_path) =
-                if matches!(change, PathChange::Renamed | PathChange::Copied) {
-                    (read_path()?, Some(first))
-                } else {
-                    (first, None)
-                };
-            entries.push(PathHistoryEntry {
-                commit: commit.clone(),
-                path,
-                previous_path,
-                change,
-            });
         }
         commits.push(entries);
     }
     Ok(commits)
+}
+
+pub(crate) fn parse_name_status<'a>(
+    status: &[u8],
+    fields: &mut impl Iterator<Item = &'a [u8]>,
+) -> Result<Option<(PathChange, PathBuf, Option<PathBuf>)>, GitError> {
+    let status = status.trim_ascii_start();
+    if status.is_empty() {
+        return Ok(None);
+    }
+    let change = match status {
+        [b'A'] => PathChange::Added,
+        [b'M' | b'T'] => PathChange::Modified,
+        [b'D'] => PathChange::Deleted,
+        [b'R', score @ ..] if score.iter().all(u8::is_ascii_digit) => PathChange::Renamed,
+        [b'C', score @ ..] if score.iter().all(u8::is_ascii_digit) => PathChange::Copied,
+        combined
+            if combined
+                .iter()
+                .all(|byte| matches!(byte, b'A' | b'D' | b'M' | b'T' | b'R' | b'C')) =>
+        {
+            if combined.iter().all(|&byte| byte == b'A') {
+                PathChange::Added
+            } else if combined.iter().all(|&byte| byte == b'D') {
+                PathChange::Deleted
+            } else {
+                PathChange::Modified
+            }
+        }
+        _ => return Err(GitError::Parse("invalid changed path status".into())),
+    };
+    let mut read_path = || {
+        let bytes = fields
+            .next()
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or_else(|| GitError::Parse("missing path in change record".into()))?;
+        path_from_bytes(bytes.to_vec()).map_err(|error| GitError::Parse(error.to_string()))
+    };
+    let first = read_path()?;
+    let (path, previous_path) = if matches!(change, PathChange::Renamed | PathChange::Copied) {
+        (read_path()?, Some(first))
+    } else {
+        (first, None)
+    };
+    Ok(Some((change, path, previous_path)))
 }
 
 fn is_oid(bytes: &[u8]) -> bool {
@@ -280,6 +351,21 @@ struct RangeMapping {
 }
 
 impl RangeMapping {
+    fn new(start_line: u32, end_line: u32) -> Result<Self, GitError> {
+        if start_line == 0 || start_line > end_line {
+            return Err(GitError::Failed {
+                code: None,
+                stderr: "Invalid working-file line range".into(),
+            });
+        }
+        Ok(Self {
+            start: i64::from(start_line),
+            end: i64::from(end_line) + 1,
+            committed: Vec::new(),
+            uncommitted: false,
+        })
+    }
+
     fn map(&mut self, hunks: &[Hunk]) {
         let (mut old, mut new) = (1, 1);
         for hunk in hunks {
@@ -322,6 +408,29 @@ impl RangeMapping {
             }
         }
     }
+}
+
+fn binary_range() -> GitError {
+    GitError::Failed {
+        code: None,
+        stderr: "Line history requires a text file".into(),
+    }
+}
+
+fn normalize_crlf(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if !bytes.windows(2).any(|pair| pair == b"\r\n") {
+        return Cow::Borrowed(bytes);
+    }
+    let mut normalized = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        if let Some(line) = line.strip_suffix(b"\r\n") {
+            normalized.extend_from_slice(line);
+            normalized.push(b'\n');
+        } else {
+            normalized.extend_from_slice(line);
+        }
+    }
+    Cow::Owned(normalized)
 }
 
 fn parse_range_history(

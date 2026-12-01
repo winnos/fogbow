@@ -1,6 +1,9 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use crate::{Entry, GitError, Repository, invoke::Mode, log::valid_oid};
+use crate::{
+    Cancel, ChangedFile, Entry, GitError, PathChange, Repository, commit::parse_changed_files,
+    invoke::Mode, log::valid_oid, path_from_bytes,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stash {
@@ -11,6 +14,12 @@ pub struct Stash {
     pub time: i64,
     pub base: String,
     pub has_untracked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StashSaveOptions {
+    pub include_untracked: bool,
+    pub keep_index: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +47,7 @@ pub enum StashDropError {
 struct StashRecord {
     stash: Stash,
     subject: String,
+    untracked: Option<String>,
 }
 
 impl Repository {
@@ -51,6 +61,10 @@ impl Repository {
     }
 
     fn stash_records(&self) -> Result<Vec<StashRecord>, GitError> {
+        self.stash_records_cancellable(&Cancel::default())
+    }
+
+    fn stash_records_cancellable(&self, cancel: &Cancel) -> Result<Vec<StashRecord>, GitError> {
         let args = [
             "stash",
             "list",
@@ -60,7 +74,7 @@ impl Repository {
             "--format=%H%x00%gd%x00%gs%x00%ct%x00%P",
         ]
         .map(OsString::from);
-        let output = self.git.invoke(&args, &[], Mode::Read, None)?;
+        let output = self.git.invoke_read(&args, &[], None, cancel)?;
         if output.is_empty() {
             return Ok(Vec::new());
         }
@@ -77,14 +91,32 @@ impl Repository {
         message: &str,
         include_untracked: bool,
     ) -> Result<Option<Stash>, GitError> {
+        self.stash_push(
+            message,
+            StashSaveOptions {
+                include_untracked,
+                ..StashSaveOptions::default()
+            },
+        )
+    }
+
+    /// Save worktree changes, optionally retaining staged changes and including untracked files.
+    pub fn stash_push(
+        &self,
+        message: &str,
+        options: StashSaveOptions,
+    ) -> Result<Option<Stash>, GitError> {
         let before = self.resolve_commit("refs/stash")?;
         // Stash's internal clean uses Git's root pathspec. This command
         // takes a message and no caller-supplied pathspecs.
         let mut args = ["--no-literal-pathspecs", "stash", "push"]
             .map(OsString::from)
             .to_vec();
-        if include_untracked {
+        if options.include_untracked {
             args.push("--include-untracked".into());
+        }
+        if options.keep_index {
+            args.push("--keep-index".into());
         }
         args.extend(["-m".into(), message.into()]);
         self.git.invoke(&args, &[], Mode::Write, None)?;
@@ -101,6 +133,65 @@ impl Repository {
             .find(|entry| entry.oid == oid))
     }
 
+    /// List tracked changes against the stash's base and additions from its untracked parent.
+    pub fn stash_changes(&self, oid: &str, cancel: &Cancel) -> Result<Vec<ChangedFile>, GitError> {
+        let entry = if valid_oid(oid) {
+            self.stash_records_cancellable(cancel)?
+                .into_iter()
+                .find(|record| record.stash.oid.eq_ignore_ascii_case(oid))
+        } else {
+            None
+        };
+        let entry = entry.ok_or_else(|| no_stash(oid))?;
+        let stash = entry.stash;
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "-M",
+            "--name-status",
+            "--no-commit-id",
+            "--no-relative",
+            "--no-ext-diff",
+            "--no-textconv",
+            &stash.base,
+            &stash.oid,
+            "--",
+        ]
+        .map(OsString::from);
+        let output = self.git.invoke_read(&args, &[], None, cancel)?;
+        let mut changes = parse_changed_files(&output, Some(&stash.base), &stash.oid)?;
+        if let Some(parent) = entry.untracked {
+            let args = [
+                "ls-tree",
+                "--full-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                &parent,
+                "--",
+            ]
+            .map(OsString::from);
+            let output = self.git.invoke_read(&args, &[], None, cancel)?;
+            if !output.is_empty() {
+                let records = output
+                    .strip_suffix(b"\0")
+                    .ok_or_else(|| GitError::Parse("unterminated untracked stash path".into()))?;
+                for path in records.split(|&byte| byte == 0) {
+                    changes.push(ChangedFile {
+                        path: path_from_bytes(path.to_vec())
+                            .map_err(|error| GitError::Parse(error.to_string()))?,
+                        previous_path: None,
+                        change: PathChange::Added,
+                        left: None,
+                        right: parent.clone(),
+                    });
+                }
+            }
+        }
+        Ok(changes)
+    }
+
     /// Apply an entry by object ID and leave it on the stack.
     pub fn stash_apply(&self, oid: &str) -> Result<ApplyOutcome, GitError> {
         let entry = if valid_oid(oid) {
@@ -110,10 +201,7 @@ impl Repository {
         } else {
             None
         };
-        let entry = entry.ok_or_else(|| GitError::Failed {
-            code: None,
-            stderr: format!("No stash with commit ID {oid:?}"),
-        })?;
+        let entry = entry.ok_or_else(|| no_stash(oid))?;
         let args = ["stash", "apply", &entry.oid].map(OsString::from);
         let output = self.git.invoke_raw(&args, &[], Mode::Write, None)?;
         if output.code == Some(0) {
@@ -250,6 +338,13 @@ fn stale_stash() -> GitError {
     }
 }
 
+fn no_stash(oid: &str) -> GitError {
+    GitError::Failed {
+        code: None,
+        stderr: format!("No stash with commit ID {oid:?}"),
+    }
+}
+
 fn parse_stash(fields: &[&[u8]]) -> Result<StashRecord, GitError> {
     let [oid, selector, subject, time, parents] = fields else {
         return Err(GitError::Parse("incomplete stash record".into()));
@@ -294,6 +389,7 @@ fn parse_stash(fields: &[&[u8]]) -> Result<StashRecord, GitError> {
     Ok(StashRecord {
         stash,
         subject: subject.into_owned(),
+        untracked: parents.get(2).map(|parent| (*parent).to_owned()),
     })
 }
 

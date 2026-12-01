@@ -234,7 +234,7 @@ impl Repository {
         self.resolve_commit_with_cancel(name, None)
     }
 
-    fn resolve_commit_with_cancel(
+    pub(crate) fn resolve_commit_with_cancel(
         &self,
         name: &str,
         cancel: Option<&Cancel>,

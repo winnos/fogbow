@@ -1,6 +1,7 @@
-use std::{ffi::OsString, fs, path::Path};
+use std::{ffi::OsString, fs, io::ErrorKind, path::Path};
 
-use tempest_git::{BlameMoves, BlameOptions, GitError};
+use tempest_git::{BlameMoves, BlameOptions, Cancel, GitError};
+use tempest_process::ProcessError;
 
 use crate::support::Fixture;
 
@@ -295,4 +296,20 @@ fn blame_rejects_revision_with_contents_before_spawning_git() {
     assert!(
         matches!(result, Err(GitError::Failed { code: None, stderr }) if stderr == "Blame cannot combine a revision with unsaved contents")
     );
+}
+
+#[test]
+fn a_cancelled_blame_returns_interruption() {
+    let f = Fixture::new();
+    f.commit_file("file", "base\n", "base");
+    let repo = f.open(&f.root);
+    let cancel = Cancel::new();
+    cancel.cancel();
+    fs::remove_file(&f.marker).unwrap();
+    let result = repo.blame_cancellable(Path::new("file"), &BlameOptions::default(), &cancel);
+    assert!(
+        matches!(result, Err(GitError::Process(ProcessError::Io(ref error))) if error.kind() == ErrorKind::Interrupted),
+        "{result:?}"
+    );
+    assert!(!f.marker.exists());
 }
