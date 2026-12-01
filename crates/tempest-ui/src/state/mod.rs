@@ -200,3 +200,5 @@ pub mod settings_dialog;
 
 pub mod refactor_gen_scenes;
 pub mod surround;
+
+pub mod postfix;

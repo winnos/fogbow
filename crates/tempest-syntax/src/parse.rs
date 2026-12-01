@@ -174,7 +174,7 @@ fn implicit_comment_invalidations(old: &Tree, new: &Tree) -> Vec<InputEdit> {
     invalidations
 }
 
-fn parse_buffer(parser: &mut Parser, buffer: &Buffer, old_tree: Option<&Tree>) -> Tree {
+pub(crate) fn parse_buffer(parser: &mut Parser, buffer: &Buffer, old_tree: Option<&Tree>) -> Tree {
     // Retain borrowed rope chunks, not a flattened document. Tree-sitter may
     // request a byte inside a UTF-8 codepoint, so slice bytes rather than str.
     let mut offset = 0;
