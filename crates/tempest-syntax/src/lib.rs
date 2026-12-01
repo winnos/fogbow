@@ -384,3 +384,5 @@ pub mod syntax_errors;
 pub mod postfix;
 
 pub mod class_shape;
+
+pub mod scope;
