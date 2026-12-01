@@ -88,6 +88,7 @@ pub enum Step {
     HistoryRun(super::history_run_scenes::HistoryRunScene),
     About,
     Assist(AssistScene),
+    UntrackedStatusNote,
     Analysis(AnalysisScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3092,6 +3093,18 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-large-untracked",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "status-large-untracked",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::UntrackedStatusNote],
     },
     Scene {
         name: "highlight-level-menu",

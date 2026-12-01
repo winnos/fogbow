@@ -1,5 +1,9 @@
 //! The dock's commit workflow uses the same repository session as the editor.
-use std::sync::{Arc, Weak};
+use std::{
+    fs::File,
+    io::{self, Read},
+    sync::{Arc, Weak},
+};
 
 use gpui::{prelude::*, *};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
@@ -38,16 +42,20 @@ pub(crate) enum Focus {
 pub(crate) struct Host {
     pub(crate) model: Option<CommitModel>,
     pub(crate) focus: Focus,
+    #[cfg(test)]
+    pub(crate) model_builds: usize,
     repository: Option<Weak<Repository>>,
     visible: bool,
     snapshot: Option<u64>,
+    input_refresh: u64,
     amend_head: Option<String>,
     published: Option<bool>,
     update_project: bool,
     scroll: Point<Pixels>,
     message_bounds: Option<Bounds<Pixels>>,
-    files_scroll: ScrollHandle,
+    files_scroll: UniformListScrollHandle,
     preview_request: Option<(FileRow, u64)>,
+    preview_error: Option<(std::path::PathBuf, String)>,
     preview_scroll: UniformListScrollHandle,
     preview_cursor: usize,
     preview_save: Option<PreviewSave>,
@@ -142,6 +150,14 @@ impl Foundation {
     }
 
     pub(crate) fn sync_commit(&mut self, cx: &mut Context<Self>) {
+        self.sync_commit_state(false, cx);
+    }
+
+    pub(crate) fn sync_commit_after_write(&mut self, cx: &mut Context<Self>) {
+        self.sync_commit_state(true, cx);
+    }
+
+    fn sync_commit_state(&mut self, write_finished: bool, cx: &mut Context<Self>) {
         let repository = self
             .git
             .session
@@ -172,19 +188,26 @@ impl Foundation {
             self.commit.snapshot = None;
             return;
         };
-        let epoch = self.git.marker_epoch;
-        if !opened && self.commit.snapshot == Some(epoch) {
+        let generation = self.git.status_generation;
+        let status_changed = self.commit.snapshot != Some(generation);
+        if !status_changed && !opened && !write_finished {
             return;
         }
-        self.commit.snapshot = Some(epoch);
-        let model = if let Some(model) = &mut self.commit.model {
-            model.refresh(&ready.entries);
-            model
-        } else {
-            self.commit
-                .model
-                .insert(CommitModel::from_status(&ready.entries))
-        };
+        self.commit.input_refresh += 1;
+        let input_refresh = self.commit.input_refresh;
+        if status_changed {
+            self.commit.snapshot = Some(generation);
+            #[cfg(test)]
+            {
+                self.commit.model_builds += 1;
+            }
+            if let Some(model) = &mut self.commit.model {
+                model.refresh(&ready.entries);
+            } else {
+                self.commit.model = Some(CommitModel::from_status(&ready.entries));
+            }
+        }
+        let model = self.commit.model.as_mut().unwrap();
         model.update_sequence(&ready.sequence, None);
         if model.amend && !model.busy && self.commit.amend_head != ready.head.oid {
             model.toggle_amend(None);
@@ -192,11 +215,14 @@ impl Foundation {
             self.commit.amend_head = None;
             self.commit.published = None;
         }
-        if matches!(ready.sequence, Sequence::Merge { .. }) {
+        let read_merge_message = model.can_prefill_merge_message();
+        let amend_head = ready.head.oid.clone().filter(|_| model.amend);
+        if read_merge_message {
             self.git_read(
                 Repository::merge_message,
                 move |this, result, cx| {
-                    if this.commit.snapshot == Some(epoch)
+                    if this.commit.input_refresh == input_refresh
+                        && this.git.status_generation == generation
                         && let Repo::Ready(ready) = &this.git.state.repo
                         && let Some(model) = &mut this.commit.model
                     {
@@ -212,19 +238,21 @@ impl Foundation {
                 cx,
             );
         }
-        if self.commit.model.as_ref().is_some_and(|model| model.amend) {
-            self.check_amend_upstream(cx);
+        if let Some(head) = amend_head {
+            self.check_amend_upstream(head, cx);
         }
     }
 
-    fn check_amend_upstream(&mut self, cx: &mut Context<Self>) {
+    fn check_amend_upstream(&mut self, head: String, cx: &mut Context<Self>) {
         self.commit.published = None;
-        let epoch = self.commit.snapshot;
+        let input_refresh = self.commit.input_refresh;
+        let generation = self.git.status_generation;
         self.git_read(
-            head_is_on_upstream,
+            move |repo| head_is_on_upstream(repo, &head),
             move |this, result, cx| {
-                if this.commit.snapshot == epoch
-                    && let Some(model) = &mut this.commit.model
+                if this.commit.input_refresh == input_refresh
+                    && this.git.status_generation == generation
+                    && let Some(model) = this.commit.model.as_mut().filter(|model| model.amend)
                 {
                     match result {
                         Ok(published) => this.commit.published = Some(published),
@@ -254,11 +282,12 @@ impl Foundation {
         let Some(head) = ready.head.oid.clone() else {
             return;
         };
+        let checked_head = head.clone();
         let epoch = self.commit.snapshot;
         self.git_read(
-            |repo| {
+            move |repo| {
                 repo.head_message()
-                    .map(|message| (message, head_is_on_upstream(repo)))
+                    .map(|message| (message, head_is_on_upstream(repo, &checked_head)))
             },
             move |this, result, cx| {
                 if this.commit.snapshot == epoch
@@ -320,7 +349,8 @@ impl Foundation {
             push,
             move |repo, progress, cancel| {
                 if amend {
-                    if repo.status()?.head.oid != amend_head {
+                    let actual_head = repo.status()?.head.oid;
+                    if actual_head != amend_head {
                         return Err(GitError::Failed {
                             code: None,
                             stderr: "HEAD changed while preparing the amendment".into(),
@@ -329,7 +359,8 @@ impl Foundation {
                     // Recheck in the serialized job in case a fetch or an external
                     // Git operation changed the tracking ref since the checkbox.
                     if push
-                        && head_is_on_upstream(repo)
+                        && let Some(head) = actual_head.as_deref()
+                        && head_is_on_upstream(repo, head)
                             .map_err(|error| GitError::Parse(error.to_string()))?
                     {
                         return Ok(CommitOutcome::Published);
@@ -500,11 +531,17 @@ impl Foundation {
                     let model = self.commit.model.as_mut().unwrap();
                     if !model.rows.is_empty() {
                         let index = selected_index(model).unwrap_or(0);
-                        model.select(if key.key == "up" {
+                        let next = if key.key == "up" {
                             index.saturating_sub(1)
                         } else {
                             (index + 1).min(model.rows.len() - 1)
-                        });
+                        };
+                        model.select(next);
+                        let headers = file_list_headers(&model.rows);
+                        let item = next + headers.partition_point(|(first, _)| *first <= next);
+                        self.commit
+                            .files_scroll
+                            .scroll_to_item(item, ScrollStrategy::Nearest);
                         cx.notify();
                     }
                 }
@@ -552,12 +589,41 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let min = length(s.space.step_0);
-        let groups = [
-            (Group::Staged, "Staged"),
-            (Group::Unstaged, "Unstaged"),
-            (Group::Unversioned, "Unversioned"),
-            (Group::Conflicted, "Conflicted"),
-        ];
+        let headers = file_list_headers(&model.rows);
+        let files = uniform_list(
+            "commit-file-list",
+            model.rows.len() + headers.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                let model = this.commit.model.as_ref().unwrap();
+                range
+                    .map(|mut index| {
+                        // Each header shifts the remaining file indices by one.
+                        for &(first, name) in &headers {
+                            if index < first {
+                                break;
+                            }
+                            if index == first {
+                                return div()
+                                    .flex()
+                                    .items_center()
+                                    .w_full()
+                                    .h(length(a.scales.metric.tree_row_height))
+                                    .px(length(a.scales.space.step_2))
+                                    .text_color(color(a.theme.color.text_secondary))
+                                    .child(name)
+                                    .into_any_element();
+                            }
+                            index -= 1;
+                        }
+                        this.commit_file_row(index, &model.rows[index], a, cx)
+                            .into_any_element()
+                    })
+                    .collect()
+            }),
+        )
+        .size_full()
+        .track_scroll(&self.commit.files_scroll);
         let tree = div()
             .id("commit-files")
             .debug_selector(|| "commit-files".into())
@@ -570,27 +636,8 @@ impl Foundation {
                 },
             ))
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.commit.files_scroll)
-            .children(groups.into_iter().filter_map(|(group, name)| {
-                let mut rows = model
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| row.group == group)
-                    .peekable();
-                rows.peek()?;
-                Some(
-                    div()
-                        .child(
-                            div()
-                                .px(length(s.space.step_2))
-                                .text_color(color(c.text_secondary))
-                                .child(name),
-                        )
-                        .children(rows.map(|(index, row)| self.commit_file_row(index, row, a, cx))),
-                )
-            }));
+            .overflow_hidden()
+            .child(files);
         div()
             .id("commit-panel")
             .debug_selector(|| "commit-panel".into())
@@ -607,7 +654,7 @@ impl Foundation {
                     .w(length(s.metric.commit_list_width))
                     .flex_shrink_0()
                     .p(length(s.space.step_2))
-                    .gap(length(s.space.step_2))
+                    .gap(length(s.space.step_1))
                     .border_r(length(s.border.hairline))
                     .border_color(color(c.border_subtle))
                     .child(
@@ -657,14 +704,18 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let model = self.commit.model.as_ref().unwrap();
-        let selected = selected_index(model) == Some(index);
+        let selected = model
+            .selected
+            .as_ref()
+            .is_some_and(|(group, path)| *group == row.group && *path == row.path);
         let state = match row.group {
             Group::Staged => Check::On,
             Group::Unstaged
                 if model
                     .rows
                     .iter()
-                    .any(|other| other.group == Group::Staged && other.path == row.path) =>
+                    .take_while(|other| other.group == Group::Staged)
+                    .any(|other| other.path == row.path) =>
             {
                 Check::Partial
             }
@@ -688,6 +739,7 @@ impl Foundation {
             .items_center()
             .gap(length(s.space.step_2))
             .px(length(s.space.step_2))
+            .w_full()
             .h(length(s.metric.tree_row_height))
             .cursor_pointer()
             .when(selected, |el| el.bg(color(c.fill_selected)))
@@ -1052,6 +1104,23 @@ impl Foundation {
     }
 }
 
+fn file_list_headers(rows: &[FileRow]) -> Vec<(usize, &'static str)> {
+    [
+        (Group::Staged, "Staged"),
+        (Group::Unstaged, "Unstaged"),
+        (Group::Unversioned, "Unversioned"),
+        (Group::Conflicted, "Conflicted"),
+    ]
+    .into_iter()
+    .filter_map(|(group, name)| {
+        let first = rows.partition_point(|row| row.group < group);
+        rows.get(first)
+            .is_some_and(|row| row.group == group)
+            .then_some((first, name))
+    })
+    .collect()
+}
+
 fn selected_index(model: &CommitModel) -> Option<usize> {
     let (group, path) = model.selected.as_ref()?;
     model
@@ -1139,11 +1208,8 @@ enum CommitOutcome {
     Committed(Option<Feedback>),
 }
 
-fn head_is_on_upstream(repo: &Repository) -> Result<bool, SyncError> {
+fn head_is_on_upstream(repo: &Repository, head: &str) -> Result<bool, SyncError> {
     let Some(upstream) = repo.upstream()? else {
-        return Ok(false);
-    };
-    let Some(head) = repo.status()?.head.oid else {
         return Ok(false);
     };
     let branches = repo.remote_branches()?;
@@ -1158,7 +1224,7 @@ fn head_is_on_upstream(repo: &Repository) -> Result<bool, SyncError> {
     // The common unpublished case is ahead of its tracking branch.
     if repo
         .log(&LogQuery {
-            refs: LogRefs::Refs(vec![head.clone()]),
+            refs: LogRefs::Refs(vec![head.to_owned()]),
             limit: 128,
         })?
         .rows
@@ -1232,6 +1298,7 @@ impl Foundation {
             .filter(|row| row.group != Group::Conflicted)
         else {
             self.commit.preview_request = None;
+            self.commit.preview_error = None;
             return;
         };
         let epoch = self.git.marker_epoch;
@@ -1254,6 +1321,14 @@ impl Foundation {
                 .preview_scroll
                 .scroll_to_item_strict(0, ScrollStrategy::Top);
         }
+        if self
+            .commit
+            .preview_error
+            .as_ref()
+            .is_some_and(|(path, _)| path != &row.path)
+        {
+            self.commit.preview_error = None;
+        }
         self.commit.preview_request = Some((row.clone(), epoch));
         self.git_read(
             {
@@ -1271,8 +1346,14 @@ impl Foundation {
                 }
                 if let Some(model) = &mut this.commit.model {
                     match result {
-                        Ok(preview) => model.set_preview(preview.map(Arc::new)),
-                        Err(error) => model.error = Some(error.to_string()),
+                        Ok(preview) => {
+                            model.set_preview(preview.map(Arc::new));
+                            this.commit.preview_error = None;
+                        }
+                        Err(error) => {
+                            model.set_preview(None);
+                            this.commit.preview_error = Some((row.path, error.to_string()));
+                        }
                     }
                     cx.notify();
                 }
@@ -1507,7 +1588,14 @@ impl Foundation {
                 c.border_subtle
             }));
         let Some(preview) = model.preview.clone() else {
-            return pane;
+            return pane.when_some(self.commit.preview_error.clone(), |pane, (_, error)| {
+                pane.child(
+                    div()
+                        .p(length(s.space.step_2))
+                        .text_color(color(c.text_muted))
+                        .child(error),
+                )
+            });
         };
         let path = preview.row.path.to_string_lossy().into_owned();
         let base = match preview.row.group {
@@ -1754,13 +1842,13 @@ fn read_preview(repo: &Repository, row: &FileRow) -> Result<Option<FileDiff>, Gi
         Group::Conflicted => return Ok(None),
         Group::Unversioned => {
             let path = repo.worktree().join(&row.path);
-            let bytes =
-                crate::diff_view::read_worktree(repo.worktree(), &path).map_err(|error| {
-                    GitError::Failed {
-                        code: None,
-                        stderr: format!("Could not preview {}: {error}", row.path.display()),
-                    }
-                })?;
+            let bytes = crate::diff_view::read_worktree_with(repo.worktree(), &path, |path| {
+                read_preview_file(&mut File::open(path)?)
+            })
+            .map_err(|error| GitError::Failed {
+                code: None,
+                stderr: format!("Could not preview {}: {error}", row.path.display()),
+            })?;
             let binary = bytes.contains(&0);
             let hunks = if binary {
                 Vec::new()
@@ -1785,4 +1873,153 @@ fn read_preview(repo: &Repository, row: &FileRow) -> Result<Option<FileDiff>, Gi
         .find(|file| {
             file.new_path.as_deref() == Some(bytes) || file.old_path.as_deref() == Some(bytes)
         }))
+}
+
+const PREVIEW_BYTE_LIMIT: u64 = 1024 * 1024;
+const BINARY_PREFIX_BYTES: u64 = 8 * 1024;
+
+fn read_preview_file(file: &mut File) -> io::Result<Vec<u8>> {
+    let too_large = || io::Error::other("File is too large to preview.");
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("This path is not a worktree file."));
+    }
+    if metadata.len() > PREVIEW_BYTE_LIMIT {
+        return Err(too_large());
+    }
+
+    let mut bytes = Vec::new();
+    file.take(BINARY_PREFIX_BYTES).read_to_end(&mut bytes)?;
+    // Use the same NUL check as Git before reading the body.
+    if bytes.contains(&0) || (bytes.len() as u64) < BINARY_PREFIX_BYTES {
+        return Ok(bytes);
+    }
+
+    // Bound the read even if the file grows after the first metadata check.
+    file.take(PREVIEW_BYTE_LIMIT - BINARY_PREFIX_BYTES)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 == PREVIEW_BYTE_LIMIT && file.metadata()?.len() > PREVIEW_BYTE_LIMIT {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use std::io::{Seek as _, Write as _};
+
+    use super::read_preview_file;
+
+    #[test]
+    fn commit_regression_untracked_preview_bounds_reads() {
+        let mut large = tempfile::tempfile().unwrap();
+        large.set_len(16 * 1024 * 1024).unwrap();
+        let large_result = read_preview_file(&mut large);
+
+        let mut binary = tempfile::tempfile().unwrap();
+        binary.write_all(b"GIF89a\0").unwrap();
+        binary.set_len(64 * 1024).unwrap();
+        binary.rewind().unwrap();
+        let binary_result = read_preview_file(&mut binary);
+
+        assert_eq!(
+            [
+                large.stream_position().unwrap(),
+                binary.stream_position().unwrap()
+            ],
+            [0, 8 * 1024],
+            "oversize and binary files must stop before reading their bodies"
+        );
+        assert!(large_result.unwrap_err().to_string().contains("too large"));
+        assert!(binary_result.unwrap().contains(&0));
+    }
+}
+
+#[cfg(test)]
+mod preview_boundary_tests {
+    use std::io::{Seek as _, Write as _};
+
+    use super::{BINARY_PREFIX_BYTES, PREVIEW_BYTE_LIMIT, read_preview_file};
+
+    fn file(bytes: &[u8]) -> std::fs::File {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        file.rewind().unwrap();
+        file
+    }
+
+    #[test]
+    fn untracked_preview_reads_a_file_of_exactly_the_limit() {
+        let text = vec![b'a'; PREVIEW_BYTE_LIMIT as usize];
+        assert_eq!(read_preview_file(&mut file(&text)).unwrap(), text);
+    }
+
+    #[test]
+    fn untracked_preview_rejects_one_byte_over_the_limit_without_reading() {
+        let mut over = file(&vec![b'a'; PREVIEW_BYTE_LIMIT as usize + 1]);
+        let error = read_preview_file(&mut over).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(over.stream_position().unwrap(), 0);
+    }
+
+    #[test]
+    fn untracked_preview_reads_an_empty_file() {
+        assert_eq!(read_preview_file(&mut file(b"")).unwrap(), b"");
+    }
+
+    #[test]
+    fn untracked_preview_stops_at_a_nul_inside_the_prefix() {
+        let mut bytes = vec![b'a'; 64 * 1024];
+        bytes[BINARY_PREFIX_BYTES as usize - 1] = 0;
+        let mut binary = file(&bytes);
+        let read = read_preview_file(&mut binary).unwrap();
+        assert_eq!(read, &bytes[..BINARY_PREFIX_BYTES as usize]);
+        assert_eq!(binary.stream_position().unwrap(), BINARY_PREFIX_BYTES);
+    }
+
+    #[test]
+    fn untracked_preview_reads_the_body_when_the_first_nul_follows_the_prefix() {
+        let mut bytes = vec![b'a'; 64 * 1024];
+        bytes[BINARY_PREFIX_BYTES as usize] = 0;
+        // The caller still classifies the whole read as binary.
+        assert_eq!(read_preview_file(&mut file(&bytes)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn untracked_preview_keeps_non_utf8_text_bytes() {
+        let latin1 = b"caf\xe9 cr\xe8me\n".repeat(2_000);
+        let read = read_preview_file(&mut file(&latin1)).unwrap();
+        assert_eq!(read, latin1);
+        assert!(!read.contains(&0));
+    }
+
+    #[test]
+    fn untracked_preview_names_an_oversize_file_and_diffs_non_utf8_text() {
+        use crate::state::commit::{FileRow, Group};
+
+        let fixture = crate::git_test_support::Fixture::new();
+        std::fs::write(fixture.root.join("big.log"), vec![b'a'; 1024 * 1024 + 1]).unwrap();
+        std::fs::write(fixture.root.join("latin.txt"), b"caf\xe9\ncr\xe8me\n").unwrap();
+        let repo = fixture.open();
+        let row = |path: &str| FileRow {
+            path: path.into(),
+            orig_path: None,
+            group: Group::Unversioned,
+            change: None,
+        };
+
+        let error = super::read_preview(&repo, &row("big.log"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Could not preview big.log") && error.contains("too large"),
+            "{error}"
+        );
+
+        let latin = super::read_preview(&repo, &row("latin.txt"))
+            .unwrap()
+            .unwrap();
+        assert!(!latin.binary);
+        assert_eq!(latin.hunks.len(), 1);
+    }
 }

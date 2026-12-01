@@ -107,3 +107,33 @@ mod config_tests {
         assert_eq!(std::fs::read(&target).unwrap(), user);
     }
 }
+
+/// Run the calling worker thread at utility quality of service on macOS.
+pub fn set_current_thread_utility_qos() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the class and relative priority are valid for the calling thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod qos_tests {
+    #[test]
+    fn worker_threads_run_at_utility_qos() {
+        let class = std::thread::spawn(|| {
+            super::set_current_thread_utility_qos();
+            let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+            let mut relative = 0;
+            // SAFETY: both out-pointers are valid for the current thread's query.
+            let result = unsafe {
+                libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative)
+            };
+            assert_eq!(result, 0);
+            (class as u32, relative)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(class, (libc::qos_class_t::QOS_CLASS_UTILITY as u32, 0));
+    }
+}

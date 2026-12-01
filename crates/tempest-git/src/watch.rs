@@ -66,6 +66,7 @@ impl GitWatcher {
         thread::Builder::new()
             .name("git-watch".into())
             .spawn(move || {
+                tempest_project::set_current_thread_utility_qos();
                 let _watcher = watcher;
                 receive(
                     receiver,

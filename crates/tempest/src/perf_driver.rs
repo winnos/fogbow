@@ -20,6 +20,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
     }
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
+        if scene == "perf-large-untracked" {
+            view.open_perf_large_untracked(cx);
+        }
     });
     window
         .spawn(cx, async move |cx| {
@@ -61,6 +64,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 startup.check("root rows / submitted root frame / handled input");
             }
             measurement::memory("interactive");
+            if scene == "perf-large-untracked" {
+                run_large_untracked(&view, cx, deadline).await;
+                return;
+            }
             if let Some(run) = in_memory_workload(scene) {
                 run(&view, cx).await;
                 return;
@@ -1591,6 +1598,90 @@ fn picker_result_frame(window: &mut Window, key: usize) {
 #[cfg(test)]
 mod tests {
     use super::{CompletionWait, find_result_stroke, picker_result_stroke, trust_folder_for_scene};
+
+    #[test]
+    fn large_untracked_edit_latency_includes_pre_frame_stall() {
+        use super::{Duration, Foundation, Instant, measurement, schedule_large_untracked_edit};
+        use tempest_ui::{state::theme::Appearance, theme_adapter};
+
+        const CHILD: &str = "TEMPEST_TEST_LARGE_UNTRACKED_STALL";
+        const STALL: Duration = Duration::from_millis(200);
+        // Measurement is process-global, so run the headless window in isolation.
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "perf_driver::tests::large_untracked_edit_latency_includes_pre_frame_stall",
+                ])
+                .env(CHILD, "1")
+                .env("TEMPEST_MEASURE", "1")
+                .env("TEMPEST_SCENE", "perf-large-untracked")
+                .env_remove("TEMPEST_PROCESS_START_NS")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("README.md");
+        std::fs::write(&path, "Edit this line.\n").unwrap();
+
+        measurement::init(Instant::now());
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(app);
+        });
+        let window = cx.add_window(Foundation::new);
+        window
+            .update(&mut cx, |view, window, cx| {
+                window.activate_window();
+                view.open_document(path, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |view, window, cx| {
+                assert!(window.is_window_active());
+                assert!(view.documents_ready());
+                view.focus_editor(window, cx);
+            })
+            .unwrap();
+
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), &cx);
+        visual.update(|window, app| {
+            window.draw(app).clear(app);
+            schedule_large_untracked_edit(window, 0);
+            std::thread::sleep(STALL);
+        });
+        visual.update(|window, app| {
+            assert!(window.simulate_next_frame(app) > 0);
+            // Simulating the callback does not present the frame. Submit the
+            // actual editor draw through the production measurement path.
+            let draw_start = measurement::now();
+            window.draw(app).clear(app);
+            let presented = measurement::now();
+            measurement::record(|m| m.submitted(draw_start, presented, None, None)).unwrap();
+        });
+        let edits =
+            measurement::record(|m| m.large_untracked.as_ref().unwrap().typing_edits.clone())
+                .unwrap();
+        let [[started, _, presented]] = edits.as_slice() else {
+            panic!("expected one presented editor edit, got {edits:?}");
+        };
+        let latency_ms = presented - started;
+        assert!(
+            latency_ms >= STALL.as_secs_f64() * 1000.,
+            "recorded edit latency {latency_ms:.2} ms omitted the {STALL:?} pre-frame stall"
+        );
+    }
 
     #[test]
     fn only_completion_trusts_its_perf_folder() {
@@ -4779,6 +4870,97 @@ fn scroll_history(window: &mut Window, view: Entity<Foundation>, step: usize) {
 }
 
 mod edit_assist;
+
+async fn run_large_untracked(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |view| {
+            view.server_trust() == Some(true)
+                && view.perf_large_untracked_commit_visible()
+                && measurement::record(|m| m.files.iter().any(|file| file.text.is_some()))
+                    .unwrap_or(false)
+        },
+        "trusted untracked fixture with the Commit dock and submitted editor text",
+    )
+    .await;
+    cx.update(|window, cx| view.update(cx, |view, cx| view.focus_editor(window, cx)))
+        .expect("untracked fixture editor");
+    let mut refresh_requested = None;
+    for index in 0..100 {
+        cx.update(|window, cx| {
+            // Keep one requested refresh outstanding during typing. A warm scan
+            // can be too short to provide enough overlapping edits on its own.
+            if refresh_requested.is_none_or(large_untracked_scan_completed) {
+                let requested_at = measurement::now();
+                refresh_requested = view
+                    .read(cx)
+                    .refresh_perf_large_untracked()
+                    .then_some(requested_at);
+            }
+            schedule_large_untracked_edit(window, index);
+        })
+        .expect("untracked fixture typing window");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |_| {
+                measurement::record(|m| {
+                    m.large_untracked.as_ref().unwrap().typing_edits.len() > index
+                })
+                .unwrap_or(false)
+            },
+            "a submitted untracked-fixture editor edit",
+        )
+        .await;
+    }
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |view| {
+            refresh_requested.is_some_and(large_untracked_scan_completed)
+                && view.finish_perf_large_untracked()
+        },
+        "the background Git refresh and an adopted status with the Commit dock visible",
+    )
+    .await;
+    cx.update(|_, cx| cx.quit())
+        .expect("untracked fixture shutdown");
+}
+
+fn schedule_large_untracked_edit(window: &mut Window, index: usize) {
+    // Include foreground stalls while the keystroke waits for its frame.
+    let scheduled_at = measurement::now();
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let key = if index % 2 == 0 { "x" } else { "backspace" };
+        let key = gpui::Keystroke::parse(key).unwrap();
+        measurement::record(|m| {
+            m.large_untracked
+                .as_mut()
+                .unwrap()
+                .dispatch_edit(scheduled_at);
+        });
+        window.dispatch_keystroke(key, cx);
+    });
+    window.refresh();
+}
+
+fn large_untracked_scan_completed(requested_at: f64) -> bool {
+    measurement::record(|m| {
+        m.work_profiles
+            .iter()
+            .any(|span| span.scope == "git.status" && span.start >= requested_at)
+    })
+    .unwrap_or(false)
+}
 
 fn run_power_save<'a>(
     view: &'a Entity<Foundation>,
