@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 target=fixtures/large-untracked
+file_count=27600
 
 fixture_git() {
     env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
@@ -13,6 +14,10 @@ fixture_git() {
 if [ -e "$target" ] || [ -L "$target" ]; then
     if [ ! -L "$target" ] && [ -d "$target/.git" ] && [ -f "$target/plans/README.md" ] &&
         [ "$(fixture_git -C "$target" rev-parse --verify HEAD)" = "90c0f23fd2c905750b965039f05e0ebb7efaee99" ]; then
+        if [ ! -f "$target/.git/tempest-fixture.sha256" ]; then
+            echo "fixture manifest missing: move $target aside and rerun this script" >&2
+            exit 1
+        fi
         echo "fixture already prepared: $target"
         exit 0
     fi
@@ -23,14 +28,14 @@ fi
 staging=$(mktemp -d "$target.XXXXXXXX")
 trap 'find "$staging" -depth -delete 2>/dev/null || true' EXIT
 trap 'exit 1' HUP INT TERM
-python3 -I - "$staging" <<'PY'
+python3 -I - "$staging" "$file_count" <<'PY'
 import os
 import random
 import sys
 
 root = sys.argv[1]
 rng = random.Random(261130)
-FILES = 27600
+FILES = int(sys.argv[2])
 DIRS = 6800
 MAX_DEPTH = 11
 base = os.path.join("plans", "261130-0000-audio-import", "reports")
@@ -156,5 +161,15 @@ fixture_git -C "$staging" init -q --template= --initial-branch=main --object-for
 fixture_git -C "$staging" config --local core.excludesFile /dev/null
 fixture_git -C "$staging" -c user.name=Fixture -c user.email=fixture@example.invalid \
     commit -q --allow-empty -m "empty"
-python3 -I -c "import os, sys; os.rename(*sys.argv[1:])" "$staging" "$target"
-echo "fixture prepared: $target (27,600 untracked files)"
+python3 -I - "$staging" "$target" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+
+staging, target = map(Path, sys.argv[1:])
+perf = runpy.run_path("scripts/perf.py")
+digest = perf["large_untracked_manifest"](staging)
+(staging / perf["LARGE_UNTRACKED_MANIFEST"]).write_text(digest + "\n")
+staging.rename(target)
+PY
+echo "fixture prepared: $target ($file_count untracked files)"

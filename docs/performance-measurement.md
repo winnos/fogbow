@@ -1671,18 +1671,21 @@ Run `sh scripts/prepare-large-untracked.sh`, then run
 `scripts/perf.sh <label> perf-large-untracked` with the frozen release binary.
 The generator works offline and creates `fixtures/large-untracked` with 27,600
 untracked files, including logs and sparse binaries with format signatures.
-The fixture has one empty Git commit and no `.gitignore`. Re-running the
-generator leaves the prepared fixture in place.
+The fixture has one empty Git commit and no `.gitignore`. The generator stores
+a SHA-256 digest of sorted relative file paths and apparent sizes under
+`.git/`. The runner recomputes it before launch. Move an older or drifted
+fixture aside and rerun the generator to prepare a fresh copy.
 
 The app starts with an isolated trust store and the Commit dock visible. It opens
 `plans/README.md` and sends 100 keystrokes, alternating insertion and Backspace.
 Edits stay in memory.
-The driver also requests a normal background status refresh once typing can start
-to cover runs where the initial scan finishes before the window activates.
+The driver requests background status refreshes during typing to cover short
+scans on a warm cache.
 The record requires the adopted 27,600-entry status and 100 submitted editor
-edits. The typing readings use only frames whose draw-to-submission interval
-overlaps a measured background Git status scan. A run with zero overlapping
-frames fails validation.
+edits, at least 10 of which must overlap a measured background Git status scan
+between dispatch and presentation. Frame timings use overlap with the
+draw-to-submission interval. Both app memory readings exclude the Git child
+process, whose measured peak RSS was 18 MB.
 
 | Reading | Measurement | Limit |
 |---|---|---|
@@ -1690,3 +1693,5 @@ frames fails validation.
 | `large_untracked_peak_footprint` | macOS lifetime peak physical footprint of the app process, in decimal MB | 300 MB |
 | `large_untracked_typing_frame_p95` | Draw start to submission for typing frames during Git status, nearest-rank p95 | 10 ms |
 | `large_untracked_typing_frame_max` | Draw start to submission for the slowest typing frame during Git status | 20 ms |
+| `large_untracked_typing_latency_max` | Key dispatch to presentation of the edited frame, slowest edit overlapping Git status | 50 ms |
+| `large_untracked_peak_resident` | macOS lifetime peak resident memory of the app process, in decimal MB | 300 MB |

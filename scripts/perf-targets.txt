@@ -35,3 +35,5 @@ large_untracked_interactive 400 ms
 large_untracked_peak_footprint 300 MB
 large_untracked_typing_frame_p95 10 ms
 large_untracked_typing_frame_max 20 ms
+large_untracked_typing_latency_max 50 ms
+large_untracked_peak_resident 300 MB

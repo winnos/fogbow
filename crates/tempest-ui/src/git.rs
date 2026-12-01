@@ -583,6 +583,7 @@ impl Foundation {
                 self.git.state.result_line = done.error;
                 self.apply_git_snapshot(snapshot);
                 (done.callback)(self, cx);
+                self.sync_commit_after_write(cx);
                 self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);

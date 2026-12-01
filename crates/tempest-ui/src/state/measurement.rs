@@ -2307,7 +2307,7 @@ impl Measurement {
                 if let Some(run) = &mut self.large_untracked
                     && matches!(key.target, Target::Document(..))
                 {
-                    run.typing_frames.push([draw_start, submitted]);
+                    run.edit_presented(draw_start, submitted);
                 }
                 if let Some(phase) = key.language_phase {
                     let record = if phase < 3 {
@@ -4525,7 +4525,21 @@ fn history_samples_require_a_submitted_list_with_a_changed_scroll_offset() {
 
 #[derive(Debug, Default, Serialize)]
 pub struct LargeUntrackedReadings {
-    pub typing_frames: Vec<[f64; 2]>,
+    pub typing_edits: Vec<[f64; 3]>,
     pub untracked_count: Option<usize>,
     pub peak_footprint_mb: Option<f64>,
+    #[serde(skip)]
+    dispatch_started: Option<f64>,
+}
+
+impl LargeUntrackedReadings {
+    pub fn dispatch_edit(&mut self, started: f64) {
+        self.dispatch_started = Some(started);
+    }
+
+    fn edit_presented(&mut self, draw_start: f64, presented: f64) {
+        if let Some(dispatched) = self.dispatch_started.take() {
+            self.typing_edits.push([dispatched, draw_start, presented]);
+        }
+    }
 }

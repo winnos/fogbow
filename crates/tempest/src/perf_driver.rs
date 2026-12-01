@@ -4786,18 +4786,27 @@ async fn run_large_untracked(
     let mut refresh_requested = None;
     for index in 0..100 {
         cx.update(|window, cx| {
-            // Also request a normal refresh once input can run. The initial scan
-            // can finish before native activation on a machine with a warm cache.
-            refresh_requested = refresh_requested.or_else(|| {
+            // Keep one requested refresh outstanding during typing. A warm scan
+            // can be too short to provide enough overlapping edits on its own.
+            if refresh_requested.is_none_or(large_untracked_scan_completed) {
                 let requested_at = measurement::now();
-                view.read(cx)
+                refresh_requested = view
+                    .read(cx)
                     .refresh_perf_large_untracked()
-                    .then_some(requested_at)
-            });
+                    .then_some(requested_at);
+            }
             window.on_next_frame(move |window, cx| {
                 require_foreground(window);
                 let key = if index % 2 == 0 { "x" } else { "backspace" };
-                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                let key = gpui::Keystroke::parse(key).unwrap();
+                let dispatched = measurement::now();
+                measurement::record(|m| {
+                    m.large_untracked
+                        .as_mut()
+                        .unwrap()
+                        .dispatch_edit(dispatched);
+                });
+                window.dispatch_keystroke(key, cx);
             });
             window.refresh();
         })
@@ -4808,7 +4817,7 @@ async fn run_large_untracked(
             deadline,
             |_| {
                 measurement::record(|m| {
-                    m.large_untracked.as_ref().unwrap().typing_frames.len() > index
+                    m.large_untracked.as_ref().unwrap().typing_edits.len() > index
                 })
                 .unwrap_or(false)
             },
@@ -4821,14 +4830,7 @@ async fn run_large_untracked(
         cx,
         deadline,
         |view| {
-            measurement::record(|m| {
-                refresh_requested.is_some_and(|at| {
-                    m.work_profiles
-                        .iter()
-                        .any(|span| span.scope == "git.status" && span.start >= at)
-                })
-            })
-            .unwrap_or(false)
+            refresh_requested.is_some_and(large_untracked_scan_completed)
                 && view.finish_perf_large_untracked()
         },
         "the background Git refresh and an adopted status with the Commit dock visible",
@@ -4836,4 +4838,13 @@ async fn run_large_untracked(
     .await;
     cx.update(|_, cx| cx.quit())
         .expect("untracked fixture shutdown");
+}
+
+fn large_untracked_scan_completed(requested_at: f64) -> bool {
+    measurement::record(|m| {
+        m.work_profiles
+            .iter()
+            .any(|span| span.scope == "git.status" && span.start >= requested_at)
+    })
+    .unwrap_or(false)
 }

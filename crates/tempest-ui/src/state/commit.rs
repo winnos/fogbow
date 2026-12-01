@@ -221,14 +221,19 @@ impl CommitModel {
             .then_some(self.message.revision);
         }
         if let Some(message) = merge_message
-            && let Some(revision) = self.merge_prefill_revision.take()
-            && revision == self.message.revision
-            && self.message.composition().is_none()
+            && self.can_prefill_merge_message()
+            && self.message.buffer.serialize() != message
         {
             self.message = LineInput::multiline(message);
+            self.merge_prefill_revision = Some(self.message.revision);
             self.last_merge_prefill =
                 Some((self.message.buffer.serialize(), self.message.revision));
         }
+    }
+
+    pub(crate) fn can_prefill_merge_message(&self) -> bool {
+        self.merge_prefill_revision == Some(self.message.revision)
+            && self.message.composition().is_none()
     }
 
     pub fn can_commit(&self) -> bool {

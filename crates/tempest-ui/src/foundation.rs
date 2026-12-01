@@ -2943,13 +2943,7 @@ impl Render for Foundation {
                                     .child(text)
                             }))
                             .children(self.vcs_sync_status(a))
-                            .children(self.untracked_status_note().map(|message| {
-                                div()
-                                    .debug_selector(|| "untracked-status-note".into())
-                                    .min_w(length(a.scales.space.step_0))
-                                    .text_ellipsis()
-                                    .child(message)
-                            })),
+                            .children(self.untracked_status_element(a)),
                     ),
             )
             .when(
@@ -3442,6 +3436,8 @@ impl Foundation {
     }
 }
 
+const UNTRACKED_STATUS_NOTE_THRESHOLD: usize = 10_000;
+
 impl Foundation {
     pub(crate) fn adopted_untracked_count(&self) -> Option<usize> {
         matches!(self.git.state.repo, crate::state::git::Repo::Ready(_))
@@ -3451,7 +3447,7 @@ impl Foundation {
     fn untracked_status_note(&self) -> Option<String> {
         let count = self
             .adopted_untracked_count()
-            .filter(|&count| count >= 10_000)?;
+            .filter(|&count| count >= UNTRACKED_STATUS_NOTE_THRESHOLD)?;
         let digits = count.to_string();
         let mut grouped = String::new();
         for (i, digit) in digits.chars().enumerate() {
@@ -3461,6 +3457,16 @@ impl Foundation {
             grouped.push(digit);
         }
         Some(format!("{grouped} untracked files — add a .gitignore"))
+    }
+
+    fn untracked_status_element(&self, a: &ThemeAdapter) -> Option<Div> {
+        self.untracked_status_note().map(|message| {
+            div()
+                .debug_selector(|| "untracked-status-note".into())
+                .min_w(length(a.scales.space.step_0))
+                .text_ellipsis()
+                .child(message)
+        })
     }
 
     pub fn arrange_untracked_status_scene(&mut self, cx: &mut Context<Self>) {

@@ -673,6 +673,87 @@ fn amend_of_a_pushed_commit_disables_commit_and_push(cx: &mut TestAppContext) {
     assert!(work.visual.debug_bounds("commit-update").is_none());
 }
 
+#[gpui::test]
+fn pushing_without_a_status_change_refreshes_amend_eligibility(cx: &mut TestAppContext) {
+    let fixture = staged();
+    let remote = fixture.bare_remote();
+    fixture.git(&["push", "-u", "origin", "main"]);
+    let tip = fixture.git(&[
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "Local tip",
+    ]);
+    fixture.git(&["reset", "--soft", &tip]);
+    let mut work = Workbench::open(cx, fixture);
+    work.click("commit-amend");
+    work.read(|view, _| assert_eq!(view.commit_push_blocker(), None));
+    let (generation, builds) =
+        work.read(|view, _| (view.git.status_generation, view.commit.model_builds));
+
+    work.update(|view, _, cx| view.start_vcs_sync(crate::state::vcs::SyncOperation::Push, cx));
+    work.drain();
+    assert!(
+        work.fixture
+            .git(&["ls-remote", &remote, "refs/heads/main"])
+            .starts_with(&tip)
+    );
+    work.read(|view, _| {
+        assert_eq!(view.git.status_generation, generation);
+        assert_eq!(view.commit.model_builds, builds);
+        assert_eq!(
+            view.commit_push_blocker(),
+            Some("The current commit is already on the upstream branch")
+        );
+    });
+}
+
+#[gpui::test]
+fn merge_message_refreshes_after_a_git_write_and_on_reopen(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file(FILE, "base\n");
+    fixture.git(&["switch", "-c", "incoming"]);
+    fixture.commit_file("incoming.txt", "incoming\n");
+    fixture.git(&["switch", "main"]);
+    fixture.git(&["merge", "--no-commit", "--no-ff", "incoming"]);
+    let mut work = Workbench::open(cx, fixture);
+    assert!(work.text().starts_with("Merge branch 'incoming'"));
+    let builds = work.read(|view, _| view.commit.model_builds);
+
+    work.update(|view, _, _| {
+        assert!(view.git_write(
+            "Update merge message",
+            false,
+            |repo, _, _| fs::write(repo.worktree().join(".git/MERGE_MSG"), "After write\n"),
+            |_, result, _| result.unwrap(),
+        ));
+    });
+    work.drain();
+    assert_eq!(work.text().trim_end(), "After write");
+
+    let message = work.fixture.root.join(".git/MERGE_MSG");
+    let reopen = |work: &mut Workbench| {
+        for _ in 0..2 {
+            work.update(|view, window, cx| {
+                view.toggle_tool_window(ToolWindowId::Commit, window, cx)
+            });
+            draw_workspace(work);
+        }
+        work.drain();
+    };
+    fs::write(&message, "After reopen\n").unwrap();
+    reopen(&mut work);
+    assert_eq!(work.text().trim_end(), "After reopen");
+
+    work.message("My merge message");
+    fs::write(message, "Discard this prefill\n").unwrap();
+    reopen(&mut work);
+    assert_eq!(work.text(), "My merge message");
+    work.read(|view, _| assert_eq!(view.commit.model_builds, builds));
+}
+
 fn conflicted() -> Fixture {
     let fixture = Fixture::new();
     fixture.commit_file(FILE, "base\n");

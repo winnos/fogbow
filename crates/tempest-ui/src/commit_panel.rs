@@ -47,6 +47,7 @@ pub(crate) struct Host {
     repository: Option<Weak<Repository>>,
     visible: bool,
     snapshot: Option<u64>,
+    input_refresh: u64,
     amend_head: Option<String>,
     published: Option<bool>,
     update_project: bool,
@@ -54,7 +55,7 @@ pub(crate) struct Host {
     message_bounds: Option<Bounds<Pixels>>,
     files_scroll: UniformListScrollHandle,
     preview_request: Option<(FileRow, u64)>,
-    preview_error: Option<String>,
+    preview_error: Option<(std::path::PathBuf, String)>,
     preview_scroll: UniformListScrollHandle,
     preview_cursor: usize,
     preview_save: Option<PreviewSave>,
@@ -149,6 +150,14 @@ impl Foundation {
     }
 
     pub(crate) fn sync_commit(&mut self, cx: &mut Context<Self>) {
+        self.sync_commit_state(false, cx);
+    }
+
+    pub(crate) fn sync_commit_after_write(&mut self, cx: &mut Context<Self>) {
+        self.sync_commit_state(true, cx);
+    }
+
+    fn sync_commit_state(&mut self, write_finished: bool, cx: &mut Context<Self>) {
         let repository = self
             .git
             .session
@@ -180,22 +189,25 @@ impl Foundation {
             return;
         };
         let generation = self.git.status_generation;
-        if self.commit.snapshot == Some(generation) {
+        let status_changed = self.commit.snapshot != Some(generation);
+        if !status_changed && !opened && !write_finished {
             return;
         }
-        self.commit.snapshot = Some(generation);
-        #[cfg(test)]
-        {
-            self.commit.model_builds += 1;
+        self.commit.input_refresh += 1;
+        let input_refresh = self.commit.input_refresh;
+        if status_changed {
+            self.commit.snapshot = Some(generation);
+            #[cfg(test)]
+            {
+                self.commit.model_builds += 1;
+            }
+            if let Some(model) = &mut self.commit.model {
+                model.refresh(&ready.entries);
+            } else {
+                self.commit.model = Some(CommitModel::from_status(&ready.entries));
+            }
         }
-        let model = if let Some(model) = &mut self.commit.model {
-            model.refresh(&ready.entries);
-            model
-        } else {
-            self.commit
-                .model
-                .insert(CommitModel::from_status(&ready.entries))
-        };
+        let model = self.commit.model.as_mut().unwrap();
         model.update_sequence(&ready.sequence, None);
         if model.amend && !model.busy && self.commit.amend_head != ready.head.oid {
             model.toggle_amend(None);
@@ -203,11 +215,14 @@ impl Foundation {
             self.commit.amend_head = None;
             self.commit.published = None;
         }
-        if matches!(ready.sequence, Sequence::Merge { .. }) {
+        let read_merge_message = model.can_prefill_merge_message();
+        let amend_head = ready.head.oid.clone().filter(|_| model.amend);
+        if read_merge_message {
             self.git_read(
                 Repository::merge_message,
                 move |this, result, cx| {
-                    if this.commit.snapshot == Some(generation)
+                    if this.commit.input_refresh == input_refresh
+                        && this.git.status_generation == generation
                         && let Repo::Ready(ready) = &this.git.state.repo
                         && let Some(model) = &mut this.commit.model
                     {
@@ -223,19 +238,21 @@ impl Foundation {
                 cx,
             );
         }
-        if self.commit.model.as_ref().is_some_and(|model| model.amend) {
-            self.check_amend_upstream(cx);
+        if let Some(head) = amend_head {
+            self.check_amend_upstream(head, cx);
         }
     }
 
-    fn check_amend_upstream(&mut self, cx: &mut Context<Self>) {
+    fn check_amend_upstream(&mut self, head: String, cx: &mut Context<Self>) {
         self.commit.published = None;
-        let epoch = self.commit.snapshot;
+        let input_refresh = self.commit.input_refresh;
+        let generation = self.git.status_generation;
         self.git_read(
-            head_is_on_upstream,
+            move |repo| head_is_on_upstream(repo, &head),
             move |this, result, cx| {
-                if this.commit.snapshot == epoch
-                    && let Some(model) = &mut this.commit.model
+                if this.commit.input_refresh == input_refresh
+                    && this.git.status_generation == generation
+                    && let Some(model) = this.commit.model.as_mut().filter(|model| model.amend)
                 {
                     match result {
                         Ok(published) => this.commit.published = Some(published),
@@ -265,11 +282,12 @@ impl Foundation {
         let Some(head) = ready.head.oid.clone() else {
             return;
         };
+        let checked_head = head.clone();
         let epoch = self.commit.snapshot;
         self.git_read(
-            |repo| {
+            move |repo| {
                 repo.head_message()
-                    .map(|message| (message, head_is_on_upstream(repo)))
+                    .map(|message| (message, head_is_on_upstream(repo, &checked_head)))
             },
             move |this, result, cx| {
                 if this.commit.snapshot == epoch
@@ -331,7 +349,8 @@ impl Foundation {
             push,
             move |repo, progress, cancel| {
                 if amend {
-                    if repo.status()?.head.oid != amend_head {
+                    let actual_head = repo.status()?.head.oid;
+                    if actual_head != amend_head {
                         return Err(GitError::Failed {
                             code: None,
                             stderr: "HEAD changed while preparing the amendment".into(),
@@ -340,7 +359,8 @@ impl Foundation {
                     // Recheck in the serialized job in case a fetch or an external
                     // Git operation changed the tracking ref since the checkbox.
                     if push
-                        && head_is_on_upstream(repo)
+                        && let Some(head) = actual_head.as_deref()
+                        && head_is_on_upstream(repo, head)
                             .map_err(|error| GitError::Parse(error.to_string()))?
                     {
                         return Ok(CommitOutcome::Published);
@@ -1188,11 +1208,8 @@ enum CommitOutcome {
     Committed(Option<Feedback>),
 }
 
-fn head_is_on_upstream(repo: &Repository) -> Result<bool, SyncError> {
+fn head_is_on_upstream(repo: &Repository, head: &str) -> Result<bool, SyncError> {
     let Some(upstream) = repo.upstream()? else {
-        return Ok(false);
-    };
-    let Some(head) = repo.status()?.head.oid else {
         return Ok(false);
     };
     let branches = repo.remote_branches()?;
@@ -1207,7 +1224,7 @@ fn head_is_on_upstream(repo: &Repository) -> Result<bool, SyncError> {
     // The common unpublished case is ahead of its tracking branch.
     if repo
         .log(&LogQuery {
-            refs: LogRefs::Refs(vec![head.clone()]),
+            refs: LogRefs::Refs(vec![head.to_owned()]),
             limit: 128,
         })?
         .rows
@@ -1304,7 +1321,14 @@ impl Foundation {
                 .preview_scroll
                 .scroll_to_item_strict(0, ScrollStrategy::Top);
         }
-        self.commit.preview_error = None;
+        if self
+            .commit
+            .preview_error
+            .as_ref()
+            .is_some_and(|(path, _)| path != &row.path)
+        {
+            self.commit.preview_error = None;
+        }
         self.commit.preview_request = Some((row.clone(), epoch));
         self.git_read(
             {
@@ -1322,10 +1346,13 @@ impl Foundation {
                 }
                 if let Some(model) = &mut this.commit.model {
                     match result {
-                        Ok(preview) => model.set_preview(preview.map(Arc::new)),
+                        Ok(preview) => {
+                            model.set_preview(preview.map(Arc::new));
+                            this.commit.preview_error = None;
+                        }
                         Err(error) => {
                             model.set_preview(None);
-                            this.commit.preview_error = Some(error.to_string());
+                            this.commit.preview_error = Some((row.path, error.to_string()));
                         }
                     }
                     cx.notify();
@@ -1561,7 +1588,7 @@ impl Foundation {
                 c.border_subtle
             }));
         let Some(preview) = model.preview.clone() else {
-            return pane.when_some(self.commit.preview_error.clone(), |pane, error| {
+            return pane.when_some(self.commit.preview_error.clone(), |pane, (_, error)| {
                 pane.child(
                     div()
                         .p(length(s.space.step_2))

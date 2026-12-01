@@ -3715,7 +3715,8 @@ pub fn seed_large_untracked(
     directory: &std::path::Path,
     root: &std::path::Path,
 ) -> std::io::Result<()> {
-    tempest_project::TrustStore::load(directory).trust(root)?;
+    let root = root.canonicalize()?;
+    tempest_project::TrustStore::load(directory).trust(&root)?;
     let layouts = directory.join("layout/v1");
     std::fs::create_dir_all(&layouts)?;
     let layout = serde_json::json!({
@@ -3724,7 +3725,7 @@ pub fn seed_large_untracked(
         "docks": { "bottom": { "visible": true, "active": "commit" } },
     });
     std::fs::write(
-        layouts.join(format!("{}.json", tempest_project::path_key(root))),
+        layouts.join(format!("{}.json", tempest_project::path_key(&root))),
         layout.to_string(),
     )
 }

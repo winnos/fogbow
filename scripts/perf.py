@@ -15,12 +15,15 @@ import argparse
 import fcntl
 import queue
 import signal
+import stat
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
 LARGE = ROOT / 'fixtures/large/TypeScript'
 LARGE_UNTRACKED = ROOT / 'fixtures/large-untracked'
+LARGE_UNTRACKED_FILE_COUNT = 27_600
+LARGE_UNTRACKED_MANIFEST = '.git/tempest-fixture.sha256'
 
 
 def binary_digest(path):
@@ -1860,6 +1863,7 @@ def run_set(destination, scenarios, identity, window, options):
     if 'perf-large-untracked' in scenarios:
         if not (LARGE_UNTRACKED / '.git').is_dir() or not (LARGE_UNTRACKED / 'plans/README.md').is_file():
             raise NotRun('fixture', 'run sh scripts/prepare-large-untracked.sh')
+        verify_large_untracked_manifest(LARGE_UNTRACKED)
     if options.snippet_only:
         result = run_snippet_invocation(destination, identity, window, display)
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -1999,22 +2003,60 @@ def problems_tree_readings(record):
             'problems_tree_update_ms': update}
 
 
+def large_untracked_manifest(root):
+    def fail_walk(error):
+        raise error
+
+    entries = []
+    for directory, dirs, files in os.walk(root, onerror=fail_walk):
+        if Path(directory) == root and '.git' in dirs:
+            dirs.remove('.git')
+        for name in dirs:
+            if (Path(directory) / name).is_symlink():
+                raise ValueError('fixture contains a symlinked directory')
+        for name in files:
+            path = Path(directory) / name
+            metadata = path.lstat()
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError('fixture contains a non-regular file')
+            entries.append((os.fsencode(path.relative_to(root)), metadata.st_size))
+
+    digest = hashlib.sha256()
+    for path, size in sorted(entries):
+        digest.update(path + b'\0' + str(size).encode('ascii') + b'\0')
+    return digest.hexdigest()
+
+
+def verify_large_untracked_manifest(root):
+    try:
+        expected = (root / LARGE_UNTRACKED_MANIFEST).read_text().strip()
+        if large_untracked_manifest(root) == expected:
+            return
+    except (OSError, ValueError) as error:
+        raise NotRun('fixture', f'cannot verify the large untracked manifest ({error})') from error
+    raise NotRun('fixture', 'large untracked manifest mismatch; move the fixture aside and regenerate it')
+
+
 def large_untracked_readings(record):
     workload = record.get('large_untracked')
     count = workload.get('untracked_count') if isinstance(workload, dict) else None
-    if type(count) is not int or count != 27_600:
-        raise RuntimeError('perf-large-untracked requires an adopted status with 27,600 untracked entries')
+    if type(count) is not int or count != LARGE_UNTRACKED_FILE_COUNT:
+        raise RuntimeError('perf-large-untracked requires an adopted status with '
+                           f'{LARGE_UNTRACKED_FILE_COUNT:,} untracked entries')
     interactive = record.get('interactive')
     peak = workload.get('peak_footprint_mb')
     if not all(search_timing(value) and value > 0 for value in (interactive, peak)):
         raise RuntimeError('perf-large-untracked requires interactive timing and peak physical footprint')
-    frames = workload.get('typing_frames')
-    if (not isinstance(frames, list) or len(frames) != 100
-            or not all(isinstance(frame, list) and len(frame) == 2
-                       and all(map(search_timing, frame)) and interactive <= frame[0] < frame[1]
-                       for frame in frames)
-            or any(left[1] > right[0] for left, right in zip(frames, frames[1:]))):
-        raise RuntimeError('perf-large-untracked requires 100 distinct submitted typing frames')
+    resident = record.get('peak_resident_mb')
+    if not search_timing(resident) or resident <= 0:
+        raise RuntimeError('perf-large-untracked requires peak resident memory')
+    edits = workload.get('typing_edits')
+    if (not isinstance(edits, list) or len(edits) != 100
+            or not all(isinstance(edit, list) and len(edit) == 3
+                       and all(map(search_timing, edit)) and interactive <= edit[0] <= edit[1] < edit[2]
+                       for edit in edits)
+            or any(left[2] > right[0] for left, right in zip(edits, edits[1:]))):
+        raise RuntimeError('perf-large-untracked requires 100 distinct presented typing edits')
     scans = []
     for span in record.get('work_profiles', []):
         if span.get('scope') == 'git.status':
@@ -2022,15 +2064,22 @@ def large_untracked_readings(record):
             if not all(map(search_timing, (start, duration))) or duration == 0:
                 raise RuntimeError('perf-large-untracked has an invalid Git status interval')
             scans.append((start, start + duration))
-    during_scan = sorted(end - start for start, end in frames
-                         if any(start < scan_end and scan_start < end for scan_start, scan_end in scans))
-    if not during_scan:
+    def overlaps_scan(start, end):
+        return any(start < scan_end and scan_start < end for scan_start, scan_end in scans)
+
+    latencies = [end - dispatch for dispatch, _, end in edits if overlaps_scan(dispatch, end)]
+    if len(latencies) < 10:
+        raise RuntimeError('perf-large-untracked requires at least 10 typing edits overlapping a Git status scan')
+    frames = sorted(end - draw for _, draw, end in edits if overlaps_scan(draw, end))
+    if not frames:
         raise RuntimeError('perf-large-untracked requires submitted typing frames overlapping a Git status scan')
     return {
         'large_untracked_interactive': interactive,
         'large_untracked_peak_footprint': peak,
-        'large_untracked_typing_frame_p95': during_scan[(len(during_scan) * 95 + 99) // 100 - 1],
-        'large_untracked_typing_frame_max': during_scan[-1],
+        'large_untracked_typing_frame_p95': frames[(len(frames) * 95 + 99) // 100 - 1],
+        'large_untracked_typing_frame_max': frames[-1],
+        'large_untracked_typing_latency_max': max(latencies),
+        'large_untracked_peak_resident': resident,
     }
 
 
