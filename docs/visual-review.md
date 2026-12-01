@@ -1732,3 +1732,16 @@ the candidate window follows the active field.
 | `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
 | `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
 | `settings-code-style-unread` | Squall Light | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+
+## M6 web languages
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `web-css-highlight` | Squall Dark | `styles/app.css` shows selectors, declaration names and values, and a CSS custom property. | pending-manager |
+| `web-css-highlight` | Squall Light | `styles/app.css` shows selectors, declaration names and values, and a CSS custom property. | pending-manager |
+| `web-scss-highlight` | Squall Dark | `styles/theme.scss` shows `@use`, a line comment, and SCSS variables inside a nested rule. | pending-manager |
+| `web-scss-highlight` | Squall Light | `styles/theme.scss` shows `@use`, a line comment, and SCSS variables inside a nested rule. | pending-manager |
+| `web-less-highlight` | Squall Dark | `styles/legacy.less` shows the `@brand` declaration and reference, and the nested selector. | pending-manager |
+| `web-less-highlight` | Squall Light | `styles/legacy.less` shows the `@brand` declaration and reference, and the nested selector. | pending-manager |
+| `web-html-highlight` | Squall Dark | `index.html` distinguishes the doctype, tag names, attribute names and quoted values. | pending-manager |
+| `web-html-highlight` | Squall Light | `index.html` distinguishes the doctype, tag names, attribute names and quoted values. | pending-manager |

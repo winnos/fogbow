@@ -38,6 +38,7 @@ pub enum TreeScene {
     Main,
     Stress,
     LongName,
+    Web(&'static str),
 }
 #[derive(Default)]
 struct RowText {
@@ -774,6 +775,20 @@ impl ProjectTree {
                 self.scene_ready = true;
             }
             None => (),
+            Some(TreeScene::Web(file)) => {
+                let relative = Path::new(file);
+                if let Some(parent) = relative.parent().and_then(Path::to_str)
+                    && !parent.is_empty()
+                    && !self.expand_path(parent, cx)
+                {
+                    return;
+                }
+                let Some(key) = self.state.key_for_path(&self.root.join(relative)) else {
+                    return;
+                };
+                self.state.select(key);
+                self.scene_ready = true;
+            }
         }
     }
     fn file_icon(path: &Path, a: &ThemeAdapter) -> (&'static str, crate::state::theme::Color) {

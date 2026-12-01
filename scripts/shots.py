@@ -34,6 +34,10 @@ def scene_project(scene, directory):
             executable.write_text(script)
             executable.chmod(0o755)
         return project
+    if scene.startswith('web-'):
+        ignore = None if scene.endswith('-live') else shutil.ignore_patterns('node_modules')
+        return shutil.copytree(ROOT / 'fixtures' / 'web-sample', directory / 'web-sample',
+                               symlinks=True, ignore=ignore)
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 

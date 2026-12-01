@@ -847,6 +847,7 @@ EDIT_ASSIST_INFORMATIONAL_ROWS = {
     'move_chooser_filter_keystroke_p95': 10,
 }
 POWER_SAVE_INFORMATIONAL_ROWS = {'power_save_off_keystroke_p95': 10, 'power_save_on_keystroke_p95': 10}
+WEB_INFORMATIONAL_ROWS = {'web_css_scroll_frame_p95': None}
 
 def fold_readings(record):
     if record is None:
@@ -1280,6 +1281,22 @@ def power_save_readings(record):
     return values
 
 
+def web_readings(record):
+    if record is None:
+        return dict.fromkeys(WEB_INFORMATIONAL_ROWS)
+    files = record.get('files', [])
+    if not any(Path(file['path']).parts[-2:] == ('perf', 'large.css')
+               and search_timing(file.get('coloured')) for file in files):
+        raise RuntimeError('perf-web requires a submitted highlighted frame for perf/large.css')
+    samples = record.get('scroll_samples')
+    name = 'web_css_scroll_frame_p95'
+    if not isinstance(samples, list) or len(samples) < 300:
+        raise RuntimeError(f'{name} requires at least 300 submitted scroll frames')
+    if not all(map(search_timing, samples)):
+        raise RuntimeError(f'{name} has invalid submission timings')
+    return {name: sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]}
+
+
 def test_tree_readings(record):
     if record is None:
         return dict.fromkeys(TEST_TREE_INFORMATIONAL_ROWS)
@@ -1700,7 +1717,8 @@ def compare(limits, values, snippet=None):
                             *EDITOR_VIEW_INFORMATIONAL_ROWS.items(),
                             *HISTORY_INFORMATIONAL_ROWS.items(),
                             *EDIT_ASSIST_INFORMATIONAL_ROWS.items(),
-                            *POWER_SAVE_INFORMATIONAL_ROWS.items()]:
+                            *POWER_SAVE_INFORMATIONAL_ROWS.items(),
+                            *WEB_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1724,7 +1742,8 @@ def compare(limits, values, snippet=None):
               or name in EDITOR_VIEW_INFORMATIONAL_ROWS
               or name in HISTORY_INFORMATIONAL_ROWS
               or name in EDIT_ASSIST_INFORMATIONAL_ROWS
-              or name in POWER_SAVE_INFORMATIONAL_ROWS) and name in values:
+              or name in POWER_SAVE_INFORMATIONAL_ROWS
+              or name in WEB_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1788,7 +1807,7 @@ def arguments():
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
-                                      'perf-large-untracked', 'perf-power-save'}:
+                                      'perf-large-untracked', 'perf-power-save', 'perf-web'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1918,7 +1937,8 @@ def run_set(destination, scenarios, identity, window, options):
         raise NotRun('display', 'perf-search-everywhere requires a main display with a known refresh rate')
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
-    needs_typescript = options.snippet_only or any(scenario != 'perf-large-untracked' for scenario in scenarios)
+    needs_typescript = options.snippet_only or any(
+        scenario not in {'perf-large-untracked', 'perf-web'} for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
             raise NotRun('fixture', f'large fixture is missing: {LARGE}')
@@ -1930,6 +1950,9 @@ def run_set(destination, scenarios, identity, window, options):
         if not (LARGE_UNTRACKED / '.git').is_dir() or not (LARGE_UNTRACKED / 'plans/README.md').is_file():
             raise NotRun('fixture', 'run sh scripts/prepare-large-untracked.sh')
         verify_large_untracked_manifest(LARGE_UNTRACKED)
+    web_source = ROOT / 'fixtures' / 'web-sample'
+    if 'perf-web' in scenarios and not (web_source / 'perf/large.css').is_file():
+        raise NotRun('fixture', 'Run fixtures/web-sample/prepare.sh first')
     if options.snippet_only:
         result = run_snippet_invocation(destination, identity, window, display)
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -1948,12 +1971,16 @@ def run_set(destination, scenarios, identity, window, options):
     edit_assist = None
     large_untracked = None
     power_save = None
+    web = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
         fixture = Path(copy, 'ts-sample')
         if needs_typescript:
             shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        if 'perf-web' in scenarios:
+            web_fixture = shutil.copytree(web_source, Path(copy, 'web-sample'),
+                                          symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
         if options.diagnostic:
             diagnostic = run_diagnostic(destination, fixture, identity, window, options, display)
             if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -1978,6 +2005,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
                 projects = [('stress', fixture / 'stress')]
+            if scenario == 'perf-web':
+                projects = [('css', web_fixture)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2014,6 +2043,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-edit-assist': edit_assist = result
                 elif scenario == 'perf-large-untracked': large_untracked = result
                 elif scenario == 'perf-power-save': power_save = result
+                elif scenario == 'perf-web': web = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2042,6 +2072,7 @@ def run_set(destination, scenarios, identity, window, options):
     if large_untracked is not None:
         values.update(large_untracked_readings(large_untracked))
     values.update(power_save_readings(power_save))
+    values.update(web_readings(web))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

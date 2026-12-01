@@ -3615,6 +3615,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-history" => Some(run_history),
         "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         "perf-power-save" => Some(run_power_save),
+        "perf-web" => Some(run_web),
         _ => None,
     }
 }
@@ -5035,4 +5036,45 @@ fn run_power_save<'a>(
         })
         .expect("Power Save perf shutdown");
     })
+}
+
+fn run_web<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.open_perf_web_css(cx))
+                .unwrap_or_else(|| fail("the prepared web project"));
+        })
+        .expect("web perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            Foundation::perf_web_css_ready,
+            "a highlighted perf/large.css frame (run fixtures/web-sample/prepare.sh first)",
+        )
+        .await;
+        cx.update(|window, cx| begin_scroll(window, view.clone(), Some(false), false, cx))
+            .expect("web scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(11),
+            |_| tempest_ui::web_perf::css_scroll_complete(),
+            "300 submitted CSS scroll frames",
+        )
+        .await;
+        cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
+    })
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_web_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-web").unwrap();
+    assert_eq!(scene.steps, &[tempest_ui::state::scenes::Step::ShowShell]);
+    let run = in_memory_workload(scene.name).expect("web perf driver");
+    assert!(std::ptr::fn_addr_eq(run, run_web as InMemoryWorkload));
 }

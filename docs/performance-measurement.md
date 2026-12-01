@@ -1738,3 +1738,17 @@ is omitted. The harness requires a completed record with 100 valid samples
 in each phase. This workload uses in-memory data and measures editor input
 and rendering with each mode active. Server response times and Power Save
 transition time are outside the measured phases.
+
+## Web editor scrolling
+
+Run `fixtures/web-sample/prepare.sh` to generate `perf/large.css`, then run
+`scripts/perf.sh <label> perf-web` with the frozen binary. This opt-in scenario
+opens the 20,000-rule fixture, waits for its first submitted highlighted frame,
+then scrolls the editor vertically. The harness requires at least 300 submitted
+scroll frames with valid timings.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_css_scroll_frame_p95` | Draw start to frame submission during CSS editor scrolling, nearest-rank p95 | Informational |
+
+The result shows `NOT MEASURED` when the scenario is omitted.

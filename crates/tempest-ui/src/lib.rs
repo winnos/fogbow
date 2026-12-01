@@ -464,3 +464,8 @@ mod code_style_tests;
 mod settings_dialog;
 #[cfg(test)]
 mod settings_dialog_tests;
+
+pub mod web_perf;
+mod web_scenes;
+#[cfg(test)]
+mod web_scenes_tests;

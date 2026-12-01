@@ -2727,6 +2727,52 @@ class PowerSaveTests(unittest.TestCase):
         ])
 
 
+class WebTests(unittest.TestCase):
+    def record(self):
+        return {
+            'files': [{'path': '/tmp/Dự án thử/web-sample/perf/large.css', 'coloured': 12}],
+            'scroll_samples': list(range(300, 0, -1)),
+        }
+
+    def test_opt_in(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-web', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'web', 'perf-web']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-web'])
+
+    def test_scroll_reading_is_informational(self):
+        values = perf.web_readings(self.record())
+        self.assertEqual(values, {'web_css_scroll_frame_p95': 285})
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('web_css_scroll_frame_p95 | informational | 285.000 ms | informational', rows)
+
+    def test_omitted_workload_is_unmeasured(self):
+        rows, missed = perf.compare({}, perf.web_readings(None))
+        self.assertFalse(missed)
+        self.assertIn('web_css_scroll_frame_p95 | informational | n/a | NOT MEASURED', rows)
+
+    def test_requires_the_highlighted_css_file_and_valid_submissions(self):
+        record = self.record()
+        record['files'][0]['path'] = '/tmp/perf/large.html'
+        with self.assertRaisesRegex(RuntimeError, 'highlighted frame'):
+            perf.web_readings(record)
+        record = self.record()
+        record['files'][0]['coloured'] = None
+        with self.assertRaisesRegex(RuntimeError, 'highlighted frame'):
+            perf.web_readings(record)
+        record = self.record()
+        record['scroll_samples'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'at least 300'):
+            perf.web_readings(record)
+        record = self.record()
+        record['scroll_samples'][-1] = float('nan')
+        with self.assertRaisesRegex(RuntimeError, 'invalid submission timings'):
+            perf.web_readings(record)
+
+
 if __name__ == '__main__':
     import sys
 

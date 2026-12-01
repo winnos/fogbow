@@ -90,6 +90,7 @@ pub enum Step {
     Assist(AssistScene),
     UntrackedStatusNote,
     Analysis(AnalysisScene),
+    Web(super::web_scenes::WebScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3268,6 +3269,52 @@ pub const SCENES: &[Scene] = &[
     },
     Scene {
         name: "perf-power-save",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "web-css-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssHighlight),
+        ],
+    },
+    Scene {
+        name: "web-scss-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ScssHighlight),
+        ],
+    },
+    Scene {
+        name: "web-less-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::LessHighlight),
+        ],
+    },
+    Scene {
+        name: "web-html-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlHighlight),
+        ],
+    },
+    Scene {
+        name: "perf-web",
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],

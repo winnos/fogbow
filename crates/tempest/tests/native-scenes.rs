@@ -255,6 +255,48 @@ fn scene_project_root_outlives_the_ready_line() {
 }
 
 #[test]
+fn web_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    let staging = tempfile::tempdir().unwrap();
+    let fixture = staging.path().join("web-sample");
+    fs::create_dir_all(fixture.join("styles")).unwrap();
+    let cases = [
+        ("web-css-highlight", "styles/app.css"),
+        ("web-scss-highlight", "styles/theme.scss"),
+        ("web-less-highlight", "styles/legacy.less"),
+        ("web-html-highlight", "index.html"),
+    ];
+    for (_, file) in cases {
+        fs::copy(source.join(file), fixture.join(file)).unwrap();
+    }
+    for (name, file) in cases {
+        let mut scene = Scene::start_fixture(name, &fixture);
+        scene.wait_ready();
+        let path = scene._temp.path().join("web-sample").join(file);
+        let contents = fs::read(fixture.join(file)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), contents, "{name} at ready");
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(fs::read(&path).unwrap(), contents, "{name} after ready");
+        assert!(scene.child.try_wait().unwrap().is_none(), "{name} exited");
+        assert!(
+            !scene.log().contains("tempest-project-tree:"),
+            "{name}\n{}",
+            scene.log()
+        );
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+    }
+}
+
+#[test]
 fn signal_quit_reaps_native_scene_process_groups() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let Some(mut scene) = Scene::start("gutter-breakpoints") else {

@@ -80,7 +80,7 @@ fn javascript_config(lsp_language_id: &'static str) -> LanguageConfig {
 
 static JSX: LazyLock<LanguageConfig> = LazyLock::new(|| javascript_config("javascriptreact"));
 
-static LANGUAGES: LazyLock<[LanguageConfig; 6]> = LazyLock::new(|| {
+static LANGUAGES: LazyLock<[LanguageConfig; 10]> = LazyLock::new(|| {
     let javascript = tree_sitter_javascript::HIGHLIGHT_QUERY;
     let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
     let typescript = tree_sitter_typescript::HIGHLIGHTS_QUERY;
@@ -130,6 +130,58 @@ static LANGUAGES: LazyLock<[LanguageConfig; 6]> = LazyLock::new(|| {
             grammar: tree_sitter_json::LANGUAGE.into(),
             highlight_query: tree_sitter_json::HIGHLIGHTS_QUERY.to_owned(),
             servers: &[],
+        },
+        LanguageConfig {
+            id: "css",
+            comment_tokens: None,
+            extensions: &["css"],
+            lsp_language_id: "css",
+            grammar: tree_sitter_css::LANGUAGE.into(),
+            highlight_query: tree_sitter_css::HIGHLIGHTS_QUERY.to_owned(),
+            servers: CSS_SERVERS,
+        },
+        LanguageConfig {
+            id: "scss",
+            comment_tokens: Some(SCRIPT_COMMENTS),
+            extensions: &["scss"],
+            lsp_language_id: "scss",
+            grammar: tree_sitter_scss::language(),
+            highlight_query: [
+                tree_sitter_css::HIGHLIGHTS_QUERY,
+                tree_sitter_scss::HIGHLIGHTS_QUERY,
+                // The grammar aliases declaration names to property_name.
+                r#"((property_name) @variable (#match? @variable "^[$]"))"#,
+            ]
+            .join("\n"),
+            servers: CSS_SERVERS,
+        },
+        LanguageConfig {
+            id: "less",
+            comment_tokens: Some(SCRIPT_COMMENTS),
+            extensions: &["less"],
+            lsp_language_id: "less",
+            grammar: tree_sitter_less::language(),
+            highlight_query: [
+                tree_sitter_css::HIGHLIGHTS_QUERY,
+                tree_sitter_less::HIGHLIGHTS_QUERY,
+                // The grammar aliases declaration names to property_name.
+                r#"((property_name) @variable (#match? @variable "^@"))"#,
+            ]
+            .join("\n"),
+            servers: CSS_SERVERS,
+        },
+        LanguageConfig {
+            id: "html",
+            comment_tokens: None,
+            extensions: &["html", "htm"],
+            lsp_language_id: "html",
+            grammar: tree_sitter_html::LANGUAGE.into(),
+            highlight_query: tree_sitter_html::HIGHLIGHTS_QUERY.to_owned(),
+            servers: &[ServerDefinition {
+                id: "vscode-html-language-server",
+                command: "vscode-html-language-server",
+                args: &["--stdio"],
+            }],
         },
     ]
 });
@@ -379,3 +431,9 @@ mod config_identity {
 }
 
 pub mod syntax_errors;
+
+const CSS_SERVERS: &[ServerDefinition] = &[ServerDefinition {
+    id: "vscode-css-language-server",
+    command: "vscode-css-language-server",
+    args: &["--stdio"],
+}];

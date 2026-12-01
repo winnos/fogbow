@@ -465,3 +465,12 @@ MB on this ladder. If no higher value fits, the notice says the server is alread
 at the largest limit for this Mac. A positive `TEMPEST_TSSERVER_MAX_MEMORY_MB`
 fixes the limit and hides the button. If Tempest cannot save the new limit, the
 notice stays available and its tooltip shows the reason.
+
+## Web languages
+
+Tempest highlights CSS (`.css`), SCSS (`.scss`), Less (`.less`), and HTML
+(`.html` and `.htm`) when you open a file. Stylesheets highlight selectors,
+properties, values, and at-rules, including SCSS and Less variables. HTML
+highlights tags, attributes, attribute values, and comments.
+
+The editor's line and block comment commands support SCSS and Less.
