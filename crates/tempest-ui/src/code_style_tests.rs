@@ -349,6 +349,24 @@ fn a_settings_change_reresolves(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_theme_change_preserves_the_code_style_generation(cx: &mut TestAppContext) {
+    let (_fixture, mut work) = project(cx, None, false, true);
+    let path = work.write("a.ts", "");
+    work.open(&path);
+    work.until("initial styles settle", |work| {
+        work.read(|view, _| view.code_style_settled())
+    });
+    let before = work.read(|view, _| view.code_style.generation());
+    work.update(|view, _, cx| {
+        let mut settings = view.settings.clone();
+        settings.theme = crate::state::settings::Theme::Light;
+        view.apply_settings(Ok(settings), cx);
+    });
+    work.settle();
+    assert_eq!(work.read(|view, _| view.code_style.generation()), before);
+}
+
+#[gpui::test]
 fn power_save_defers_automatic_style_reads_until_resume(cx: &mut TestAppContext) {
     let prettier_module =
         format!("{SLOW_PRETTIER}\nfs.appendFileSync('prettier-starts', process.pid + '\\n');");

@@ -554,6 +554,22 @@ impl Foundation {
         cx.notify();
     }
 
+    pub(crate) fn code_style_settings_changed(&self, settings: &Settings) -> bool {
+        let previous = &self.settings;
+        previous.tab_size != settings.tab_size
+            || previous.insert_spaces != settings.insert_spaces
+            || previous.prettier_enabled != settings.prettier_enabled
+            || previous.eslint_enabled != settings.eslint_enabled
+            || previous.code_style_quotes != settings.code_style_quotes
+            || previous.code_style_semicolons != settings.code_style_semicolons
+            || previous.code_style_trailing_commas != settings.code_style_trailing_commas
+            || previous.code_style_space_inside_braces != settings.code_style_space_inside_braces
+            || previous.code_style_space_inside_brackets
+                != settings.code_style_space_inside_brackets
+            || previous.code_style_type_only_imports != settings.code_style_type_only_imports
+            || previous.code_style_import_path != settings.code_style_import_path
+    }
+
     pub(crate) fn code_style_document_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         if self.documents.get(id).is_some_and(|doc| {
             doc.path
