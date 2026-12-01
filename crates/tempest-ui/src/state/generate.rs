@@ -52,6 +52,7 @@ pub fn rows(
     test_file: bool,
     declaration_file: bool,
     typescript: bool,
+    accessor_server: bool,
 ) -> Vec<(Option<Command>, Item)> {
     let mut rows = Command::ALL
         .into_iter()
@@ -61,7 +62,6 @@ pub fn rows(
         })
         .map(|command| {
             let reason = match command {
-                Command::Accessors => Some("Requires TypeScript refactor"),
                 Command::Implement | Command::Override => Some("Member lookup unavailable"),
                 Command::TestFile => Some("Test file creation unavailable"),
                 _ => shape.map_or(Some("Incomplete class body"), |shape| {
@@ -69,6 +69,8 @@ pub fn rows(
                         Some("Declaration only")
                     } else if command == Command::Constructor && shape.constructor().is_some() {
                         Some("Already declared")
+                    } else if command == Command::Accessors && !accessor_server {
+                        Some("TypeScript server unavailable")
                     } else {
                         let fields = fields(shape, command, typescript);
                         if fields.iter().any(|field| field.reason.is_none()) {
@@ -149,6 +151,16 @@ pub fn fields(shape: &ClassShape, command: Command, typescript: bool) -> Vec<Fie
                     Some("Static field")
                 } else if typescript && member.annotation.is_none() {
                     Some("Type annotation required")
+                } else {
+                    None
+                }
+            } else if command == Command::Accessors {
+                if name.kind == NameKind::Private {
+                    Some("Private names unsupported")
+                } else if is_static && shape.name.is_none() {
+                    Some("Class name required")
+                } else if member.modifiers.override_member {
+                    Some("Override field")
                 } else {
                     None
                 }
@@ -580,7 +592,7 @@ mod tests {
             "account.ts",
             "class Account { _name = ''; name() {} constructor() {} }",
         );
-        let rows = rows(true, Some(&class), false, false, true);
+        let rows = rows(true, Some(&class), false, false, true, false);
         assert_eq!(rows[0].1.text, "Constructor · Already declared");
         assert_eq!(rows[1].1.text, "Getter · Accessor name already used");
         assert!(!rows[1].1.enabled);
@@ -602,4 +614,93 @@ mod tests {
         );
         assert_eq!(hover_type(&answer, "_id"), None);
     }
+}
+const ACCESSOR_KIND: &str = "refactor.rewrite.property.generateAccessors";
+
+pub struct AccessorTarget<'a> {
+    pub key: &'a tempest_project::DocumentKey,
+    pub version: u64,
+    pub encoding: tempest_lsp::lifecycle::Encoding,
+    pub sources: &'a super::refactor::Sources,
+    pub root: &'a std::path::Path,
+}
+
+/// Ask TypeScript for every field on the same document snapshot, then build one plan.
+pub async fn accessor_plan(
+    target: AccessorTarget<'_>,
+    fields: &[Range<usize>],
+    mut request: impl AsyncFnMut(super::lsp::Query) -> Result<super::lsp::Answer, String>,
+) -> Result<super::refactor::EditPlan, String> {
+    use super::{
+        lsp::{Answer, Query},
+        refactor::{resolve_bytes, resolve_with_source},
+    };
+    use tempest_lsp::{
+        code_action::{Delivered, EditSource, Purpose, Trigger},
+        lifecycle::Encoding,
+    };
+
+    let mut changes = Vec::new();
+    for range in fields {
+        let Answer::CodeActions(actions) = request(Query::CodeActions {
+            range: range.clone(),
+            only: vec![ACCESSOR_KIND.into()],
+            trigger: Trigger::Invoked,
+        })
+        .await?
+        else {
+            return Err("TypeScript did not return accessor actions".into());
+        };
+        let action = actions
+            .into_iter()
+            .find(|action| action.kind.as_deref() == Some(ACCESSOR_KIND) && action.is_supported())
+            .ok_or("TypeScript could not generate accessors for a selected field")?;
+        let Answer::Delivered(Delivered::Edit { edit, source, .. }) = request(Query::Deliver {
+            action,
+            purpose: Purpose::Preview,
+        })
+        .await?
+        else {
+            return Err("TypeScript did not return accessor edits".into());
+        };
+        let encoding = if source == EditSource::TsserverRequest {
+            Encoding::Utf16
+        } else {
+            target.encoding
+        };
+        let resolved = resolve_with_source(&edit, encoding, target.sources, target.root, source)
+            .map_err(accessor_plan_error)?;
+        if !resolved.conflicts.is_empty() {
+            return Err("TypeScript returned an unapplicable accessor edit".into());
+        }
+        let [file] = resolved.files.as_slice() else {
+            return Err("TypeScript did not return edits for the selected class".into());
+        };
+        if !resolved.ops.is_empty() || file.key.path() != target.key.path() {
+            return Err("The accessor edits affect other files".into());
+        }
+        changes.extend(file.changes.iter().cloned());
+    }
+    let plan = resolve_bytes(
+        target.key,
+        Some(target.version),
+        changes,
+        target.sources,
+        target.root,
+    )
+    .map_err(accessor_plan_error)?;
+    if !plan.conflicts.is_empty() {
+        return Err("The accessor edits could not be validated".into());
+    }
+    Ok(plan)
+}
+
+fn accessor_plan_error(error: super::refactor::PlanError) -> String {
+    use super::refactor::PlanError;
+    match error {
+        PlanError::Overlap(_) => "The accessor edits overlap",
+        PlanError::Stale(_) => "The document changed while generating accessors",
+        _ => "TypeScript returned an invalid accessor edit",
+    }
+    .into()
 }

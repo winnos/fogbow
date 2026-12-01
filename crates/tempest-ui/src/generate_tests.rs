@@ -237,3 +237,62 @@ fn generate_setter_uses_the_hover_type_in_one_editor_undo(cx: &mut TestAppContex
         assert_eq!(work.text(id), source);
     });
 }
+#[gpui::test]
+fn generate_accessors_confirm_applies_both_field_edits_with_one_command_z(cx: &mut TestAppContext) {
+    use crate::refactor_test_support::with_server_capabilities;
+
+    let script = r#"
+    if method == 'textDocument/codeAction' and message['params']['context'].get('only') == ['refactor.rewrite.property.generateAccessors']:
+        params = message['params']
+        line = params['range']['start']['line']
+        field = {1: 'id', 2: 'total'}[line]
+        edit = dict(range=dict(start=dict(line=line, character=0), end=dict(line=line+1, character=0)),
+                    newText=f'    _{field} = 1;\n    get {field}() {{ return this._{field}; }}\n'
+                            f'    set {field}(value) {{ this._{field} = value; }}\n')
+        send(dict(id=message['id'], result=[dict(title='Generate accessors',
+             kind='refactor.rewrite.property.generateAccessors',
+             edit=dict(changes={params['textDocument']['uri']: [edit]}))]))
+"#;
+    with_server_capabilities(cx, script, "codeActionProvider=True", |work, fixture| {
+        let source = "class Account {\n    id = 1;\n    total = 1;\n}\n";
+        let path = work.write("account.ts", source);
+        let id = work.open(&path);
+        work.until("server did not acknowledge the editor version", |work| {
+            work.read(|view, _| {
+                let doc = view.documents.active().unwrap();
+                view.language_server_ready()
+                    && view.lsp_versions.iter().any(|((_, key), (version, _))| {
+                        doc.key() == Some(key) && *version == doc.version
+                    })
+            })
+        });
+        work.update(|view, _, cx| view.select_at(source.find("id =").unwrap(), false, false, cx));
+        work.settle();
+        work.keys("cmd-n enter");
+        work.read(|view, _| {
+            assert_eq!(view.owned_popup(), Some(&Owned::GenerateMembers));
+            assert_eq!(view.popup.as_ref().unwrap().state.items.len(), 2);
+        });
+        work.keys("enter");
+        work.until("combined accessors were not applied", |work| {
+            work.text(id) != source && !work.read(|view, _| view.file_operation)
+        });
+        let result = work.text(id);
+        assert!(result.contains("get id()") && result.contains("set id("));
+        assert!(result.contains("get total()") && result.contains("set total("));
+        let requests = fixture
+            .messages()
+            .into_iter()
+            .filter(|frame| {
+                frame["method"] == "textDocument/codeAction"
+                    && frame["params"]["context"]["only"]
+                        == serde_json::json!(["refactor.rewrite.property.generateAccessors"])
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(requests.len(), 2);
+        work.keys("cmd-z");
+        work.until("workspace undo did not finish", |work| {
+            work.text(id) == source
+        });
+    });
+}

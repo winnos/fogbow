@@ -14,11 +14,13 @@ use crate::{
     commit_panel::{Check, button, checkbox},
     foundation::Foundation,
     owned_popup::Owned,
+    refactor::Origin,
     refactor_gen::{List, script_language},
     state::{
         anchored::{Side, room},
+        dialog::Dialog,
         documents::{Document, DocumentId},
-        generate::{Checklist, Command, generate, hover_type, rows},
+        generate::{AccessorTarget, Checklist, Command, accessor_plan, generate, hover_type, rows},
         lsp::{Answer, Command as LspCommand, Query},
         popup::{Effect, Item, Popup},
         snippet::SnippetSession,
@@ -95,6 +97,7 @@ impl Foundation {
             is_test_path(&doc.path),
             declaration_file,
             typescript,
+            self.intentions_target().is_some(),
         )
         .into_iter()
         .unzip();
@@ -240,6 +243,10 @@ impl Foundation {
             return;
         };
         let checklist = session.checklist.as_ref().unwrap();
+        if checklist.command == Command::Accessors {
+            self.start_generate_accessors(session, window, cx);
+            return;
+        }
         let shape = session.shape.as_ref().unwrap();
         let requests = if checklist.command == Command::Setter && session.typescript {
             checklist
@@ -303,6 +310,87 @@ impl Foundation {
             reply,
         });
         Some(incoming)
+    }
+
+    fn start_generate_accessors(
+        &mut self,
+        session: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(target), Some(connection), Some(root)) = (
+            self.intentions_target(),
+            self.lsp_status.connection.as_ref(),
+            self.project_root.clone(),
+        ) else {
+            self.generate_failed("TypeScript server unavailable".into(), cx);
+            return;
+        };
+        let encoding = connection.encoding;
+        let popup_generation = self.popup_generation;
+        let sources = self.refactor_sources();
+        let shape = session.shape.as_ref().unwrap();
+        let fields = session
+            .checklist
+            .as_ref()
+            .unwrap()
+            .selected()
+            .map(|index| shape.members[index].name.as_ref().unwrap().range.clone())
+            .collect::<Vec<_>>();
+        cx.spawn_in(window, async move |this, cx| {
+            let result =
+                accessor_plan(
+                    AccessorTarget {
+                        key: &target.key,
+                        version: target.version,
+                        encoding,
+                        sources: &sources,
+                        root: &root,
+                    },
+                    &fields,
+                    async |query| {
+                        let incoming = this
+                            .update_in(cx, |view, _, _| {
+                                if view.popup_generation == popup_generation
+                                    && session.current(view).is_some()
+                                    && view.intentions_target().as_ref() == Some(&target)
+                                {
+                                    view.intentions_request(&target, query)
+                                } else {
+                                    None
+                                }
+                            })
+                            .ok()
+                            .flatten()
+                            .ok_or("The document changed")?;
+                        incoming.await.ok().and_then(Result::ok).ok_or_else(|| {
+                            "The TypeScript accessor request did not complete".into()
+                        })
+                    },
+                )
+                .await;
+            let _ = this.update_in(cx, |view, _, cx| {
+                if view.popup_generation != popup_generation
+                    || session.current(view).is_none()
+                    || view.intentions_target().as_ref() != Some(&target)
+                {
+                    return;
+                }
+                match result {
+                    Ok(plan) => view.start_refactor(plan, Origin::new("Generate Accessors"), cx),
+                    Err(error) => view.generate_failed(error, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn generate_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.replace_dialog(Some(Dialog::notice(
+            "Cannot generate accessors".into(),
+            message,
+        )));
+        cx.notify();
     }
 
     fn apply_generate(
