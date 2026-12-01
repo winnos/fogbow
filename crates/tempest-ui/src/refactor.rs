@@ -20,6 +20,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 use tempest_lsp::{
     code_action::EditSource,
@@ -33,6 +34,7 @@ pub(crate) struct ExtractRename {
     target: Target,
     position: Position,
     changes: Vec<Change>,
+    field_members: Option<Arc<[String]>>,
 }
 
 impl ExtractRename {
@@ -47,7 +49,13 @@ impl ExtractRename {
             target,
             position,
             changes,
+            field_members: None,
         })
+    }
+
+    pub(crate) fn with_field_members(mut self, names: Vec<String>) -> Self {
+        self.field_members = Some(names.into());
+        self
     }
 
     fn applies_to(&self, plan: &EditPlan) -> bool {
@@ -102,7 +110,13 @@ impl ExtractRename {
         {
             view.focus.set(FocusRegion::Editor);
         }
-        view.begin_extract_rename(range.start, version, view.workspace_history.revision(), cx);
+        view.begin_extract_rename(
+            range.start,
+            version,
+            view.workspace_history.revision(),
+            self.field_members,
+            cx,
+        );
     }
 }
 

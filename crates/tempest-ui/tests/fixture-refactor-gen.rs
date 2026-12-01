@@ -36,10 +36,14 @@ struct Client<'a> {
 
 impl Client<'_> {
     async fn request(&self, query: Query) -> Result<Answer, String> {
+        self.request_at(self.version, query).await
+    }
+
+    async fn request_at(&self, version: u64, query: Query) -> Result<Answer, String> {
         let (reply, incoming) = oneshot::channel();
         self.session.send(Command::Request {
             key: Some(self.key.clone()),
-            version: self.version,
+            version,
             generation: self.connection.generation,
             query,
             reply,
@@ -497,4 +501,127 @@ fn test_file_finds_an_existing_spec_through_a_symlinked_project_root() {
         }
     }
     assert!(!real.join("src/account.test.ts").exists());
+}
+
+#[test]
+fn introduce_field_renames_the_declaration_and_all_references_with_one_undo() {
+    use tempest_lsp::lifecycle::Encoding;
+    use tempest_text::{SelectionSet, Transaction};
+    use tempest_ui::state::{
+        documents::Indentation,
+        introduce_field::{Context, Occurrences, edits},
+        refactor::{resolve, resolve_bytes},
+    };
+
+    let source =
+        "export class Account {\n    existing = 0;\n    total() { return 6 * 7 + (6 * 7); }\n}\n";
+    with_typescript(source, async |client, mut documents| {
+        let doc = documents.active().unwrap();
+        let before = doc.buffer.as_ref().unwrap();
+        let language = language_for_path(&doc.path).unwrap();
+        let syntax = SyntaxState::new(language, before).unwrap();
+        let start = source.find("6 * 7").unwrap();
+        let context = Context::new(
+            &syntax.snapshot(),
+            before,
+            start..start + 5,
+            Indentation {
+                size: 4,
+                tab_width: 4,
+                insert_spaces: true,
+            },
+            true,
+        )
+        .unwrap();
+        let mut options = context.options();
+        options.occurrences = Occurrences::All(2);
+        assert!(edits(&context, options, "existing", None).is_none());
+        let name = context.default_name();
+        let edit = edits(&context, options, &name, None).unwrap();
+        let mut after = before.snapshot();
+        let mut selection = SelectionSet::caret(0);
+        let record = Transaction::new(edit.changes.clone(), selection.clone(), selection.clone())
+            .apply(&mut after, &mut selection)
+            .unwrap();
+        let plan = resolve_bytes(
+            client.key,
+            Some(client.version),
+            edit.changes,
+            &Sources::capture(&documents, |_| None),
+            client.root,
+        )
+        .unwrap();
+        assert!(plan.conflicts.is_empty());
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        let version = documents.active().unwrap().version;
+        client.session.send(Command::Change {
+            key: client.key.clone(),
+            records: vec![record],
+            version,
+        });
+        let byte = Encoding::Utf16.byte(&after, edit.name);
+        let Answer::WorkspaceEdit {
+            edit: Some(rename),
+            encoding,
+        } = client
+            .request_at(
+                version,
+                Query::Rename {
+                    byte,
+                    new_name: "stored".into(),
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected rename edits from TypeScript");
+        };
+        let plan = resolve(
+            &rename,
+            encoding,
+            &Sources::capture(&documents, |key| {
+                (key == client.key).then_some((version, client.protocol + 1))
+            }),
+            client.root,
+        )
+        .unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        let [file] = plan.files.as_slice() else {
+            panic!("expected one changed file")
+        };
+        assert_eq!(file.changes.len(), 3);
+        for change in &file.changes {
+            assert_eq!(after.slice(change.range.clone()).unwrap().to_string(), name);
+            assert_eq!(change.text(), "stored");
+        }
+        assert!(
+            history
+                .continue_entry(Application::apply(plan, &mut documents, Duration::ZERO).unwrap())
+        );
+        let path = client.key.path();
+        let renamed = fs::read_to_string(path).unwrap();
+        assert!(renamed.contains("private stored = 6 * 7;"), "{renamed}");
+        assert!(
+            renamed.contains("return this.stored + (this.stored);"),
+            "{renamed}"
+        );
+        assert!(
+            history
+                .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+        assert_eq!(
+            documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            source
+        );
+    });
 }

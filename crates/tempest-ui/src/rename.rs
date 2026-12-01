@@ -24,7 +24,13 @@ use gpui::{
     AnyElement, App, Context, Div, ElementInputHandler, EntityInputHandler, KeyDownEvent,
     MouseButton, MouseDownEvent, Stateful, Task, Window, canvas, div, prelude::*, relative,
 };
-use std::{cell::Cell, ops::Range, path::Path, rc::Rc, sync::LazyLock};
+use std::{
+    cell::Cell,
+    ops::Range,
+    path::Path,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 use tempest_lsp::{
     lifecycle::{Encoding, ServerId},
     rename::Prepared,
@@ -48,6 +54,7 @@ struct Pending {
     byte: usize,
     task: Option<Task<()>>,
     continue_history: Option<u64>,
+    field_members: Option<Arc<[String]>>,
 }
 
 struct Linked {
@@ -60,6 +67,7 @@ struct Linked {
     validation: Option<&'static str>,
     request: Option<Task<()>>,
     continue_history: Option<u64>,
+    field_members: Option<Arc<[String]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -331,7 +339,7 @@ impl Foundation {
         history_version: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        self.begin_rename(byte, history_version, None, cx);
+        self.begin_rename(byte, history_version, None, None, cx);
     }
 
     pub(crate) fn begin_extract_rename(
@@ -339,9 +347,16 @@ impl Foundation {
         byte: usize,
         history_version: u64,
         history_revision: u64,
+        field_members: Option<Arc<[String]>>,
         cx: &mut Context<Self>,
     ) {
-        self.begin_rename(byte, Some(history_version), Some(history_revision), cx);
+        self.begin_rename(
+            byte,
+            Some(history_version),
+            Some(history_revision),
+            field_members,
+            cx,
+        );
     }
 
     fn begin_rename(
@@ -349,6 +364,7 @@ impl Foundation {
         byte: usize,
         history_version: Option<u64>,
         continue_history: Option<u64>,
+        field_members: Option<Arc<[String]>>,
         cx: &mut Context<Self>,
     ) {
         if !self.editor_focused() || self.composition().is_some() || self.rename.linked.is_some() {
@@ -373,6 +389,7 @@ impl Foundation {
             byte,
             task: None,
             continue_history,
+            field_members,
         });
         self.sync_language_server(cx);
         self.sync_symbol_rename(cx);
@@ -425,6 +442,7 @@ impl Foundation {
         let target = pending.target.clone();
         let byte = pending.byte;
         let continue_history = pending.continue_history;
+        let field_members = pending.field_members.clone();
         if !self.editor_focused()
             || self.composition().is_some()
             || self.rename_target().as_ref() != Some(&target)
@@ -523,6 +541,7 @@ impl Foundation {
                                 validation: None,
                                 request: None,
                                 continue_history,
+                                field_members,
                             });
                             if let Some(name) = dialog_name {
                                 this.open_symbol_rename_dialog(&name, cx);
@@ -624,6 +643,16 @@ impl Foundation {
             cx.notify();
             return;
         }
+        if linked
+            .field_members
+            .as_ref()
+            .is_some_and(|members| members.contains(&new_name))
+        {
+            self.rename.linked.as_mut().unwrap().validation =
+                Some("A class member already has this name.");
+            cx.notify();
+            return;
+        }
         let quoted_only = matches!(linked.name_kind, NameKind::Quoted)
             && (!identifier(&new_name) || reserved(&new_name));
         let server = linked.server;
@@ -680,6 +709,7 @@ impl Foundation {
                         target: target.clone(),
                         task: Some(task),
                         continue_history,
+                        field_members: None,
                     });
                     Some((
                         edit,
@@ -1114,6 +1144,7 @@ impl Foundation {
                 validation: None,
                 request: None,
                 continue_history: None,
+                field_members: None,
             });
             if matches!(scene, RenameDialog | RenameDialogTelex) {
                 self.open_symbol_rename_dialog(&name, cx);

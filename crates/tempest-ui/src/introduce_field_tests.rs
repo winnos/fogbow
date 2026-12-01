@@ -187,3 +187,168 @@ fn introduce_field_flips_above_a_caret_near_the_bottom(cx: &mut TestAppContext) 
         );
     });
 }
+
+const RENAME_SCRIPT: &str = r#"
+    if method == 'textDocument/didOpen':
+        import re
+        document = message['params']['textDocument']['text']
+        uri = message['params']['textDocument']['uri']
+    if method == 'textDocument/didChange':
+        for change in message['params']['contentChanges']:
+            if 'range' not in change:
+                document = change['text']
+                continue
+            lines = document.splitlines(keepends=True)
+            positions = change['range']
+            def offset(position):
+                line, character = position['line'], position['character']
+                return sum(map(len, lines[:line])) + character
+            start, end = offset(positions['start']), offset(positions['end'])
+            document = document[:start] + change['text'] + document[end:]
+    if method in ('textDocument/prepareRename', 'textDocument/documentHighlight', 'textDocument/rename'):
+        position = message['params']['position']
+        line, column = position['line'], position['character']
+        word = re.match(r'[a-zA-Z_]\w*', document.splitlines()[line][column:]).group()
+        ranges = []
+        for row, text in enumerate(document.splitlines()):
+            for match in re.finditer(r'\b' + re.escape(word) + r'\b', text):
+                ranges.append(dict(start=dict(line=row, character=match.start()),
+                                   end=dict(line=row, character=match.end())))
+        if method == 'textDocument/prepareRename':
+            result = dict(start=position, end=dict(line=line, character=column + len(word)))
+        elif method == 'textDocument/documentHighlight':
+            result = [dict(range=item, kind=1) for item in ranges]
+        else:
+            result = dict(changes={uri: [
+                dict(range=item, newText=message['params']['newName']) for item in ranges]})
+        send(dict(id=message['id'], result=result))
+"#;
+
+fn with_rename(
+    cx: &mut TestAppContext,
+    source: &str,
+    test: impl FnOnce(&mut Workbench, &Fixture, DocumentId),
+) {
+    with_server_capabilities(
+        cx,
+        &format!("{SCRIPT}\n{RENAME_SCRIPT}"),
+        "codeActionProvider=True, documentHighlightProvider=True, renameProvider=dict(prepareProvider=True)",
+        |work, fixture| {
+            let path = work.write("account.ts", source);
+            let id = work.open(&path);
+            work.until(
+                "the rename server did not acknowledge the open file",
+                |work| {
+                    work.read(|view, _| {
+                        view.rename_target().is_some()
+                            && view.lsp_versions.keys().any(|(_, key)| key.path() == path)
+                    })
+                },
+            );
+            test(work, fixture, id);
+        },
+    );
+}
+
+fn begin_introduced_name(work: &mut Workbench, id: DocumentId) {
+    select(work, SOURCE, "6 * 7");
+    work.keys("ctrl-alt-f space enter");
+    work.until("extraction did not start the linked name", |work| {
+        work.read(|view, _| view.rename.holds(id))
+    });
+}
+
+#[gpui::test]
+fn introduce_field_refuses_existing_members_inline_then_renames_all_occurrences(
+    cx: &mut TestAppContext,
+) {
+    use gpui::EntityInputHandler;
+    with_rename(cx, SOURCE, |work, fixture, id| {
+        begin_introduced_name(work, id);
+        work.update(|view, window, cx| view.replace_text_in_range(None, "used", window, cx));
+        work.keys("enter");
+        assert!(work.bounds("rename-unavailable").is_some());
+        assert!(work.read(|view, _| view.rename.holds(id)));
+        assert!(
+            fixture
+                .messages()
+                .iter()
+                .all(|message| message["method"] != "textDocument/rename")
+        );
+        work.keys("escape cmd-z");
+        work.until(
+            "undo after the refused name did not restore the input",
+            |work| work.text(id) == SOURCE,
+        );
+        begin_introduced_name(work, id);
+        work.update(|view, window, cx| view.replace_text_in_range(None, "stored", window, cx));
+        work.keys("enter");
+        work.until("rename did not finish", |work| {
+            work.text(id).contains("private stored = 6 * 7;")
+                && !work.read(|view, _| view.file_operation || view.rename.holds(id))
+        });
+        assert!(
+            work.text(id)
+                .contains("return this.stored + (this.stored);")
+        );
+        work.keys("cmd-z");
+        work.until("one undo did not restore the input", |work| {
+            work.text(id) == SOURCE
+        });
+    });
+}
+
+#[gpui::test]
+fn introduce_field_linked_rename_keeps_telex_keys_in_the_composition(cx: &mut TestAppContext) {
+    with_rename(cx, SOURCE, |work, fixture, id| {
+        begin_introduced_name(work, id);
+        work.mark("tiếng");
+        work.keys("tab");
+        assert!(work.read(|view, _| view.input_composition().is_some()));
+        work.keys("escape");
+        assert!(work.read(|view, _| view.input_composition().is_none() && view.rename.holds(id)));
+        work.mark("tiếng");
+        work.read(|view, _| {
+            assert_eq!(view.input_composition().unwrap().text, "tiếng");
+            let (visible, _) = view.visible_snapshot().unwrap();
+            assert!(visible.to_string().contains("private tiếng ="));
+        });
+        work.keys("enter");
+        work.read(|view, _| {
+            assert!(view.input_composition().is_none() && view.rename.holds(id));
+            let (visible, _) = view.visible_snapshot().unwrap();
+            assert!(
+                visible
+                    .to_string()
+                    .contains("return this.tiếng + (this.tiếng);")
+            );
+        });
+        assert!(
+            fixture
+                .messages()
+                .iter()
+                .all(|message| message["method"] != "textDocument/rename")
+        );
+    });
+}
+
+#[gpui::test]
+fn plain_rename_allows_a_local_name_matching_a_class_member(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let source = "export class Account {\n    used = 0;\n    total() { const local = 42; return local; }\n}\n";
+    with_rename(cx, source, |work, _, id| {
+        work.update(|view, _, cx| view.select_at(source.find("local").unwrap(), false, false, cx));
+        work.settle();
+        work.keys("shift-f6");
+        work.until("ordinary rename did not start", |work| {
+            work.read(|view, _| view.rename.holds(id))
+        });
+        work.update(|view, window, cx| view.replace_text_in_range(None, "used", window, cx));
+        work.keys("enter");
+        work.until("ordinary rename did not finish", |work| {
+            work.text(id).contains("const used = 42; return used;")
+                && !work.read(|view, _| view.file_operation)
+        });
+        assert!(work.text(id).contains("    used = 0;"));
+    });
+}

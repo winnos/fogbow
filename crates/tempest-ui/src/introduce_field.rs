@@ -308,6 +308,7 @@ impl Foundation {
         let Some(root) = &self.canonical_file_operation_root else {
             return;
         };
+        let members = introduce_field::member_names(&session.context.field.class);
         let result = resolve_bytes(
             &target.key,
             Some(target.version),
@@ -321,7 +322,8 @@ impl Foundation {
             Ok(mut plan) => {
                 plan.label = "Introduce Field".into();
                 let mut origin = Origin::new(&plan.label);
-                origin.continuation = ExtractRename::new(target, edit.name, &plan);
+                origin.continuation = ExtractRename::new(target, edit.name, &plan)
+                    .map(|rename| rename.with_field_members(members));
                 self.start_refactor(plan, origin, cx);
             }
             Err(error) => self.introduce_field_notice(error.to_string(), cx),
