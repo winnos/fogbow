@@ -25,6 +25,7 @@ pub(crate) struct State {
     pub(crate) postfix_ready: Option<crate::postfix::Prepared>,
     pub(crate) postfix_expression: Option<crate::postfix::Session>,
     pub(crate) postfix_settings_scroll: UniformListScrollHandle,
+    pub(crate) postfix_scene_list: Option<(crate::state::documents::DocumentId, u64)>,
 }
 
 pub(crate) fn script_language(path: &Path) -> Option<&'static tempest_syntax::LanguageConfig> {

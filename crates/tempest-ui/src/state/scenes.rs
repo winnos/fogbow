@@ -3303,6 +3303,42 @@ pub const SCENES: &[Scene] = &[
             Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SurroundJsxLinked),
         ],
     },
+    Scene {
+        name: "postfix-popup",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::PostfixPopup),
+        ],
+    },
+    Scene {
+        name: "postfix-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::PostfixChooser),
+        ],
+    },
+    Scene {
+        name: "settings-postfix",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SettingsPostfix),
+        ],
+    },
+    Scene {
+        name: "perf-postfix",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

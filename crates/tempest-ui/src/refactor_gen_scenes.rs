@@ -37,11 +37,23 @@ impl Foundation {
         if self.document_scene_ready || !self.documents_ready() || !self.active_syntax_ready() {
             return;
         }
+        if matches!(
+            scene,
+            RefactorGenScene::PostfixPopup
+                | RefactorGenScene::PostfixChooser
+                | RefactorGenScene::SettingsPostfix
+        ) {
+            self.arrange_postfix_scene(scene, window, cx);
+            return;
+        }
         let selected = match scene {
             RefactorGenScene::SurroundPopupTs => "console.log(\"Reading:\", celsius)",
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
                 "<section>Local forecast</section>"
             }
+            RefactorGenScene::PostfixPopup
+            | RefactorGenScene::PostfixChooser
+            | RefactorGenScene::SettingsPostfix => unreachable!(),
         };
         let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
         let start = buffer
@@ -73,6 +85,18 @@ impl Foundation {
                         snippet.stops[0].len() == 2 && snippet.mirror_complete(&doc.selections)
                     })
                 }),
+                RefactorGenScene::PostfixPopup => {
+                    self.postfix_scene_list_visible() && self.completion_ui.bounds.get().width > 0.
+                }
+                RefactorGenScene::PostfixChooser => {
+                    self.owned_popup() == Some(&Owned::PostfixExpression)
+                        && self.refactor_gen.list_bounds.get().width > 0.
+                }
+                RefactorGenScene::SettingsPostfix => {
+                    self.settings_dialog.as_ref().is_some_and(|dialog| {
+                        dialog.page == crate::state::settings_dialog::Page::PostfixTemplates
+                    })
+                }
             }
     }
 
@@ -82,6 +106,9 @@ impl Foundation {
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
                 "surround-view.tsx"
             }
+            RefactorGenScene::PostfixPopup
+            | RefactorGenScene::PostfixChooser
+            | RefactorGenScene::SettingsPostfix => "postfix.ts",
         };
         Some(
             self.canonical_file_operation_root
@@ -89,6 +116,109 @@ impl Foundation {
                 .join("src/refactor-gen")
                 .join(name),
         )
+    }
+
+    fn arrange_postfix_scene(
+        &mut self,
+        scene: RefactorGenScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::{
+            completion::{self, List},
+            lsp::{Additional, CompletionAnswer, ItemAnswer, ItemPayload, ItemRanges, MainEdit},
+            settings_dialog::Page,
+        };
+        use std::sync::Arc;
+
+        self.focus_editor(window, cx);
+        if scene == RefactorGenScene::SettingsPostfix {
+            self.open_settings_dialog(Page::PostfixTemplates, window, cx);
+        } else {
+            let chooser = scene == RefactorGenScene::PostfixChooser;
+            let expression = if chooser {
+                "forecast.today.not"
+            } else {
+                "servings.for"
+            };
+            let doc = self.documents.active().unwrap();
+            let source = doc.buffer.as_ref().unwrap().to_string();
+            let caret =
+                source.find(expression).expect("postfix fixture expression") + expression.len();
+            self.select_at(caret, false, false, cx);
+            let mut current = self.signature_current().unwrap();
+            current.generation = Some(0);
+            let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            let word = completion::word_start(buffer, caret).unwrap();
+            let request = doc.completion.begin(&current, word, caret, true);
+            let input = crate::postfix::Input::capture(doc, &request).unwrap();
+            let id = doc.completion.next_list_id();
+            let version = doc.version;
+            let mut items = Vec::new();
+            if !chooser {
+                items.push(ItemAnswer {
+                    payload: ItemPayload {
+                        label: "forEach".into(),
+                        label_detail: None,
+                        label_description: None,
+                        kind: 2,
+                        detail: Some("Iterate over array items".into()),
+                        documentation: None,
+                        deprecated: false,
+                        preselect: false,
+                        sort_text: None,
+                        filter_text: "forEach".into(),
+                        insert: "forEach".into(),
+                        snippet: false,
+                        edit_text: None,
+                        raw: Arc::new(serde_json::Value::Null),
+                    },
+                    ranges: ItemRanges {
+                        version,
+                        main: MainEdit::Default { invalid: false },
+                        additional: Additional::Valid(Vec::new()),
+                    },
+                });
+            }
+            let server = List::prepare(
+                id,
+                &request,
+                CompletionAnswer {
+                    version,
+                    items,
+                    incomplete: false,
+                    truncated: false,
+                },
+            );
+            let list = input
+                .merge(doc.syntax.tree(version).cloned(), server, &request, "")
+                .unwrap();
+            assert!(doc.completion.adopt(list, &current, buffer, caret, false));
+            let list = doc.completion.showing.as_mut().unwrap();
+            list.apply_ranked(list.rank(|| false).unwrap());
+            self.refactor_gen.postfix_scene_list = Some((doc.id, id));
+            if chooser {
+                self.accept_completion(window, cx);
+            }
+        }
+        self.document_scene_ready = true;
+        self.hold_scene_caret(cx);
+    }
+
+    pub(crate) fn postfix_scene_list_visible(&self) -> bool {
+        self.refactor_gen
+            .postfix_scene_list
+            .is_some_and(|(document, id)| {
+                self.documents.active().is_some_and(|doc| {
+                    doc.id == document
+                        && doc
+                            .completion
+                            .showing
+                            .as_ref()
+                            .is_some_and(|list| list.id == id)
+                })
+            })
     }
 }
 
@@ -115,6 +245,7 @@ mod tests {
             "src/session/store.ts",
             "src/refactor-gen/surround.ts",
             "src/refactor-gen/surround-view.tsx",
+            "src/refactor-gen/postfix.ts",
         ] {
             let path = root.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -173,14 +304,23 @@ mod tests {
                     );
                     assert!(view.lsp_session.is_none(), "{}", scene.name);
                 });
-                assert_eq!(
-                    work.bounds("surround-with-popup").is_some(),
-                    kind != RefactorGenScene::SurroundJsxLinked,
-                    "{}",
-                    scene.name,
-                );
+                if let Some(selector) = match kind {
+                    RefactorGenScene::SurroundPopupTs | RefactorGenScene::SurroundPopupTsx => {
+                        Some("surround-with-popup")
+                    }
+                    RefactorGenScene::SurroundJsxLinked => None,
+                    RefactorGenScene::PostfixPopup => Some("completion-popup"),
+                    RefactorGenScene::PostfixChooser => Some("postfix-expression-popup"),
+                    RefactorGenScene::SettingsPostfix => Some("settings-postfix-page"),
+                } {
+                    assert!(
+                        work.bounds(selector).is_some(),
+                        "{} missing {selector}",
+                        scene.name
+                    );
+                }
             }
         }
-        assert_eq!(count, 3);
+        assert_eq!(count, 6);
     }
 }

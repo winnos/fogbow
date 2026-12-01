@@ -7,7 +7,7 @@ use tempest_ui::{
 };
 
 fn trust_folder_for_scene(scene: &str) -> bool {
-    scene == "perf-completion"
+    matches!(scene, "perf-completion" | "perf-postfix")
 }
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
@@ -1684,13 +1684,13 @@ mod tests {
     }
 
     #[test]
-    fn only_completion_trusts_its_perf_folder() {
+    fn only_completion_workloads_trust_their_perf_folder() {
         let trusted: Vec<_> = tempest_ui::state::scenes::SCENES
             .iter()
             .map(|scene| scene.name)
             .filter(|scene| scene.starts_with("perf-") && trust_folder_for_scene(scene))
             .collect();
-        assert_eq!(trusted, ["perf-completion"]);
+        assert_eq!(trusted, ["perf-completion", "perf-postfix"]);
     }
 
     #[test]
@@ -3615,6 +3615,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-history" => Some(run_history),
         "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         "perf-power-save" => Some(run_power_save),
+        "perf-postfix" => Some(run_postfix),
         _ => None,
     }
 }
@@ -5034,5 +5035,82 @@ fn run_power_save<'a>(
             cx.quit();
         })
         .expect("Power Save perf shutdown");
+    })
+}
+
+fn run_postfix<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::{POSTFIX_SAMPLES, PostfixReadings};
+
+    Box::pin(async move {
+        let deadline = Instant::now() + Duration::from_secs(165);
+        let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.open_document(root.join("src/compiler/checker.ts"), cx)
+            });
+        })
+        .expect("postfix fixture open");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |view| {
+                view.documents_ready()
+                    && view.language_server_settled()
+                    && view.language_server_progress_seen()
+            },
+            "postfix fixture and TypeScript readiness",
+        )
+        .await;
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.seed_perf_postfix(window, cx));
+        })
+        .expect("postfix fixture seed");
+        measurement::record(|m| m.postfix = Some(PostfixReadings::default()));
+
+        for sample in 0..POSTFIX_SAMPLES {
+            // Alternate which phase runs first to spread out server warmup.
+            for enabled in [sample % 2 != 0, sample % 2 == 0] {
+                let first_frames = measurement::record(|m| m.completion_show_ms.len()).unwrap();
+                let held = cx
+                    .update(|window, cx| {
+                        require_foreground(window);
+                        view.update(cx, |view, cx| view.request_perf_postfix(enabled, cx))
+                    })
+                    .expect("postfix completion window")
+                    .unwrap_or_else(|| fail("postfix completion request"));
+                language_wait(
+                    view,
+                    cx,
+                    deadline,
+                    |_| {
+                        measurement::record(|m| {
+                            let record = m.postfix.as_ref().unwrap();
+                            m.completion_show_ms.len() > first_frames
+                                && (!enabled || record.prepared.len() > sample)
+                        })
+                        .unwrap_or(false)
+                    },
+                    "postfix completion submission",
+                )
+                .await;
+                drop(held);
+                measurement::record(|m| {
+                    let elapsed = m.completion_show_ms[first_frames];
+                    let record = m.postfix.as_mut().unwrap();
+                    if enabled {
+                        record.on_reply_to_popup.push(elapsed);
+                    } else {
+                        record.off_reply_to_popup.push(elapsed);
+                    }
+                });
+            }
+        }
+        measurement::record(|m| m.postfix.as_mut().unwrap().complete = true);
+        gpui::AsyncApp::update(cx, |cx| cx.quit());
     })
 }

@@ -189,6 +189,9 @@ impl Foundation {
             list.prepared = merged.prepared;
             list.postfix_start = merged.postfix_start;
             list.query_revision = list.query_revision.wrapping_add(1);
+            crate::measurement::record(|m| {
+                m.completion_postfix_merged(list.id, list.query_revision)
+            });
         } else if list.payload.is_empty() && !list.manual {
             self.documents
                 .get_mut(ready.document)
@@ -201,6 +204,7 @@ impl Foundation {
     pub(crate) fn cancel_postfix_completion(&mut self) {
         self.refactor_gen.postfix_task = None;
         self.refactor_gen.postfix_ready = None;
+        self.refactor_gen.postfix_scene_list = None;
     }
 
     pub(crate) fn postfix_composition_key(

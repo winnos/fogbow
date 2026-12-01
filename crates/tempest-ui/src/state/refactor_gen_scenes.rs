@@ -3,4 +3,7 @@ pub enum RefactorGenScene {
     SurroundPopupTs,
     SurroundPopupTsx,
     SurroundJsxLinked,
+    PostfixPopup,
+    PostfixChooser,
+    SettingsPostfix,
 }

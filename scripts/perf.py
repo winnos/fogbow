@@ -599,7 +599,7 @@ def process_limit(scenario, snippet=False):
         return sum(LANGUAGE_PHASE_BUDGETS.values()) + LANGUAGE_PROCESS_OVERHEAD
     if scenario == 'perf-usages':
         return 125
-    return 180 if scenario == 'perf-completion' else 45
+    return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
 def language_readiness_delayed(stderr, trace):
@@ -847,6 +847,11 @@ EDIT_ASSIST_INFORMATIONAL_ROWS = {
     'move_chooser_filter_keystroke_p95': 10,
 }
 POWER_SAVE_INFORMATIONAL_ROWS = {'power_save_off_keystroke_p95': 10, 'power_save_on_keystroke_p95': 10}
+POSTFIX_INFORMATIONAL_ROWS = dict.fromkeys((
+    'postfix_off_reply_to_popup_p50', 'postfix_off_reply_to_popup_p95',
+    'postfix_on_reply_to_popup_p50', 'postfix_on_reply_to_popup_p95',
+    'postfix_prepare_p50', 'postfix_prepare_p95',
+))
 
 def fold_readings(record):
     if record is None:
@@ -1280,6 +1285,27 @@ def power_save_readings(record):
     return values
 
 
+def postfix_readings(record):
+    if record is None:
+        return dict.fromkeys(POSTFIX_INFORMATIONAL_ROWS)
+    workload = record.get('postfix') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-postfix requires a completed workload record')
+    values = {}
+    for field, name in (('off_reply_to_popup', 'off_reply_to_popup'),
+                        ('on_reply_to_popup', 'on_reply_to_popup'),
+                        ('prepared', 'prepare')):
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) != 20:
+            raise RuntimeError(f'postfix {field} requires exactly 20 samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'postfix {field} has an invalid timing')
+        ordered = sorted(samples)
+        values[f'postfix_{name}_p50'] = ordered[9]
+        values[f'postfix_{name}_p95'] = ordered[18]
+    return values
+
+
 def test_tree_readings(record):
     if record is None:
         return dict.fromkeys(TEST_TREE_INFORMATIONAL_ROWS)
@@ -1700,7 +1726,7 @@ def compare(limits, values, snippet=None):
                             *EDITOR_VIEW_INFORMATIONAL_ROWS.items(),
                             *HISTORY_INFORMATIONAL_ROWS.items(),
                             *EDIT_ASSIST_INFORMATIONAL_ROWS.items(),
-                            *POWER_SAVE_INFORMATIONAL_ROWS.items()]:
+                            *POWER_SAVE_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1724,7 +1750,8 @@ def compare(limits, values, snippet=None):
               or name in EDITOR_VIEW_INFORMATIONAL_ROWS
               or name in HISTORY_INFORMATIONAL_ROWS
               or name in EDIT_ASSIST_INFORMATIONAL_ROWS
-              or name in POWER_SAVE_INFORMATIONAL_ROWS) and name in values:
+              or name in POWER_SAVE_INFORMATIONAL_ROWS
+              or name in POSTFIX_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1788,7 +1815,7 @@ def arguments():
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
-                                      'perf-large-untracked', 'perf-power-save'}:
+                                      'perf-large-untracked', 'perf-power-save', 'perf-postfix'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1948,6 +1975,7 @@ def run_set(destination, scenarios, identity, window, options):
     edit_assist = None
     large_untracked = None
     power_save = None
+    postfix = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -2014,6 +2042,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-edit-assist': edit_assist = result
                 elif scenario == 'perf-large-untracked': large_untracked = result
                 elif scenario == 'perf-power-save': power_save = result
+                elif scenario == 'perf-postfix': postfix = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2042,6 +2071,7 @@ def run_set(destination, scenarios, identity, window, options):
     if large_untracked is not None:
         values.update(large_untracked_readings(large_untracked))
     values.update(power_save_readings(power_save))
+    values.update(postfix_readings(postfix))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

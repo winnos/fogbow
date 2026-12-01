@@ -346,6 +346,15 @@ impl Measurement {
         if let Some(start) = self.completion_requests.remove(&list) {
             self.completion_response_ms.push(at - start);
             self.completion_replies.insert(list, at);
+            if let Some(postfix) = &mut self.postfix {
+                postfix.reply = Some((list, at));
+                postfix.merged = None;
+            }
+        }
+    }
+    pub(crate) fn completion_postfix_merged(&mut self, list: u64, revision: u64) {
+        if let Some(postfix) = &mut self.postfix {
+            postfix.merged = Some((list, revision));
         }
     }
     pub fn completion_resolve_requested(&mut self, identity: (u64, u32), at: f64) {
@@ -403,6 +412,17 @@ impl Measurement {
                 && let Some(received) = self.completion_replies.remove(&list)
             {
                 self.completion_show_ms.push(submitted - received);
+            }
+            if paint.visible
+                && let Some(postfix) = &mut self.postfix
+                && let Some((list, revision)) = postfix.merged
+                && paint.list == Some(list)
+                && paint.revision == Some(revision)
+                && let Some((reply_list, at)) = postfix.reply.take()
+                && reply_list == list
+            {
+                postfix.prepared.push(submitted - at);
+                postfix.merged = None;
             }
             if let Some(identity) = paint.documentation
                 && let Some(received) = self.completion_docs.remove(&identity)
@@ -1914,6 +1934,7 @@ pub struct Measurement {
     pub large_untracked: Option<LargeUntrackedReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power_save: Option<PowerSaveReadings>,
+    pub postfix: Option<PostfixReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2057,6 +2078,34 @@ mod completion_tests {
         assert_eq!(m.completion_show_ms, [3.]);
         assert_eq!(m.completion_doc_show_ms, [2.]);
         assert_eq!(m.completion_accept_ms, [4.]);
+    }
+
+    #[test]
+    fn postfix_preparation_ends_at_the_merged_revisions_submission() {
+        let mut m = Measurement {
+            postfix: Some(PostfixReadings::default()),
+            ..Default::default()
+        };
+        m.completion_request(7, 1.);
+        m.completion_reply(7, 2.);
+        m.completion_postfix_merged(7, 2);
+        paint(&mut m, 1, 3, true);
+        assert_eq!(m.completion_show_ms, [2.]);
+        assert!(m.postfix.as_ref().unwrap().prepared.is_empty());
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(2),
+                item_count: 5,
+                visible: true,
+                documentation: None,
+            },
+            5.,
+        );
+        m.submitted(4.5, 6., None, None);
+        assert_eq!(m.postfix.as_ref().unwrap().prepared, [4.]);
+        assert_eq!(m.completion_show_ms, [2.]);
     }
 }
 impl Measurement {
@@ -4577,6 +4626,20 @@ pub struct PowerSaveReadings {
     key: Option<(u64, f64)>,
     #[serde(skip)]
     paint: Option<(u64, f64)>,
+}
+
+pub const POSTFIX_SAMPLES: usize = 20;
+
+#[derive(Default, Debug, Serialize)]
+pub struct PostfixReadings {
+    pub complete: bool,
+    pub off_reply_to_popup: Vec<f64>,
+    pub on_reply_to_popup: Vec<f64>,
+    pub prepared: Vec<f64>,
+    #[serde(skip)]
+    reply: Option<(u64, f64)>,
+    #[serde(skip)]
+    merged: Option<(u64, u64)>,
 }
 
 impl PowerSaveReadings {

@@ -2727,6 +2727,59 @@ class PowerSaveTests(unittest.TestCase):
         ])
 
 
+class PostfixTests(unittest.TestCase):
+    def record(self):
+        return {"postfix": {
+            "complete": True,
+            "off_reply_to_popup": list(range(1, 21)),
+            "on_reply_to_popup": list(range(2, 22)),
+            "prepared": list(range(10, 30)),
+        }}
+
+    def test_opt_in(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn("perf-postfix", perf.SCENARIOS)
+        with patch.object(sys, "argv", ["perf.sh", "debug", "perf-postfix"]):
+            self.assertEqual(perf.arguments().scenarios, ["perf-postfix"])
+
+    def test_readings_compare_first_popup_and_merged_postfix(self):
+        values = perf.postfix_readings(self.record())
+        self.assertEqual(values, {
+            "postfix_off_reply_to_popup_p50": 10,
+            "postfix_off_reply_to_popup_p95": 19,
+            "postfix_on_reply_to_popup_p50": 11,
+            "postfix_on_reply_to_popup_p95": 20,
+            "postfix_prepare_p50": 19,
+            "postfix_prepare_p95": 28,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn("postfix_prepare_p95 | informational | 28.000 ms | informational", rows)
+
+    def test_incomplete_or_invalid_workload_is_rejected(self):
+        for field, value, error in [
+            ("complete", False, "completed workload"),
+            ("off_reply_to_popup", [1] * 19, "exactly 20"),
+            ("on_reply_to_popup", [1] * 21, "exactly 20"),
+            ("prepared", [1] * 19 + [float("nan")], "invalid timing"),
+        ]:
+            with self.subTest(field=field, error=error):
+                record = self.record()
+                record["postfix"][field] = value
+                with self.assertRaisesRegex(RuntimeError, error):
+                    perf.postfix_readings(record)
+
+    def test_omitted_workload_reports_unmeasured_rows(self):
+        rows, missed = perf.compare({}, perf.postfix_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith("postfix_")], [
+            f"{name} | informational | n/a | NOT MEASURED"
+            for name in perf.POSTFIX_INFORMATIONAL_ROWS
+        ])
+
+
 if __name__ == '__main__':
     import sys
 

@@ -507,6 +507,9 @@ impl Foundation {
     }
 
     pub(crate) fn sync_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.postfix_scene_list_visible() {
+            return;
+        }
         self.sync_snippet();
         if std::mem::take(&mut self.completion_ui.dismiss_empty)
             && let Some(id) = self.documents.active

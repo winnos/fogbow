@@ -474,3 +474,5 @@ mod surround_tests;
 mod postfix;
 
 mod settings_postfix;
+
+mod refactor_gen_perf;
