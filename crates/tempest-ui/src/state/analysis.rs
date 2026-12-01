@@ -2,9 +2,9 @@
 use super::{
     diagnostics::{Diagnostic, Diagnostics},
     documents::Document,
+    eslint::ESLINT_SERVER,
     json::JSON_SERVER,
 };
-use crate::eslint::ESLINT_SERVER;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -273,7 +273,7 @@ mod tests {
                 [true, false, false, true, false, false],
             ),
             (
-                crate::eslint::ESLINT_SERVER,
+                super::ESLINT_SERVER,
                 Source::Eslint,
                 [true, false, false, true, false, false],
             ),

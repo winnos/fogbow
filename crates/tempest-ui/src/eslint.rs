@@ -12,7 +12,7 @@ use tempest_format::{
 };
 use tempest_lsp::{
     diagnostics::{Batch, Diagnostic},
-    lifecycle::{Encoding, ServerId},
+    lifecycle::Encoding,
     sync::key_to_uri,
 };
 use tempest_project::DocumentKey;
@@ -36,7 +36,7 @@ use crate::{
 mod session;
 use session::{Exit, Ready, Session, Worker};
 
-pub(crate) const ESLINT_SERVER: ServerId = ServerId(u64::MAX);
+pub(crate) use crate::state::eslint::ESLINT_SERVER;
 const LINT_LIMIT: Duration = Duration::from_secs(75);
 pub(crate) const FIX_LIMIT: Duration = Duration::from_secs(10);
 const UNTRUSTED: &str = "This folder is not trusted. Reopen it and choose Trust to run ESLint.";

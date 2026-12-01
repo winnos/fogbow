@@ -3,9 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tempest_lsp::lifecycle::ServerId;
 use tempest_project::DocumentKey;
 
 use super::documents::DocumentId;
+
+pub(crate) const ESLINT_SERVER: ServerId = ServerId(u64::MAX);
 
 const DEBOUNCE: Duration = Duration::from_millis(400);
 
