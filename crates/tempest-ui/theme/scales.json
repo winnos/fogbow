@@ -311,6 +311,13 @@
     "change-signature.column.type.width": 138,
     "change-signature.column.default.width": 148,
     "extract-component.width": 500,
-    "extract-component.label.width": 100
+    "extract-component.label.width": 100,
+    "color-swatch.size": 12,
+    "color-swatch.gap": 4,
+    "color-picker.width": 208,
+    "color-picker.square": 190,
+    "color-picker.strip": 16,
+    "color-picker.thumb": 14,
+    "color-picker.thumb-ring": 1
   }
 }

@@ -92,6 +92,10 @@ pub struct Options {
     pub root_uri: String,
     pub memory_limit_mb: u32,
     pub trace: Option<TraceSink>,
+    pub initialization_options: Option<Value>,
+    pub settings: Option<Value>,
+    pub client_capabilities: Option<Value>,
+    pub external_launch: bool,
 }
 impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
@@ -101,6 +105,10 @@ impl Options {
             root_uri,
             memory_limit_mb: memory_override().unwrap_or(4096),
             trace: None,
+            initialization_options: None,
+            settings: None,
+            client_capabilities: None,
+            external_launch: false,
         }
     }
 }
@@ -198,6 +206,9 @@ fn initialize_params(options: &Options, found: &Found) -> Value {
         init["tsserver"] = json!({"path":path});
     }
     init["supportsMoveToFileCodeAction"] = json!(true);
+    if options.initialization_options.is_some() || options.client_capabilities.is_some() {
+        return crate::web::initialize_params(options, init);
+    }
     json!({
         "processId": std::process::id(), "rootUri": options.root_uri,
         "capabilities": capabilities::client(),
@@ -225,6 +236,15 @@ async fn handshake(
         }
     };
     router.notify("initialized", json!({})).await?;
+    if let Some(settings) = &options.settings {
+        router
+            .notify(
+                "workspace/didChangeConfiguration",
+                json!({"settings": settings}),
+            )
+            .await?;
+        return Ok((encoding, ServerCapabilities::parse(&result["capabilities"])));
+    }
     router
         .notify(
             "workspace/didChangeConfiguration",
@@ -323,12 +343,9 @@ enum End {
     Exited,
 }
 
-fn launch_command(
-    found: &Found,
-    root: &std::path::Path,
-    path: &std::ffi::OsStr,
-) -> std::io::Result<Command> {
-    let mut command = if found.forced_tsserver_path.is_some() {
+fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> {
+    let (root, path) = (&options.root, &options.path);
+    let mut command = if options.external_launch || found.forced_tsserver_path.is_some() {
         let root = root.canonicalize()?;
         let path = crate::discovery::external_path(&root, path);
         let node = crate::discovery::external_node(&root, &path)
@@ -434,7 +451,7 @@ async fn supervise(
     for generation in 1..=2 {
         state(State::Starting);
         let (mut child, stdin, stdout, mut stderr) =
-            match launch_command(&found, &options.root, &options.path).and_then(spawn_server) {
+            match launch_command(&found, &options).and_then(spawn_server) {
                 Ok(process) => process,
                 Err(error) => {
                     state(State::Stopped(error.to_string()));
@@ -447,6 +464,7 @@ async fn supervise(
         progress.register(&router);
         register_refactor_requests(&router, id, &events);
         crate::inlay_hints::register(&router, id, &events);
+        crate::web::register_requests(&router, options.settings.as_ref());
         let trace = options.trace.clone();
         let observer = Arc::new(Mutex::new(crate::crash::Observer::default()));
         let stderr_observer = observer.clone();

@@ -1763,3 +1763,78 @@ a commit graph, each `--topo-order --skip` page walks the whole history, so
 | `log_rss_delta_mb` | App resident memory after the final submission minus the reading before Log opens, in decimal MB | 200 MB |
 
 All five rows are informational. Both frame p95s use nearest rank.
+
+## Web editor scrolling
+
+Run `fixtures/web-sample/prepare.sh` to generate `perf/large.css`, then run
+`scripts/perf.sh <label> perf-web` with the frozen binary. This opt-in scenario
+opens the 20,000-rule fixture, waits for its first submitted highlighted frame,
+then scrolls the editor vertically. The harness requires at least 300 submitted
+scroll frames with valid timings.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_css_scroll_frame_p95` | Draw start to frame submission during CSS editor scrolling, nearest-rank p95 | Informational |
+
+The result shows `NOT MEASURED` when the scenario is omitted.
+
+The same run opens the virtualized Structure tool window and scrolls its
+20,000 rows. It then builds a cold project stylesheet index with three copies
+of `perf/large.css` in the temporary fixture. The run requires all three
+copies to be indexed and at least 300 submitted Structure frames with a changed
+scroll offset.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_outline_build_ms` | Tree-sitter parse and outline data construction for the 20,000-rule stylesheet | Informational |
+| `web_structure_scroll_frame_p95` | Draw start to frame submission during Structure scrolling, nearest-rank p95 | Informational |
+| `web_stylesheet_index_cold_build_ms` | Project walk and stylesheet extraction with an empty cache on a utility worker | Informational |
+
+The editor scroll phase also samples 300 submitted frames that move the
+viewport with visible colour swatches. After the Structure and index phases,
+the driver types a hex digit and backspaces inside a displayed colour for 100
+keys. The keystroke endpoint is the first submitted frame for the new document
+version with visible swatches.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_swatch_scroll_frame_p95` | Draw start to submission with visible swatches during CSS scrolling, nearest-rank p95 | Informational |
+| `web_swatch_keystroke_p95` | Key input to submission with visible CSS swatches, nearest-rank p95 | Informational |
+
+If either result exceeds its matching approved editor target of 10 ms,
+propose a dedicated swatch target. The approved targets remain in
+`scripts/perf-targets.txt`.
+
+The picker phase drags the hue control for 300 submitted frames. Each sampled
+frame paints the updated picker after one live document edit.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_picker_drag_frame_p95` | Draw start to submission during live hue dragging, nearest-rank p95 | Informational |
+
+The Tailwind phase opens the regular completion popup with 20,000 seeded
+colour items. It measures 100 editor keystrokes that filter those items and
+300 submitted frames that move the virtual list.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_tailwind_completion_filter_p95` | Keystroke to submitted filtered list for a new query revision, nearest-rank p95 | Informational |
+| `web_tailwind_completion_scroll_frame_p95` | Draw start to submission for frames with changed list offset, nearest-rank p95 | Informational |
+
+If filter p95 exceeds the existing 50 ms completion target, propose a
+dedicated Tailwind target.
+
+The HTML phase alternates 50 opening-tag completions with 50 edits that
+mirror a tag name in `perf/large.html`. Each sample requires a submitted
+frame with the resulting tag pair.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_tag_keystroke_p95` | Tag keystroke to the first submitted frame for the resulting document version, nearest-rank p95 | Informational |
+
+The Emmet phase presses Tab 100 times in `perf/large.html`. Fifty presses
+expand `div.foo`, and fifty fall through to indentation.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_emmet_tab_p95` | Tab to the first submitted frame with the expected expansion or indentation, nearest-rank p95 | Informational |

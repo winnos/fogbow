@@ -1,0 +1,10 @@
+:root {
+  --accent: #6699ff;
+}
+
+.card {
+  color: var(--accent);
+  background: rgba(20, 40, 60, 0.5);
+  border: 1px solid hsl(210 50% 40%);
+  outline-color: rebeccapurple;
+}

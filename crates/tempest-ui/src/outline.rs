@@ -32,6 +32,7 @@ pub(crate) struct Host {
     entries: HashMap<DocumentKey, Entry>,
     cache: Outlines,
     measurement: Option<MeasurementOutline>,
+    pub(crate) web: crate::web_outline::WebOutlines,
 }
 
 struct MeasurementOutline {
@@ -53,6 +54,7 @@ struct Entry {
 
 impl Host {
     pub(crate) fn edited(&mut self, key: &DocumentKey, old: &Range<usize>, new: &Range<usize>) {
+        self.web.edited(key, old, new);
         if let Some(owned) = &mut self.measurement
             && &owned.key == key
         {
@@ -104,6 +106,7 @@ impl Foundation {
             self.outline = Host {
                 generation,
                 measurement: self.outline.measurement.take(),
+                web: std::mem::take(&mut self.outline.web),
                 ..Host::default()
             };
         }
@@ -119,6 +122,9 @@ impl Foundation {
         let (previous_document, was_wanted) =
             std::mem::replace(&mut self.outline.last_sync, (active, wanted));
         if !wanted {
+            return;
+        }
+        if self.sync_web_outline(cx) {
             return;
         }
         let Some(generation) = generation else {
@@ -271,6 +277,9 @@ impl Foundation {
             && Some(&owned.key) == doc.key()
         {
             return (Status::Ready, Some(&owned.outline));
+        }
+        if let Some(web) = self.active_web_outline(doc) {
+            return web;
         }
         let Some(key) = doc.key().filter(|_| {
             crate::lsp::server_language(doc).is_some()

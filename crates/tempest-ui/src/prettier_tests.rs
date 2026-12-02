@@ -920,7 +920,7 @@ fn a_declared_prettier_never_runs_for_unsupported_languages(cx: &mut TestAppCont
     with_prettier(cx, |work, fixture| {
         work.write("package.json", DECLARED);
         local_tool(&fixture.root, "prettier", FORMAT);
-        for (name, text) in [("style.css", "a{color:red}\n"), ("notes.md", "#  Title\n")] {
+        for (name, text) in [("data.yaml", "a:   1\n"), ("notes.md", "#  Title\n")] {
             let id = open(work, name, text);
             assert!(
                 !work.read(|view, _| view.action_context().can_reformat),

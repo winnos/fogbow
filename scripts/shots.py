@@ -41,6 +41,11 @@ def scene_project(scene, directory):
         (project / 'node_modules').symlink_to(ROOT / 'fixtures' / 'ts-sample' / 'node_modules',
                                              target_is_directory=True)
         return project
+    if scene.startswith('web-'):
+        ignore = None if scene.endswith('-live') else shutil.ignore_patterns('node_modules')
+        fixture = 'tailwind-v4' if scene.startswith('web-tailwind-') else 'web-sample'
+        return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
+                               symlinks=True, ignore=ignore)
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 

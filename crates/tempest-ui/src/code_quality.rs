@@ -21,6 +21,7 @@ pub(crate) struct CodeQuality {
     pub(crate) eslint: Eslint,
     pub(crate) notice: Option<(String, Option<Task<()>>)>,
     pub(crate) prettier: crate::reformat::PrettierDeclarations,
+    pub(crate) stylelint: crate::stylelint::Stylelint,
 }
 
 struct Process {
@@ -64,6 +65,7 @@ impl CodeQuality {
             })
             .collect();
         exits.extend(self.eslint.stop().map(FutureExt::boxed));
+        exits.extend(self.stylelint.stop().map(FutureExt::boxed));
         exits
     }
 }

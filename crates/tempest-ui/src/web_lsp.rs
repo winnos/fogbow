@@ -1,0 +1,647 @@
+//! Owns the web language sessions and their editor-side document state.
+use crate::{
+    foundation::Foundation,
+    state::{
+        documents::{Document, DocumentId},
+        lsp::{Answer, Command, Environment, Event, Session, Status},
+        web_lsp::primary,
+    },
+};
+use gpui::{BackgroundExecutor, Context, Task};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+use tempest_lsp::{
+    lifecycle::{ServerId, State},
+    rpc::Error,
+    web::ServerKind,
+};
+use tempest_project::DocumentKey;
+use tokio::sync::oneshot;
+
+type Reply = Result<Result<Answer, Error>, oneshot::error::RecvError>;
+pub(crate) type Incoming = oneshot::Receiver<Result<Answer, Error>>;
+
+pub(crate) async fn receive_with_tailwind<A>(
+    [primary, tailwind]: [Option<Incoming>; 2],
+    executor: &BackgroundExecutor,
+    decode: impl Fn(Reply) -> Option<A>,
+    has_primary_content: impl Fn(&A) -> bool,
+) -> (Option<A>, Option<A>) {
+    use futures::future::{Either, select};
+    let primary = match primary {
+        Some(incoming) => decode(incoming.await),
+        None => None,
+    };
+    let tailwind = match tailwind {
+        Some(incoming) if primary.as_ref().is_some_and(has_primary_content) => {
+            let deadline = executor.timer(std::time::Duration::from_millis(250));
+            match select(incoming, deadline).await {
+                Either::Left((reply, _)) => decode(reply),
+                Either::Right(_) => None,
+            }
+        }
+        Some(incoming) => decode(incoming.await),
+        None => None,
+    };
+    (primary, tailwind)
+}
+
+#[derive(Default)]
+pub(crate) struct Host {
+    sessions: HashMap<ServerKind, WebSession>,
+    restarting: Vec<ServerKind>,
+    pub(crate) widget: crate::web_status::Widget,
+    pub(crate) scene_status: Option<(ServerKind, State)>,
+    pub(crate) seeded_features: bool,
+    pub(crate) tailwind: crate::tailwind::Detection,
+    pub(crate) unknown_classes: crate::tailwind_unknown::Host,
+    pub(crate) settings_scroll: gpui::ScrollHandle,
+}
+
+impl Host {
+    pub(crate) fn diagnostic_servers(&self) -> Vec<ServerId> {
+        self.sessions
+            .values()
+            .filter_map(|web| web.status.server)
+            .chain(std::iter::once(crate::state::tailwind_unknown::SERVER))
+            .collect()
+    }
+}
+
+struct WebSession {
+    session: Session,
+    status: Status,
+    attached: HashMap<DocumentId, DocumentKey>,
+    versions: HashMap<DocumentKey, (u64, i32)>,
+    published: HashMap<DocumentKey, u64>,
+    resync: HashSet<DocumentId>,
+    events: Task<()>,
+}
+
+impl WebSession {
+    fn start(
+        kind: ServerKind,
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+        cx: &mut Context<Foundation>,
+    ) -> Self {
+        let (session, mut incoming) = Session::start_web(kind, root, trusted, environment);
+        let events = cx.spawn(async move |this, cx| {
+            while let Some(event) = incoming.recv().await {
+                if this
+                    .update(cx, |this, cx| {
+                        this.receive_web_language_event(kind, event, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let mut status = Status::default();
+        status.state = Some(State::Starting);
+        Self {
+            session,
+            status,
+            attached: HashMap::new(),
+            versions: HashMap::new(),
+            published: HashMap::new(),
+            resync: HashSet::new(),
+            events,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "web_lsp_tests.rs"]
+mod web_lsp_tests;
+
+fn remove_diagnostics(doc: &mut Document, server: ServerId) {
+    for store in [&mut doc.diagnostics, &mut doc.held] {
+        if store.entries.iter().any(|entry| entry.server == server) {
+            store.remove_server(server);
+        }
+    }
+}
+
+fn web_language(
+    doc: &Document,
+    kind: ServerKind,
+    trusted: bool,
+    canonical_root: Option<&Path>,
+) -> Option<&'static str> {
+    if kind == ServerKind::Tailwind {
+        let key = doc.key()?;
+        if !trusted || !canonical_root.is_some_and(|root| key.path().starts_with(root)) {
+            return None;
+        }
+        crate::state::tailwind::language(&doc.path)
+    } else {
+        primary(&doc.path)
+            .filter(|(primary, _)| *primary == kind)
+            .map(|(_, language)| language)
+    }
+}
+
+impl Foundation {
+    pub(crate) fn sync_web_language_servers(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        self.sync_tailwind_detection(cx);
+        self.sync_web_documents(trusted, None, cx);
+        self.sync_tailwind_unknown_classes(cx);
+    }
+
+    pub(crate) fn sync_web_document_for_action(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.power_save()
+            && !self.lsp_shutdown_started
+            && let Some(trusted) = self.server_trust()
+        {
+            self.sync_web_documents(trusted, Some(id), cx);
+        }
+    }
+
+    fn sync_web_documents(
+        &mut self,
+        trusted: bool,
+        requested: Option<DocumentId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.web_language_restart_running() || self.project_switch_waiting {
+            return;
+        }
+        let Some(root) = &self.project_root else {
+            return;
+        };
+        let canonical_root = self.canonical_file_operation_root.as_deref();
+        let power_save = self.power_save();
+        let tailwind = self.web_lsp.sessions.contains_key(&ServerKind::Tailwind);
+        let eligible = |doc: &Document, kind| web_language(doc, kind, trusted, canonical_root);
+        for (&kind, web) in &mut self.web_lsp.sessions {
+            web.attached.retain(|&id, key| {
+                if let Some(doc) = self.documents.get_mut(id) {
+                    if doc.web_edits.is_some()
+                        && doc.key() == Some(key)
+                        && eligible(doc, kind).is_some()
+                        && doc.mode.language_features_enabled()
+                        && doc.valid_utf8
+                    {
+                        return true;
+                    }
+                    if let Some(server) = web.status.server {
+                        remove_diagnostics(doc, server);
+                    }
+                }
+                web.session.send(Command::Close(key.clone()));
+                web.versions.remove(key);
+                web.published.remove(key);
+                web.resync.remove(&id);
+                false
+            });
+        }
+
+        for doc in &mut self.documents.tabs {
+            if power_save && requested != Some(doc.id) {
+                continue;
+            }
+            let Some(key) = doc.key().cloned() else {
+                doc.web_edits = None;
+                continue;
+            };
+            if !doc.mode.language_features_enabled() || !doc.valid_utf8 || doc.buffer.is_none() {
+                doc.web_edits = None;
+                continue;
+            }
+            let kinds = primary(&doc.path)
+                .map(|(kind, _)| kind)
+                .into_iter()
+                .chain(tailwind.then_some(ServerKind::Tailwind));
+            let mut attached = false;
+            for kind in kinds {
+                let Some(language) = eligible(doc, kind) else {
+                    continue;
+                };
+                let web = match self.web_lsp.sessions.entry(kind) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(_) if power_save => continue,
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(WebSession::start(
+                            kind,
+                            root.clone(),
+                            trusted,
+                            self.lsp_environment.clone(),
+                            cx,
+                        ))
+                    }
+                };
+                if web.attached.contains_key(&doc.id) && !self.rename.holds(doc.id) {
+                    if !power_save
+                        && web.resync.remove(&doc.id)
+                        && let Some(buffer) = doc.server_snapshot()
+                    {
+                        web.session.send(Command::Resync {
+                            key: key.clone(),
+                            buffer,
+                            version: doc.version,
+                        });
+                    } else if let Some(pending) = &doc.web_edits
+                        && !pending.is_empty()
+                    {
+                        web.session.send(Command::Change {
+                            key: key.clone(),
+                            records: pending.clone(),
+                            version: doc.version,
+                        });
+                    }
+                } else if !self.rename.holds(doc.id)
+                    && let Some(buffer) = doc.server_snapshot()
+                {
+                    web.session.send(Command::Open {
+                        key: key.clone(),
+                        language: language.into(),
+                        buffer,
+                        version: doc.version,
+                    });
+                    web.attached.insert(doc.id, key.clone());
+                }
+                attached = true;
+            }
+            if attached {
+                if !self.rename.holds(doc.id) {
+                    doc.web_edits.get_or_insert_with(Vec::new).clear();
+                }
+            } else {
+                doc.web_edits = None;
+            }
+        }
+    }
+
+    pub(crate) fn set_web_validation_power_save(&mut self, on: bool) {
+        for (&kind, web) in &mut self.web_lsp.sessions {
+            web.session.send(Command::ConfigureWeb(
+                tempest_lsp::web::validation_settings(kind, !on),
+            ));
+            web.published.clear();
+            if !on {
+                web.resync.extend(web.attached.keys().copied());
+            }
+            if on && let Some(server) = web.status.server {
+                for doc in &mut self.documents.tabs {
+                    remove_diagnostics(doc, server);
+                }
+            }
+        }
+        if on {
+            self.validate_diagnostic_hover();
+            self.sync_problems_window();
+        }
+    }
+
+    pub(crate) fn start_detected_tailwind(&mut self, cx: &mut Context<Self>) {
+        let kind = ServerKind::Tailwind;
+        if !self.web_lsp.tailwind.detected
+            || self.server_trust() != Some(true)
+            || self.power_save()
+            || self.web_language_restart_running()
+        {
+            return;
+        }
+        if let Some(root) = self.project_root.clone() {
+            self.web_lsp.sessions.entry(kind).or_insert_with(|| {
+                WebSession::start(kind, root, true, self.lsp_environment.clone(), cx)
+            });
+        }
+    }
+
+    pub(crate) fn notify_tailwind_watched_files(&mut self, changes: Vec<serde_json::Value>) {
+        self.invalidate_tailwind_unknown_classes();
+        if let Some(tailwind) = self.web_lsp.sessions.get(&ServerKind::Tailwind) {
+            tailwind.session.send(Command::WatchedFiles(changes));
+        }
+    }
+
+    pub(crate) fn notify_web_document_saved(&self, id: DocumentId) {
+        for web in self.web_lsp.sessions.values() {
+            if let Some(key) = web.attached.get(&id) {
+                web.session.send(Command::Save(key.clone()));
+            }
+        }
+    }
+
+    pub(crate) fn retire_web_language_server(&mut self, kind: ServerKind, cx: &mut Context<Self>) {
+        let Some(web) = self.web_lsp.sessions.remove(&kind) else {
+            return;
+        };
+        if kind == ServerKind::Tailwind {
+            self.invalidate_tailwind_unknown_classes();
+        }
+        self.web_lsp.restarting.push(kind);
+        if let Some(server) = web.status.server {
+            for doc in &mut self.documents.tabs {
+                remove_diagnostics(doc, server);
+            }
+        }
+        self.close_completion();
+        self.stop_hover_documentation();
+        drop(web.events);
+        let exit = crate::project_switch::track_shutdown(web.session, cx);
+        self.sync_problems_window();
+        cx.spawn(async move |this, cx| {
+            exit.await;
+            let _ = this.update(cx, |this, cx| {
+                this.web_lsp.restarting.retain(|entry| *entry != kind);
+                if this.pending_project.is_none()
+                    && !this.project_switch_waiting
+                    && !this.quit_started
+                {
+                    this.sync_language_server(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn receive_web_language_event(
+        &mut self,
+        kind: ServerKind,
+        event: Event,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == ServerKind::Tailwind
+            && matches!(&event, Event::State { .. })
+            && self
+                .documents
+                .active()
+                .is_some_and(|doc| crate::state::tailwind::language(&doc.path).is_some())
+        {
+            if !matches!(
+                &event,
+                Event::State {
+                    state: State::Ready { .. },
+                    ..
+                }
+            ) {
+                self.close_completion();
+            }
+            self.stop_hover_documentation();
+        }
+        let power_save = self.power_save();
+        let Some(web) = self.web_lsp.sessions.get_mut(&kind) else {
+            return;
+        };
+        web.status.update(&event);
+        match event {
+            Event::State { server, state, .. } => {
+                if !matches!(state, State::Ready { .. }) {
+                    web.versions.clear();
+                    web.published.clear();
+                    for doc in &mut self.documents.tabs {
+                        remove_diagnostics(doc, server);
+                    }
+                }
+            }
+            Event::Synced {
+                key,
+                local,
+                protocol,
+                ..
+            } if web.attached.values().any(|attached| attached == &key) => {
+                web.versions.insert(key, (local, protocol));
+            }
+            Event::Diagnostics {
+                batch,
+                key,
+                local,
+                buffer,
+                encoding,
+            } => {
+                if power_save {
+                    return;
+                }
+                let Some(doc) =
+                    self.documents.tabs.iter().find(|doc| {
+                        doc.key() == Some(&key) && web.attached.get(&doc.id) == Some(&key)
+                    })
+                else {
+                    return;
+                };
+                if batch.version.is_some() && local != doc.version {
+                    return;
+                }
+                web.published.insert(key.clone(), doc.version);
+                if kind == ServerKind::Tailwind {
+                    self.tailwind_unknown_project_published(doc.id);
+                }
+                self.receive_diagnostics(key, batch, local, buffer, encoding);
+            }
+            Event::Error(error) => eprintln!("tempest-web-lsp-failed ({kind:?}): {error}"),
+            _ => return,
+        }
+        if kind == ServerKind::Tailwind {
+            if self
+                .web_server_state(kind)
+                .is_some_and(|state| !matches!(state, State::Ready { .. }))
+            {
+                self.invalidate_tailwind_unknown_classes();
+            }
+            self.sync_tailwind_unknown_classes(cx);
+        }
+        cx.notify();
+    }
+
+    /// The active web document has diagnostics for its snapshot and no outstanding UI request.
+    pub fn web_lsp_settled(&self) -> bool {
+        self.completion_requests_settled()
+            && self.hover_request.is_none()
+            && self.documents.active().is_some_and(|doc| {
+                primary(&doc.path)
+                    .and_then(|(kind, _)| self.web_lsp.sessions.get(&kind))
+                    .is_some_and(|web| {
+                        web.status.connection.is_some()
+                            && web.attached.get(&doc.id).is_some_and(|key| {
+                                web.versions
+                                    .get(key)
+                                    .is_some_and(|&(local, _)| local == doc.version)
+                                    && web.published.get(key) == Some(&doc.version)
+                            })
+                    })
+            })
+    }
+
+    pub(crate) fn take_web_language_servers_for_shutdown(&mut self) -> Vec<Session> {
+        self.invalidate_tailwind_unknown_classes();
+        self.web_lsp
+            .sessions
+            .drain()
+            .map(|(_, web)| {
+                drop(web.events);
+                web.session
+            })
+            .collect()
+    }
+}
+
+impl Foundation {
+    pub(crate) fn web_server_state(&self, kind: ServerKind) -> Option<&State> {
+        if let Some((scene_kind, state)) = &self.web_lsp.scene_status
+            && *scene_kind == kind
+        {
+            return Some(state);
+        }
+        if self.web_lsp.restarting.contains(&kind) {
+            static STARTING: State = State::Starting;
+            return Some(&STARTING);
+        }
+        self.web_lsp.sessions.get(&kind)?.status.state.as_ref()
+    }
+
+    pub(crate) fn web_language_restart_running(&self) -> bool {
+        !self.web_lsp.restarting.is_empty()
+    }
+
+    pub(crate) fn web_servers_restartable(&self) -> bool {
+        !self.lsp_shutdown_started
+            && !self.quit_started
+            && self.pending_project.is_none()
+            && !self.project_switch_waiting
+            && self.server_trust().is_some()
+            && !self.web_lsp.sessions.is_empty()
+    }
+
+    pub(crate) fn restart_web_language_servers(&mut self, cx: &mut Context<Self>) {
+        if !self.web_servers_restartable() {
+            return;
+        }
+        self.commit_composition();
+        self.web_lsp.restarting = self.web_lsp.sessions.keys().copied().collect();
+        for doc in &mut self.documents.tabs {
+            for server in self
+                .web_lsp
+                .sessions
+                .values()
+                .filter_map(|web| web.status.server)
+            {
+                remove_diagnostics(doc, server);
+            }
+            doc.web_edits = None;
+        }
+        let exits = self
+            .take_web_language_servers_for_shutdown()
+            .into_iter()
+            .map(|session| crate::project_switch::track_shutdown(session, cx))
+            .collect::<Vec<_>>();
+        self.sync_problems_window();
+        cx.spawn(async move |this, cx| {
+            futures::future::join_all(exits).await;
+            let _ = this.update(cx, |this, cx| {
+                this.web_lsp.restarting.clear();
+                if this.pending_project.is_none()
+                    && !this.project_switch_waiting
+                    && !this.quit_started
+                {
+                    this.sync_language_server(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Foundation {
+    pub(crate) fn web_document_server(
+        &self,
+        id: DocumentId,
+    ) -> Option<(
+        &Session,
+        &tempest_lsp::lifecycle::Connection,
+        &DocumentKey,
+        ServerId,
+    )> {
+        let (kind, _) = primary(&self.documents.get(id)?.path)?;
+        self.web_document_server_for(id, kind)
+    }
+
+    pub(crate) fn web_document_server_for(
+        &self,
+        id: DocumentId,
+        kind: ServerKind,
+    ) -> Option<(
+        &Session,
+        &tempest_lsp::lifecycle::Connection,
+        &DocumentKey,
+        ServerId,
+    )> {
+        if self.lsp_shutdown_started
+            || (kind == ServerKind::Tailwind && self.server_trust() != Some(true))
+        {
+            return None;
+        }
+        let doc = self.documents.get(id)?;
+        let web = self.web_lsp.sessions.get(&kind)?;
+        let key = doc.key()?;
+        let attached = doc.web_edits.is_some() && web.attached.get(&id) == Some(key);
+        let available_on_request = self.power_save()
+            && doc.buffer.is_some()
+            && web_language(
+                doc,
+                kind,
+                self.server_trust() == Some(true),
+                self.canonical_file_operation_root.as_deref(),
+            )
+            .is_some();
+        ((attached || available_on_request)
+            && doc.valid_utf8
+            && doc.mode.language_features_enabled())
+        .then_some((
+            &web.session,
+            web.status.connection.as_ref()?,
+            key,
+            web.status.server?,
+        ))
+    }
+
+    pub(crate) fn synced_tailwind_document(
+        &self,
+        doc: &Document,
+    ) -> Option<(&tempest_lsp::lifecycle::Connection, &DocumentKey, ServerId)> {
+        let (_, connection, key, server) = self.tailwind_document_server(doc.id)?;
+        let web = self.web_lsp.sessions.get(&ServerKind::Tailwind)?;
+        (matches!(web.status.state, Some(State::Ready { .. }))
+            && web
+                .versions
+                .get(key)
+                .is_some_and(|&(local, _)| local == doc.version))
+        .then_some((connection, key, server))
+    }
+}
+
+pub(crate) const SCENE_GENERATION: u64 = u64::MAX;
+
+impl Foundation {
+    pub(crate) fn web_language_action_context(
+        &self,
+        context: &mut crate::state::actions::ActionContext,
+    ) {
+        if let Some(id) = self.documents.active {
+            context.can_web_complete = !context.symbol_rename_active
+                && (self.web_document_server(id).is_some()
+                    || self.tailwind_document_server(id).is_some())
+                && self.completion_options(id).is_some();
+            context.can_web_hover = self.web_hover_available(id);
+        }
+    }
+
+    pub(crate) fn web_feature_identity(&self, id: DocumentId) -> Option<(u64, u64)> {
+        if self.web_lsp.seeded_features {
+            return Some((0, SCENE_GENERATION));
+        }
+        let (_, connection, _, server) = self
+            .web_document_server(id)
+            .or_else(|| self.tailwind_document_server(id))?;
+        Some((server.0, connection.generation))
+    }
+}

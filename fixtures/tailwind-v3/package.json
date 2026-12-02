@@ -1,0 +1,9 @@
+{
+  "name": "tempest-tailwind-v3",
+  "private": true,
+  "devDependencies": {
+    "@tailwindcss/language-server": "0.16.0",
+    "@tailwindcss/typography": "0.5.20",
+    "tailwindcss": "3.4.19"
+  }
+}

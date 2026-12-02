@@ -192,8 +192,26 @@ impl Documents {
             .as_ref()
             .map_or(Encoding::Utf16, |connection| connection.encoding);
         let (buffer, changes) = content_changes(record, encoding)?;
+        self.send_change(key, buffer, changes).await
+    }
+
+    /// Revalidate an attached document with a full-text change.
+    pub async fn resync(&mut self, key: &DocumentKey, buffer: Buffer) -> Result<i32, Error> {
+        let changes = vec![json!({"text": buffer.to_string()})];
+        self.send_change(key, buffer, changes).await
+    }
+
+    async fn send_change(
+        &mut self,
+        key: &DocumentKey,
+        buffer: Buffer,
+        changes: Vec<Value>,
+    ) -> Result<i32, Error> {
         let version = self.next_version()?;
-        let doc = self.documents.get_mut(key).unwrap();
+        let doc = self
+            .documents
+            .get_mut(key)
+            .ok_or_else(|| Error::Protocol("document is not attached".into()))?;
         doc.buffer = buffer;
         doc.version = version;
         if let Some(connection) = &self.connection {

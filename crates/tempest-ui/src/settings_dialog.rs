@@ -8,7 +8,7 @@ use crate::{
         code_style::{Formatter, Row, rows},
         focus::FocusRegion,
         measurement::Target,
-        settings_dialog::{Page, SettingsDialog},
+        settings_dialog::{Group, Page, SettingsDialog},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
@@ -81,6 +81,7 @@ impl Foundation {
                     ))
                 },
             )
+            .map(|el| self.register_web_language_actions(el, context, cx))
     }
 
     pub fn open_settings_dialog(
@@ -211,6 +212,7 @@ impl Foundation {
             Page::CodeStyle => self.code_style_page(a),
             Page::VersionControl => self.version_control_page(a, cx),
             Page::PostfixTemplates => self.settings_postfix_page(a, cx),
+            Page::WebLanguages => self.web_settings_page(a, cx),
         };
         Some(
             div()
@@ -258,17 +260,31 @@ impl Foundation {
                                         .border(length(s.border.hairline))
                                         .border_color(color(c.border_subtle))
                                         .overflow_y_scroll()
-                                        .child(settings_group(dialog, Page::CodeStyle, a, cx))
                                         .child(settings_group(
                                             dialog,
-                                            Page::TypeScriptServer,
+                                            Group::Editor,
+                                            &[Page::CodeStyle],
                                             a,
                                             cx,
                                         ))
-                                        .child(settings_group(dialog, Page::VersionControl, a, cx))
                                         .child(settings_group(
                                             dialog,
-                                            Page::PostfixTemplates,
+                                            Group::Languages,
+                                            &[Page::TypeScriptServer, Page::WebLanguages],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::VersionControl,
+                                            &[Page::VersionControl],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Completion,
+                                            &[Page::PostfixTemplates],
                                             a,
                                             cx,
                                         )),
@@ -279,6 +295,9 @@ impl Foundation {
                                         .flex_1()
                                         .min_w(length(s.space.step_0))
                                         .overflow_y_scroll()
+                                        .when(dialog.page == Page::WebLanguages, |content| {
+                                            content.track_scroll(&self.web_lsp.settings_scroll)
+                                        })
                                         .child(page),
                                 ),
                         )
@@ -719,39 +738,20 @@ pub(crate) fn page_heading(title: &'static str, a: &ThemeAdapter) -> Div {
 
 fn settings_group(
     dialog: &SettingsDialog,
-    page: Page,
+    group: Group,
+    pages: &[Page],
     a: &ThemeAdapter,
     cx: &Context<Foundation>,
 ) -> Div {
-    let (group, group_id, title, page_id) = match page {
-        Page::CodeStyle => (
-            "Editor",
-            "settings-editor-group",
-            "Code Style",
-            "settings-code-style",
-        ),
-        Page::TypeScriptServer => (
-            "Languages",
-            "settings-languages-group",
-            "TypeScript Server",
-            "settings-typescript-server",
-        ),
-        Page::VersionControl => (
-            "Version Control",
-            "settings-version-control-group",
-            "Version Control",
-            "settings-version-control",
-        ),
-        Page::PostfixTemplates => (
-            "Completion",
-            "settings-completion-group",
-            "Postfix Templates",
-            "settings-postfix-templates",
-        ),
+    let (title, group_id) = match group {
+        Group::Editor => ("Editor", "settings-editor-group"),
+        Group::Languages => ("Languages", "settings-languages-group"),
+        Group::VersionControl => ("Version Control", "settings-version-control-group"),
+        Group::Completion => ("Completion", "settings-completion-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
-    let expanded = dialog.group_expanded(page);
+    let expanded = dialog.group_expanded(group);
     div()
         .child(
             div()
@@ -768,7 +768,7 @@ fn settings_group(
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(dialog) = &mut this.settings_dialog {
-                        dialog.toggle_group(page);
+                        dialog.toggle_group(group);
                         cx.notify();
                     }
                 }))
@@ -783,10 +783,17 @@ fn settings_group(
                         .flex_shrink_0()
                         .text_color(color(c.text_muted)),
                 )
-                .child(group),
+                .child(title),
         )
         .when(expanded, |el| {
-            el.child(
+            el.children(pages.iter().copied().map(|page| {
+                let (title, page_id) = match page {
+                    Page::CodeStyle => ("Code Style", "settings-code-style"),
+                    Page::TypeScriptServer => ("TypeScript Server", "settings-typescript-server"),
+                    Page::VersionControl => ("Version Control", "settings-version-control"),
+                    Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
+                    Page::WebLanguages => ("Web Languages", "settings-web-languages"),
+                };
                 div()
                     .id(page_id)
                     .debug_selector(move || page_id.into())
@@ -808,12 +815,12 @@ fn settings_group(
                         this.reset_caret(cx);
                         window.notify_text_input_changed(&this.focus_handle);
                     }))
-                    .child(title),
-            )
+                    .child(title)
+            }))
         })
 }
 
-fn settings_button(
+pub(crate) fn settings_button(
     id: &'static str,
     title: &'static str,
     enabled: bool,

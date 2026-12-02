@@ -112,6 +112,13 @@ impl Scheduler {
             .is_some_and(|doc| doc.key == *key && doc.configured)
     }
 
+    pub(crate) fn settled(&self, id: DocumentId, key: &DocumentKey, version: u64) -> bool {
+        !self.running
+            && self.documents.get(&id).is_some_and(|doc| {
+                doc.key == *key && doc.last_linted_version == Some(version) && doc.due.is_none()
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn is_running(&self) -> bool {
         self.running

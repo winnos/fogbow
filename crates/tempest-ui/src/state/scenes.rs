@@ -91,6 +91,7 @@ pub enum Step {
     UntrackedStatusNote,
     Analysis(AnalysisScene),
     RefactorGen(super::refactor_gen_scenes::RefactorGenScene),
+    Web(super::web_scenes::WebScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3619,6 +3620,362 @@ pub const SCENES: &[Scene] = &[
             Step::ShowShell,
             Step::MainTree,
             Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ReactConvertRefused),
+        ],
+    },
+    Scene {
+        name: "web-css-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssHighlight),
+        ],
+    },
+    Scene {
+        name: "web-scss-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ScssHighlight),
+        ],
+    },
+    Scene {
+        name: "web-less-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::LessHighlight),
+        ],
+    },
+    Scene {
+        name: "web-html-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlHighlight),
+        ],
+    },
+    Scene {
+        name: "perf-web",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "web-css-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssDiagnostics),
+        ],
+    },
+    Scene {
+        name: "web-status-css-ready",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssStatusReady),
+        ],
+    },
+    Scene {
+        name: "web-status-not-installed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::StatusNotInstalled),
+        ],
+    },
+    Scene {
+        name: "web-settings-languages",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::SettingsLanguages),
+        ],
+    },
+    Scene {
+        name: "web-css-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssStructure),
+        ],
+    },
+    Scene {
+        name: "web-html-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlStructure),
+        ],
+    },
+    Scene {
+        name: "web-css-definition-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssDefinitionChooser),
+        ],
+    },
+    Scene {
+        name: "web-css-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssCompletion),
+        ],
+    },
+    Scene {
+        name: "web-html-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlCompletion),
+        ],
+    },
+    Scene {
+        name: "web-css-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssHover),
+        ],
+    },
+    Scene {
+        name: "web-css-completion-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::CssCompletionLive),
+        ],
+    },
+    Scene {
+        name: "web-color-swatches-css",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorSwatchesCss),
+        ],
+    },
+    Scene {
+        name: "web-color-swatches-ts",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorSwatchesTs),
+        ],
+    },
+    Scene {
+        name: "web-color-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorPicker),
+        ],
+    },
+    Scene {
+        name: "web-color-picker-alpha",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorPickerAlpha),
+        ],
+    },
+    Scene {
+        name: "web-color-picker-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorPickerTelex),
+        ],
+    },
+    Scene {
+        name: "web-tailwind-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::TailwindCompletion),
+        ],
+    },
+    Scene {
+        name: "web-tailwind-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::TailwindHover),
+        ],
+    },
+    Scene {
+        name: "web-tailwind-apply-diagnostic",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::TailwindApplyDiagnostic),
+        ],
+    },
+    Scene {
+        name: "web-tailwind-unknown-class",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::TailwindUnknownClass),
+        ],
+    },
+    Scene {
+        name: "web-stylelint-problems",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::StylelintProblems),
+        ],
+    },
+    Scene {
+        name: "web-stylelint-actions",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::StylelintActions),
+        ],
+    },
+    Scene {
+        name: "web-stylelint-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::StylelintLive),
+        ],
+    },
+    Scene {
+        name: "web-html-auto-close",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlAutoClose),
+        ],
+    },
+    Scene {
+        name: "web-html-tag-rename",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlTagRename),
+        ],
+    },
+    Scene {
+        name: "web-emmet-html-before",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetHtmlBefore),
+        ],
+    },
+    Scene {
+        name: "web-emmet-html",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetHtml),
+        ],
+    },
+    Scene {
+        name: "web-emmet-jsx-before",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetJsxBefore),
+        ],
+    },
+    Scene {
+        name: "web-emmet-jsx",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetJsx),
+        ],
+    },
+    Scene {
+        name: "web-emmet-css",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetCss),
+        ],
+    },
+    Scene {
+        name: "web-emmet-error",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetError),
         ],
     },
 ];

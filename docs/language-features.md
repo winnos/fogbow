@@ -42,6 +42,7 @@ tooltips show the effective bindings.
 | `ExtractComponent` | Unbound | Extract a JSX selection into a React component |
 | `ConvertToFunctionComponent` | Unbound | Convert a supported React class to a function component |
 | `ConvertToClassComponent` | Unbound | Convert a hook-free React function to a class component |
+| `RestartWebLanguageServers` | Unbound | Restart web servers from the status menu or Command Palette (⇧⌘P) |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -713,3 +714,169 @@ code that depends on component-scope `this`, `arguments` or `new.target` are als
 
 Run the commands from a writable file in project source. If the source snapshot or syntax is
 unavailable, rerun the action from the active editor.
+
+## Web languages
+
+Tempest highlights CSS (`.css`), SCSS (`.scss`), Less (`.less`), and HTML
+(`.html` and `.htm`) when you open a file. Stylesheets highlight selectors,
+properties, values, and at-rules, including SCSS and Less variables. HTML
+highlights tags, attributes, attribute values, and comments.
+
+The editor's line and block comment commands support SCSS and Less.
+
+## CSS and HTML language servers
+
+Install both servers with one npm command.
+
+```sh
+npm i -g vscode-langservers-extracted
+```
+
+For a reproducible install, use `npm i -g vscode-langservers-extracted@4.10.0`.
+The package provides `vscode-css-language-server` for CSS, SCSS and Less,
+and `vscode-html-language-server` for HTML.
+
+In a trusted folder, Tempest first checks the project's `node_modules/.bin`
+for the matching server, then checks the app's PATH. In an untrusted folder,
+it uses a PATH executable and Node.js from outside the project. It also
+removes project directories from PATH and clears `NODE_OPTIONS` and
+`NODE_PATH` before launching the server. Finder and Dock launches have a
+shorter PATH. See the [Tempest.app setup note](../README.md#tempestapp) for
+launching with your terminal's PATH.
+
+Syntax highlighting and editing work without a server, including the line
+and block comment commands in SCSS and Less. When the CSS server is running,
+diagnostics such as unknown properties appear in the editor and Problems.
+
+Click the **CSS** or **HTML** status segment to see the server's state and any
+discovery reason. After installing a server, use **Restart Web Language
+Servers** to check again. **Web Languages Settings…** opens the status
+overview under **Languages → Web Languages**.
+
+### Structure and Go to Definition for stylesheets
+
+The Structure tool window and breadcrumbs use tree-sitter for CSS, SCSS, Less
+and HTML, including when a language server offers document symbols. Stylesheet
+rows include selectors, nested rules, at-rule blocks, custom properties,
+variables, mixins, SCSS functions and placeholders. HTML shows the element
+hierarchy with labels such as `main#content.card`. Power Save holds outline
+updates from edits until save.
+
+F12 finds stylesheet definitions for classes, custom properties, SCSS
+variables, mixins and placeholders, and Less variables and mixins. Class
+tokens in HTML `class` and static JSX `className` values also resolve. Tempest
+searches the current file first, then local `@use`, `@import` and `@forward`
+targets, then the project. A qualified SCSS reference searches the module
+named by its `@use` namespace. Tempest recognises Sass partials and directory
+index files. When a search tier has multiple targets, the chooser lists
+their project-relative paths. A stylesheet with no local result can use
+the CSS language server. JSX without a stylesheet target falls through to
+TypeScript navigation.
+
+F12 builds or refreshes the index on a cancellable utility worker. Open dirty
+stylesheets supply their buffer contents. The walk respects `.gitignore` and
+skips symlinks, `node_modules` and common build output directories. Sass
+`pkg:` imports, remote imports and Less plugins are outside the local index.
+
+### Web completion, hover and formatting
+
+Trigger Completion (⌃Space) opens suggestions from the CSS server in CSS, SCSS
+and Less, or from the HTML server in HTML. The editor also opens suggestions
+automatically when completion is enabled and the server recognizes the typed
+character or prefix. Point at a property, tag or attribute, or use Show Hover
+(F1), to read the server's documentation. Power Save pauses automatic
+completion and pointer documentation. Both commands remain available.
+
+Reformat Code (⌥⌘L) uses the project's declared Prettier when enabled. When
+Prettier is disabled or undeclared, Tempest uses the primary language server.
+Enable `actionsOnSave.reformatWeb` to run the same formatter on ⌘S.
+
+See [Reformat Code](format-and-lint.md#reformat-code).
+
+### Inline colour swatches
+
+The editor shows a small square before supported colour literals in CSS, SCSS
+and Less declaration values. It recognizes 3-, 4-, 6- and 8-digit hex,
+`rgb()`, `rgba()`, `hsl()`, `hsla()`, CSS colour names and `transparent`.
+The functions accept comma or space syntax. HSL hue can be a bare number or
+use `deg`, `turn`, `rad` or `grad`. A checkerboard shows through translucent
+colours.
+
+In TypeScript and JavaScript a swatch requires a whole string or a static
+template literal containing one hex, RGB or HSL colour. A name such as `"red"`,
+a string such as `"1px solid #fff"`, and templates with substitutions display
+as ordinary text.
+
+Swatches remain available with inlay hints off and in Power Save Mode.
+Colour swatches are not shown while Soft Wrap is on. They are also hidden
+on lines above the long-line byte limit.
+
+### Colour picker
+
+Click a swatch to open its saturation and value square, hue and opacity
+sliders, and literal field. Drag the controls or type a valid colour to update
+the literal live. Tab moves focus between controls and the field. Arrow keys
+adjust the focused control or move the caret in the field.
+
+Edits keep hex width and case, RGB or HSL syntax, and channel units where the
+chosen colour fits. Short hex expands for values that need more digits, and
+the notation gains an alpha channel when needed. A named colour keeps its
+spelling if the colour stays the same. A different colour uses a CSS name
+on an exact match and hex otherwise.
+String edits preserve the surrounding quotes.
+
+Press Enter or click outside to keep the changes. Press Escape to restore the
+original text. One Undo restores the literal after a committed session.
+
+### Tailwind CSS
+
+Install `@tailwindcss/language-server` in the project and trust the folder.
+Tempest detects a v3 `tailwind.config.*` in the root or beneath a directory
+whose `package.json` declares `tailwindcss`. It also detects a v4
+`@import "tailwindcss"` within the first 256 KiB of an indexed CSS file.
+Changes to these inputs are checked again on resume when Power Save Mode is on.
+
+Tailwind suggestions appear before the primary language server's suggestions
+in HTML, CSS-family and JavaScript or TypeScript files, including JSX and TSX.
+Colour suggestions include a preview square when the server supplies hex
+documentation. Hover shows the generated CSS and Problems lists Tailwind's
+own diagnostics, including conflicts between `@apply` utilities.
+
+Open the Web Language Servers status menu to see the Tailwind connection
+state and restart the web language servers.
+
+In a trusted Tailwind 3 or later project, a dotted Hint underline marks
+unknown classes in static, quoted HTML and JSX attributes. The check waits
+for typing to pause and for the server to map the open file to a Tailwind
+project. Dynamic expressions and generated class strings are skipped.
+Tempest checks project stylesheets for class definitions before showing
+hints. Classes defined only in library or CDN stylesheets can still be flagged.
+
+Power Save Mode pauses these hints. Toggle **Show hints for unknown Tailwind
+classes** under **Languages → Web Languages**, or set
+`tailwind.lint.unknownClass` to `"off"`.
+
+Tempest also displays the server's lint rules as configured. The pinned
+server supports `cssConflict`, `invalidApply`, `invalidScreen`,
+`invalidVariant`, `deprecatedAtRule`, `invalidConfigPath`,
+`invalidTailwindDirective`, `invalidSourceDirective`,
+`recommendedVariantOrder`, `usedBlocklistedClass` and
+`suggestCanonicalClasses`.
+
+### HTML tag assists
+
+In an `.html` or `.htm` file, type `>` to finish an opening tag and insert
+its matching close with the caret between the tags. Void elements such as
+`br`, `img` and `input`, self-closing tags, and tags that already have a
+matching close stay as typed. Type `</` in HTML content to complete the nearest open tag.
+
+Edit either name of a matching tag pair to update its partner live. Both
+names are highlighted while the mirror is active. Move the caret out of the
+name or press Escape to end the session. One Undo restores both names.
+An active snippet keeps its own tab stops. Tab ends a tag mirror and follows
+the ordinary editor Tab order.
+
+Marked IME text appears at the caret. Enter commits it to both names and
+keeps the mirror active. Escape discards the marked text and ends the mirror.
+Tab commits the marked text and ends the mirror. A subsequent Tab follows the
+ordinary editor Tab order.

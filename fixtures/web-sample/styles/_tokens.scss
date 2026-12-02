@@ -1,0 +1,5 @@
+$brand: #6955c8;
+
+@mixin focus-ring {
+  outline: 2px solid $brand;
+}

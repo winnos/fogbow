@@ -1,0 +1,13 @@
+@use "tokens" as *;
+
+// SCSS permits line comments before variables.
+$spacing: 0.75rem;
+
+.card {
+  padding: $spacing;
+  color: $brand;
+
+  &:focus-visible {
+    @include focus-ring;
+  }
+}

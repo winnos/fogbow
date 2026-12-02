@@ -1,4 +1,5 @@
 //! Per-document inline hints and the byte windows they cover.
+use super::color_swatches::Swatches;
 use super::{folds::DisplayMap, lsp::InlayHint, settings::Settings};
 use std::{
     ops::{Range, RangeInclusive},
@@ -35,11 +36,23 @@ pub struct Hint {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Snapshot(Arc<Vec<Hint>>);
+pub struct Snapshot(Arc<Vec<Hint>>, Swatches);
 
 impl Snapshot {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_empty() && self.1.is_empty()
+    }
+
+    pub(crate) fn with_swatches(mut self, swatches: &Swatches) -> Self {
+        self.1 = swatches.clone();
+        self
+    }
+
+    pub(crate) fn swatches(
+        &self,
+        bytes: RangeInclusive<usize>,
+    ) -> &[tempest_syntax::color::Literal] {
+        self.1.on_row(bytes)
     }
 
     pub fn on_row(&self, row_bytes: RangeInclusive<usize>) -> &[Hint] {
@@ -51,13 +64,14 @@ impl Snapshot {
     }
 
     pub fn shifted(&self, record: &AppliedTransaction) -> Snapshot {
+        let swatches = self.1.shifted(record);
         if record
             .edits
             .first()
             .zip(self.0.last())
             .is_none_or(|(edit, last)| edit.old_range.start > last.byte)
         {
-            return self.clone();
+            return Snapshot(self.0.clone(), swatches);
         }
         let mut hints: Vec<_> = self
             .0
@@ -77,12 +91,16 @@ impl Snapshot {
             })
             .collect();
         hints.sort_by_key(|hint| (hint.byte, hint.bias == Bias::Before));
-        Snapshot(Arc::new(hints))
+        Snapshot(Arc::new(hints), swatches)
     }
 
     /// Paint over uncommitted marked text: hints inside the replaced range or at
     /// the composition point stay at its start, and later hints move with the text.
     pub fn composed(&self, record: &AppliedTransaction) -> Snapshot {
+        let swatches = self.1.shifted(record);
+        if self.0.is_empty() {
+            return Snapshot(self.0.clone(), swatches);
+        }
         let mut hints: Vec<_> = self
             .0
             .iter()
@@ -106,7 +124,7 @@ impl Snapshot {
             })
             .collect();
         hints.sort_by_key(|hint| (hint.byte, hint.bias == Bias::Before));
-        Snapshot(Arc::new(hints))
+        Snapshot(Arc::new(hints), swatches)
     }
 }
 
@@ -154,20 +172,23 @@ impl Hints {
     pub fn replace(&mut self, covered: Range<usize>, mut hints: Vec<InlayHint>) {
         hints.sort_by_key(|hint| (hint.byte, bias(hint.kind) == Bias::Before));
         self.covered = Some(covered);
-        self.snapshot = Snapshot(Arc::new(
-            hints
-                .into_iter()
-                .take(HINT_LIMIT)
-                .map(|hint| Hint {
-                    byte: hint.byte,
-                    label: truncate_label(hint.label),
-                    kind: hint.kind,
-                    bias: bias(hint.kind),
-                    pad_left: hint.padding_left,
-                    pad_right: hint.padding_right,
-                })
-                .collect(),
-        ));
+        self.snapshot = Snapshot(
+            Arc::new(
+                hints
+                    .into_iter()
+                    .take(HINT_LIMIT)
+                    .map(|hint| Hint {
+                        byte: hint.byte,
+                        label: truncate_label(hint.label),
+                        kind: hint.kind,
+                        bias: bias(hint.kind),
+                        pad_left: hint.padding_left,
+                        pad_right: hint.padding_right,
+                    })
+                    .collect(),
+            ),
+            Swatches::default(),
+        );
     }
 
     /// Publish all runs of the latest answer as one snapshot, with visible rows
@@ -218,7 +239,7 @@ impl Hints {
             let mut merged = self.snapshot.0.to_vec();
             merged.extend(kept);
             merged.sort_by_key(|hint| (hint.byte, hint.bias == Bias::Before));
-            self.snapshot = Snapshot(Arc::new(merged));
+            self.snapshot = Snapshot(Arc::new(merged), Swatches::default());
         }
     }
 
@@ -241,7 +262,7 @@ impl Hints {
         };
         if self.snapshot.0.iter().any(|hint| removed(hint.kind)) {
             let kept = self.snapshot.0.iter().filter(|hint| !removed(hint.kind));
-            self.snapshot = Snapshot(Arc::new(kept.cloned().collect()));
+            self.snapshot = Snapshot(Arc::new(kept.cloned().collect()), Swatches::default());
         }
     }
 }
