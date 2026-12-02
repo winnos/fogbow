@@ -258,6 +258,30 @@ fn bindings<'tree>(node: Node<'tree>, record: &mut impl FnMut(Node<'tree>)) {
     }
 }
 
+pub(crate) fn function_body_bindings(function: Node<'_>, buffer: &Buffer) -> Vec<String> {
+    let Some(body) = function.child_by_field_name("body") else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut nodes = vec![body];
+    while let Some(node) = nodes.pop() {
+        declare(node, &mut |name, scope, _| {
+            if (scope == function || scope == body)
+                && let Ok(text) = buffer.slice(name.byte_range())
+            {
+                names.push(text.to_string());
+            }
+        });
+        if !self::function(node) {
+            nodes.extend(
+                node.named_children(&mut node.walk())
+                    .filter(|child| !child.is_extra()),
+            );
+        }
+    }
+    names
+}
+
 pub fn declared_names(tree: &TreeSnapshot, buffer: &Buffer, range: &Range<usize>) -> Vec<String> {
     let mut names = Vec::new();
     let mut nodes = vec![tree.0.root_node()];

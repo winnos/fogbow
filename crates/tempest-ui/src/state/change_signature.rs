@@ -12,8 +12,9 @@ use tempest_lsp::{
     workspace_edit::{Operation, WorkspaceEdit},
 };
 use tempest_syntax::call_sites::{
-    Arguments, Kind, Signature, Site, body_range, call_at, callable_alias_references,
-    forward_default_dependencies, reference_names_callable, signature_at,
+    Arguments, Kind, Signature, Site, body_bindings, body_range, call_at,
+    callable_alias_references, forward_default_dependencies, reference_names_callable,
+    signature_at,
 };
 use tempest_text::{Buffer, Change};
 
@@ -203,13 +204,9 @@ impl Form {
         if self.kind != Kind::Constructor && !identifier(&self.name, self.kind == Kind::Method) {
             return Err("Enter a valid function name.");
         }
-        let mut names = HashSet::new();
         for row in &self.rows {
             if !identifier(&row.name, false) {
                 return Err("Enter a valid name for every parameter.");
-            }
-            if !names.insert(&row.name) {
-                return Err("Parameter names must be unique.");
             }
             if row.origin.is_none()
                 && row.default.trim().is_empty()
@@ -482,6 +479,7 @@ pub fn plan_with_renames(
         }
         if declaration {
             removed_parameter_conflicts(path, &tree, before, &rewrite, &mut conflicts);
+            parameter_name_conflicts(path, &tree, before, &rewrite, &mut conflicts);
             if let Some(change) = jsdoc_changes(rewrite.signature, rewrite.form, before, &changes) {
                 replace_nested(&mut changes, change);
             }
@@ -590,6 +588,54 @@ fn default_dependency_conflicts(
                 row.name, rewrite.form.rows[later].name
             ),
         ));
+    }
+}
+
+fn parameter_name_conflicts(
+    path: &Path,
+    tree: &tempest_syntax::TreeSnapshot,
+    before: &Buffer,
+    rewrite: &Rewrite<'_>,
+    conflicts: &mut Vec<Conflict>,
+) {
+    let changed: Vec<_> = rewrite
+        .form
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let original = row
+                .origin
+                .and_then(|origin| rewrite.signature.parameters[origin].name.as_ref());
+            original
+                .is_none_or(|name| name.text != row.name)
+                .then_some((index, original))
+        })
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let bindings: HashSet<_> = body_bindings(tree, before, rewrite.signature)
+        .into_iter()
+        .collect();
+    for (index, original) in changed {
+        let name = &rewrite.form.rows[index].name;
+        let duplicate = rewrite
+            .form
+            .rows
+            .iter()
+            .enumerate()
+            .any(|(other, row)| other != index && row.name == *name);
+        if duplicate || bindings.contains(name) {
+            conflicts.push(site_conflict(
+                path,
+                before,
+                original.map_or(rewrite.signature.parameters_range.start, |name| {
+                    name.range.start
+                }),
+                &format!("Parameter name `{name}` is already bound in this function."),
+            ));
+        }
     }
 }
 
@@ -1132,6 +1178,50 @@ mod tests {
             },
         );
         assert!(kept.conflicts.is_empty());
+    }
+
+    #[test]
+    fn signature_preview_warns_when_a_renamed_parameter_collides_with_a_local() {
+        let plan = preview_plan(
+            "function total(input: number) { const amount = 10; return input + amount; }",
+            |form| {
+                form.rows[0].name = "amount".into();
+            },
+        );
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!("Expected a binding collision, got {:?}", plan.conflicts);
+        };
+        assert!(!conflict.blocking);
+        assert!(
+            conflict
+                .reason
+                .contains("Parameter name `amount` is already bound")
+        );
+        assert!(!plan.files.is_empty());
+
+        let nested = preview_plan(
+            "function total(input: number) { { const amount = 10; } return input; }",
+            |form| {
+                form.rows[0].name = "amount".into();
+            },
+        );
+        assert!(nested.conflicts.is_empty());
+    }
+
+    #[test]
+    fn signature_preview_warns_when_a_renamed_parameter_collides_with_another_parameter() {
+        let plan = preview_plan("function total(input: number, amount: number) {}", |form| {
+            form.rows[0].name = "amount".into();
+        });
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!("Expected a parameter collision, got {:?}", plan.conflicts);
+        };
+        assert!(!conflict.blocking);
+        assert!(
+            conflict
+                .reason
+                .contains("Parameter name `amount` is already bound")
+        );
     }
 
     #[test]

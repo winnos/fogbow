@@ -318,6 +318,12 @@ pub fn body_range(tree: &TreeSnapshot, signature: &Signature) -> Option<Range<us
         .map(|body| body.byte_range())
 }
 
+pub fn body_bindings(tree: &TreeSnapshot, buffer: &Buffer, signature: &Signature) -> Vec<String> {
+    signature_function(tree, signature).map_or_else(Vec::new, |function| {
+        scope::function_body_bindings(function, buffer)
+    })
+}
+
 /// Parameter indexes for default values that reference a later parameter.
 pub fn forward_default_dependencies(
     tree: &TreeSnapshot,
