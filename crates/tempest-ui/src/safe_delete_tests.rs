@@ -324,3 +324,87 @@ fn file_unknown_leaves_disk_intact_until_explicit_confirmation(cx: &mut TestAppC
     assert!(path.exists());
     work.read(|view, _| assert!(view.dialog.is_none()));
 }
+
+#[gpui::test]
+fn file_dialog_keeps_two_thousand_importers_in_a_bounded_list(cx: &mut TestAppContext) {
+    use crate::{
+        state::{focus::FocusRegion, trust::FolderTrust},
+        theme_adapter::ThemeAdapter,
+    };
+
+    const IMPORTERS: usize = 2_000;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("project");
+    fs::create_dir_all(root.join("views")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let support = temporary.path().join("support");
+    tempest_project::TrustStore::load(&support)
+        .trust(&root)
+        .unwrap();
+    let selected = root.join("report.ts");
+    fs::write(&selected, "export const report = 1;\n").unwrap();
+    for index in 0..IMPORTERS {
+        fs::write(
+            root.join(format!("views/view-{index}.ts")),
+            "export { report } from '../report';\n",
+        )
+        .unwrap();
+    }
+
+    let mut work = Workbench::new(&root, cx);
+    work.open(&selected);
+    work.until("Project tree did not list the selected file", |work| {
+        work.read(|view, cx| {
+            view.project
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .state
+                .key_for_path(&selected)
+                .is_some()
+        })
+    });
+    work.update(|view, window, cx| {
+        view.folder_trust = Some(FolderTrust::load(root.clone(), support));
+        view.lsp_shutdown_started = true;
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            let key = tree.state.key_for_path(&selected).unwrap();
+            tree.state.select(key);
+            cx.notify();
+        });
+        view.focus_region(FocusRegion::Tree, window, cx);
+    });
+
+    work.keys("cmd-delete");
+    wait_for_usage_dialog(&mut work);
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().body,
+            format!("{IMPORTERS} usages in {IMPORTERS} files.")
+        );
+        let session = view.refactor_gen.safe_delete_file.as_ref().unwrap();
+        assert_eq!(session.importers.len(), IMPORTERS);
+        assert!(
+            session
+                .importers
+                .iter()
+                .all(|row| row.path.starts_with("views") && row.specifier == "../report")
+        );
+    });
+    let list = work.bounds("safe-delete-importers").unwrap();
+    let (rows, row_height) = work.read(|_, cx| {
+        let scales = &cx.global::<ThemeAdapter>().scales;
+        (
+            scales.metric.picker_max_rows,
+            scales.metric.picker_row_height,
+        )
+    });
+    assert!(rows < IMPORTERS as f32);
+    assert!(
+        (f32::from(list.size.height) - rows * row_height).abs() < 1.,
+        "the importer list grew to {:?}",
+        list.size.height
+    );
+    work.keys("escape");
+    assert!(selected.exists());
+}
