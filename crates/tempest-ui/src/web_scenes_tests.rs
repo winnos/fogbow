@@ -75,6 +75,7 @@ fn web_language_server_scenes_paint_their_ready_surfaces_in_both_themes(cx: &mut
                     "settings-web-server-HTML",
                     "settings-web-server-Tailwind CSS",
                     "settings-web-server-Stylelint",
+                    "settings-tailwind-unknown-class",
                 ][..],
             ),
         ] {
@@ -129,12 +130,17 @@ fn web_completion_and_hover_scenes_paint_in_both_themes(cx: &mut TestAppContext)
                 WebScene::TailwindApplyDiagnostic,
                 "problems-detail-tailwindcss · cssConflict",
             ),
+            (
+                WebScene::TailwindUnknownClass,
+                "diagnostic-text-unknownClass-0",
+            ),
         ] {
             let fixture = if matches!(
                 scene,
                 WebScene::TailwindCompletion
                     | WebScene::TailwindHover
                     | WebScene::TailwindApplyDiagnostic
+                    | WebScene::TailwindUnknownClass
             ) {
                 root.with_file_name("tailwind-v4")
             } else {

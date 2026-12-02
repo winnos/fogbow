@@ -23,6 +23,8 @@ pub(crate) struct Host {
     pub(crate) scene_status: Option<(ServerKind, State)>,
     pub(crate) seeded_features: bool,
     pub(crate) tailwind: crate::tailwind::Detection,
+    pub(crate) unknown_classes: crate::tailwind_unknown::Host,
+    pub(crate) settings_scroll: gpui::ScrollHandle,
 }
 
 struct WebSession {
@@ -186,6 +188,7 @@ impl Foundation {
                 doc.web_edits = None;
             }
         }
+        self.sync_tailwind_unknown_classes(cx);
     }
 
     pub(crate) fn start_detected_tailwind(&mut self, cx: &mut Context<Self>) {
@@ -204,7 +207,8 @@ impl Foundation {
         }
     }
 
-    pub(crate) fn notify_tailwind_watched_files(&self, changes: Vec<serde_json::Value>) {
+    pub(crate) fn notify_tailwind_watched_files(&mut self, changes: Vec<serde_json::Value>) {
+        self.invalidate_tailwind_unknown_classes();
         if let Some(tailwind) = self.web_lsp.sessions.get(&ServerKind::Tailwind) {
             tailwind.session.send(Command::WatchedFiles(changes));
         }
@@ -214,6 +218,9 @@ impl Foundation {
         let Some(web) = self.web_lsp.sessions.remove(&kind) else {
             return;
         };
+        if kind == ServerKind::Tailwind {
+            self.invalidate_tailwind_unknown_classes();
+        }
         self.web_lsp.restarting.push(kind);
         if let Some(server) = web.status.server {
             for doc in &mut self.documents.tabs {
@@ -305,10 +312,22 @@ impl Foundation {
                     return;
                 }
                 web.published.insert(key.clone(), doc.version);
+                if kind == ServerKind::Tailwind {
+                    self.tailwind_unknown_project_published(doc.id);
+                }
                 self.receive_diagnostics(key, batch, local, buffer, encoding);
             }
             Event::Error(error) => eprintln!("tempest-web-lsp-failed ({kind:?}): {error}"),
             _ => return,
+        }
+        if kind == ServerKind::Tailwind {
+            if self
+                .web_server_state(kind)
+                .is_some_and(|state| !matches!(state, State::Ready { .. }))
+            {
+                self.invalidate_tailwind_unknown_classes();
+            }
+            self.sync_tailwind_unknown_classes(cx);
         }
         cx.notify();
     }
@@ -333,6 +352,7 @@ impl Foundation {
     }
 
     pub(crate) fn take_web_language_servers_for_shutdown(&mut self) -> Vec<Session> {
+        self.invalidate_tailwind_unknown_classes();
         self.web_lsp
             .sessions
             .drain()
@@ -451,6 +471,20 @@ impl Foundation {
                 key,
                 web.status.server?,
             ))
+    }
+
+    pub(crate) fn synced_tailwind_document(
+        &self,
+        doc: &Document,
+    ) -> Option<(&tempest_lsp::lifecycle::Connection, &DocumentKey, ServerId)> {
+        let (_, connection, key, server) = self.tailwind_document_server(doc.id)?;
+        let web = self.web_lsp.sessions.get(&ServerKind::Tailwind)?;
+        (matches!(web.status.state, Some(State::Ready { .. }))
+            && web
+                .versions
+                .get(key)
+                .is_some_and(|&(local, _)| local == doc.version))
+        .then_some((connection, key, server))
     }
 }
 

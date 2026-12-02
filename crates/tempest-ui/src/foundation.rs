@@ -678,12 +678,17 @@ impl Foundation {
         match result {
             Ok(settings) => {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
+                let tailwind_lint_changed =
+                    settings.tailwind_unknown_class != self.settings.tailwind_unknown_class;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 crate::clipboard_history::apply_settings(&settings, cx);
                 if self.code_style_settings_changed(&settings) {
                     self.code_style.invalidate_settings();
                 }
                 self.settings = settings;
+                if tailwind_lint_changed {
+                    self.sync_tailwind_unknown_classes(cx);
+                }
                 self.settings_error = None;
                 if tsdk_changed && self.lsp_session.is_some() {
                     self.lsp_tsdk_restart_pending = true;

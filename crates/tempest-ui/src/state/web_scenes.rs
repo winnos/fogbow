@@ -23,6 +23,7 @@ pub enum WebScene {
     TailwindCompletion,
     TailwindHover,
     TailwindApplyDiagnostic,
+    TailwindUnknownClass,
 }
 
 impl WebScene {
@@ -48,6 +49,7 @@ impl WebScene {
             }
             Self::TailwindCompletion | Self::TailwindHover => "src/index.html",
             Self::TailwindApplyDiagnostic => "src/app.css",
+            Self::TailwindUnknownClass => "src/card.tsx",
         }
     }
 

@@ -31,6 +31,7 @@ pub enum SettingType {
     Semicolons,
     TrailingCommas,
     ImportPathStyle,
+    TailwindUnknownClass,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -178,6 +179,7 @@ settings_schema! {
     code_style_type_only_imports: bool, "codeStyle.typeOnlyImports", Boolean, false, None, "Prefer type-only auto-imports when a type is requested.";
     code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
     actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S.";
+    tailwind_unknown_class: super::tailwind_unknown::Lint, "tailwind.lint.unknownClass", TailwindUnknownClass, super::tailwind_unknown::Lint::Hint, None, "Show hints for unknown Tailwind classes, or turn the check off.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -429,6 +431,7 @@ mod tests {
             "codeStyle.typeOnlyImports",
             "codeStyle.importPathStyle",
             "actionsOnSave.reformatWeb",
+            "tailwind.lint.unknownClass",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

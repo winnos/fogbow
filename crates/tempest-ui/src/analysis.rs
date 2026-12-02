@@ -182,6 +182,7 @@ impl Foundation {
             set_menu_power_save(on, cx);
             self.set_file_watchers_paused(on);
             self.sync_analysis(cx);
+            self.sync_tailwind_unknown_classes(cx);
             if !on {
                 self.sync_language_server(cx);
             }
@@ -213,6 +214,7 @@ impl Foundation {
         if self.analysis.policy.set_level(&key, level) {
             self.mark_analysis_dirty(cx);
             self.sync_analysis(cx);
+            self.sync_tailwind_unknown_classes(cx);
             cx.notify();
         }
     }

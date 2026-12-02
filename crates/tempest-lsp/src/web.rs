@@ -12,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const TAILWIND_CLASS_ATTRIBUTES: &[&str] = &["class", "className", "ngClass", "class:list"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServerKind {
     Css,
@@ -148,7 +150,7 @@ pub fn settings(kind: ServerKind) -> Value {
             "css": {"validate": true},
         }),
         ServerKind::Tailwind => json!({
-            "tailwindCSS": {"classAttributes": ["class", "className", "ngClass", "class:list"]},
+            "tailwindCSS": {"classAttributes": TAILWIND_CLASS_ATTRIBUTES},
             "editor": {"tabSize": 2},
         }),
     }

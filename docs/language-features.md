@@ -592,3 +592,22 @@ own diagnostics, including conflicts between `@apply` utilities.
 
 Open the Web Language Servers status menu to see the Tailwind connection
 state and restart the web language servers.
+
+In a trusted Tailwind 3 or later project, a dotted Hint underline marks
+unknown classes in static, quoted HTML and JSX attributes. The check waits
+for typing to pause and for the server to resolve a utility in the open
+file. Dynamic expressions and generated class strings are skipped. Classes
+found in the existing stylesheet index are accepted. Classes defined only
+in library or CDN stylesheets can still be flagged. Use Go to Definition in
+a project stylesheet to build or refresh its index.
+
+Power Save Mode pauses these hints. Toggle **Show hints for unknown Tailwind
+classes** under **Languages → Web Languages**, or set
+`tailwind.lint.unknownClass` to `"off"`.
+
+Tempest also displays the server's lint rules as configured. The pinned
+server supports `cssConflict`, `invalidApply`, `invalidScreen`,
+`invalidVariant`, `deprecatedAtRule`, `invalidConfigPath`,
+`invalidTailwindDirective`, `invalidSourceDirective`,
+`recommendedVariantOrder`, `usedBlocklistedClass` and
+`suggestCanonicalClasses`.

@@ -1,7 +1,10 @@
 use crate::{
+    commit_panel::{Check, checkbox},
     foundation::Foundation,
     settings_dialog::{page_heading, settings_button},
+    state::{settings_write::edit_tailwind_unknown_class, tailwind_unknown::Lint},
     theme_adapter::{ThemeAdapter, color, length, weight},
+    typescript::SettingWrite,
     web_status::{server_detail, server_name},
 };
 use gpui::{prelude::*, *};
@@ -49,6 +52,56 @@ impl Foundation {
                 cx,
                 |this, _, cx| this.restart_web_language_servers(cx),
             )))
+            .child(
+                div()
+                    .id("settings-tailwind-unknown-class")
+                    .debug_selector(|| "settings-tailwind-unknown-class".into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .cursor_pointer()
+                    .child(checkbox(
+                        "settings-tailwind-unknown-class-checkbox",
+                        if self.settings.tailwind_unknown_class == Lint::Hint {
+                            Check::On
+                        } else {
+                            Check::Off
+                        },
+                        true,
+                        a,
+                    ))
+                    .child("Show hints for unknown Tailwind classes")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let value = if this.settings.tailwind_unknown_class == Lint::Hint {
+                            Lint::Off
+                        } else {
+                            Lint::Hint
+                        };
+                        let result = this.write_setting(
+                            |source| edit_tailwind_unknown_class(source, value),
+                            SettingWrite::TailwindUnknownClass,
+                            cx,
+                        );
+                        if let Some(dialog) = this.settings_dialog.as_mut() {
+                            dialog.tailwind_error = result
+                                .err()
+                                .map(|(summary, detail)| format!("{summary}. {detail}"));
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when_some(
+                self.settings_dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.tailwind_error.clone()),
+                |el, message| {
+                    el.child(
+                        div()
+                            .text_color(color(a.theme.color.diag_error))
+                            .child(message),
+                    )
+                },
+            )
             .into_any_element()
     }
 }

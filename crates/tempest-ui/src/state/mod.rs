@@ -209,3 +209,4 @@ pub(crate) mod color_swatches;
 pub(crate) mod color_picker;
 
 pub(crate) mod tailwind;
+pub mod tailwind_unknown;

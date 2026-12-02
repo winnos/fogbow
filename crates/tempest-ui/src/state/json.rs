@@ -531,6 +531,9 @@ mod config_schemas {
                 SettingType::ImportPathStyle => {
                     json!({"type": "string", "enum": ["shortest", "relative", "non-relative", "project-relative"]})
                 }
+                SettingType::TailwindUnknownClass => {
+                    json!({"type": "string", "enum": ["hint", "off"]})
+                }
             };
             property["default"] = (spec.default)();
             property["description"] = json!(spec.description);

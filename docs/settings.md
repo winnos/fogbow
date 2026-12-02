@@ -86,6 +86,7 @@ use their defaults. For example:
 | `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
 | `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S. |
+| `tailwind.lint.unknownClass` | `"hint"` | Show hints for unknown Tailwind classes. Use `"off"` to disable the check. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

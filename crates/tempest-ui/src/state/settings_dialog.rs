@@ -26,6 +26,7 @@ pub struct SettingsDialog {
     pub(crate) auto: bool,
     pub(crate) error: Option<String>,
     pub(crate) memory_scroll: Cell<f32>,
+    pub(crate) tailwind_error: Option<String>,
 }
 
 impl SettingsDialog {
@@ -49,6 +50,7 @@ impl SettingsDialog {
             auto: setting_mb == 0,
             error: None,
             memory_scroll: Cell::default(),
+            tailwind_error: None,
         }
     }
 

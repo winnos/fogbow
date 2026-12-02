@@ -502,3 +502,7 @@ mod color_picker_tests;
 mod tailwind;
 #[cfg(test)]
 mod tailwind_tests;
+
+mod tailwind_unknown;
+#[cfg(test)]
+mod tailwind_unknown_tests;

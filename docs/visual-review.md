@@ -1751,8 +1751,8 @@ the candidate window follows the active field.
 | `web-status-css-ready` | Squall Light | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
 | `web-status-not-installed` | Squall Dark | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
 | `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
-| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. **Web Languages** shows four status rows and Restart. | pending-manager |
-| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. **Web Languages** shows four status rows and Restart. | pending-manager |
+| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints option. | pending-manager |
+| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints option. | pending-manager |
 | `web-css-structure` | Squall Dark | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-css-structure` | Squall Light | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-html-structure` | Squall Dark | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
@@ -1783,3 +1783,5 @@ the candidate window follows the active field.
 | `web-tailwind-hover` | Squall Light | The hover card shows the generated CSS for `bg-red-500/50`. | pending-manager |
 | `web-tailwind-apply-diagnostic` | Squall Dark | Problems shows a Tailwind diagnostic for conflicting `@apply` utilities. | pending-manager |
 | `web-tailwind-apply-diagnostic` | Squall Light | Problems shows a Tailwind diagnostic for conflicting `@apply` utilities. | pending-manager |
+| `web-tailwind-unknown-class` | Squall Dark | A dotted Hint underlines `bg-gren-500` in TSX and the hover card names the unknown class. | pending-manager |
+| `web-tailwind-unknown-class` | Squall Light | A dotted Hint underlines `bg-gren-500` in TSX and the hover card names the unknown class. | pending-manager |

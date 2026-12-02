@@ -154,6 +154,7 @@ impl Foundation {
                 let targets = match outcome {
                     Some(Ok(Some((index, targets)))) => {
                         this.css_definitions = Some(index);
+                        this.tailwind_unknown_index_updated(cx);
                         targets
                     }
                     Some(Err(error)) => {

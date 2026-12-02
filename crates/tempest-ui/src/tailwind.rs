@@ -23,6 +23,16 @@ pub(crate) struct Detection {
     pub(crate) detected: bool,
 }
 
+impl Detection {
+    pub(crate) fn inputs_updating(&self) -> bool {
+        self.task.is_some() || self.rescan || !self.pending.is_empty() || !self.watched.is_empty()
+    }
+
+    pub(crate) fn dark_markers(&self) -> impl Iterator<Item = &String> {
+        self.inputs.iter().flat_map(Inputs::dark_markers)
+    }
+}
+
 impl Foundation {
     pub(crate) fn tailwind_document_server(
         &self,
@@ -49,6 +59,7 @@ impl Foundation {
         .detach();
         cx.subscribe(project, |this, project, _: &TailwindInputsRescan, cx| {
             if this.project.as_ref() == Some(&project) {
+                this.invalidate_tailwind_unknown_classes();
                 this.web_lsp.tailwind.rescan = true;
                 this.sync_tailwind_detection(cx);
             }
@@ -72,6 +83,12 @@ impl Foundation {
     ) {
         if self.server_trust() != Some(true) {
             return;
+        }
+        if changes
+            .iter()
+            .any(|change| tailwind::relevant(&change.path) || change.kind == ChangeKind::Removed)
+        {
+            self.invalidate_tailwind_unknown_classes();
         }
         let detection = &mut self.web_lsp.tailwind;
         detection.pending.extend(
@@ -159,5 +176,33 @@ impl Foundation {
                 cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn tailwind_unknown_input_saved(
+        &mut self,
+        id: crate::state::documents::DocumentId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = self
+            .documents
+            .get(id)
+            .and_then(|doc| doc.key())
+            .and_then(|key| {
+                key.path()
+                    .strip_prefix(self.canonical_file_operation_root.as_deref()?)
+                    .ok()
+            })
+            .filter(|path| {
+                tailwind::config(path) || path.extension().is_some_and(|ext| ext == "css")
+            })
+        {
+            self.tailwind_inputs_changed(
+                &[ProjectChange {
+                    path: path.to_owned(),
+                    kind: ChangeKind::Changed,
+                }],
+                cx,
+            );
+        }
     }
 }

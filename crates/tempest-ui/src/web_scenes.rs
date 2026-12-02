@@ -1,6 +1,6 @@
 use crate::{
     foundation::Foundation,
-    state::{dock::ToolWindowId, settings_dialog::Page, web_scenes::WebScene},
+    state::{dock::ToolWindowId, settings_dialog::Page, tailwind_unknown, web_scenes::WebScene},
     web_status::INSTALL_HINT,
 };
 use gpui::{Context, Window};
@@ -77,10 +77,14 @@ impl Foundation {
                         if reason.contains(INSTALL_HINT))
                         && self.web_language_server_menu_visible()
                 }
-                WebScene::SettingsLanguages => self
-                    .settings_dialog
-                    .as_ref()
-                    .is_some_and(|dialog| dialog.page == Page::WebLanguages),
+                WebScene::SettingsLanguages => {
+                    let scroll = &self.web_lsp.settings_scroll;
+                    self.settings_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.page == Page::WebLanguages)
+                        && f32::from(scroll.bounds().size.height) > 0.
+                        && scroll.offset().y == -scroll.max_offset().y
+                }
                 WebScene::CssStructure | WebScene::HtmlStructure => {
                     self.structure_presentation_ready()
                         && self.structure.model.visible().selected().is_some()
@@ -111,6 +115,12 @@ impl Foundation {
                                 .iter()
                                 .any(|entry| entry.server == TAILWIND_SCENE_SERVER)
                         })
+                }
+                WebScene::TailwindUnknownClass => {
+                    self.diagnostic_hover
+                        .visible()
+                        .is_some_and(|target| target.diagnostic.server == tailwind_unknown::SERVER)
+                        && self.diagnostic_card_bounds.get().width > 0.
                 }
                 _ => true,
             }
@@ -256,6 +266,13 @@ impl Foundation {
                 self.open_settings_dialog(Page::WebLanguages, window, cx);
                 self.hold_scene_caret(cx);
             }
+            WebScene::SettingsLanguages => {
+                let scroll = &self.web_lsp.settings_scroll;
+                if scroll.offset().y != -scroll.max_offset().y {
+                    scroll.scroll_to_bottom();
+                    cx.notify();
+                }
+            }
             WebScene::CssStructure | WebScene::HtmlStructure
                 if !self.dock.showing(ToolWindowId::Structure) =>
             {
@@ -311,6 +328,9 @@ impl Foundation {
                 self.sync_problems_window();
                 self.hold_scene_caret(cx);
             }
+            WebScene::TailwindUnknownClass if !self.diagnostic_hover.shown() => {
+                self.arrange_tailwind_unknown_class_scene(cx);
+            }
             _ => {}
         }
     }
@@ -360,6 +380,47 @@ impl Foundation {
 }
 
 impl Foundation {
+    fn arrange_tailwind_unknown_class_scene(&mut self, cx: &mut Context<Self>) {
+        use crate::state::{diagnostics::Target, hover::WordKey};
+
+        let doc = self
+            .documents
+            .get_mut(self.documents.active.unwrap())
+            .unwrap();
+        let source = doc.buffer.as_ref().unwrap().to_string();
+        let token = "bg-gren-500";
+        let Some(byte) = source.find(token) else {
+            return;
+        };
+        let row = tailwind_unknown::diagnostic(token, byte..byte + token.len());
+        doc.diagnostics.receive_local(
+            tailwind_unknown::SERVER,
+            vec![row.clone()],
+            doc.version,
+            doc.version,
+        );
+        self.select_at(byte + 1, false, false, cx);
+        let doc = self.documents.active().unwrap();
+        self.diagnostic_hover.show_at_caret(
+            Some(Target {
+                document: doc.id,
+                version: doc.version,
+                diagnostic: row,
+                related: Vec::new(),
+                bounds: Default::default(),
+            }),
+            Some(WordKey {
+                document: doc.id,
+                version: doc.version,
+                range: byte..byte + token.len(),
+                selections: doc.selections.clone(),
+            }),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        self.hold_scene_caret(cx);
+        cx.notify();
+    }
+
     fn arrange_tailwind_completion_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::web_completion::{scene_answer, tailwind_scene_answer};
         let doc = self.documents.active().unwrap();

@@ -262,6 +262,9 @@ impl Foundation {
                                         .flex_1()
                                         .min_w(length(s.space.step_0))
                                         .overflow_y_scroll()
+                                        .when(dialog.page == Page::WebLanguages, |content| {
+                                            content.track_scroll(&self.web_lsp.settings_scroll)
+                                        })
                                         .child(page),
                                 ),
                         )

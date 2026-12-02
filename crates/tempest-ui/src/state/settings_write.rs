@@ -110,6 +110,18 @@ fn punctuation(source: &str, span: Range<usize>, token: u8) -> Option<usize> {
     }
 }
 
+pub(crate) fn edit_tailwind_unknown_class(
+    source: &str,
+    value: super::tailwind_unknown::Lint,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let key = "tailwind.lint.unknownClass";
+    let value = serde_json::to_string(&value).expect("fixed lint setting");
+    let edited = edit_key(source, key, Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

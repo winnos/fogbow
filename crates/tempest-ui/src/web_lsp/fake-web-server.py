@@ -2,6 +2,7 @@
 """Record stdio LSP traffic and publish diagnostics for each open snapshot."""
 import json
 import os
+import re
 import sys
 import time
 
@@ -13,7 +14,19 @@ def send(**message):
 
 
 languages = {}
+texts = {}
 tailwind = os.path.basename(sys.argv[0]) == "tailwindcss-language-server"
+vocabulary_path = "tailwind-unknown-vocabulary.json"
+oracle = tailwind and os.path.exists(vocabulary_path)
+
+
+def offset(text, position):
+    lines = text.split("\n")
+    line, units = position["line"], position["character"]
+    prefix = lines[line].encode("utf-16-le")[:units * 2].decode("utf-16-le")
+    return sum(len(line) + 1 for line in lines[:line]) + len(prefix)
+
+
 while header := sys.stdin.buffer.readline():
     length = int(header.split(b":", 1)[1])
     while sys.stdin.buffer.readline() != b"\r\n":
@@ -37,6 +50,17 @@ while header := sys.stdin.buffer.readline():
         uri = document["uri"]
         if method == "textDocument/didOpen":
             languages[uri] = document["languageId"]
+            if oracle:
+                texts[uri] = document["text"]
+        elif oracle:
+            for change in message["params"]["contentChanges"]:
+                text = texts[uri]
+                if "range" in change:
+                    start = offset(text, change["range"]["start"])
+                    end = offset(text, change["range"]["end"])
+                    texts[uri] = text[:start] + change["text"] + text[end:]
+                else:
+                    texts[uri] = change["text"]
         language = languages[uri]
         send(method="textDocument/publishDiagnostics", params={
             "uri": uri,
@@ -50,7 +74,15 @@ while header := sys.stdin.buffer.readline():
             }],
         })
     elif method == "textDocument/didClose":
-        del languages[message["params"]["textDocument"]["uri"]]
+        uri = message["params"]["textDocument"]["uri"]
+        del languages[uri]
+        texts.pop(uri, None)
+    elif method == "@/tailwindCSS/getProject" and tailwind:
+        result = None
+        if oracle:
+            result = {"version": "2.2.19" if message["params"]["uri"].endswith("legacy.tsx")
+                      else "3.4.19"}
+        send(id=message["id"], result=result)
     elif method in ("textDocument/completion", "textDocument/hover",
                     "textDocument/formatting", "textDocument/rangeFormatting"):
         params = message["params"]
@@ -79,6 +111,17 @@ while header := sys.stdin.buffer.readline():
             result = {"contents": {"kind": "markdown", "value":
                       "```css\n.bg-red-500 { background-color: #ef4444; }\n```"
                       if tailwind else f"**{language} hover**"}}
+            if oracle:
+                text = texts[uri]
+                start = offset(text, params["position"])
+                class_name = re.match(r"""[^\s"'<>]+""", text[start:]).group()
+                with open(vocabulary_path) as file:
+                    known = class_name in json.load(file)
+                if uri.endswith("unmapped.tsx") or not known:
+                    result = None
+                else:
+                    result = {"contents": {"kind": "markdown", "value":
+                              f"```css\n.{class_name} {{ display: flex; }}\n```"}}
         else:
             with open("web-format-edits.json") as edits:
                 result = json.load(edits)

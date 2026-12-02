@@ -1,6 +1,6 @@
 //! Project-local Tailwind inputs, cached so watcher batches only read changed CSS.
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::Read,
     path::Path,
@@ -22,6 +22,7 @@ const CONFIGS: [&str; 6] = [
 pub(crate) struct Inputs {
     configs: HashSet<std::path::PathBuf>,
     stylesheets: HashSet<std::path::PathBuf>,
+    dark_markers: HashMap<std::path::PathBuf, Vec<String>>,
 }
 
 pub(crate) fn language(path: &Path) -> Option<&'static str> {
@@ -148,6 +149,8 @@ impl Inputs {
             if change.kind == ChangeKind::Removed {
                 self.configs.retain(|config| !config.starts_with(path));
                 self.stylesheets.retain(|css| !css.starts_with(path));
+                self.dark_markers
+                    .retain(|config, _| !config.starts_with(path));
             } else if config(path) || css(path) {
                 self.refresh_file(root, path);
             }
@@ -164,6 +167,10 @@ impl Inputs {
         !self.configs.is_empty() || !self.stylesheets.is_empty()
     }
 
+    pub(crate) fn dark_markers(&self) -> impl Iterator<Item = &String> {
+        self.dark_markers.values().flatten()
+    }
+
     fn refresh_configs(&mut self, root: &Path, directory: &Path) {
         for name in CONFIGS {
             self.refresh_file(root, &directory.join(name));
@@ -175,10 +182,19 @@ impl Inputs {
         if config(path) {
             let directory = path.parent().unwrap();
             self.configs.remove(path);
+            self.dark_markers.remove(path);
             if absolute.is_file()
                 && (directory.as_os_str().is_empty() || declares_tailwind(&root.join(directory)))
             {
                 self.configs.insert(path.to_owned());
+                if let Ok(source) = tempest_project::read_bounded(&absolute, 256 * 1024)
+                    && let Ok(source) = std::str::from_utf8(&source)
+                {
+                    let markers = tempest_syntax::class_tokens::dark_mode_markers(path, source);
+                    if !markers.is_empty() {
+                        self.dark_markers.insert(path.to_owned(), markers);
+                    }
+                }
             }
         } else if css(path) {
             self.stylesheets.remove(path);
