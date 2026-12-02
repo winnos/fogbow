@@ -208,3 +208,53 @@ fn jsx_tag_names_mirror_native_marked_text_when_it_commits(cx: &mut TestAppConte
         assert!(doc.snippet.is_none());
     });
 }
+
+#[gpui::test]
+fn two_selections_are_each_wrapped_and_one_undo_restores_both(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let source = "first();\nmiddle();\nsecond();\n";
+    let file = work.write("sample.ts", source);
+    let id = work.open(&file);
+    let selected: Vec<_> = ["first();", "second();"]
+        .map(|text| {
+            let anchor = source.find(text).unwrap();
+            Selection {
+                anchor,
+                head: anchor + text.len(),
+            }
+        })
+        .to_vec();
+    work.update(|view, _, cx| {
+        view.documents.get_mut(id).unwrap().selections.selections = selected.clone();
+        cx.notify();
+    });
+    work.keys(OPEN);
+    assert_eq!(
+        work.read(|view, _| view.owned_popup().cloned()),
+        Some(Owned::SurroundWith)
+    );
+    work.keys("3");
+    assert_eq!(
+        work.text(id),
+        "try {\n    first();\n} catch (error) {\n    \n}\nmiddle();\ntry {\n    second();\n} catch (error) {\n    \n}\n"
+    );
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let stops: Vec<_> = doc
+            .selections
+            .selections
+            .iter()
+            .map(|selection| buffer.slice(selection.range()).unwrap().to_string())
+            .collect();
+        assert_eq!(stops, ["error", "error"]);
+    });
+    work.keys("cmd-z");
+    assert_eq!(work.text(id), source);
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(!doc.history.can_undo());
+        assert_eq!(doc.selections.selections, selected);
+    });
+}
