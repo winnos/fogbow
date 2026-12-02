@@ -15,7 +15,7 @@ use crate::{
         lsp::{Answer, Query},
         move_symbol::parse,
         popup::Popup,
-        react_refactor::{Conversion, Extraction, Kind, Options, TITLE},
+        react_refactor::{Conversion, Extraction, Kind, Options, REFERENCES_UNAVAILABLE, TITLE},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -86,6 +86,9 @@ impl Foundation {
     ) {
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if matches!(conversion, Conversion::ToClass) {
+            self.sync_language_server(cx);
+        }
         let (Some(doc), Some(root)) = (
             self.documents.active(),
             self.canonical_file_operation_root.as_ref(),
@@ -109,19 +112,95 @@ impl Foundation {
         let path = key.path().to_owned();
         let sources = self.refactor_sources();
         let generation = self.popup_generation;
+        let live = move |view: &Foundation| {
+            view.popup_generation == generation
+                && view.documents.active().is_some_and(|doc| {
+                    doc.id == id
+                        && doc.version == version
+                        && doc.selections.selections.first() == Some(&selection)
+                })
+        };
         let task = cx.background_spawn(async move {
-            conversion.plan(&path, version, selection.head, &sources, &root)
+            conversion.prepare(&path, version, selection.head, &sources, &root)
         });
         cx.spawn_in(window, async move |owner, cx| {
-            let plan = task.await;
-            let _ = owner.update_in(cx, |view, _, cx| {
-                if view.popup_generation != generation
-                    || !view.documents.active().is_some_and(|doc| {
-                        doc.id == id
-                            && doc.version == version
-                            && doc.selections.selections.first() == Some(&selection)
+            let plan = async {
+                let prepared = task.await?;
+                if matches!(conversion, Conversion::ToFunction) {
+                    return prepared.finish(None);
+                }
+                let (target, requests, versions) = owner
+                    .update_in(cx, |view, _, _| {
+                        let connection = view.lsp_status.connection.as_ref()?;
+                        if !live(view)
+                            || view.server_trust() != Some(true)
+                            || !connection.capabilities.references
+                            || !view.documents.get(id)?.mode.language_features_enabled()
+                        {
+                            return None;
+                        }
+                        let target = Target {
+                            epoch: view.lsp_epoch,
+                            generation: connection.generation,
+                            document: id,
+                            version,
+                            key: view.lsp_attached.get(&id)?.clone(),
+                            selection,
+                        };
+                        let requests = prepared
+                            .reference_bytes()
+                            .map(|byte| {
+                                view.intentions_request(&target, Query::References { byte })
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        Some((target, requests, view.refactor_sources().versions()))
                     })
-                {
+                    .ok()
+                    .flatten()
+                    .ok_or(REFERENCES_UNAVAILABLE)?;
+                let mut references = Vec::new();
+                for request in requests {
+                    match request.await {
+                        Ok(Ok(Answer::References {
+                            capped: false,
+                            targets,
+                            ..
+                        })) => references.extend(targets),
+                        Ok(Ok(Answer::References { capped: true, .. })) => {
+                            return Err(
+                                "TypeScript returned too many references to check this component."
+                                    .into(),
+                            );
+                        }
+                        _ => return Err(REFERENCES_UNAVAILABLE.into()),
+                    }
+                }
+                let check = owner
+                    .update_in(cx, |view, _, cx| {
+                        if !live(view)
+                            || view.lsp_epoch != target.epoch
+                            || view
+                                .lsp_status
+                                .connection
+                                .as_ref()
+                                .map(|connection| connection.generation)
+                                != Some(target.generation)
+                        {
+                            return None;
+                        }
+                        let sources = view.refactor_sources().at_request(&versions, None);
+                        Some(cx.background_spawn(async move {
+                            prepared.finish(Some((references, &sources)))
+                        }))
+                    })
+                    .ok()
+                    .flatten()
+                    .ok_or(REFERENCES_UNAVAILABLE)?;
+                check.await
+            }
+            .await;
+            let _ = owner.update_in(cx, |view, _, cx| {
+                if !live(view) {
                     return;
                 }
                 match plan {

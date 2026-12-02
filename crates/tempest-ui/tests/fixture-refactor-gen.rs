@@ -1918,21 +1918,74 @@ fn convert_to_function_refuses_legacy_timer_with_lifecycle_reason() {
 }
 
 #[test]
+fn convert_to_class_refuses_a_direct_call_to_an_anonymous_default_export() {
+    use tempest_ui::state::react_refactor::Conversion;
+
+    const SOURCE: &str = "export default function () { return <span />; }\n";
+    with_react_sample_project(
+        "profile-card.tsx",
+        Some(SOURCE),
+        &[(
+            "src/caller.ts",
+            "import View from './profile-card';\nView();\n",
+        )],
+        false,
+        async |client, documents| {
+            let sources = Sources::capture(&documents, |_| None);
+            let conversion = Conversion::ToClass
+                .prepare(
+                    client.key.path(),
+                    client.version,
+                    SOURCE.find("function").unwrap(),
+                    &sources,
+                    client.root,
+                )
+                .unwrap();
+            let byte = conversion.reference_bytes().next().unwrap();
+            let Answer::References {
+                targets,
+                capped: false,
+                ..
+            } = client.request(Query::References { byte }).await.unwrap()
+            else {
+                panic!("Expected the default export's references");
+            };
+            let reason = conversion.finish(Some((targets, &sources))).unwrap_err();
+            assert!(
+                reason.contains("called directly at src/caller.ts:2"),
+                "{reason}"
+            );
+        },
+    );
+}
+
+#[test]
 fn convert_to_class_badge_keeps_jsdoc_props_on_the_pinned_server() {
     use tempest_ui::state::react_refactor::Conversion;
     let before = include_str!("../../../fixtures/react-sample/src/badge.jsx");
     let converted = std::cell::RefCell::new(String::new());
     with_react_sample_file("badge.jsx", None, async |client, mut documents| {
         assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
-        let plan = Conversion::ToClass
-            .plan(
+        let sources = Sources::capture(&documents, |_| None);
+        let conversion = Conversion::ToClass
+            .prepare(
                 client.key.path(),
                 client.version,
                 before.find("Badge").unwrap(),
-                &Sources::capture(&documents, |_| None),
+                &sources,
                 client.root,
             )
             .unwrap();
+        let byte = conversion.reference_bytes().next().unwrap();
+        let Answer::References {
+            targets,
+            capped: false,
+            ..
+        } = client.request(Query::References { byte }).await.unwrap()
+        else {
+            panic!("Expected complete Badge references");
+        };
+        let plan = conversion.finish(Some((targets, &sources))).unwrap();
         assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
         Application::apply(plan, &mut documents, Duration::ZERO).unwrap();
         let after = documents

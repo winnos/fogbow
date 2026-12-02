@@ -18,14 +18,41 @@ pub fn to_function(
     class_edits(tree, buffer, component, typed).map_err(|reason| vec![reason])
 }
 
+#[derive(Debug)]
+pub struct ClassConversion {
+    pub changes: Vec<Change>,
+    pub bindings: Vec<std::ops::Range<usize>>,
+}
+
 pub fn to_class(
     tree: &TreeSnapshot,
     buffer: &Buffer,
     byte: usize,
     typed: bool,
-) -> Result<Vec<Change>, Vec<Refusal>> {
+) -> Result<ClassConversion, Vec<Refusal>> {
     let component = super::function_component(tree, buffer, byte)?;
-    function_edits(tree, buffer, component, typed).map_err(|reason| vec![reason])
+    let root = tree.0.root_node();
+    let statement = node(root, &component.declaration);
+    let function = declaration(statement);
+    let variable_name = function
+        .parent()
+        .filter(|parent| parent.kind() == "variable_declarator")
+        .and_then(|parent| parent.child_by_field_name("name"));
+    let mut bindings = variable_name
+        .into_iter()
+        .chain(function.child_by_field_name("name"))
+        .map(|name| name.byte_range())
+        .collect::<Vec<_>>();
+    if bindings.is_empty()
+        && statement.kind() == "export_statement"
+        && let Some(keyword) = statement
+            .children(&mut statement.walk())
+            .find(|node| node.kind() == "default")
+    {
+        bindings.push(keyword.byte_range());
+    }
+    let changes = function_edits(tree, buffer, component, typed).map_err(|reason| vec![reason])?;
+    Ok(ClassConversion { changes, bindings })
 }
 
 fn function_edits(
@@ -1084,7 +1111,9 @@ export class View extends React.Component<{ step: number }, { count: number; act
             let buffer = Buffer::new(&source);
             let lang = language_for_path("view.tsx").unwrap();
             let tree = SyntaxState::new(lang, &buffer).unwrap().snapshot();
-            let mut changes = to_class(&tree, &buffer, source.find("View").unwrap(), true).unwrap();
+            let mut changes = to_class(&tree, &buffer, source.find("View").unwrap(), true)
+                .unwrap()
+                .changes;
             changes.sort_by_key(|edit| (edit.range.start, edit.range.end));
             let mut output = source;
             for edit in changes.into_iter().rev() {

@@ -11,7 +11,7 @@ use crate::{
 };
 
 mod conversion;
-pub use conversion::{to_class, to_function};
+pub use conversion::{ClassConversion, to_class, to_function};
 
 mod module_bindings;
 pub use module_bindings::{ModuleBinding, module_bindings};
@@ -349,6 +349,83 @@ fn is_call_receiver(mut node: Node<'_>) -> bool {
     }
     false
 }
+
+/// How a TypeScript reference uses the function component.
+pub enum ComponentUse {
+    JsxOrModuleBinding,
+    DirectCall,
+    Value,
+}
+
+pub fn component_use(tree: &TreeSnapshot, range: Range<usize>) -> Option<ComponentUse> {
+    let mut node = tree
+        .0
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)?;
+    if node.byte_range() != range
+        || !matches!(
+            node.kind(),
+            "identifier"
+                | "property_identifier"
+                | "shorthand_property_identifier"
+                | "type_identifier"
+                | "string"
+        )
+    {
+        return None;
+    }
+    let mut wrapped = false;
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "import_specifier"
+            | "import_clause"
+            | "namespace_import"
+            | "import_require_clause"
+            | "export_specifier"
+            | "namespace_export" => {
+                return Some(ComponentUse::JsxOrModuleBinding);
+            }
+            "export_statement"
+                if parent.child_by_field_name("value") == Some(node)
+                    && !wrapped
+                    && parent
+                        .children(&mut parent.walk())
+                        .any(|node| node.kind() == "default") =>
+            {
+                return Some(ComponentUse::JsxOrModuleBinding);
+            }
+            "member_expression" | "subscript_expression"
+                if parent.child_by_field_name("property") == Some(node)
+                    || parent.child_by_field_name("index") == Some(node) =>
+            {
+                node = parent;
+            }
+            "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element"
+                if !wrapped && parent.child_by_field_name("name") == Some(node) =>
+            {
+                return Some(ComponentUse::JsxOrModuleBinding);
+            }
+            "parenthesized_expression"
+            | "non_null_expression"
+            | "as_expression"
+            | "satisfies_expression"
+                if parent
+                    .named_children(&mut parent.walk())
+                    .find(|node| !node.is_extra())
+                    == Some(node) =>
+            {
+                wrapped = true;
+                node = parent;
+            }
+            "call_expression" if parent.child_by_field_name("function") == Some(node) => {
+                return Some(ComponentUse::DirectCall);
+            }
+            _ => return Some(ComponentUse::Value),
+        }
+    }
+    Some(ComponentUse::Value)
+}
+
 fn writes_value(mut node: Node<'_>) -> bool {
     while let Some(parent) = node.parent() {
         match parent.kind() {

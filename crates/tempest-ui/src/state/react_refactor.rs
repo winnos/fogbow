@@ -1,6 +1,6 @@
 //! Prepare JSX extraction from one source snapshot and build a workspace edit.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     path::Path,
 };
@@ -9,9 +9,10 @@ use tempest_syntax::{SyntaxState, TreeSnapshot, language_for_path, react, scope}
 use tempest_text::{Buffer, Change};
 
 use super::{
-    change_signature::identifier,
+    change_signature::{identifier, project_script},
     generate::{hover_signatures, hover_type},
-    lsp::HoverAnswer,
+    lsp::{HoverAnswer, UsageTarget, workspace_edit_offsets},
+    move_symbol::parse,
     refactor::{Conflict, EditPlan, Sources, resolve_byte_files_with},
 };
 
@@ -606,6 +607,134 @@ pub enum Conversion {
     ToClass,
 }
 
+pub struct PreparedConversion {
+    plan: EditPlan,
+    bindings: Vec<Range<usize>>,
+    source: std::path::PathBuf,
+    root: std::path::PathBuf,
+}
+
+pub(crate) const REFERENCES_UNAVAILABLE: &str =
+    "TypeScript references are unavailable for this component.";
+
+impl PreparedConversion {
+    pub fn reference_bytes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.bindings.iter().map(|range| range.start)
+    }
+
+    pub fn finish(
+        self,
+        references: Option<(Vec<UsageTarget>, &Sources)>,
+    ) -> Result<EditPlan, String> {
+        if !self.bindings.is_empty() {
+            let (references, sources) = references.ok_or(REFERENCES_UNAVAILABLE)?;
+            check_component_uses(
+                &self.source,
+                &self.bindings,
+                references,
+                sources,
+                &self.root,
+            )?;
+        }
+        Ok(self.plan)
+    }
+}
+
+fn check_component_uses(
+    source: &Path,
+    bindings: &[Range<usize>],
+    references: Vec<UsageTarget>,
+    sources: &Sources,
+    root: &Path,
+) -> Result<(), String> {
+    let root = root.canonicalize().map_err(|_| REFERENCES_UNAVAILABLE)?;
+    let mut files = BTreeMap::<_, Vec<_>>::new();
+    for reference in references {
+        if !project_script(reference.key.path(), &root) {
+            return Err(format!(
+                "Cannot check a component reference at {}.",
+                reference_site(&root, &reference)
+            ));
+        }
+        files
+            .entry(reference.key.path().to_owned())
+            .or_default()
+            .push(reference);
+    }
+    let mut refusal = None;
+    let checked = resolve_byte_files_with(
+        files
+            .keys()
+            .map(|path| (path.clone(), sources.open_version(path))),
+        Vec::new(),
+        sources,
+        &root,
+        |path, buffer| {
+            if refusal.is_some() {
+                return Ok(Vec::new());
+            }
+            let tree = parse(path, buffer);
+            // TypeScript strips the BOM from unopened files before returning locations.
+            let bom = !sources.is_open(path)
+                && buffer
+                    .slice(0..3)
+                    .is_ok_and(|prefix| prefix.to_string() == "\u{feff}");
+            for reference in &files[path] {
+                let mut range = reference.range;
+                if bom {
+                    for point in [&mut range.start, &mut range.end] {
+                        if point.line == 0 {
+                            point.character += match reference.encoding {
+                                tempest_lsp::lifecycle::Encoding::Utf8 => 3,
+                                tempest_lsp::lifecycle::Encoding::Utf16 => 1,
+                            };
+                        }
+                    }
+                }
+                let usage =
+                    workspace_edit_offsets(buffer, reference.encoding, std::iter::once(range))
+                        .and_then(|mut ranges| ranges.pop())
+                        .and_then(|range| {
+                            if path == source && bindings.contains(&range) {
+                                Some(react::ComponentUse::JsxOrModuleBinding)
+                            } else {
+                                react::component_use(tree.as_ref()?, range)
+                            }
+                        });
+                let site = || reference_site(&root, reference);
+                refusal = Some(match usage {
+                    Some(react::ComponentUse::JsxOrModuleBinding) => continue,
+                    Some(react::ComponentUse::DirectCall) => {
+                        format!("The component is called directly at {}.", site())
+                    }
+                    Some(react::ComponentUse::Value) => {
+                        format!("The component is used as a value at {}.", site())
+                    }
+                    None => format!("Cannot check a component reference at {}.", site()),
+                });
+                break;
+            }
+            Ok(Vec::new())
+        },
+    )
+    .map_err(|_| "The source changed while checking TypeScript references.")?;
+    if let Some(reason) = refusal {
+        Err(reason)
+    } else if checked.has_blocking_conflict() {
+        Err("A file with component references could not be checked.".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn reference_site(root: &Path, reference: &UsageTarget) -> String {
+    let path = reference.key.path();
+    let relative = path
+        .strip_prefix(root)
+        .unwrap_or_else(|_| Path::new(path.file_name().unwrap_or_default()));
+    format!("{}:{}", relative.display(), reference.range.start.line + 1)
+}
+
 impl Conversion {
     pub fn title(self) -> &'static str {
         match self {
@@ -622,6 +751,18 @@ impl Conversion {
         sources: &Sources,
         root: &Path,
     ) -> Result<EditPlan, String> {
+        self.prepare(path, version, byte, sources, root)?
+            .finish(None)
+    }
+
+    pub fn prepare(
+        self,
+        path: &Path,
+        version: u64,
+        byte: usize,
+        sources: &Sources,
+        root: &Path,
+    ) -> Result<PreparedConversion, String> {
         if !jsx_path(path) {
             return Err("Component conversion requires a TSX or JSX file.".into());
         }
@@ -631,9 +772,11 @@ impl Conversion {
         let syntax = SyntaxState::new(language_for_path(path).unwrap(), before)
             .map_err(|_| "The JSX syntax is unavailable.")?;
         let typed = path.extension().is_some_and(|extension| extension == "tsx");
-        let mut changes = match self {
-            Self::ToFunction => react::to_function(&syntax.snapshot(), before, byte, typed),
-            Self::ToClass => react::to_class(&syntax.snapshot(), before, byte, typed),
+        let (mut changes, bindings) = match self {
+            Self::ToFunction => react::to_function(&syntax.snapshot(), before, byte, typed)
+                .map(|changes| (changes, Vec::new())),
+            Self::ToClass => react::to_class(&syntax.snapshot(), before, byte, typed)
+                .map(|conversion| (conversion.changes, conversion.bindings)),
         }
         .map_err(|reasons| {
             reasons
@@ -642,6 +785,9 @@ impl Conversion {
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
+        if matches!(self, Self::ToClass) && bindings.is_empty() {
+            return Err("The component needs a name to check TypeScript references.".into());
+        }
         let mut plan = resolve_byte_files_with(
             [(path.to_owned(), Some(version))],
             Vec::new(),
@@ -651,6 +797,11 @@ impl Conversion {
         )
         .map_err(|error| error.to_string())?;
         plan.label = self.title().into();
-        Ok(plan)
+        Ok(PreparedConversion {
+            plan,
+            bindings,
+            source: path.to_owned(),
+            root: root.to_owned(),
+        })
     }
 }

@@ -381,7 +381,12 @@ fn to_function_uses_refactor_preview_and_one_undo(cx: &mut TestAppContext) {
 #[gpui::test]
 fn to_class_uses_the_jsx_badge_in_refactor_preview_and_one_undo(cx: &mut TestAppContext) {
     const BADGE: &str = include_str!("../../../fixtures/react-sample/src/badge.jsx");
-    with_server_capabilities(cx, "", "codeActionProvider=True", |work, _| {
+    const CAPABILITIES: &str = "codeActionProvider=True, referencesProvider=True";
+    const SERVER: &str = r#"
+    if method == 'textDocument/references':
+        send(dict(id=message['id'], result=[]))
+"#;
+    with_server_capabilities(cx, SERVER, CAPABILITIES, |work, _| {
         let path = work.write("badge.jsx", BADGE);
         let id = work.open(&path);
         select(work, BADGE, "Badge");
@@ -450,6 +455,72 @@ fn to_class_uses_the_jsx_badge_in_refactor_preview_and_one_undo(cx: &mut TestApp
             work.text(id) == BADGE
         });
     });
+}
+
+#[gpui::test]
+fn to_class_refuses_non_jsx_uses_in_an_unopened_file(cx: &mut TestAppContext) {
+    use crate::state::react_refactor::Conversion;
+
+    const BADGE: &str = "export function Badge() { return <span />; }\n";
+    const SERVER: &str = r#"
+    if method == 'textDocument/references':
+        params = message['params']
+        uri = params['textDocument']['uri']
+        caller = uri.rsplit('/', 1)[0] + '/caller.tsx'
+        refs = [(uri, 0, 16, 5), (caller, 0, 18, 5), (caller, 1, 23, 5), (caller, 2, 21, 5)]
+        send(dict(id=message['id'], result=[dict(uri=file, range=dict(
+            start=dict(line=line, character=start), end=dict(line=line, character=start+length)))
+            for file, line, start, length in refs if params['position']['character'] == 16]))
+"#;
+    with_server_capabilities(
+        cx,
+        SERVER,
+        "codeActionProvider=True, referencesProvider=True",
+        |work, _| {
+            work.write("tsconfig.json", "{}");
+            let path = work.write("badge.tsx", BADGE);
+            let caller = work.write(
+            "caller.tsx",
+            "import { Badge as Alias } from './badge';\nexport const render = <Alias />;\nexport const value = Alias();\n",
+        );
+            let id = work.open(&path);
+            work.until("The references server is not ready", |work| {
+                work.read(|view, _| view.intentions_target().is_some())
+            });
+            for (usage, reason) in [
+                ("Alias()", "called directly"),
+                ("Alias  ", "used as a value"),
+            ] {
+                std::fs::write(&caller, format!(
+                "import {{ Badge as Alias }} from './badge';\nexport const render = <Alias />;\nexport const value = {usage};\n"
+            )).unwrap();
+                work.update(|view, window, cx| {
+                    view.select_at(7, false, false, cx);
+                    view.convert_react_component(Conversion::ToClass, window, cx);
+                });
+                work.until("Conversion did not produce a result", |work| {
+                    work.read(|view, _| view.dialog.is_some() || view.refactor.preview.is_some())
+                });
+                work.read(|view, _| {
+                    assert!(
+                        view.refactor.preview.is_none(),
+                        "An ordinary use must refuse conversion"
+                    );
+                    let dialog = view.dialog.as_ref().unwrap();
+                    assert_eq!(dialog.title, "Convert to Class Component");
+                    assert!(dialog.body.contains(reason), "{}", dialog.body);
+                    assert!(dialog.body.contains("caller.tsx:3"), "{}", dialog.body);
+                    assert!(
+                        !dialog
+                            .body
+                            .contains(&work.root.to_string_lossy().to_string())
+                    );
+                });
+                work.keys("escape");
+                assert_eq!(work.text(id), BADGE);
+            }
+        },
+    );
 }
 
 #[gpui::test]
