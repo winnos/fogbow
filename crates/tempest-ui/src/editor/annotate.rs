@@ -557,30 +557,34 @@ impl EditorElement {
                 let commit = ready.zip(index).and_then(|(ready, index)| {
                     Some((ready.commits.get(index)?, ready.ages[index]))
                 });
-                let age = commit.and_then(|(_, age)| match age {
-                    1 => Some(c.annotate_age_1),
-                    2 => Some(c.annotate_age_2),
-                    3 => Some(c.annotate_age_3),
-                    4 => Some(c.annotate_age_4),
-                    5 => Some(c.annotate_age_5),
+                let colors = commit.and_then(|(_, age)| match age {
+                    1 => Some((c.annotate_age_1, c.annotate_tint_1)),
+                    2 => Some((c.annotate_age_2, c.annotate_tint_2)),
+                    3 => Some((c.annotate_age_3, c.annotate_tint_3)),
+                    4 => Some((c.annotate_age_4, c.annotate_tint_4)),
+                    5 => Some((c.annotate_age_5, c.annotate_tint_5)),
                     _ => None,
                 });
                 window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                     if let Some(fill_ink) = if caret {
                         Some(c.editor_current_line)
                     } else {
-                        age.or(sticky.then_some(c.editor_sticky_background))
+                        colors
+                            .map(|(_, tint)| tint)
+                            .or(sticky.then_some(c.editor_sticky_background))
                     } {
                         window.paint_quad(fill(row.rect, color(fill_ink)));
                     }
                     if ready.is_some() && !continuation {
-                        let ink = if caret {
-                            age.unwrap_or(c.text_secondary)
-                        } else if age.is_some() {
-                            c.surface_editor
+                        let ink = color(if caret {
+                            colors.map_or(c.text_secondary, |(age, _)| age)
                         } else {
                             c.text_secondary
-                        };
+                        });
+                        #[cfg(test)]
+                        if self.primary {
+                            crate::annotate_tests::observe_ink(row.line, ink);
+                        }
                         let pad = length(m.gutter_annotate_pad);
                         let mut chars = m.gutter_annotate_author_chars as usize;
                         let text_width = row.rect.size.width - pad * 2.;
@@ -589,7 +593,7 @@ impl EditorElement {
                                 || UNCOMMITTED_TEXT.into(),
                                 |(commit, _)| annotate::row_text(commit, chars),
                             );
-                            let label = shape(text, color(ink), a, window);
+                            let label = shape(text, ink, a, window);
                             if label.width() <= text_width
                                 || chars == 0
                                 || commit.is_none_or(|(_, age)| age == 0)

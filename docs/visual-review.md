@@ -1844,3 +1844,14 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 |---|---|---|---|
 | `highlight-level-menu` | Squall Dark | All problems uses normal text with a trailing accent check. | pending-manager |
 | `highlight-level-menu` | Squall Light | All problems uses normal text with a trailing accent check. | pending-manager |
+
+### Annotate tints
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-annotate` | Squall Dark | Commit age appears as a faint row tint with clear date and author text. | pending-manager |
+| `git-annotate` | Squall Light | Commit age appears as a faint row tint with clear date and author text. | pending-manager |
+| `git-annotate-hover` | Squall Dark | The commit card stays readable above the softened strip. | pending-manager |
+| `git-annotate-hover` | Squall Light | The commit card stays readable above the softened strip. | pending-manager |
+| `git-inline-author` | Squall Dark | The caret line still shows the inline author. | pending-manager |
+| `git-inline-author` | Squall Light | The caret line still shows the inline author. | pending-manager |

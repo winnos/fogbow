@@ -143,7 +143,12 @@
     "annotate.age-2": "#97C7EF",
     "annotate.age-3": "#87B7E0",
     "annotate.age-4": "#77A6CF",
-    "annotate.age-5": "#6894BA"
+    "annotate.age-5": "#6894BA",
+    "annotate.tint-1": "#354351",
+    "annotate.tint-2": "#2D3946",
+    "annotate.tint-3": "#26313D",
+    "annotate.tint-4": "#202934",
+    "annotate.tint-5": "#1C232C"
   },
   "syntax": {
     "keyword": {

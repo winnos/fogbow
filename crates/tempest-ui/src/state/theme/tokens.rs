@@ -153,6 +153,11 @@ tokens!(Colors {
     annotate_age_3: Color => "annotate.age-3",
     annotate_age_4: Color => "annotate.age-4",
     annotate_age_5: Color => "annotate.age-5",
+    annotate_tint_1: Color => "annotate.tint-1",
+    annotate_tint_2: Color => "annotate.tint-2",
+    annotate_tint_3: Color => "annotate.tint-3",
+    annotate_tint_4: Color => "annotate.tint-4",
+    annotate_tint_5: Color => "annotate.tint-5",
 });
 
 tokens!(Syntax {
