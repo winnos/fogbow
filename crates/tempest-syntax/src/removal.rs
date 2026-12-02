@@ -13,6 +13,16 @@ pub struct Removal {
     pub exports: Vec<Range<usize>>,
     pub exported: bool,
     pub parameter: bool,
+    module_marker: Option<(Range<usize>, &'static str)>,
+}
+
+impl Removal {
+    pub fn replacement(&self, range: &Range<usize>) -> &'static str {
+        self.module_marker
+            .as_ref()
+            .filter(|(marker, _)| marker == range)
+            .map_or("", |(_, text)| *text)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,13 +231,46 @@ fn build(
             .map_or(declaration.end_byte(), |semi| semi.end_byte());
         whole_line(start..end, buffer)
     };
+    let module_marker = exported
+        .then(|| preserve_module(root, &declaration, &exports, buffer))
+        .flatten();
     Removal {
         name: name.byte_range(),
         declaration,
         exports,
         exported,
         parameter,
+        module_marker,
     }
+}
+
+fn preserve_module(
+    root: Node<'_>,
+    declaration: &Range<usize>,
+    exports: &[Range<usize>],
+    buffer: &Buffer,
+) -> Option<(Range<usize>, &'static str)> {
+    let mut marker = None;
+    for statement in root.named_children(&mut root.walk()) {
+        if !matches!(statement.kind(), "import_statement" | "export_statement") {
+            continue;
+        }
+        let range = std::iter::once(declaration).chain(exports).find(|range| {
+            range.start <= statement.start_byte() && statement.end_byte() <= range.end
+        })?;
+        marker.get_or_insert_with(|| range.clone());
+    }
+    marker.map(|range| {
+        let replacement = if buffer
+            .slice(range.end - 1..range.end)
+            .is_ok_and(|tail| tail.to_string() == "\n")
+        {
+            "export {};\n"
+        } else {
+            "export {};"
+        };
+        (range, replacement)
+    })
 }
 
 fn export_ranges(root: Node<'_>, name: &str, buffer: &Buffer) -> Vec<Range<usize>> {

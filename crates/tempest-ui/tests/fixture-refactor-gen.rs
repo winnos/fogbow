@@ -1261,6 +1261,39 @@ fn safe_delete_symbol_counts_the_import_and_call_in_an_unopened_script() {
 }
 
 #[test]
+fn safe_delete_symbol_keeps_module_scope_when_removing_the_last_export() {
+    use tempest_syntax::removal::removable_at;
+    use tempest_ui::state::safe_delete::symbol_plan;
+
+    let script = ("script.ts", "const helper = 2;\n");
+    let source = "const helper = 1;\nexport { unused };\nfunction unused() {}\n";
+    with_typescript_project(source, &[script], false, async |client, mut documents| {
+        let doc = documents.active().unwrap();
+        let before = doc.buffer.as_ref().unwrap();
+        let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), before).unwrap();
+        let byte = source.find("unused()").unwrap();
+        let removal = removable_at(&syntax.snapshot(), before, byte).unwrap();
+        let plan = symbol_plan(
+            client.key,
+            Some(client.version),
+            &removal,
+            &Sources::capture(&documents, |_| None),
+            client.root,
+        )
+        .unwrap();
+        Application::apply(plan, &mut documents, Duration::ZERO).unwrap();
+        assert_eq!(
+            fs::read_to_string(client.key.path()).unwrap(),
+            "const helper = 1;\nexport {};\n"
+        );
+        assert_eq!(
+            fs::read_to_string(client.root.join(script.0)).unwrap(),
+            script.1
+        );
+    });
+}
+
+#[test]
 fn safe_delete_parameter_removes_arguments_across_files_with_one_undo() {
     use tempest_syntax::removal::removable_at;
     use tempest_ui::state::safe_delete::{ParameterRemoval, UsageCheck, symbol_usages};

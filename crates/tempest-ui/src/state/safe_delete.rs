@@ -112,7 +112,7 @@ pub fn symbol_plan(
 ) -> Result<EditPlan, PlanError> {
     let changes = std::iter::once(&removal.declaration)
         .chain(&removal.exports)
-        .map(|range| Change::new(range.clone(), ""))
+        .map(|range| Change::new(range.clone(), removal.replacement(range)))
         .collect();
     resolve_bytes(key, version, changes, sources, root)
 }
