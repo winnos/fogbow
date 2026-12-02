@@ -1895,3 +1895,14 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `todo-window-empty` | Squall Light | Current File shows “No TODO items in this file”. | pending-manager |
 | `todo-window-power-save` | Squall Dark | Existing rows remain visible with “Paused in Power Save Mode” in the header. | pending-manager |
 | `todo-window-power-save` | Squall Light | Existing rows remain visible with “Paused in Power Save Mode” in the header. | pending-manager |
+
+### TODO patterns in Settings
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `settings-todo` | Squall Dark | TODO appears at the end of the page list. Built-in markers appear above the custom regex and its controls. | pending-manager |
+| `settings-todo` | Squall Light | TODO appears at the end of the page list. Built-in markers appear above the custom regex and its controls. | pending-manager |
+| `settings-todo-telex` | Squall Dark | The Add Pattern field shows the underlined Telex composition. | pending-manager |
+| `settings-todo-telex` | Squall Light | The Add Pattern field shows the underlined Telex composition. | pending-manager |
+| `settings-todo-invalid` | Squall Dark | The invalid expression stays in the field above a readable validation error. | pending-manager |
+| `settings-todo-invalid` | Squall Light | The invalid expression stays in the field above a readable validation error. | pending-manager |

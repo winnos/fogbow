@@ -31,6 +31,7 @@ pub enum SettingType {
     Semicolons,
     TrailingCommas,
     ImportPathStyle,
+    TodoPatterns,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,6 +92,9 @@ pub struct SettingSpec {
 macro_rules! settings_schema {
     (@read Object, $ty:ty, $key:expr, $source:expr, $value:expr) => {
         <$ty>::parse($source, $value)
+    };
+    (@read TodoPatterns, $ty:ty, $key:expr, $source:expr, $value:expr) => {
+        parse_todo_patterns($source, $value)
     };
     (@read $kind:ident, $ty:ty, $key:expr, $source:expr, $value:expr) => {
         serde_json::from_str($value.text($source)).map_err(|error| {
@@ -178,6 +182,7 @@ settings_schema! {
     code_style_type_only_imports: bool, "codeStyle.typeOnlyImports", Boolean, false, None, "Prefer type-only auto-imports when a type is requested.";
     code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
     git_annotate_inline_author: bool, "git.annotate.inlineAuthor", Boolean, false, None, "Show the author, date and subject of the caret line after its end.";
+    todo_patterns: Vec<TodoPattern>, "todo.patterns", TodoPatterns, Vec::new(), None, "Additional regular expressions to match in comments alongside TODO and FIXME.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -429,6 +434,7 @@ mod tests {
             "codeStyle.typeOnlyImports",
             "codeStyle.importPathStyle",
             "git.annotate.inlineAuthor",
+            "todo.patterns",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -681,5 +687,166 @@ mod tests {
             assert!(error.message.contains(key));
             assert!(error.message.contains("unknown variant"));
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoPattern {
+    pub pattern: String,
+    pub case_sensitive: bool,
+}
+
+pub(crate) fn compile_todo_patterns(
+    patterns: &[TodoPattern],
+) -> Result<tempest_todo::Patterns, tempest_todo::PatternError> {
+    let patterns = patterns
+        .iter()
+        .map(|entry| {
+            if entry.pattern.is_empty() {
+                return Err(tempest_todo::PatternError {
+                    name: String::new(),
+                    message: "Enter a regular expression".into(),
+                });
+            }
+            Ok(tempest_todo::Pattern {
+                name: entry.pattern.clone(),
+                regex: entry.pattern.clone(),
+                case_sensitive: entry.case_sensitive,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    tempest_todo::Patterns::new(&patterns)
+}
+
+fn parse_todo_patterns(source: &str, value: &Value<'_>) -> Result<Vec<TodoPattern>, ConfigError> {
+    let error = |offset, message: String| {
+        ConfigError::at(
+            "settings.json",
+            source,
+            offset,
+            format!("todo.patterns: {message}"),
+        )
+    };
+    let array = value
+        .as_array()
+        .ok_or_else(|| error(value.start(), "Expected an array".into()))?;
+    let patterns = array
+        .elements
+        .iter()
+        .map(|entry| {
+            let object = entry
+                .as_object()
+                .ok_or_else(|| error(entry.start(), "Expected a pattern object".into()))?;
+            let mut pattern = None;
+            let mut case_sensitive = None;
+            for property in &object.properties {
+                match property.name.as_str() {
+                    "pattern" if pattern.is_none() => {
+                        pattern = Some(
+                            property
+                                .value
+                                .as_string_lit()
+                                .ok_or_else(|| {
+                                    error(property.value.start(), "pattern must be a string".into())
+                                })?
+                                .value
+                                .to_string(),
+                        );
+                    }
+                    "caseSensitive" if case_sensitive.is_none() => {
+                        let Value::BooleanLit(literal) = &property.value else {
+                            return Err(error(
+                                property.value.start(),
+                                "caseSensitive must be a boolean".into(),
+                            ));
+                        };
+                        case_sensitive = Some(literal.value);
+                    }
+                    key => {
+                        return Err(error(
+                            property.start(),
+                            format!("Unknown or repeated property: {key}"),
+                        ));
+                    }
+                }
+            }
+            let (Some(pattern), Some(case_sensitive)) = (pattern, case_sensitive) else {
+                return Err(error(
+                    entry.start(),
+                    "Expected pattern and caseSensitive".into(),
+                ));
+            };
+            Ok(TodoPattern {
+                pattern,
+                case_sensitive,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    compile_todo_patterns(&patterns).map_err(|failure| {
+        let offset = patterns
+            .iter()
+            .position(|entry| entry.pattern == failure.name)
+            .map_or(value.start(), |index| array.elements[index].start());
+        error(offset, failure.to_string())
+    })?;
+    Ok(patterns)
+}
+
+#[cfg(test)]
+#[test]
+fn todo_patterns_parse_jsonc_and_serialize_in_setting_order() {
+    let settings = load(
+        &Settings::default(),
+        Some(
+            r#"{
+            "todo.patterns": [
+                { "pattern": "\\bNOTE\\b", /* legacy notes */ "caseSensitive": true, },
+                { "pattern": "tiếng", "caseSensitive": false },
+            ],
+        }"#,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&settings.todo_patterns).unwrap(),
+        serde_json::json!([
+            { "pattern": r"\bNOTE\b", "caseSensitive": true },
+            { "pattern": "tiếng", "caseSensitive": false }
+        ])
+    );
+    assert_eq!(
+        compile_todo_patterns(&settings.todo_patterns)
+            .unwrap()
+            .names(),
+        ["TODO", "FIXME", r"\bNOTE\b", "tiếng"]
+    );
+    assert!(Settings::default().todo_patterns.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn todo_patterns_report_invalid_regex_and_invalid_entries() {
+    let source =
+        "{\n  \"todo.patterns\": [\n    {\"pattern\":\"[\",\"caseSensitive\":true}\n  ]\n}";
+    let error = load(&Settings::default(), Some(source)).unwrap_err();
+    assert_eq!(error.line, 3);
+    assert!(error.message.contains("Invalid TODO pattern \"[\""));
+    assert!(error.message.contains("unclosed character class"));
+
+    for value in [
+        "{}",
+        "[false]",
+        r#"[{"pattern":"NOTE"}]"#,
+        r#"[{"pattern":false,"caseSensitive":true}]"#,
+        r#"[{"pattern":"NOTE","caseSensitive":"false"}]"#,
+        r#"[{"pattern":"NOTE","caseSensitive":false,"name":"NOTE"}]"#,
+        r#"[{"pattern":"","caseSensitive":false}]"#,
+    ] {
+        let source = format!(r#"{{"todo.patterns":{value}}}"#);
+        assert!(
+            load(&Settings::default(), Some(&source)).is_err(),
+            "{value}"
+        );
     }
 }

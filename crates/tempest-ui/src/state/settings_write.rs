@@ -124,9 +124,54 @@ pub(crate) fn edit_inline_author(
     Ok((edited, after))
 }
 
+pub(crate) fn edit_todo_patterns(
+    source: &str,
+    current: &[super::settings::TodoPattern],
+    updated: &[super::settings::TodoPattern],
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    if before.todo_patterns != current {
+        return Err(ConfigError::at(
+            FILE,
+            source,
+            0,
+            "TODO patterns changed on disk. Try again after Settings reloads.",
+        ));
+    }
+    let value = serde_json::to_string(updated).expect("JSON TODO patterns");
+    let edited = edit_key(source, "todo.patterns", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todo_patterns_write_updates_only_the_setting_and_rejects_stale_rows() {
+        use super::super::settings::TodoPattern;
+
+        let source = "{\n  // keep\n  \"theme\": \"dark\",\n}";
+        let note = TodoPattern {
+            pattern: r"\bNOTE\b".into(),
+            case_sensitive: false,
+        };
+        let (added, settings) =
+            edit_todo_patterns(source, &[], std::slice::from_ref(&note)).unwrap();
+        assert_eq!(settings.todo_patterns, [note.clone()]);
+        assert_eq!(
+            added,
+            source.replace("{\n", "{\n  \"todo.patterns\": [{\"pattern\":\"\\\\bNOTE\\\\b\",\"caseSensitive\":false}],\n")
+        );
+        assert!(edit_todo_patterns(&added, &[], &[]).is_err());
+        let (removed, settings) = edit_todo_patterns(&added, &[note], &[]).unwrap();
+        assert!(settings.todo_patterns.is_empty());
+        assert_eq!(
+            removed,
+            source.replace("{\n", "{\n  \"todo.patterns\": [],\n")
+        );
+    }
 
     #[test]
     fn setting_a_key_replaces_only_its_value_and_keeps_comments() {

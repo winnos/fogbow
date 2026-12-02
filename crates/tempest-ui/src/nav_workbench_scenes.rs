@@ -8,6 +8,7 @@ use crate::{
     owned_popup::Owned,
     state::{
         actions::ActionId, dock::ToolWindowId, documents::Document, scenes::NavWorkbenchScene,
+        settings_dialog::Page,
     },
 };
 
@@ -16,6 +17,7 @@ const BOOKMARK_ROWS: [(usize, &str); 2] = [(0, "Label formatting"), (7, "Greetin
 const BREAKPOINT_ROW: usize = 6;
 const BOOKMARK_MNEMONICS: [char; 2] = ['3', 'A'];
 const TODO_FILE: &str = "src/nav-workbench/todo-a.ts";
+const TODO_SCENE_PATTERN: &str = r"\bNOTE\b";
 
 impl Foundation {
     pub fn arrange_nav_workbench_scene(
@@ -39,6 +41,11 @@ impl Foundation {
             | NavWorkbenchScene::TodoCurrentFile
             | NavWorkbenchScene::TodoEmpty
             | NavWorkbenchScene::TodoPowerSave => self.arrange_todo_scene(kind, window, cx),
+            NavWorkbenchScene::TodoSettings
+            | NavWorkbenchScene::TodoSettingsTelex
+            | NavWorkbenchScene::TodoSettingsInvalid => {
+                self.arrange_todo_settings_scene(kind, window, cx);
+            }
         }
     }
 
@@ -90,6 +97,9 @@ impl Foundation {
             | NavWorkbenchScene::TodoCurrentFile
             | NavWorkbenchScene::TodoEmpty
             | NavWorkbenchScene::TodoPowerSave => self.todo_scene_ready(kind),
+            NavWorkbenchScene::TodoSettings
+            | NavWorkbenchScene::TodoSettingsTelex
+            | NavWorkbenchScene::TodoSettingsInvalid => self.todo_settings_scene_ready(kind),
         }
     }
 
@@ -258,6 +268,63 @@ impl Foundation {
             self.replace_and_mark_text_in_range(Some(0..len), "tiếng", None, window, cx);
             self.hold_scene_caret(cx);
         }
+    }
+}
+
+impl Foundation {
+    fn arrange_todo_settings_scene(
+        &mut self,
+        kind: NavWorkbenchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_dialog.is_none() {
+            self.open_settings_dialog(Page::Todo, window, cx);
+        }
+        if !self
+            .settings_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.page == Page::Todo)
+        {
+            return;
+        }
+        if self.settings.todo_patterns.is_empty() {
+            self.replace_text_in_range(None, TODO_SCENE_PATTERN, window, cx);
+            self.add_todo_pattern(window, cx);
+        }
+        match kind {
+            NavWorkbenchScene::TodoSettingsTelex if self.input_composition().is_none() => {
+                self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            }
+            NavWorkbenchScene::TodoSettingsInvalid
+                if self.settings_dialog.as_ref().unwrap().todo_error.is_none() =>
+            {
+                self.replace_text_in_range(None, "[", window, cx);
+                self.add_todo_pattern(window, cx);
+            }
+            _ => {}
+        }
+        self.hold_scene_caret(cx);
+    }
+
+    fn todo_settings_scene_ready(&self, kind: NavWorkbenchScene) -> bool {
+        self.settings_dialog.as_ref().is_some_and(|dialog| {
+            dialog.page == Page::Todo
+                && self.settings.todo_patterns.len() == 1
+                && self.settings.todo_patterns[0].pattern == TODO_SCENE_PATTERN
+                && match kind {
+                    NavWorkbenchScene::TodoSettings => dialog.todo_error.is_none(),
+                    NavWorkbenchScene::TodoSettingsTelex => dialog
+                        .todo_input
+                        .composition()
+                        .is_some_and(|mark| mark.text == "tiếng"),
+                    NavWorkbenchScene::TodoSettingsInvalid => dialog
+                        .todo_error
+                        .as_ref()
+                        .is_some_and(|error| error.contains("unclosed character class")),
+                    _ => false,
+                }
+        })
     }
 }
 

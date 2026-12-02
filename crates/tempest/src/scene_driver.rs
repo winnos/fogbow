@@ -3462,4 +3462,79 @@ mod tests {
             visual.update(|window, _| window.remove_window());
         }
     }
+
+    #[gpui::test]
+    fn todo_settings_scenes_use_the_project_tree_and_paint_the_expected_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        for (name, kind, target) in [
+            (
+                "settings-todo",
+                NavWorkbenchScene::TodoSettings,
+                "settings-todo-case-0",
+            ),
+            (
+                "settings-todo-telex",
+                NavWorkbenchScene::TodoSettingsTelex,
+                "settings-todo-field",
+            ),
+            (
+                "settings-todo-invalid",
+                NavWorkbenchScene::TodoSettingsInvalid,
+                "settings-todo-error",
+            ),
+        ] {
+            let scene = find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let owner = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let ready = (0..16).any(|_| {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    owner.update(cx, |view, cx| {
+                        advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                    })
+                })
+            });
+            assert!(ready, "{name} did not reach readiness");
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("project-region").is_some());
+            assert!(visual.debug_bounds("settings-todo-page").is_some());
+            assert!(
+                visual.debug_bounds(target).is_some(),
+                "{name} did not paint {target}"
+            );
+            visual.update(|window, _| window.remove_window());
+        }
+    }
 }

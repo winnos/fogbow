@@ -9,6 +9,7 @@ pub enum Page {
     TypeScriptServer,
     CodeStyle,
     VersionControl,
+    Todo,
 }
 
 pub struct Sizing {
@@ -53,6 +54,10 @@ pub struct SettingsDialog {
     pub(crate) memory_scroll: Cell<f32>,
     pub(crate) inline_author_error: Option<String>,
     version_control_expanded: bool,
+    todo_expanded: bool,
+    pub(crate) todo_input: LineInput,
+    pub(crate) todo_scroll: Cell<f32>,
+    pub(crate) todo_error: Option<String>,
 }
 
 impl SettingsDialog {
@@ -78,6 +83,10 @@ impl SettingsDialog {
             memory_scroll: Cell::default(),
             inline_author_error: None,
             version_control_expanded: true,
+            todo_expanded: true,
+            todo_input: LineInput::default(),
+            todo_scroll: Cell::default(),
+            todo_error: None,
         }
     }
 
@@ -110,6 +119,7 @@ impl SettingsDialog {
             Page::CodeStyle => self.editor_expanded,
             Page::TypeScriptServer => self.languages_expanded,
             Page::VersionControl => self.version_control_expanded,
+            Page::Todo => self.todo_expanded,
         }
     }
 
@@ -118,6 +128,7 @@ impl SettingsDialog {
             Page::CodeStyle => &mut self.editor_expanded,
             Page::TypeScriptServer => &mut self.languages_expanded,
             Page::VersionControl => &mut self.version_control_expanded,
+            Page::Todo => &mut self.todo_expanded,
         };
         *expanded = !*expanded;
     }

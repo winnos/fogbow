@@ -17,6 +17,7 @@ pub(crate) enum SettingWrite {
     TypeScriptVersion,
     ServerMemory,
     InlineAuthor,
+    Setting(&'static str),
 }
 
 impl Foundation {
@@ -108,12 +109,14 @@ impl Foundation {
                     "Save settings.json first",
                     match change {
                         SettingWrite::TypeScriptVersion =>
-                            "Finish saving the settings tab before choosing a TypeScript version.",
+                            "Finish saving the settings tab before choosing a TypeScript version.".into(),
                         SettingWrite::ServerMemory =>
-                            "Finish saving the settings tab before changing the TypeScript memory limit.",
+                            "Finish saving the settings tab before changing the TypeScript memory limit.".into(),
                         SettingWrite::InlineAuthor =>
-                            "Finish saving the settings tab before changing the inline author hint.",
-                    }.into(),
+                            "Finish saving the settings tab before changing the inline author hint.".into(),
+                        SettingWrite::Setting(name) =>
+                            format!("Finish saving the settings tab before changing {name}."),
+                    },
                 ));
             }
         }
@@ -147,16 +150,21 @@ impl Foundation {
                     SettingWrite::TypeScriptVersion => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Choose the TypeScript version again to use the current settings."
+                            .to_owned()
                     }
                     SettingWrite::ServerMemory => {
-                        "Try the restart again to use the current settings."
+                        "Try the restart again to use the current settings.".to_owned()
                     }
                     SettingWrite::InlineAuthor => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Change the inline author hint again to use the current settings."
+                            .to_owned()
                     }
-                }
-                .to_owned();
+                    SettingWrite::Setting(name) => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        format!("Change {name} again to use the current settings.")
+                    }
+                };
                 if latest_destination == destination
                     && let Some(id) = tab
                     && let Err(error) = self.reload_picker_settings_tab(id, &destination, cx)

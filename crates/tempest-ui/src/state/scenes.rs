@@ -3512,6 +3512,36 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree],
     },
+    Scene {
+        name: "settings-todo",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoSettings),
+        ],
+    },
+    Scene {
+        name: "settings-todo-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoSettingsTelex),
+        ],
+    },
+    Scene {
+        name: "settings-todo-invalid",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoSettingsInvalid),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4403,6 +4433,9 @@ pub enum NavWorkbenchScene {
     TodoCurrentFile,
     TodoEmpty,
     TodoPowerSave,
+    TodoSettings,
+    TodoSettingsTelex,
+    TodoSettingsInvalid,
 }
 
 #[cfg(test)]

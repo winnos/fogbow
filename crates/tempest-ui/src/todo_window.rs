@@ -11,7 +11,7 @@ use gpui::{prelude::*, *};
 use tempest_git::Entry;
 use tempest_project::{IgnoreMatcher, ProjectChange, ProjectEvent};
 use tempest_text::Buffer;
-use tempest_todo::{Patterns, TodoIndex, TodoItem};
+use tempest_todo::{TodoIndex, TodoItem};
 
 use crate::{
     foundation::Foundation,
@@ -20,6 +20,7 @@ use crate::{
         dialog::Dialog,
         dock::ToolWindowId,
         git::Repo,
+        settings::{TodoPattern, compile_todo_patterns},
         todo::{Model, Pending, Row, Scope, Snapshot, Update, snapshot},
         virtual_tree::Key,
     },
@@ -51,6 +52,7 @@ impl Panel {
 
 struct Worker {
     index: TodoIndex,
+    patterns: Vec<TodoPattern>,
     fallback_matcher: Option<IgnoreMatcher>,
 }
 
@@ -60,8 +62,9 @@ impl Worker {
         worker: Option<Self>,
         pending: Pending,
         matcher: Option<Arc<IgnoreMatcher>>,
+        patterns: &[TodoPattern],
     ) -> io::Result<(Self, Arc<Snapshot>)> {
-        let worker = if let Some(mut worker) = worker {
+        let worker = if let Some(mut worker) = worker.filter(|worker| worker.patterns == patterns) {
             if pending.rescan {
                 // The scan sees disk after every event already in this batch.
                 worker.index.apply(&ProjectEvent::Rescan)?;
@@ -71,9 +74,10 @@ impl Worker {
             }
             worker
         } else {
-            let patterns = Patterns::new(&[]).map_err(io::Error::other)?;
+            let compiled = compile_todo_patterns(patterns).map_err(io::Error::other)?;
             Self {
-                index: TodoIndex::scan(&root.canonicalize()?, patterns)?,
+                index: TodoIndex::scan(&root.canonicalize()?, compiled)?,
+                patterns: patterns.to_vec(),
                 fallback_matcher: None,
             }
         };
@@ -206,14 +210,21 @@ impl Foundation {
         let root = root.clone();
         let worker = panel.worker.take();
         let matcher = self.todo_ignore_matcher();
+        let patterns = self.settings.todo_patterns.clone();
+        let scan_patterns = patterns.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { Worker::update(&root, worker, pending, matcher) });
+            .spawn(async move { Worker::update(&root, worker, pending, matcher, &scan_patterns) });
         self.todo_window.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 let panel = &mut this.todo_window;
                 panel.task = None;
+                if this.settings.todo_patterns != patterns {
+                    this.sync_todo_index(cx);
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok((worker, snapshot)) => {
                         panel.worker = Some(worker);

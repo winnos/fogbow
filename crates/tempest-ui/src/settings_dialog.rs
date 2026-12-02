@@ -8,7 +8,9 @@ use crate::{
         code_style::{Formatter, Row, rows},
         focus::FocusRegion,
         measurement::Target,
+        settings::{TodoPattern, compile_todo_patterns},
         settings_dialog::{Page, SettingsDialog, Sizing, size as dialog_size},
+        settings_write::edit_todo_patterns,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
@@ -159,6 +161,10 @@ impl Foundation {
                 self.close_settings_dialog(window, cx);
                 return true;
             }
+            "enter" if self.settings_dialog.as_ref().unwrap().page == Page::Todo => {
+                self.add_todo_pattern(window, cx);
+                return true;
+            }
             "enter" if input.is_some() => {
                 self.apply_settings_memory(window, cx);
                 return true;
@@ -212,6 +218,7 @@ impl Foundation {
             Page::TypeScriptServer => self.typescript_server_page(a, cx),
             Page::CodeStyle => self.code_style_page(a),
             Page::VersionControl => self.version_control_page(a, cx),
+            Page::Todo => self.todo_settings_page(a, cx),
         };
         Some(
             div()
@@ -271,7 +278,8 @@ impl Foundation {
                                             a,
                                             cx,
                                         ))
-                                        .child(settings_group(dialog, Page::VersionControl, a, cx)),
+                                        .child(settings_group(dialog, Page::VersionControl, a, cx))
+                                        .child(settings_group(dialog, Page::Todo, a, cx)),
                                 )
                                 .child(
                                     div()
@@ -745,6 +753,7 @@ fn settings_group(
             "Version Control",
             "settings-version-control",
         ),
+        Page::Todo => ("TODO", "settings-todo-group", "TODO", "settings-todo"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
@@ -843,4 +852,217 @@ fn settings_button(
                 .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
         })
         .child(title)
+}
+
+impl Foundation {
+    fn todo_settings_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        div()
+            .debug_selector(|| "settings-todo-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("TODO", a))
+            .children(["TODO", "FIXME"].map(|label| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(length(s.metric.button_height))
+                    .child(label)
+                    .child(div().text_color(color(c.text_muted)).child("Built in"))
+            }))
+            .children(
+                self.settings
+                    .todo_patterns
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        div()
+                            .id(("settings-todo-pattern", index))
+                            .flex()
+                            .items_center()
+                            .gap(length(s.space.step_2))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(length(s.space.step_0))
+                                    .overflow_hidden()
+                                    .child(entry.pattern.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("case")
+                                    .debug_selector(move || format!("settings-todo-case-{index}"))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(length(s.space.step_1))
+                                    .cursor_pointer()
+                                    .child(checkbox(
+                                        "settings-todo-case-checkbox",
+                                        if entry.case_sensitive {
+                                            Check::On
+                                        } else {
+                                            Check::Off
+                                        },
+                                        true,
+                                        a,
+                                    ))
+                                    .child("Case sensitive")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut patterns = this.settings.todo_patterns.clone();
+                                        if let Some(entry) = patterns.get_mut(index) {
+                                            entry.case_sensitive = !entry.case_sensitive;
+                                            this.save_todo_patterns(&patterns, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                settings_button(
+                                    "settings-todo-remove",
+                                    "Remove",
+                                    true,
+                                    a,
+                                    cx,
+                                    move |this, _, cx| {
+                                        let mut patterns = this.settings.todo_patterns.clone();
+                                        if index < patterns.len() {
+                                            patterns.remove(index);
+                                            this.save_todo_patterns(&patterns, cx);
+                                        }
+                                    },
+                                )
+                                .debug_selector(move || format!("settings-todo-remove-{index}")),
+                            )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_2))
+                    .child(self.todo_pattern_field(a, cx))
+                    .child(settings_button(
+                        "settings-todo-add",
+                        "Add Pattern",
+                        dialog.todo_input.composition().is_none(),
+                        a,
+                        cx,
+                        Self::add_todo_pattern,
+                    )),
+            )
+            .when_some(dialog.todo_error.clone(), |page, message| {
+                page.child(
+                    div()
+                        .debug_selector(|| "settings-todo-error".into())
+                        .text_color(color(c.diag_error))
+                        .child(message),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn todo_pattern_field(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let owner = cx.entity();
+        div()
+            .id("settings-todo-field")
+            .debug_selector(|| "settings-todo-field".into())
+            .flex_1()
+            .min_w(length(s.space.step_0))
+            .h(length(s.metric.button_height))
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(c.focus_ring))
+            .bg(color(c.surface_editor))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let index = this.character_index_for_point(event.position, window, cx);
+                    this.commit_composition();
+                    if let Some(index) = index {
+                        let input = &mut this.settings_dialog.as_mut().unwrap().todo_input;
+                        let byte = input.buffer.utf16_offset_to_byte(index);
+                        input.select_pointer(byte, event.modifiers.shift, event.click_count);
+                    }
+                    this.reset_caret(cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let (focus, bounds) = owner.update(cx, |view, cx| {
+                            let dialog = view.settings_dialog.as_ref().unwrap();
+                            let bounds = paint_query(
+                                view,
+                                QueryPaint {
+                                    input: &dialog.todo_input,
+                                    placeholder: "Regular expression",
+                                    scroll: &dialog.todo_scroll,
+                                    target: Target::LineInput {
+                                        session: view.popup_generation,
+                                        revision: dialog.todo_input.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            view.input.line_bounds = Some(bounds);
+                            (view.focus_handle.clone(), bounds)
+                        });
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, owner), cx);
+                    },
+                )
+                .size_full(),
+            )
+    }
+
+    pub(crate) fn add_todo_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        if dialog.todo_input.composition().is_some() {
+            return;
+        }
+        let mut patterns = self.settings.todo_patterns.clone();
+        patterns.push(TodoPattern {
+            pattern: dialog.todo_input.buffer.serialize(),
+            case_sensitive: false,
+        });
+        if self.save_todo_patterns(&patterns, cx) {
+            let dialog = self.settings_dialog.as_mut().unwrap();
+            dialog.todo_input = Default::default();
+            dialog.todo_scroll.set(0.);
+        }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn save_todo_patterns(&mut self, patterns: &[TodoPattern], cx: &mut Context<Self>) -> bool {
+        let error = match compile_todo_patterns(patterns) {
+            Err(error) => Some(error.to_string()),
+            Ok(_) => {
+                let current = self.settings.todo_patterns.clone();
+                self.write_setting(
+                    |source| edit_todo_patterns(source, &current, patterns),
+                    crate::typescript::SettingWrite::Setting("TODO patterns"),
+                    cx,
+                )
+                .err()
+                .map(|(title, detail)| format!("{title}. {detail}"))
+            }
+        };
+        let saved = error.is_none();
+        self.settings_dialog.as_mut().unwrap().todo_error = error;
+        cx.notify();
+        saved
+    }
 }

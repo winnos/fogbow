@@ -677,6 +677,7 @@ impl Foundation {
         match result {
             Ok(settings) => {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
+                let todo_patterns_changed = settings.todo_patterns != self.settings.todo_patterns;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 crate::clipboard_history::apply_settings(&settings, cx);
                 if self.code_style_settings_changed(&settings) {
@@ -687,6 +688,9 @@ impl Foundation {
                 if tsdk_changed && self.lsp_session.is_some() {
                     self.lsp_tsdk_restart_pending = true;
                     self.restart_for_pending_tsdk(cx);
+                }
+                if todo_patterns_changed {
+                    self.todo_project_rescan(cx);
                 }
             }
             Err(error) => self.settings_error = Some(error),
@@ -1396,6 +1400,9 @@ impl Foundation {
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
         if let Some(dialog) = &self.settings_dialog {
+            if dialog.page == crate::state::settings_dialog::Page::Todo {
+                return Some(&dialog.todo_input);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1447,6 +1454,9 @@ impl Foundation {
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
         if self.settings_dialog.is_some() {
             let dialog = self.settings_dialog.as_mut()?;
+            if dialog.page == crate::state::settings_dialog::Page::Todo {
+                return Some(&mut dialog.todo_input);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&mut dialog.memory);

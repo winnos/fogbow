@@ -86,6 +86,7 @@ use their defaults. For example:
 | `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
 | `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
+| `todo.patterns` | `[]` | Array of additional comment regexes. Each entry has a nonempty `pattern` string and a `caseSensitive` boolean. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -1007,3 +1008,17 @@ Shortcuts → Mission Control** or rebind the corresponding bookmark action in
 Press ⌘2 to open or focus Bookmarks. In the panel, Enter opens the selected
 bookmark, Delete removes it, and F2 or ⇧F6 edits the description. Escape
 returns focus to the editor. In the Project tree, F3 toggles a file bookmark.
+
+## TODO patterns
+
+Open **Code Style…** from the Command Palette to reach the Settings dialog,
+then select **TODO**. Enter a regular expression and click **Add Pattern**
+or press Enter. New patterns ignore case by default. Use
+**Case sensitive** to change a pattern or **Remove** to delete it. The built-in
+case-insensitive TODO and FIXME patterns always match whole words.
+
+To add the same pattern in `settings.json`, enter
+`"todo.patterns": [{"pattern": "\\bNOTE\\b", "caseSensitive": false}]`.
+An invalid expression shows an error and leaves the saved settings intact.
+The TODO window rescans after a pattern change. Power Save Mode queues the
+rescan until analysis resumes.
