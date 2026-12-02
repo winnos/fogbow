@@ -198,6 +198,7 @@ pub struct ActionContext {
     pub server_out_of_memory: bool,
 
     pub git_history_target: bool,
+    pub bookmark_target: bool,
     pub git_history_selection: bool,
     pub stash_dialog_text: bool,
 }
@@ -813,4 +814,8 @@ fn git_history_target(c: &ActionContext) -> bool {
 
 fn git_history_selection(c: &ActionContext) -> bool {
     c.git_repo && c.git_history_selection
+}
+
+fn bookmark_target(c: &ActionContext) -> bool {
+    c.bookmark_target && c.editor_region && !c.dock_focused && !c.symbol_rename_active
 }

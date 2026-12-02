@@ -189,6 +189,7 @@ impl Foundation {
         )
         .map_err(|error| error.to_string())?;
         self.documents.complete_reload(id, version, opened)?;
+        self.reconcile_document_bookmarks(id);
         self.request_syntax(id, Vec::new(), cx);
         self.reset_caret(cx);
         Ok(())

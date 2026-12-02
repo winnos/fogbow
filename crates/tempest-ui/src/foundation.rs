@@ -258,6 +258,8 @@ pub struct Foundation {
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
+    pub(crate) bookmarks: Option<tempest_bookmarks::BookmarkStore>,
+    pub(crate) bookmark_discards: std::collections::HashMap<PathBuf, Task<()>>,
 }
 
 impl Foundation {
@@ -491,6 +493,8 @@ impl Foundation {
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
             settings_dialog: None,
+            bookmarks: None,
+            bookmark_discards: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -830,7 +834,9 @@ impl Foundation {
         self.refactor.cancel_pending_preview();
         self.close_intentions(cx);
         self.cancel_symbol_rename(cx);
+        self.sync_bookmarks(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
+        self.open_bookmarks(&root);
         self.load_dock_layout(cx);
         self.load_analysis(cx);
         self.load_run_configurations(root.clone(), cx);
@@ -1857,6 +1863,7 @@ impl Foundation {
         self.git_history_action_context(&mut context);
         context.dialog_open |= self.git.stash.form.is_some();
         context.stash_dialog_text = self.stash_text().is_some();
+        context.bookmark_target = self.bookmark_target().is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2005,6 +2012,7 @@ impl Render for Foundation {
         self.sync_breadcrumbs();
         self.sync_call_hierarchy(window.viewport_size().width, cx);
         self.sync_inlay_hints(cx);
+        self.sync_bookmarks(cx);
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
         self.sync_code_style(cx);
@@ -2668,6 +2676,7 @@ impl Render for Foundation {
                     }))
                 },
             )
+            .map(|el| crate::bookmarks::register(el, &context, cx))
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();

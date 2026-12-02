@@ -616,6 +616,61 @@ impl BookmarkStore {
         })
     }
 
+    /// Rekey bookmarks in the active set after moving a file or directory.
+    pub fn move_path(&mut self, from: &Path, to: &Path) -> Result<(), BookmarkError> {
+        // Resolve the parents to preserve the source spelling after a case-only rename.
+        let relative_entry = |path: &Path| -> Result<PathBuf, BookmarkError> {
+            let path = self.root.join(path);
+            let name = path.file_name().ok_or(BookmarkError::OutsideProject)?;
+            let parent = path
+                .parent()
+                .ok_or(BookmarkError::OutsideProject)?
+                .canonicalize()?;
+            let relative = parent
+                .strip_prefix(&self.root)
+                .map_err(|_| BookmarkError::OutsideProject)?;
+            Ok(relative.join(name))
+        };
+        let from = relative_entry(from)?;
+        let to = relative_entry(to)?;
+        if from == to {
+            return Ok(());
+        }
+        let live_paths: Vec<_> = self
+            .live_end_columns
+            .extract_if(|path, _| path.starts_with(&from))
+            .collect();
+        let result = self.transaction(false, |data| {
+            let mut changed = false;
+            for bookmark in &mut data.active_mut().bookmarks {
+                if let Ok(suffix) = bookmark.path.strip_prefix(&from) {
+                    bookmark.path = if suffix.as_os_str().is_empty() {
+                        to.clone()
+                    } else {
+                        to.join(suffix)
+                    };
+                    changed = true;
+                }
+            }
+            Ok(((), changed))
+        });
+        if !matches!(result, Err(BookmarkError::ActiveSetChanged)) {
+            for (path, columns) in live_paths {
+                let path = if result.is_ok() {
+                    to.join(path.strip_prefix(&from).unwrap())
+                } else {
+                    path
+                };
+                if self.bookmarks().iter().any(|bookmark| {
+                    bookmark.path == path && matches!(bookmark.target, Target::Line(_))
+                }) {
+                    self.live_end_columns.insert(path, columns);
+                }
+            }
+        }
+        result
+    }
+
     pub fn in_file(&self, path: &Path) -> Vec<&Bookmark> {
         let Ok(relative) = self.relative_path(path) else {
             return Vec::new();
@@ -686,6 +741,39 @@ impl BookmarkStore {
         })?;
         self.remember_line_ends(path, &lines);
         Ok(())
+    }
+
+    /// Persist the rows captured with a save snapshot while keeping newer live positions.
+    pub fn sync_saved(
+        &mut self,
+        path: &Path,
+        text: &str,
+        positions: &[(BookmarkId, usize)],
+    ) -> Result<(), BookmarkError> {
+        let path = self.relative_path(path)?;
+        let lines = Lines::new(text);
+        self.transaction(false, |data| {
+            let data = data.active_mut();
+            let mut changed = false;
+            for &(id, row) in positions {
+                if data
+                    .bookmarks
+                    .iter()
+                    .any(|bookmark| bookmark.id == id && bookmark.path == path)
+                    && let Some(saved) = data.lines.get_mut(&id)
+                {
+                    let context = lines.context(row).ok_or(BookmarkError::LineOutOfRange)?;
+                    let line = StoredLine {
+                        row,
+                        state: AnchorState::Exact,
+                        context,
+                    };
+                    changed |= *saved != line;
+                    *saved = line;
+                }
+            }
+            Ok(((), changed))
+        })
     }
 
     /// File opened or reloaded from disk: re-anchor against `text` and persist if anything moved.

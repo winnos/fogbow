@@ -292,6 +292,8 @@ macro_rules! action_table {
 
             Pull, "Pull", "Pull", None, None, 4, Some(git_idle), true;
             VcsOperations, "VcsOperations", "VCS Operations…", None, key("v", CTRL), 4, Some(git_repo), true;
+
+            ToggleBookmark, "ToggleBookmark", "Toggle Bookmark", None, key("f3", 0), 6, Some(bookmark_target), true;
         }
     };
 }

@@ -529,6 +529,7 @@ expanded when recent projects are available.
 | `Annotate` | Annotate with Git Blame | Unbound | Built |
 | `Pull` | Pull | Unbound | Built |
 | `VcsOperations` | VCS Operations… | `ctrl-v` | Built |
+| `ToggleBookmark` | Toggle Bookmark | `f3` | Built |
 
 <!-- /actions -->
 

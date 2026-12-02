@@ -20,6 +20,7 @@ enum SaveKind {
     Pipeline {
         buffer: tempest_text::Buffer,
         version: u64,
+        bookmarks: crate::state::bookmarks::Positions,
     },
 }
 
@@ -192,6 +193,8 @@ impl Foundation {
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
                     this.documents.complete_configured_open(request.id, result);
+                    this.sync_bookmarks(cx);
+                    this.reconcile_document_bookmarks(request.id);
                     if let Some(sources) = sources {
                         this.seed_style_editorconfig(request.id, style_generation, sources);
                     }
@@ -327,9 +330,20 @@ impl Foundation {
         id: DocumentId,
         buffer: tempest_text::Buffer,
         version: u64,
+        bookmarks: crate::state::bookmarks::Positions,
         cx: &mut Context<Self>,
     ) {
-        self.save_document_snapshot(id, false, false, SaveKind::Pipeline { buffer, version }, cx);
+        self.save_document_snapshot(
+            id,
+            false,
+            false,
+            SaveKind::Pipeline {
+                buffer,
+                version,
+                bookmarks,
+            },
+            cx,
+        );
     }
     pub(crate) fn start_save(
         &mut self,
@@ -368,7 +382,7 @@ impl Foundation {
         id: DocumentId,
         close: bool,
         force: bool,
-        kind: SaveKind,
+        mut kind: SaveKind,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.refactor_document_busy(id) && !matches!(kind, SaveKind::Refactor(..)) {
@@ -418,7 +432,9 @@ impl Foundation {
             Vec::new()
         };
         let (buffer, version) = match &kind {
-            SaveKind::Pipeline { buffer, version } => (buffer.snapshot(), *version),
+            SaveKind::Pipeline {
+                buffer, version, ..
+            } => (buffer.snapshot(), *version),
             _ => {
                 let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
                     return false;
@@ -437,6 +453,11 @@ impl Foundation {
             self.request_syntax(id, Vec::new(), cx);
         }
         let pipeline_write = matches!(kind, SaveKind::Pipeline { .. });
+        let bookmark_positions = match &mut kind {
+            SaveKind::Pipeline { bookmarks, .. } => std::mem::take(bookmarks),
+            SaveKind::Manual | SaveKind::Hunk(_) => self.bookmark_save_positions(id),
+            SaveKind::Refactor(..) => Vec::new(),
+        };
         let recorder = self.history_recorder();
         let hunk = match kind {
             SaveKind::Refactor(request, reply) => {
@@ -469,6 +490,7 @@ impl Foundation {
             SaveKind::Hunk(request) => Some(request),
             SaveKind::Manual | SaveKind::Pipeline { .. } => None,
         };
+        let bookmark_buffer = buffer.snapshot();
         let batch_save = self.save_batch.is_some();
         let owns_dialog = self.dialog.as_mut().is_some_and(|dialog| {
             if dialog.document == Some(id) {
@@ -502,6 +524,7 @@ impl Foundation {
                         this.prettier_document_saved(id, cx);
                         this.code_style_document_saved(id, cx);
                         this.request_git_status();
+                        this.save_bookmarks(id, clean, &bookmark_buffer, bookmark_positions);
                         if clean && !pipeline_write {
                             this.clear_save_actions_report(id);
                         }
@@ -638,6 +661,7 @@ impl Foundation {
                 });
                 if result.is_ok() {
                     this.rename_conflicts.remove(&id);
+                    this.reconcile_document_bookmarks(id);
                 }
                 this.replace_dialog(
                     result

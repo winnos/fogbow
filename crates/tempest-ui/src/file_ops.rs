@@ -598,6 +598,7 @@ impl Foundation {
             return;
         }
         let locked = self.lock_files(&ids);
+        self.sync_bookmarks(cx);
         let keys: Vec<_> = self
             .documents
             .recent
@@ -710,6 +711,7 @@ impl Foundation {
                     let retargeted = this.finish_rename(aliases, reopened, reply.is_some(), cx);
                     if retargeted.is_ok() || reply.is_none() {
                         this.analysis_path_renamed(&old, &target, cx);
+                        this.move_bookmarks(&old, &target);
                     }
                     if old_path.parent() != new.parent() {
                         this.refresh_file_parent(&old_path, None, cx);

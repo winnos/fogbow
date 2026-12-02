@@ -140,6 +140,36 @@ fn file_bookmark_ignores_edits() {
 }
 
 #[test]
+fn sync_saved_keeps_newer_live_edits_and_persists_the_written_text() {
+    let project = Project::new();
+    let mut store = project.open();
+    let id = store.add(line(FILE, 1, SOURCE)).unwrap();
+    let saved = apply(
+        &mut store,
+        SOURCE,
+        vec![Change::new(0..0, "saved\n"), Change::new(7..13, "updated")],
+    )
+    .to_string();
+    apply(&mut store, &saved, vec![Change::new(0..0, "unsaved\n")]);
+    store
+        .sync_saved(Path::new(FILE), &saved, &[(id, 2)])
+        .unwrap();
+    assert_eq!(store.bookmarks()[0].target, Target::Line(3));
+    let mut reopened = project.open();
+    assert_eq!(reopened.bookmarks()[0].target, Target::Line(2));
+    reopened
+        .reconcile(Path::new(FILE), &format!("external\n{saved}"))
+        .unwrap();
+    assert_eq!(
+        (
+            reopened.bookmarks()[0].target,
+            reopened.bookmarks()[0].state
+        ),
+        (Target::Line(3), AnchorState::Exact)
+    );
+}
+
+#[test]
 fn backward_line_deletion_marks_the_bookmark_approximate() {
     assert_track("a\nb", 1, 1..3, "", 0, AnchorState::Approximate);
     assert_track("a\nbc", 1, 1..3, "", 0, AnchorState::Exact);

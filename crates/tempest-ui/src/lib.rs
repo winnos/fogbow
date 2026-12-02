@@ -488,3 +488,7 @@ mod annotate_tests;
 mod vcs_operations;
 #[cfg(test)]
 mod vcs_operations_tests;
+
+mod bookmarks;
+#[cfg(test)]
+mod bookmarks_tests;

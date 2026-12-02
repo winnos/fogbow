@@ -5,8 +5,15 @@ or a zero-based line. Each can carry a description. Mnemonics use `0`–`9` and
 `A`–`Z`, with lowercase letters normalized to uppercase. A duplicate target
 or a mnemonic already held by another bookmark returns `Conflict` unless the
 caller sets `replace`. Reassigning a mnemonic keeps the former bookmark and
-clears its mnemonic. The editor UI is a later milestone.
+clears its mnemonic.
 [Public exports](../crates/tempest-bookmarks/src/lib.rs)
+
+## In the editor
+
+Press F3 or choose **Toggle Bookmark** from the editor context menu to add or remove
+a bookmark on the caret's line. Bookmarks follow edits and stay attached when you
+rename or move a project file or folder. Moving a file to Trash keeps its bookmarks
+so the marks are available when you restore the file.
 
 ## Per-user storage
 

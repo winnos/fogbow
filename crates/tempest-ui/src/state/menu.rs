@@ -183,6 +183,7 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(Paste, context, true),
         Row::action(PasteFromHistory, context, true),
         Row::action(FindUsages, context, true),
+        Row::action(ToggleBookmark, context, true),
     ]
 }
 pub fn tab_rows(context: &ActionContext) -> Vec<Row> {
@@ -418,41 +419,48 @@ mod tests {
             ..Default::default()
         };
         for (context, enabled) in [
-            (ready, [true, false, true, true, true, true, true]),
+            (ready, [true, false, true, true, true, true, true, false]),
             (
                 ActionContext {
                     read_only: true,
                     ..ready
                 },
-                [true, false, false, true, false, false, true],
+                [true, false, false, true, false, false, true, false],
             ),
             (
                 ActionContext {
                     has_selection: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, true],
+                [true, false, true, true, true, true, true, false],
             ),
             (
                 ActionContext {
                     server_ready: false,
                     ..ready
                 },
-                [false, false, true, true, true, true, false],
+                [false, false, true, true, true, true, false, false],
             ),
             (
                 ActionContext {
                     large_file: true,
                     ..ready
                 },
-                [false, false, true, true, true, true, false],
+                [false, false, true, true, true, true, false, false],
             ),
             (
                 ActionContext {
                     can_references: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, false],
+                [true, false, true, true, true, true, false, false],
+            ),
+            (
+                ActionContext {
+                    bookmark_target: true,
+                    ..ready
+                },
+                [true, false, true, true, true, true, true, true],
             ),
         ] {
             let rows = editor_rows(&context);
@@ -466,6 +474,7 @@ mod tests {
                     Some(ActionId::Paste),
                     Some(ActionId::PasteFromHistory),
                     Some(ActionId::FindUsages),
+                    Some(ActionId::ToggleBookmark),
                 ]
             );
             assert_eq!(

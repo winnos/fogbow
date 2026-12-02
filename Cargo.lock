@@ -7362,6 +7362,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shlex",
+ "tempest-bookmarks",
  "tempest-dap",
  "tempest-diff",
  "tempest-format",
