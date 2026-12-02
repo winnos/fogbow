@@ -77,6 +77,22 @@ pub fn display(root: &Path, path: &Path) -> Option<String> {
     Some(format!("{NAME}/{}", relative(root, path)?.display()))
 }
 
+pub(crate) fn list_files(root: &Path) -> io::Result<Vec<tempest_project::DirectoryEntry>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            files.push(tempest_project::DirectoryEntry {
+                name: entry.file_name(),
+                path: entry.path(),
+                is_dir: false,
+            });
+        }
+    }
+    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +151,21 @@ mod tests {
                 language.id
             );
         }
+    }
+
+    #[test]
+    fn scratch_listing_contains_only_regular_files_in_name_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::write(root.join("z.txt"), "").unwrap();
+        fs::write(root.join("a.txt"), "").unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+        std::os::unix::fs::symlink(root.join("a.txt"), root.join("alias.txt")).unwrap();
+        let entries = list_files(root).unwrap();
+        let names: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.name.to_str().unwrap())
+            .collect();
+        assert_eq!(names, ["a.txt", "z.txt"]);
     }
 }

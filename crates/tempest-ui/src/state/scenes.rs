@@ -3825,6 +3825,16 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::ScratchEditor),
         ],
     },
+    Scene {
+        name: "scratches-tree",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchesTree),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4726,6 +4736,7 @@ pub enum NavWorkbenchScene {
     ScratchLanguagePicker,
     ScratchLanguagePickerTelex,
     ScratchEditor,
+    ScratchesTree,
 }
 
 #[cfg(test)]

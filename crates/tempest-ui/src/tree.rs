@@ -4,7 +4,7 @@ use crate::{
     foundation::Foundation,
     state::tree::{
         FileTint, KeyRemap, ListingCompletion, ListingRequest, NodeKey, PARALLEL_FILTER_THRESHOLD,
-        TreeState, file_glyph, filter_entries,
+        SCRATCHES_KEY, TreeState, file_glyph, filter_entries,
     },
     state::{documents::DocumentId, tooltip::Rect},
     theme_adapter::{ThemeAdapter, color, length, no_fill, rotation},
@@ -91,6 +91,9 @@ pub struct ProjectTree {
     select_after_refresh: Option<(PathBuf, bool)>,
     watcher: Option<ProjectWatcher>,
     _watch_task: Option<Task<()>>,
+    scratches_root: Option<PathBuf>,
+    scratch_listing: Option<Task<()>>,
+    scratch_select_after_refresh: Option<PathBuf>,
     #[cfg(test)]
     pub(crate) watcher_probe: Option<Arc<std::sync::atomic::AtomicUsize>>,
     #[cfg(test)]
@@ -148,6 +151,9 @@ impl ProjectTree {
             select_after_refresh: None,
             watcher: None,
             _watch_task: None,
+            scratches_root: None,
+            scratch_listing: None,
+            scratch_select_after_refresh: None,
             #[cfg(test)]
             watcher_probe: None,
             #[cfg(test)]
@@ -504,6 +510,11 @@ impl ProjectTree {
         select: Option<(PathBuf, bool)>,
         cx: &mut Context<Self>,
     ) {
+        if self.scratches_root.as_ref() == Some(&parent) {
+            self.scratch_select_after_refresh = select.map(|(path, _)| path);
+            self.refresh_scratches(parent, cx);
+            return;
+        }
         self.select_after_refresh = select;
         self.refresh([parent], cx);
     }
@@ -535,6 +546,11 @@ impl ProjectTree {
         cx.notify();
     }
     pub(crate) fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+        if self.scratches_root.as_deref().is_some_and(|root| {
+            path == root || crate::state::scratch::relative(root, path).is_some()
+        }) {
+            return false;
+        }
         self.matcher.as_ref().is_some_and(|matcher| {
             path.strip_prefix(&self.root)
                 .is_ok_and(|relative| matcher.is_ignored(relative, is_dir))
@@ -631,6 +647,11 @@ impl ProjectTree {
     }
 
     pub fn activate(&mut self, key: NodeKey, cx: &mut Context<Self>) {
+        if key == SCRATCHES_KEY && self.state.has_scratches() {
+            self.state.select(key);
+            self.toggle_target(SCRATCHES_KEY, cx);
+            return;
+        }
         let Some(entry) = self.state.row_for_key(&key) else {
             return;
         };
@@ -650,6 +671,15 @@ impl ProjectTree {
         cx.notify();
     }
     pub fn toggle_target(&mut self, key: &[usize], cx: &mut Context<Self>) {
+        if key == SCRATCHES_KEY {
+            if self.state.toggle_scratches()
+                && let Some(root) = self.scratches_root.clone()
+            {
+                self.refresh_scratches(root, cx);
+            }
+            cx.notify();
+            return;
+        }
         if self
             .state
             .row_for_key(key)
@@ -661,6 +691,78 @@ impl ProjectTree {
             self.load(request, true, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_scratches(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.scratches_root = Some(root.clone());
+        let task = cx.background_spawn(async move {
+            let files = crate::state::scratch::list_files(&root);
+            (root, files)
+        });
+        self.scratch_listing = Some(cx.spawn(async move |this, cx| {
+            let (root, files) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.scratch_listing = None;
+                let files = match files {
+                    Ok(files) => files,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(error) => {
+                        this.scratch_select_after_refresh = None;
+                        eprintln!("tempest-project-tree: could not list scratches: {error}");
+                        return;
+                    }
+                };
+                if let Some(remap) = this.state.set_scratches(root, files) {
+                    this.remap_rows(&remap);
+                }
+                if let Some(path) = this.scratch_select_after_refresh.take()
+                    && let Some(key) = this.state.key_for_path(&path)
+                    && let Some(index) = this.state.index_for_key(&key)
+                {
+                    this.state.select(key);
+                    this.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                }
+                this.keep_edit_visible(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn step_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(index) = self.state.step_selection(forward) {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn show_scratches_for_scene(&mut self, cx: &mut Context<Self>) {
+        if !self.state.has_scratches() {
+            return;
+        }
+        if !self.state.is_expanded(SCRATCHES_KEY) {
+            self.toggle_target(SCRATCHES_KEY, cx);
+        }
+        self.scroll
+            .scroll_to_item(self.state.len() - 1, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    pub(crate) fn scratches_painted(&self, files: usize) -> bool {
+        self.scratch_listing.is_none()
+            && self.state.is_expanded(SCRATCHES_KEY)
+            && self
+                .state
+                .index_for_key(SCRATCHES_KEY)
+                .is_some_and(|header| {
+                    let last = self.state.len() - 1;
+                    let labels = self.labels.borrow();
+                    last - header == files
+                        && labels.contains_key(SCRATCHES_KEY)
+                        && self
+                            .state
+                            .row(last)
+                            .is_some_and(|row| labels.contains_key(&row.key))
+                })
     }
     pub fn request_context(&mut self, key: NodeKey, pointer: Rect, cx: &mut Context<Self>) -> bool {
         let Some(entry) = self.state.row_for_key(&key) else {

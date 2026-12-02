@@ -270,6 +270,7 @@ impl Foundation {
             state
                 .selected()
                 .and_then(|key| state.row_for_key(key))
+                .filter(|entry| self.scratch_root_for(&entry.path).is_none())
                 .map_or(root, |entry| {
                     if entry.is_dir {
                         entry.path.clone()
@@ -485,7 +486,7 @@ impl Foundation {
         }
         self.file_operation = true;
         self.reserve_rename_destination(&new);
-        let root = self.canonical_file_operation_root.clone();
+        let root = self.operation_root_for(&old);
         let task = cx
             .background_executor()
             .spawn(async move { TreeRename::new(root.as_deref(), old, new) });
@@ -508,6 +509,12 @@ impl Foundation {
             canonical: None,
             opens: Vec::new(),
         });
+    }
+
+    fn operation_root_for(&self, path: &Path) -> Option<PathBuf> {
+        self.scratch_root_for(path)
+            .or(self.canonical_file_operation_root.as_deref())
+            .map(Path::to_owned)
     }
 
     #[cfg(test)]
@@ -590,8 +597,12 @@ impl Foundation {
             .cloned()
             .collect();
         let root = self.project_root.clone();
-        let mutation_root = self.canonical_file_operation_root.clone();
-        let recorder = self.history_recorder();
+        let mutation_root = self.operation_root_for(&old);
+        let recorder = self
+            .scratch_root_for(&old)
+            .is_none()
+            .then(|| self.history_recorder())
+            .flatten();
         let plain_rename = reply.is_none();
         #[cfg(test)]
         let before_tree_rename = self.test_before_tree_rename.take();
@@ -847,7 +858,7 @@ impl Foundation {
             }
         };
         self.file_operation = true;
-        let root = self.canonical_file_operation_root.clone();
+        let root = self.operation_root_for(&path);
         let task = cx.background_executor().spawn(async move {
             let canonical = checked_project_item(root.as_deref(), &path)?;
             Ok::<_, io::Error>(PendingTrash {
@@ -901,7 +912,10 @@ impl Foundation {
             close_after_save: false,
             glyph: "icons/shield-exclamation-point.svg",
             title,
-            path: Some(target.path.to_string_lossy().into_owned()),
+            path: Some(
+                self.scratch_label(&target.path)
+                    .unwrap_or_else(|| target.path.to_string_lossy().into_owned()),
+            ),
             body: "Move to Trash and discard the unsaved changes?".into(),
             buttons: vec![
                 Button {
@@ -989,8 +1003,12 @@ impl Foundation {
         let test_trash = self.test_trash_directory.clone();
         #[cfg(test)]
         let gate = self.test_trash_gate.take();
-        let root = self.canonical_file_operation_root.clone();
-        let recorder = self.history_recorder();
+        let root = self.operation_root_for(&target.path);
+        let recorder = self
+            .scratch_root_for(&target.path)
+            .is_none()
+            .then(|| self.history_recorder())
+            .flatten();
         let task = cx.background_executor().spawn(async move {
             #[cfg(test)]
             if let Some(gate) = gate {
@@ -1165,6 +1183,12 @@ impl Foundation {
             workspace_edit::Operation,
         };
 
+        if let Some(root) = self.scratch_root_for(&old) {
+            if transfer == Transfer::Rename && new.parent() == Some(root) {
+                self.prepare_plain_rename(old, new, false, cx);
+            }
+            return;
+        }
         let folder = old.is_dir();
         let script = |path: &Path| {
             tempest_syntax::language_for_path(path).is_some_and(|language| {

@@ -2012,3 +2012,10 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `scratch-language-picker-telex` | Squall Light | The underlined mark stays visible in the filter when there are no matching languages. | pending-manager |
 | `scratch-editor` | Squall Dark | The TypeScript scratch has syntax highlighting, a diagnostic and a `map` completion. The Navigation Bar starts with Scratches. | pending-manager |
 | `scratch-editor` | Squall Light | The TypeScript scratch has syntax highlighting, a diagnostic and a `map` completion. The Navigation Bar starts with Scratches. | pending-manager |
+
+### Scratches in the Project tree
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `scratches-tree` | Squall Dark | The expanded Scratches branch follows the project rows, with an indented file row for each scratch. | pending-manager |
+| `scratches-tree` | Squall Light | The expanded Scratches branch follows the project rows, with an indented file row for each scratch. | pending-manager |

@@ -318,29 +318,36 @@ impl Foundation {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        let mut rows = crate::state::menu::tree_rows(request.folder, request.expanded);
-        if let Some(row) = rows
-            .last_mut()
-            .filter(|row| row.action == Some(ActionId::ToggleBookmark))
-        {
-            row.enabled = self.bookmarks.is_some()
-                && !self
-                    .project
-                    .as_ref()
-                    .is_some_and(|tree| tree.read(cx).is_ignored(&request.path, false));
-        }
-        rows.extend(crate::state::history_run_menu::tree_extra(
-            &context,
-            file_name,
-            request.folder,
-        ));
-        rows.extend(crate::state::history_run_menu::git_tree_rows(&context));
-        rows.extend(crate::state::history_run_menu::install_tree_row(
-            &context,
-            &request.path,
-            self.project_root.as_deref(),
-            request.folder,
-        ));
+        let rows = if self.scratch_root_for(&request.path).is_some() {
+            [ActionId::Open, ActionId::Rename, ActionId::MoveToTrash]
+                .map(|id| Row::action(id, &context, true))
+                .into()
+        } else {
+            let mut rows = crate::state::menu::tree_rows(request.folder, request.expanded);
+            if let Some(row) = rows
+                .last_mut()
+                .filter(|row| row.action == Some(ActionId::ToggleBookmark))
+            {
+                row.enabled = self.bookmarks.is_some()
+                    && !self
+                        .project
+                        .as_ref()
+                        .is_some_and(|tree| tree.read(cx).is_ignored(&request.path, false));
+            }
+            rows.extend(crate::state::history_run_menu::tree_extra(
+                &context,
+                file_name,
+                request.folder,
+            ));
+            rows.extend(crate::state::history_run_menu::git_tree_rows(&context));
+            rows.extend(crate::state::history_run_menu::install_tree_row(
+                &context,
+                &request.path,
+                self.project_root.as_deref(),
+                request.folder,
+            ));
+            rows
+        };
         self.menu = Some(Session {
             state: MenuState::new(rows),
             anchor: request.pointer,

@@ -1499,6 +1499,15 @@ fn advance_nav_workbench_scene(
     if tree_required && !view.tree_scene_ready(cx) {
         return false;
     }
+    if kind == tempest_ui::state::scenes::NavWorkbenchScene::ScratchesTree {
+        let ready = |view: &Foundation, cx: &gpui::App| {
+            view.nav_workbench_scene_ready(kind) && view.scratches_tree_painted(cx)
+        };
+        if !ready(view, cx) {
+            view.arrange_nav_workbench_scene(kind, window, cx);
+        }
+        return ready(view, cx);
+    }
     if !view.nav_workbench_scene_ready(kind) {
         view.arrange_nav_workbench_scene(kind, window, cx);
     }
@@ -3779,5 +3788,24 @@ mod tests {
             assert_eq!(nav_workbench_kind(scene), Some(kind));
             assert_eq!(nav_workbench_trusted(Some(kind)), kind == ScratchEditor);
         }
+    }
+
+    #[test]
+    fn scratches_tree_uses_the_project_tree_and_nav_workbench_driver() {
+        use tempest_ui::state::scenes::{NavWorkbenchScene::ScratchesTree, find};
+
+        let scene = find("scratches-tree").unwrap();
+        assert!(scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert_eq!(
+            scene.steps,
+            &[
+                Step::ShowShell,
+                Step::MainTree,
+                Step::NavWorkbench(ScratchesTree)
+            ]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(ScratchesTree));
+        assert!(!nav_workbench_trusted(Some(ScratchesTree)));
     }
 }

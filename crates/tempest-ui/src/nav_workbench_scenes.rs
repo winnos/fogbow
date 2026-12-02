@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gpui::{Context, EntityInputHandler, Window};
+use gpui::{App, Context, EntityInputHandler, Window};
 use tempest_bookmarks::{Mnemonic, NewBookmark, Target};
 
 use crate::{
@@ -20,6 +20,7 @@ const TODO_FILE: &str = "src/nav-workbench/todo-a.ts";
 const TODO_SCENE_PATTERN: &str = r"\bNOTE\b";
 const SCRATCH_MARK: &str = "tiếng";
 const SCRATCH_SOURCE: &str = "const count: number = \"three\";\n\nconst doubled = [1, 2, 3].ma";
+const SCRATCHES_TREE_FILES: usize = 2;
 
 impl Foundation {
     pub fn arrange_nav_workbench_scene(
@@ -74,6 +75,7 @@ impl Foundation {
                 self.hold_scene_caret(cx);
             }
             NavWorkbenchScene::ScratchEditor => self.arrange_scratch_editor_scene(window, cx),
+            NavWorkbenchScene::ScratchesTree => self.arrange_scratches_tree_scene(window, cx),
         }
     }
 
@@ -166,6 +168,11 @@ impl Foundation {
                     })
                     && self.completion_ui.bounds.get().width > 0.
             }
+            NavWorkbenchScene::ScratchesTree => {
+                self.scratch_create.is_none()
+                    && self.documents_ready()
+                    && self.scratches_tree_documents() == SCRATCHES_TREE_FILES
+            }
         }
     }
 
@@ -202,6 +209,42 @@ impl Foundation {
                 self.choose_scratch_language(index, window, cx);
             }
         }
+    }
+
+    fn scratches_tree_documents(&self) -> usize {
+        self.documents
+            .tabs
+            .iter()
+            .filter(|doc| self.scratch_root_for(&doc.path).is_some())
+            .count()
+    }
+
+    fn arrange_scratches_tree_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scratches_tree_documents() < SCRATCHES_TREE_FILES {
+            if self.scratch_create.is_none() && self.documents_ready() {
+                self.open_scratch_language_picker(window, cx);
+                if matches!(self.owned_popup(), Some(Owned::ScratchLanguage))
+                    && let Some(index) = crate::state::scratch::languages()
+                        .iter()
+                        .position(|language| language.extension == "txt")
+                {
+                    self.choose_scratch_language(index, window, cx);
+                }
+            }
+            return;
+        }
+        if !self.dock.showing(ToolWindowId::Project) {
+            self.show_tool_window(ToolWindowId::Project, window, cx);
+        }
+        if let Some(tree) = &self.project {
+            tree.update(cx, |tree, cx| tree.show_scratches_for_scene(cx));
+        }
+    }
+
+    pub fn scratches_tree_painted(&self, cx: &App) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|tree| tree.read(cx).scratches_painted(SCRATCHES_TREE_FILES))
     }
 
     fn bookmarks_gutter_document(&self) -> Option<&Document> {

@@ -1,12 +1,16 @@
-use gpui::{Context, Window};
+use gpui::{Context, Keystroke, Modifiers, Window};
+use std::path::Path;
 
 use crate::{
     foundation::Foundation,
     owned_popup::Owned,
     state::{
         dialog::Dialog,
+        dock::ToolWindowId,
+        focus::FocusRegion,
         popup::{Item, Popup},
         scratch,
+        tree::SCRATCHES_KEY,
     },
     theme_adapter::ThemeAdapter,
 };
@@ -65,6 +69,7 @@ impl Foundation {
                 this.scratch_create = None;
                 if let Ok(path) = &result {
                     this.scratches_root = path.parent().map(std::path::Path::to_owned);
+                    this.refresh_project_scratches(cx);
                 }
                 if this.project_root.as_ref() == Some(&project)
                     && !this.project_switch_waiting
@@ -85,5 +90,74 @@ impl Foundation {
 
     pub(crate) fn scratch_label(&self, path: &std::path::Path) -> Option<String> {
         scratch::display(self.scratches_root.as_deref()?, path)
+    }
+
+    pub(crate) fn scratch_root_for(&self, path: &Path) -> Option<&Path> {
+        self.scratches_root
+            .as_deref()
+            .filter(|root| scratch::relative(root, path).is_some())
+    }
+
+    pub(crate) fn refresh_project_scratches(&self, cx: &mut Context<Self>) {
+        if let (Some(tree), Some(root)) = (&self.project, &self.scratches_root) {
+            tree.update(cx, |tree, cx| tree.refresh_scratches(root.clone(), cx));
+        }
+    }
+
+    pub(crate) fn cancel_scratch_rename_composition(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.input_composition().is_none()
+            || self
+                .tree_edit
+                .as_ref()
+                .and_then(|edit| edit.original.as_deref())
+                .and_then(|path| self.scratch_root_for(path))
+                .is_none()
+        {
+            return false;
+        }
+        self.clear_composition();
+        self.reset_caret(cx);
+        true
+    }
+
+    pub(crate) fn scratch_tree_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if key.modifiers != Modifiers::default()
+            || self.popup.is_some()
+            || !self.focus.owns(FocusRegion::Tree)
+            || !self.dock.showing(ToolWindowId::Project)
+        {
+            return false;
+        }
+        let Some(tree) = self.project.as_ref() else {
+            return false;
+        };
+        let state = &tree.read(cx).state;
+        if !state.has_scratches() {
+            return false;
+        }
+        let selected = state
+            .selected()
+            .filter(|key| key.starts_with(SCRATCHES_KEY));
+        match (key.key.as_str(), selected) {
+            ("up" | "down", _) => {
+                tree.update(cx, |tree, cx| tree.step_selection(key.key == "down", cx));
+            }
+            ("enter", Some(selected)) => {
+                let selected = selected.to_vec();
+                tree.update(cx, |tree, cx| tree.activate(selected, cx));
+            }
+            ("delete" | "backspace", Some(selected)) => {
+                let Some(path) = state.row_for_key(selected).map(|entry| entry.path.clone()) else {
+                    return false;
+                };
+                if self.refactor.applying {
+                    self.refactor_busy_notice(cx);
+                } else {
+                    self.request_trash(path, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 }

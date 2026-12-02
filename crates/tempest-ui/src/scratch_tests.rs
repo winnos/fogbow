@@ -1,5 +1,6 @@
 use std::{
     fs,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -14,6 +15,7 @@ use crate::{
         dock::ToolWindowId,
         lsp::tests::{Fixture, runtime},
         problems_window::{ProblemNode, Tab},
+        tree::SCRATCHES_KEY,
     },
 };
 
@@ -31,6 +33,231 @@ fn create(work: &mut Workbench, query: &str) {
     picker(work);
     work.visual.simulate_input(query);
     work.keys("enter");
+}
+
+fn select_scratch_header(work: &mut Workbench) {
+    work.update(|view, window, cx| view.show_tool_window(ToolWindowId::Project, window, cx));
+    work.keys("down down");
+    work.read(|view, cx| {
+        let state = &view.project.as_ref().unwrap().read(cx).state;
+        assert_eq!(state.selected(), Some(SCRATCHES_KEY));
+    });
+}
+
+fn scratch_tree_names(work: &Workbench) -> Vec<String> {
+    work.read(|view, cx| {
+        let state = &view.project.as_ref().unwrap().read(cx).state;
+        (0..state.len())
+            .map(|index| {
+                state
+                    .row(index)
+                    .unwrap()
+                    .entry
+                    .name
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    })
+}
+
+fn open_scratch_tree_menu(work: &mut Workbench, path: &Path) {
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            assert!(tree.request_context_path(path, cx));
+        })
+    });
+}
+
+fn begin_scratch_rename(work: &mut Workbench) -> PathBuf {
+    create(work, "Plain Text");
+    let path = work.read(|view, _| view.documents.active().unwrap().path.clone());
+    select_scratch_header(work);
+    work.keys("enter");
+    open_scratch_tree_menu(work, &path);
+    work.keys("down down enter");
+    assert!(work.visual.debug_bounds("tree-name-row").is_some());
+    work.read(|view, _| {
+        assert_eq!(
+            view.tree_edit.as_ref().unwrap().original.as_deref(),
+            Some(path.as_path())
+        );
+    });
+    path
+}
+
+#[gpui::test]
+fn scratch_tree_is_absent_until_created_and_enter_opens_a_file(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    assert_eq!(scratch_tree_names(&work), ["notes.txt"]);
+    create(&mut work, "Plain Text");
+    assert_eq!(scratch_tree_names(&work), ["notes.txt", "Scratches"]);
+    let scratch = work.read(|view, _| view.documents.active().unwrap().path.clone());
+    work.keys("cmd-w");
+    select_scratch_header(&mut work);
+    work.keys("enter down enter");
+    work.read(|view, _| assert_eq!(view.documents.active().unwrap().path, scratch));
+}
+
+#[gpui::test]
+fn scratch_tree_loads_persisted_files_and_rereads_on_expand(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let config = work.read(|view, _| view.config_directory.clone().unwrap());
+    let root = config.join("scratches");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("z.txt"), "").unwrap();
+    let project = work.root.clone();
+    let scratches = crate::state::scratch::directory(&config);
+    work.update(|view, _, cx| {
+        view.scratches_root = Some(scratches);
+        view.open_project(project, cx);
+    });
+    assert_eq!(scratch_tree_names(&work), ["notes.txt", "Scratches"]);
+    fs::write(root.join("a.txt"), "").unwrap();
+    select_scratch_header(&mut work);
+    work.keys("enter");
+    assert_eq!(
+        scratch_tree_names(&work),
+        ["notes.txt", "Scratches", "a.txt", "z.txt"]
+    );
+    work.keys("enter");
+    assert_eq!(scratch_tree_names(&work), ["notes.txt", "Scratches"]);
+}
+
+#[gpui::test]
+fn scratch_tree_rename_and_trash_refresh_the_branch_and_open_tab(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    create(&mut work, "Plain Text");
+    let document = work.id();
+    let original = work.read(|view, _| view.documents.active().unwrap().path.clone());
+    fs::write(&original, "saved draft").unwrap();
+    work.keys("cmd-w");
+    select_scratch_header(&mut work);
+    work.keys("enter down enter");
+    assert_ne!(work.id(), document);
+    let document = work.id();
+    open_scratch_tree_menu(&mut work, &original);
+    work.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.action.unwrap())
+                .collect::<Vec<_>>(),
+            [ActionId::Open, ActionId::Rename, ActionId::MoveToTrash]
+        );
+    });
+    work.keys("down down enter");
+    work.keys("cmd-a");
+    work.visual.simulate_input("draft.txt");
+    work.keys("enter");
+    let renamed = original.with_file_name("draft.txt");
+    assert!(!original.exists());
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), "saved draft");
+    assert_eq!(
+        scratch_tree_names(&work),
+        ["notes.txt", "Scratches", "draft.txt"]
+    );
+    work.read(|view, cx| {
+        let state = &view.project.as_ref().unwrap().read(cx).state;
+        assert_eq!(
+            state.row_for_key(state.selected().unwrap()).unwrap().path,
+            renamed
+        );
+        assert_eq!(view.documents.get(document).unwrap().path, renamed);
+    });
+
+    let trash = tempfile::tempdir().unwrap();
+    work.update(|view, window, cx| {
+        view.test_trash_directory = Some(trash.path().to_owned());
+        view.focus_editor(window, cx);
+    });
+    work.visual.simulate_input("unsaved text");
+    open_scratch_tree_menu(&mut work, &renamed);
+    work.keys("up enter");
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().path.as_deref(),
+            Some("Scratches/draft.txt")
+        );
+    });
+    assert!(renamed.exists());
+    work.update(|view, window, cx| view.respond_window_dialog(Choice::DontSave, window, cx));
+    assert_eq!(
+        fs::read_to_string(trash.path().join("draft.txt")).unwrap(),
+        "saved draft"
+    );
+    assert!(!renamed.exists());
+    assert_eq!(scratch_tree_names(&work), ["notes.txt"]);
+    work.read(|view, _| assert!(view.documents.get(document).is_none()));
+}
+
+fn mark_scratch_rename(work: &mut Workbench) {
+    work.update(|view, window, cx| {
+        view.replace_and_mark_text_in_range(None, "tiếng", None, window, cx)
+    });
+}
+
+#[gpui::test]
+fn scratch_rename_telex_shows_marked_text(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    begin_scratch_rename(&mut work);
+    mark_scratch_rename(&mut work);
+    work.update(|view, window, cx| {
+        let marked = view.marked_text_range(window, cx).unwrap();
+        assert_eq!(
+            view.text_for_range(marked, &mut None, window, cx)
+                .as_deref(),
+            Some("tiếng")
+        );
+        assert!(view.tree_edit.as_ref().unwrap().bounds.is_some());
+    });
+}
+
+#[gpui::test]
+fn scratch_rename_telex_enter_commits_before_renaming(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let original = begin_scratch_rename(&mut work);
+    mark_scratch_rename(&mut work);
+    work.keys("enter");
+    work.read(|view, _| {
+        assert!(view.tree_edit.is_some());
+        assert!(view.input_composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "tiếng.txt");
+    });
+    assert!(original.exists());
+    work.keys("enter");
+    assert!(original.with_file_name("tiếng.txt").exists());
+    assert!(!original.exists());
+}
+
+#[gpui::test]
+fn scratch_rename_telex_escape_clears_the_mark_before_closing(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let original = begin_scratch_rename(&mut work);
+    mark_scratch_rename(&mut work);
+    work.keys("escape");
+    work.read(|view, _| {
+        assert!(view.tree_edit.is_some());
+        assert!(view.input_composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "scratch.txt");
+    });
+    work.keys("escape");
+    work.read(|view, _| assert!(view.tree_edit.is_none()));
+    assert!(original.exists());
+}
+
+#[gpui::test]
+fn scratch_rename_telex_tab_preserves_composition_and_focus(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let original = begin_scratch_rename(&mut work);
+    mark_scratch_rename(&mut work);
+    work.keys("tab");
+    work.read(|view, _| {
+        assert!(view.tree_edit.is_some());
+        assert!(view.input_composition().is_some());
+        assert!(view.focus.owns(crate::state::focus::FocusRegion::Tree));
+    });
+    assert!(original.exists());
 }
 
 #[gpui::test]

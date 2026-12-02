@@ -960,6 +960,7 @@ impl Foundation {
         )
         .detach();
         self.project = Some(project);
+        self.refresh_project_scratches(cx);
         cx.notify();
     }
 
@@ -3063,6 +3064,7 @@ impl Render for Foundation {
                                 this.submit_tree_edit(false, cx);
                             }
                         }
+                        "escape" if this.cancel_scratch_rename_composition(cx) => (),
                         "escape" => this.cancel_tree_edit(cx),
                         _ => {
                             if this.line_input_key(event, cx) {
@@ -3162,6 +3164,10 @@ impl Render for Foundation {
                         cx.stop_propagation();
                     }
                     window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if this.scratch_tree_key(&event.keystroke, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 window.notify_text_input_changed(&this.focus_handle);
