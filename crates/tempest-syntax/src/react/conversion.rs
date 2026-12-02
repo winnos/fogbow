@@ -740,7 +740,7 @@ pub(super) fn descendants(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         let node = pending.pop()?;
         pending.extend(
             node.named_children(&mut node.walk())
-                .filter(|node| !node.is_extra()),
+                .filter(|node| !node.is_extra() || node.kind() == "comment"),
         );
         Some(node)
     })

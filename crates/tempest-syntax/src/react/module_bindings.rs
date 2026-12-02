@@ -3,8 +3,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use tempest_text::Buffer;
+use tempest_text::Change;
+use tree_sitter::Node;
 
-use super::{TreeSnapshot, text};
+use super::{Extraction, TreeSnapshot, contains, text};
+use crate::scope::{Binding, type_references, value_references};
 
 #[derive(Clone, Debug)]
 pub enum ModuleBinding {
@@ -205,5 +208,137 @@ pub(super) fn react_value_import<'a>(
             Some(import)
         }
         _ => None,
+    }
+}
+
+/// Remove bindings whose only source references leave with the JSX selection.
+pub fn moved_import_removals(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    extraction: &Extraction,
+) -> Vec<Change> {
+    use std::collections::HashSet;
+
+    let root = tree.0.root_node();
+    let mut moved = HashSet::new();
+    let mut kept = HashSet::new();
+    let leaves_source = |range: &Range<usize>| {
+        contains(&extraction.selection.range, range)
+            && extraction
+                .selection
+                .key
+                .as_ref()
+                .is_none_or(|key| !contains(key, range))
+    };
+    for reference in value_references(tree, buffer, root.byte_range(), true)
+        .into_iter()
+        .chain(type_references(tree, buffer, root.byte_range(), true))
+    {
+        if reference.binding != Binding::Import {
+            continue;
+        }
+        if let Some(declaration) = reference.declaration {
+            if leaves_source(&reference.range) {
+                moved.insert(declaration);
+            } else {
+                kept.insert(declaration);
+            }
+        }
+    }
+    if moved.is_empty() {
+        return Vec::new();
+    }
+    // JSDoc can contain a type use even when the grammar stores it as a comment.
+    let jsdoc_names = super::conversion::descendants(root)
+        .filter(|node| node.kind() == "comment" && !leaves_source(&node.byte_range()))
+        .map(|node| text(buffer, node))
+        .filter(|comment| comment.starts_with("/**"))
+        .flat_map(|comment| {
+            comment
+                .split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect::<HashSet<_>>();
+    let removals = |local: Node<'_>| {
+        let range = local.byte_range();
+        moved.contains(&range) && !kept.contains(&range) && {
+            let name = text(buffer, local);
+            !jsdoc_names.contains(&name)
+                && crate::top_level::local_export(tree, buffer, &name).is_none()
+        }
+    };
+    let mut changes = Vec::new();
+    for statement in root
+        .named_children(&mut root.walk())
+        .filter(|node| node.kind() == "import_statement")
+    {
+        let Some(clause) = statement
+            .named_children(&mut statement.walk())
+            .find(|node| matches!(node.kind(), "import_clause" | "import_require_clause"))
+        else {
+            continue;
+        };
+        if clause.kind() == "import_require_clause" {
+            if clause.named_child(0).is_some_and(removals) {
+                changes.push(Change::new(statement.byte_range(), ""));
+            }
+            continue;
+        }
+
+        let mut parts = Vec::new();
+        let mut inner_edits = Vec::new();
+        for part in clause
+            .named_children(&mut clause.walk())
+            .filter(|node| !node.is_extra())
+        {
+            let remove = match part.kind() {
+                "identifier" => removals(part),
+                "namespace_import" => part.named_child(0).is_some_and(removals),
+                "named_imports" => {
+                    let names = part
+                        .named_children(&mut part.walk())
+                        .filter(|node| node.kind() == "import_specifier")
+                        .map(|item| {
+                            let name = item
+                                .child_by_field_name("alias")
+                                .or_else(|| item.child_by_field_name("name"));
+                            (item, name.is_some_and(removals))
+                        })
+                        .collect::<Vec<_>>();
+                    if !names.is_empty() && names.iter().all(|(_, remove)| *remove) {
+                        true
+                    } else {
+                        remove_import_items(&names, &mut inner_edits);
+                        false
+                    }
+                }
+                _ => false,
+            };
+            parts.push((part, remove));
+        }
+        if !parts.is_empty() && parts.iter().all(|(_, remove)| *remove) {
+            changes.push(Change::new(statement.byte_range(), ""));
+        } else {
+            remove_import_items(&parts, &mut changes);
+            changes.extend(inner_edits);
+        }
+    }
+    changes
+}
+
+fn remove_import_items(items: &[(Node<'_>, bool)], changes: &mut Vec<Change>) {
+    let last_kept = items.iter().rposition(|(_, remove)| !remove);
+    for (index, (item, remove)) in items.iter().enumerate() {
+        if *remove {
+            changes.push(Change::new(item.byte_range(), ""));
+        }
+        if (*remove || (Some(index) == last_kept && index + 1 < items.len()))
+            && let Some(comma) = std::iter::successors(item.next_sibling(), Node::next_sibling)
+                .find(|sibling| !sibling.is_extra())
+                .filter(|sibling| sibling.kind() == ",")
+        {
+            changes.push(Change::new(comma.byte_range(), ""));
+        }
     }
 }

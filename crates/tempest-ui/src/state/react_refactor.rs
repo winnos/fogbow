@@ -276,6 +276,9 @@ impl Extraction {
             Change::new(at..at, insertion),
             Change::new(self.syntax.selection.range.clone(), replacement),
         ];
+        if !creates.is_empty() {
+            changes.extend_from_slice(self.dependencies.source_import_removals());
+        }
         let mut plan = resolve_byte_files_with(
             [(path.to_owned(), Some(version))],
             creates,

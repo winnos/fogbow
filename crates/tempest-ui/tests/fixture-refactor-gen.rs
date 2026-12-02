@@ -1841,6 +1841,87 @@ fn extract_component_file_leaves_no_unused_source_import_under_no_unused_locals(
 }
 
 #[test]
+fn extract_component_file_keeps_imports_with_references_left_in_the_source() {
+    use tempest_ui::state::react_refactor::{Extraction, Kind, Options};
+
+    const SOURCE: &str = "import Part, { Left, Right, type Props, type Score } from './parts';\n\
+        export function View(props: Props) {\n\
+          const Score = 1;\n\
+          const extra: Score = Score;\n\
+          return <main><Left score={1 as Score} /><Part /><Right value={props.value + extra} /></main>;\n\
+        }\n";
+    const MOVED: &str = "<Left score={1 as Score} /><Part />";
+    const PARTS: &str = "export type Props = { value: number };\n\
+        export type Score = number;\n\
+        export default function Part() { return <i />; }\n\
+        export function Left({ score }: { score: Score }) { return <i>{score}</i>; }\n\
+        export function Right(props: Props) { return <i>{props.value}</i>; }\n";
+    with_react_sample_project(
+        "profile-card.tsx",
+        Some(SOURCE),
+        &[("src/parts.tsx", PARTS)],
+        true,
+        async |client, mut documents| {
+            assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+            let doc = documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), buffer).unwrap();
+            let start = SOURCE.find(MOVED).unwrap();
+            let extraction = Extraction::prepare(
+                &doc.path,
+                &syntax.snapshot(),
+                buffer,
+                start..start + MOVED.len(),
+            )
+            .unwrap();
+            let plan = extraction
+                .plan(
+                    client.key.path(),
+                    client.version,
+                    Options {
+                        name: "Extracted",
+                        kind: Kind::Functional,
+                        destination: Some("src/Extracted.tsx"),
+                        types: &HashMap::new(),
+                    },
+                    &Sources::capture(&documents, |_| None),
+                    client.root,
+                )
+                .unwrap();
+            Application::apply(plan, &mut documents, Duration::ZERO).unwrap();
+            let buffer = documents.active().unwrap().buffer.as_ref().unwrap();
+            let syntax =
+                SyntaxState::new(language_for_path(client.key.path()).unwrap(), buffer).unwrap();
+            assert!(
+                !syntax.tree().root_node().has_error(),
+                "{}",
+                buffer.serialize()
+            );
+            let mut imports = tempest_syntax::top_level::scan(&syntax.snapshot(), buffer)
+                .imports
+                .into_iter()
+                .map(|binding| binding.name)
+                .collect::<Vec<_>>();
+            imports.sort();
+            assert_eq!(imports, ["Extracted", "Props", "Right", "Score"]);
+            let created = fs::read_to_string(client.root.join("src/Extracted.tsx")).unwrap();
+            assert!(
+                created.contains("import Part from \"./parts\";"),
+                "{created}"
+            );
+            assert!(
+                created.contains("import { Left } from \"./parts\";"),
+                "{created}"
+            );
+            assert!(
+                created.contains("import { type Score } from \"./parts\";"),
+                "{created}"
+            );
+        },
+    );
+}
+
+#[test]
 fn convert_to_function_counter_applies_and_undoes_with_clean_pinned_diagnostics() {
     use tempest_ui::state::react_refactor::Conversion;
     let before = include_str!("../../../fixtures/react-sample/src/counter.tsx");

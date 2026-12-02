@@ -9,7 +9,7 @@ use tempest_syntax::{
     scope::{Binding, free_type_identifiers},
     top_level::static_imports,
 };
-use tempest_text::Buffer;
+use tempest_text::{Buffer, Change};
 
 use crate::state::move_symbol::{Excludes, validate_new_path};
 
@@ -22,6 +22,7 @@ pub(super) struct Dependencies {
     local_type: Option<String>,
     relative_extension: Option<String>,
     selection_imports: Vec<(std::ops::Range<usize>, String)>,
+    source_import_removals: Vec<Change>,
 }
 
 impl Dependencies {
@@ -83,6 +84,7 @@ impl Dependencies {
             local_type,
             relative_extension,
             selection_imports,
+            source_import_removals: react::moved_import_removals(tree, before, syntax),
         }
     }
 
@@ -183,6 +185,10 @@ impl Dependencies {
                     .map(|specifier| (range.clone(), quoted(&specifier)))
             })
             .collect()
+    }
+
+    pub(super) fn source_import_removals(&self) -> &[Change] {
+        &self.source_import_removals
     }
 
     pub(super) fn import_path(&self, from: &Path, to: &Path) -> Result<String, String> {
