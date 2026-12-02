@@ -211,7 +211,7 @@ macro_rules! action_table {
             ResizeToolWindowDown, "ResizeToolWindowDown", "Resize Tool Window Down", None, None, 4, Some(bottom_dock_focused), true;
             CloseProject, "CloseProject", "Close Project", None, None, 4, Some(can_close_project), true;
             RefactorPreview, "RefactorPreview", "Refactor Preview", None, None, 3, Some(refactor_preview_open), true;
-            ShowContextActions, "ShowContextActions", "Show Context Actions", None, key("enter", ALT), 3, Some(code_action), true;
+            ShowContextActions, "ShowContextActions", "Show Context Actions", None, key("enter", ALT), 3, Some(show_context_actions), true;
             RenameSymbol, "RenameSymbol", "Rename Symbol…", None, key("f6", SHIFT), 3, Some(rename_symbol), true;
             RefactorThis, "RefactorThis", "Refactor This…", None, key("t", CTRL), 3, Some(refactor_this), true;
             ExtractVariable, "ExtractVariable", "Extract Variable…", None, key("v", ALT | CMD), 3, Some(extract_variable), false;
@@ -285,6 +285,7 @@ macro_rules! action_table {
             WebLanguageServerMenu, "WebLanguageServerMenu", "Web Language Servers…", None, None, 3, Some(|context| context.web_language_document), false;
             RestartWebLanguageServers, "RestartWebLanguageServers", "Restart Web Language Servers", None, None, 3, Some(|context| context.web_servers_restartable), true;
             WebLanguageSettings, "WebLanguageSettings", "Web Languages Settings…", None, None, 3, Some(always), true;
+            StylelintFixAll, "StylelintFixAll", "Fix All Stylelint Problems", None, None, 6, Some(stylelint_fix), true;
         }
     };
 }

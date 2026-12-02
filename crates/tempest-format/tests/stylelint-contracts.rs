@@ -142,6 +142,46 @@ fn stylelint_worker_publishes_pinned_css_and_scss_diagnostics() {
         }
     );
 
+    let source = format!(
+        "\u{feff}/* 🧪 */\r\n{}",
+        fs::read_to_string(fixture.join("styles/app.css"))
+            .unwrap()
+            .replace('\n', "\r\n")
+    );
+    let (send, receive) = mpsc::channel();
+    worker.inspect(root.join("app.css"), source.clone(), move |result| {
+        send.send(result).unwrap();
+    });
+    let rows = receive
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    let edit = rows
+        .iter()
+        .find(|row| row.rule.as_deref() == Some("color-hex-length"))
+        .and_then(|row| row.fix.as_ref())
+        .expect("worker must expose the pinned edit info");
+    let offset = source[..source.find("#6699ff").unwrap() + 2]
+        .encode_utf16()
+        .count();
+    assert_eq!(edit.range, [offset, offset + 4]);
+    let mut edited: Vec<_> = source.encode_utf16().collect();
+    edited.splice(edit.range[0]..edit.range[1], edit.text.encode_utf16());
+    let expected = source.replace("#6699ff", "#69f");
+    assert_eq!(String::from_utf16(&edited).unwrap(), expected);
+
+    let (send, receive) = mpsc::channel();
+    worker.fix(root.join("app.css"), source, move |result| {
+        send.send(result).unwrap();
+    });
+    assert_eq!(
+        receive
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap(),
+        Some(expected)
+    );
+
     let rows = lint("theme.scss");
     let [syntax] = rows.as_slice() else {
         panic!("expected one syntax diagnostic, got {rows:?}")

@@ -135,6 +135,11 @@ fn web_completion_and_hover_scenes_paint_in_both_themes(cx: &mut TestAppContext)
                 WebScene::TailwindUnknownClass,
                 "diagnostic-text-unknownClass-0",
             ),
+            (
+                WebScene::StylelintProblems,
+                "problems-detail-stylelint · color-hex-length",
+            ),
+            (WebScene::StylelintActions, "intentions-action-1"),
         ] {
             let fixture = if matches!(
                 scene,

@@ -11,6 +11,13 @@ pub(crate) struct EslintAction {
     pub fix: TextEdit,
 }
 
+#[derive(Clone)]
+pub(crate) struct StylelintAction {
+    pub identity: String,
+    pub title: String,
+    pub change: Option<tempest_text::Change>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Section {
     Preferred,
@@ -23,6 +30,7 @@ pub(crate) enum Section {
     Rename,
     Project,
     Eslint,
+    Stylelint,
 }
 
 impl Section {
@@ -38,6 +46,7 @@ impl Section {
             Self::Rename => "Rename",
             Self::Project => "Project",
             Self::Eslint => "ESLint",
+            Self::Stylelint => "Stylelint",
         }
     }
 
@@ -80,11 +89,14 @@ pub(crate) struct Entry {
     pub section: Section,
     pub choices: Vec<Action>,
     pub eslint: Option<EslintAction>,
+    pub stylelint: Option<StylelintAction>,
 }
 
 impl Entry {
     fn kind(&self) -> Option<&str> {
         if let Some(action) = &self.eslint {
+            Some(&action.identity)
+        } else if let Some(action) = &self.stylelint {
             Some(&action.identity)
         } else {
             self.choices
@@ -151,6 +163,7 @@ fn entries(actions: &[Action], collapse: bool, label_families: bool) -> Vec<Entr
             section: Section::of(action),
             choices: vec![action.clone()],
             eslint: None,
+            stylelint: None,
         });
     }
     entries
@@ -201,6 +214,7 @@ impl ActionList {
                 section: Section::Rename,
                 choices: Vec::new(),
                 eslint: None,
+                stylelint: None,
             });
         }
         if self.project_file {
@@ -211,6 +225,7 @@ impl ActionList {
                     section: Section::Project,
                     choices: Vec::new(),
                     eslint: None,
+                    stylelint: None,
                 }));
         }
         self.entries.extend(eslint);
@@ -233,6 +248,7 @@ impl ActionList {
             section: Section::Eslint,
             choices: Vec::new(),
             eslint: Some(action),
+            stylelint: None,
         }));
         self.update_items(
             query,
@@ -388,5 +404,20 @@ impl ActionList {
         let moved = self.picker.key(key) == Effect::Move;
         self.lost_selection &= !moved;
         moved
+    }
+
+    pub(crate) fn replace_stylelint(&mut self, actions: Vec<StylelintAction>, query: &str) {
+        self.entries = actions
+            .into_iter()
+            .map(|action| Entry {
+                title: action.title.clone(),
+                section: Section::Stylelint,
+                choices: Vec::new(),
+                eslint: None,
+                stylelint: Some(action),
+            })
+            .collect();
+        self.update_items(query, None, false);
+        self.loaded = true;
     }
 }

@@ -181,6 +181,7 @@ settings_schema! {
     actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S.";
     tailwind_unknown_class: super::tailwind_unknown::Lint, "tailwind.lint.unknownClass", TailwindUnknownClass, super::tailwind_unknown::Lint::Hint, None, "Show hints for unknown Tailwind classes, or turn the check off.";
     stylelint_enabled: bool, "stylelint.enabled", Boolean, true, None, "Run the project’s Stylelint automatically for CSS, SCSS and Less.";
+    actions_on_save_stylelint_fix: bool, "actionsOnSave.stylelintFix", Boolean, false, None, "Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -434,6 +435,7 @@ mod tests {
             "actionsOnSave.reformatWeb",
             "tailwind.lint.unknownClass",
             "stylelint.enabled",
+            "actionsOnSave.stylelintFix",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

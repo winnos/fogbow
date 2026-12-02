@@ -24,6 +24,7 @@ use crate::{
         },
         tooltip::Rect,
     },
+    stylelint::FixTarget,
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 use gpui::{
@@ -59,6 +60,7 @@ pub(crate) struct IntentionsPopup {
     at_bulb: bool,
     pub(crate) mode: Mode,
     target: Option<Target>,
+    stylelint_target: Option<FixTarget>,
     pub(crate) input: LineInput,
     pub(crate) list: ActionList,
     parent: Option<(LineInput, ActionList)>,
@@ -195,6 +197,7 @@ impl IntentionsPopup {
             at_bulb: false,
             mode: Mode::Context,
             target: None,
+            stylelint_target: None,
             input: LineInput::default(),
             list: ActionList::new(max_rows, false),
             parent: None,
@@ -315,6 +318,9 @@ impl Foundation {
         self.flush_pending_command(cx);
         self.break_edit_run();
         self.sync_language_server(cx);
+        if mode == Mode::Context && self.open_stylelint_intentions(window, cx) {
+            return;
+        }
         let Some(target) = self.intentions_target() else {
             return;
         };
@@ -624,6 +630,9 @@ impl Foundation {
 
     /// Check before moving or applying old rows and again when replies arrive.
     fn ensure_current_intentions(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(current) = self.ensure_current_stylelint_intentions(cx) {
+            return current;
+        }
         let Some(previous) = self
             .intentions
             .as_ref()
@@ -851,10 +860,14 @@ impl Foundation {
         if !self.ensure_current_intentions(cx) {
             return;
         }
-        let popup = self.intentions.as_mut().unwrap();
+        let popup = self.intentions.as_ref().unwrap();
         if popup.fetch.is_some() || popup.input.composition().is_some() {
             return;
         }
+        if self.accept_stylelint_intention(cx) {
+            return;
+        }
+        let popup = self.intentions.as_mut().unwrap();
         let Some(entry) = popup.list.selected() else {
             return;
         };
@@ -1129,7 +1142,8 @@ impl Foundation {
             return;
         }
         let popup = self.intentions.as_ref().unwrap();
-        if (popup.list.has_eslint()
+        if (popup.stylelint_target.is_some()
+            || popup.list.has_eslint()
             || popup
                 .parent
                 .as_ref()
@@ -1663,3 +1677,6 @@ fn filter_input(owner: Entity<Foundation>) -> impl IntoElement {
 fn uses_listing_versions(action: &Action) -> bool {
     action.edit.is_some() || action.command.is_none() || !action.raw["data"].is_null()
 }
+
+#[path = "stylelint_actions.rs"]
+pub(crate) mod stylelint_actions;

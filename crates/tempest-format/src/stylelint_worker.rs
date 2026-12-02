@@ -41,6 +41,14 @@ pub struct StylelintDiagnostic {
     pub severity: StylelintSeverity,
     pub message: String,
     pub rule: Option<String>,
+    pub fix: Option<StylelintFix>,
+}
+
+/// A half-open range of document-global UTF-16 code units in the submitted text.
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+pub struct StylelintFix {
+    pub text: String,
+    pub range: [usize; 2],
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -88,7 +96,16 @@ struct State {
 struct Job {
     file: PathBuf,
     text: String,
-    done: Box<dyn FnOnce(LintResult) + Send>,
+    mode: Mode,
+    done: Box<dyn FnOnce(Result<Response, StylelintWorkerError>) + Send>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Lint,
+    Inspect,
+    Fix,
 }
 
 #[derive(Serialize)]
@@ -101,12 +118,15 @@ struct Request<'a> {
     cwd: &'a Path,
     modules: &'a Path,
     config_file: &'a Path,
+    mode: Mode,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Response {
     id: u64,
     diagnostics: Vec<StylelintDiagnostic>,
+    code: Option<String>,
+    error: Option<String>,
 }
 
 impl Reply for Response {
@@ -207,9 +227,50 @@ impl StylelintWorker {
         text: String,
         done: impl FnOnce(LintResult) + Send + 'static,
     ) {
+        self.submit(file, text, Mode::Lint, |result| {
+            done(result.map(|response| response.diagnostics));
+        });
+    }
+
+    pub fn inspect(
+        &self,
+        file: PathBuf,
+        text: String,
+        done: impl FnOnce(LintResult) + Send + 'static,
+    ) {
+        self.submit(file, text, Mode::Inspect, |result| {
+            done(result.map(|response| response.diagnostics));
+        });
+    }
+
+    pub fn fix(
+        &self,
+        file: PathBuf,
+        text: String,
+        done: impl FnOnce(Result<Option<String>, StylelintWorkerError>) + Send + 'static,
+    ) {
+        self.submit(file, text, Mode::Fix, |result| {
+            done(result.and_then(|response| {
+                if let Some(error) = response.error {
+                    Err(StylelintWorkerError::Failed(io::Error::other(error)))
+                } else {
+                    Ok(response.code)
+                }
+            }));
+        });
+    }
+
+    fn submit(
+        &self,
+        file: PathBuf,
+        text: String,
+        mode: Mode,
+        done: impl FnOnce(Result<Response, StylelintWorkerError>) + Send + 'static,
+    ) {
         let job = Job {
             file,
             text,
+            mode,
             done: Box::new(done),
         };
         match self.jobs.send(job) {
@@ -248,7 +309,7 @@ impl Driver {
         while !self.state.stop.load(Relaxed) {
             match jobs.try_recv() {
                 Ok(job) => {
-                    let result = self.lint(&job.file, &job.text);
+                    let result = self.request(&job.file, &job.text, job.mode);
                     (job.done)(result);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
@@ -271,11 +332,16 @@ impl Driver {
         }
     }
 
-    fn lint(&mut self, file: &Path, text: &str) -> LintResult {
+    fn request(
+        &mut self,
+        file: &Path,
+        text: &str,
+        mode: Mode,
+    ) -> Result<Response, StylelintWorkerError> {
         let unavailable = StylelintWorkerError::Unavailable;
         let file = project_file(&self.root, file).map_err(unavailable)?;
         let Some(config_file) = config_in_project(&self.root, &file) else {
-            return Ok(Vec::new());
+            return Ok(Response::default());
         };
         let (tool, modules) = discover_in_project(
             Tool::Stylelint,
@@ -298,6 +364,7 @@ impl Driver {
             cwd: &tool.cwd,
             modules: &modules,
             config_file: &config_file,
+            mode,
         };
         let mut bytes = serde_json::to_vec(&request)
             .map_err(|error| StylelintWorkerError::Failed(error.into()))?;
@@ -307,7 +374,7 @@ impl Driver {
                 return Err(StylelintWorkerError::Stopped);
             }
             match self.exchange(id, &bytes) {
-                Ok(response) => return Ok(response.diagnostics),
+                Ok(response) => return Ok(response),
                 Err(_) if self.state.stop.load(Relaxed) => {
                     return Err(StylelintWorkerError::Stopped);
                 }

@@ -3519,6 +3519,36 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::TailwindUnknownClass),
         ],
     },
+    Scene {
+        name: "web-stylelint-problems",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::StylelintProblems),
+        ],
+    },
+    Scene {
+        name: "web-stylelint-actions",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::StylelintActions),
+        ],
+    },
+    Scene {
+        name: "web-stylelint-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::StylelintLive),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

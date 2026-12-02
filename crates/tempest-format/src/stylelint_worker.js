@@ -19,7 +19,7 @@ async function localStylelint(modules) {
   return (await import(pathToFileURL(entry).href)).default;
 }
 
-function diagnostic(warning) {
+function diagnostic(warning, bom = 0) {
   const position = (line, column) => ({
     line: Math.max(0, (line ?? 1) - 1),
     column: Math.max(0, (column ?? 1) - 1),
@@ -33,17 +33,33 @@ function diagnostic(warning) {
     severity: warning.rule === "CssSyntaxError" || warning.severity === "error" ? "error" : "warning",
     message: warning.text,
     rule: warning.rule ?? null,
+    fix: warning.fix && {
+      text: warning.fix.text,
+      range: warning.fix.range.map(offset => offset + bom),
+    },
   };
 }
 
-async function answer({ id, file, text, cwd, configFile, modules, root }) {
+async function answer({ id, file, text, cwd, configFile, modules, root, mode }) {
   try {
     const stylelint = await localStylelint(modules);
-    const { results } = await stylelint.lint({ code: text, codeFilename: file, cwd, configFile });
+    // PostCSS strips the leading BOM before computing edit offsets.
+    const bom = mode === "inspect" && text.startsWith("\uFEFF") ? 1 : 0;
+    const { results, code } = await stylelint.lint({
+      code: text.slice(bom),
+      codeFilename: file,
+      cwd,
+      configFile,
+      fix: mode === "fix",
+      computeEditInfo: mode === "inspect",
+    });
+    const warnings = results.filter(result => !result.ignored)
+      .flatMap(result => result.warnings);
     return {
       id,
-      diagnostics: results.filter(result => !result.ignored)
-        .flatMap(result => result.warnings.map(diagnostic)),
+      diagnostics: warnings.map(warning => diagnostic(warning, bom)),
+      code: mode === "fix" && results.some(result => !result.ignored) ? code : undefined,
+      error: mode === "fix" ? warnings.find(row => row.rule === "CssSyntaxError")?.text : undefined,
     };
   } catch (error) {
     let text = error instanceof Error ? error.message : String(error);
@@ -51,7 +67,11 @@ async function answer({ id, file, text, cwd, configFile, modules, root }) {
       const prefix = root + path.sep;
       text = text.replaceAll(pathToFileURL(prefix).href, "").replaceAll(prefix, "");
     }
-    return { id, diagnostics: [diagnostic({ text, severity: "error" })] };
+    return {
+      id,
+      diagnostics: [diagnostic({ text, severity: "error" })],
+      error: mode === "fix" ? text : undefined,
+    };
   }
 }
 

@@ -1,10 +1,16 @@
 use crate::{
     foundation::Foundation,
-    state::{dock::ToolWindowId, settings_dialog::Page, tailwind_unknown, web_scenes::WebScene},
+    intentions::{IntentionsPopup, stylelint_actions},
+    state::{
+        dock::ToolWindowId, settings_dialog::Page, stylelint, tailwind_unknown,
+        web_scenes::WebScene,
+    },
+    theme_adapter::ThemeAdapter,
     web_status::INSTALL_HINT,
 };
 use gpui::{Context, Window};
 use std::path::PathBuf;
+use tempest_format::{StylelintDiagnostic, StylelintFix, StylelintPosition, StylelintSeverity};
 use tempest_lsp::{
     diagnostics::{Batch, Diagnostic},
     lifecycle::{Encoding, ServerId, State},
@@ -17,6 +23,7 @@ const CSS_SCENE_SERVER: ServerId = ServerId(1);
 const UNKNOWN_PROPERTY: &str = "tempest-invalid-property";
 const TAILWIND_SCENE_SERVER: ServerId = ServerId(2);
 const CONFLICTING_UTILITY: &str = "p-2";
+const HEX_RULE: &str = "color-hex-length";
 
 impl Foundation {
     pub fn prepare_web_scene_driver(&mut self) {
@@ -122,6 +129,16 @@ impl Foundation {
                         .visible()
                         .is_some_and(|target| target.diagnostic.server == tailwind_unknown::SERVER)
                         && self.diagnostic_card_bounds.get().width > 0.
+                }
+                WebScene::StylelintProblems | WebScene::StylelintLive => {
+                    self.stylelint_scene_diagnostic() && self.problems_window_showing()
+                }
+                WebScene::StylelintActions => {
+                    self.stylelint_scene_diagnostic()
+                        && self
+                            .intentions
+                            .as_ref()
+                            .is_some_and(|popup| popup.refactor_scene_ready())
                 }
                 _ => true,
             }
@@ -331,6 +348,9 @@ impl Foundation {
             }
             WebScene::TailwindUnknownClass if !self.diagnostic_hover.shown() => {
                 self.arrange_tailwind_unknown_class_scene(cx);
+            }
+            WebScene::StylelintProblems | WebScene::StylelintActions | WebScene::StylelintLive => {
+                self.arrange_stylelint_scene(scene, window, cx);
             }
             _ => {}
         }
@@ -651,5 +671,92 @@ impl Foundation {
             })
         }, cx);
         self.hold_scene_caret(cx);
+    }
+}
+
+impl Foundation {
+    fn stylelint_scene_diagnostic(&self) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            doc.diagnostics.entries.iter().any(|entry| {
+                entry.server == stylelint::SERVER && entry.code.as_deref() == Some(HEX_RULE)
+            })
+        })
+    }
+
+    fn arrange_stylelint_scene(
+        &mut self,
+        scene: WebScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.stylelint_scene_diagnostic() && scene != WebScene::StylelintLive {
+            self.seed_stylelint_scene(scene, cx);
+        }
+        if scene != WebScene::StylelintActions
+            && self.stylelint_scene_diagnostic()
+            && !self.problems_window_showing()
+        {
+            self.toggle_tool_window(ToolWindowId::Problems, window, cx);
+            self.sync_problems_window();
+            self.hold_scene_caret(cx);
+        }
+    }
+
+    fn seed_stylelint_scene(&mut self, scene: WebScene, cx: &mut Context<Self>) {
+        let doc = self.documents.active().unwrap();
+        let buffer = doc.server_snapshot().unwrap();
+        let Some(hex) = buffer.to_string().find(concat!("#", "6699ff")) else {
+            return;
+        };
+        let position = |byte| {
+            let point = buffer.byte_to_utf16_position(byte);
+            StylelintPosition {
+                line: point.row,
+                column: point.column,
+            }
+        };
+        let warning = StylelintDiagnostic {
+            start: position(hex),
+            end: position(hex + 7),
+            severity: StylelintSeverity::Warning,
+            message: format!("Expected a shorter hex color ({HEX_RULE})"),
+            rule: Some(HEX_RULE.into()),
+            fix: Some(StylelintFix {
+                text: "9".into(),
+                range: [
+                    buffer.byte_to_utf16_offset(hex + 2),
+                    buffer.byte_to_utf16_offset(hex + 6),
+                ],
+            }),
+        };
+        let actions = (scene == WebScene::StylelintActions)
+            .then(|| stylelint_actions::actions_at(&buffer, hex, std::slice::from_ref(&warning)));
+        let key = doc.key().unwrap().clone();
+        let uri = key_to_uri(&key).unwrap();
+        let id = doc.id;
+        self.receive_diagnostics(
+            key,
+            Batch {
+                server: stylelint::SERVER,
+                uri,
+                version: None,
+                diagnostics: vec![crate::stylelint::lsp_diagnostic(warning)],
+            },
+            doc.version,
+            buffer,
+            Encoding::Utf16,
+        );
+        if let Some(actions) = actions {
+            self.select_at(hex, false, false, cx);
+            let mut popup = IntentionsPopup::new(
+                id,
+                hex,
+                cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+            );
+            popup.list.replace_stylelint(actions, "");
+            self.intentions = Some(popup);
+            self.hold_scene_caret(cx);
+            cx.notify();
+        }
     }
 }

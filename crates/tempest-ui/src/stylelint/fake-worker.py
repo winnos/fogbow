@@ -15,11 +15,21 @@ for raw in sys.stdin:
     while (root / "hold-stylelint").exists():
         time.sleep(0.01)
 
-    diagnostics = []
-    for line, content in enumerate(request["text"].splitlines()):
-        if "!important" in content:
-            column = len(content.split("!important", 1)[0].encode("utf-16-le")) // 2
-            diagnostics.append(dict(severity="warning", message="Unexpected !important",
-                                    rule="declaration-no-important", start=dict(line=line, column=column),
-                                    end=dict(line=line, column=column + len("!important"))))
-    print(json.dumps(dict(id=request["id"], diagnostics=diagnostics)), flush=True)
+    text = request["text"]
+    response = dict(id=request["id"], diagnostics=[])
+    if request["mode"] == "fix":
+        response["code"] = text.replace(" !important", "")
+    else:
+        offset = 0
+        for line, content in enumerate(text.splitlines(keepends=True)):
+            if "!important" in content:
+                column = len(content.split("!important", 1)[0].encode("utf-16-le")) // 2
+                end = column + len("!important")
+                row = dict(severity="warning", message="Unexpected !important",
+                           rule="declaration-no-important", start=dict(line=line, column=column),
+                           end=dict(line=line, column=end))
+                if request["mode"] == "inspect":
+                    row["fix"] = dict(range=[offset + column - 1, offset + end], text="")
+                response["diagnostics"].append(row)
+            offset += len(content.encode("utf-16-le")) // 2
+    print(json.dumps(response), flush=True)

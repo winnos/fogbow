@@ -225,3 +225,14 @@ range Stylelint reports.
 Turn automatic linting off with **Enable Stylelint** in **Settings → Web
 Languages** (`stylelint.enabled`). Power Save Mode stops the worker and clears
 its diagnostics. Tempest lints open stylesheets once when Power Save ends.
+
+Press ⌥↵ on a warning to open the **Stylelint** section of the context
+actions popup. `Stylelint: Fix <rule>` applies the edit supplied for that
+warning when your installed Stylelint provides it. Choose **Stylelint: Fix
+current file** or run **Fix All Stylelint Problems** from the Command Palette
+to apply all available fixes for the current file in one undo step.
+
+Set `actionsOnSave.stylelintFix` to `true` to apply Stylelint fixes on ⌘S. The
+setting defaults to `false`. The save pipeline runs Stylelint before web
+reformatting. With Stylelint enabled, explicit fixes and fixes on save remain
+available in Power Save Mode.

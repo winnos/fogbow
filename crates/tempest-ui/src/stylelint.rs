@@ -1,13 +1,17 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use futures::channel::oneshot;
+use futures::{
+    channel::oneshot,
+    future::{Either, select},
+};
 use gpui::{Context, Task};
 use tempest_format::{
-    StylelintDiagnostic, StylelintSeverity, StylelintWorkerError, is_stylelint_config,
+    StylelintDiagnostic, StylelintSeverity, StylelintWorker, StylelintWorkerError,
+    is_stylelint_config,
 };
 use tempest_lsp::{
     diagnostics::{Batch, Diagnostic},
@@ -24,12 +28,15 @@ use crate::{
         analysis::Passive,
         documents::{Document, DocumentId},
         eslint::Scheduler,
+        quality_edit::{EditVersion, StepFailure},
         stylelint::SERVER,
     },
 };
 
 mod session;
 use session::{Exit, Session};
+
+const EDIT_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
@@ -41,6 +48,7 @@ struct Scope {
 #[derive(Default)]
 pub(crate) struct Stylelint {
     scope: Option<Scope>,
+    automatic: bool,
     generation: u64,
     scheduler: Scheduler,
     wake: Option<(Instant, Task<()>)>,
@@ -72,6 +80,30 @@ impl Stylelint {
         self.scheduler.gate(doc.id);
         clear_rows(doc);
     }
+
+    fn worker(&mut self, scope: &Scope) -> Result<&StylelintWorker, StylelintWorkerError> {
+        if self.session.is_none() {
+            self.session = Some(Session::start(
+                &scope.root,
+                &scope.path,
+                #[cfg(test)]
+                self.command.as_ref().map(|command| command()),
+            )?);
+        }
+        Ok(&self
+            .session
+            .as_ref()
+            .expect("active Stylelint session")
+            .worker)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FixTarget {
+    pub(crate) id: DocumentId,
+    pub(crate) key: DocumentKey,
+    pub(crate) version: EditVersion,
+    epoch: u64,
 }
 
 struct Snapshot {
@@ -104,15 +136,25 @@ fn clear_rows(doc: &mut Document) {
 }
 
 impl Foundation {
-    fn stylelint_scope(&self) -> Option<Scope> {
-        let root = self.canonical_file_operation_root.as_ref()?;
+    fn stylelint_root(&self) -> Option<&Path> {
         (self.settings.stylelint_enabled
             && self.server_trust() == Some(true)
             && !self.web_lsp.seeded_features
-            && self.analysis_allows_project(Passive::StylelintLint)
             && !self.code_quality.is_shutting_down())
-        .then(|| Scope {
-            root: root.clone(),
+        .then_some(self.canonical_file_operation_root.as_deref())
+        .flatten()
+    }
+
+    fn stylelint_scope(&self) -> Option<Scope> {
+        self.analysis_allows_project(Passive::StylelintLint)
+            .then(|| self.stylelint_worker_scope())
+            .flatten()
+    }
+
+    fn stylelint_worker_scope(&self) -> Option<Scope> {
+        let root = self.stylelint_root()?;
+        Some(Scope {
+            root: root.to_owned(),
             path: self.lsp_environment.path.clone(),
             epoch: self.lsp_epoch,
         })
@@ -122,12 +164,15 @@ impl Foundation {
         if self.code_quality.is_shutting_down() {
             return;
         }
-        let scope = self.stylelint_scope();
-        if self.code_quality.stylelint.scope != scope {
-            self.code_quality.stylelint.scope = scope.clone();
+        let scope = self.stylelint_worker_scope();
+        let automatic = scope.is_some() && self.analysis_allows_project(Passive::StylelintLint);
+        let host = &mut self.code_quality.stylelint;
+        if host.scope != scope || host.automatic != automatic {
+            host.scope = scope.clone();
+            host.automatic = automatic;
             self.reset_stylelint(cx);
         }
-        let Some(scope) = scope else {
+        let Some(scope) = scope.filter(|_| automatic) else {
             return;
         };
         let host = &mut self.code_quality.stylelint;
@@ -249,19 +294,9 @@ impl Foundation {
 
     fn start_stylelint_lint(&mut self, scope: Scope, snapshot: Snapshot, cx: &mut Context<Self>) {
         let host = &mut self.code_quality.stylelint;
-        if host.session.is_none() {
-            match Session::start(
-                &scope.root,
-                &scope.path,
-                #[cfg(test)]
-                host.command.as_ref().map(|command| command()),
-            ) {
-                Ok(session) => host.session = Some(session),
-                Err(error) => {
-                    self.finish_stylelint_lint(snapshot, Err(error), cx);
-                    return;
-                }
-            }
+        if let Err(error) = host.worker(&scope) {
+            self.finish_stylelint_lint(snapshot, Err(error), cx);
+            return;
         }
         let generation = host.generation;
         let key = snapshot.key.clone();
@@ -365,30 +400,7 @@ impl Foundation {
             server: SERVER,
             uri,
             version: Some(i32::try_from(snapshot.version).unwrap_or(i32::MAX)),
-            diagnostics: diagnostics
-                .into_iter()
-                .map(|row| Diagnostic {
-                    range: Range {
-                        start: Position {
-                            line: row.start.line,
-                            character: row.start.column,
-                        },
-                        end: Position {
-                            line: row.end.line,
-                            character: row.end.column,
-                        },
-                    },
-                    severity: Some(match row.severity {
-                        StylelintSeverity::Error => 1,
-                        StylelintSeverity::Warning => 2,
-                    }),
-                    source: Some("stylelint".into()),
-                    code: row.rule.map(serde_json::Value::String),
-                    message: row.message,
-                    tags: Vec::new(),
-                    data: None,
-                })
-                .collect(),
+            diagnostics: diagnostics.into_iter().map(lsp_diagnostic).collect(),
         };
         self.receive_diagnostics(
             snapshot.key,
@@ -415,5 +427,116 @@ impl Foundation {
 
     pub fn stylelint_worker_pid(&self) -> Option<u32> {
         self.code_quality.stylelint.session.as_ref()?.worker.pid()
+    }
+
+    pub(crate) fn stylelint_fix_target(&self, id: DocumentId) -> Option<FixTarget> {
+        let doc = self.documents.get(id)?;
+        let key = candidate(doc, self.stylelint_root()?)?;
+        if doc.read_only_reason.is_some()
+            || doc.file.is_none()
+            || self.rename.holds(id)
+            || self.refactor_path_busy(key.path())
+            || self.quit_started
+            || self.pending_project.is_some()
+        {
+            return None;
+        }
+        Some(FixTarget {
+            id,
+            key: key.clone(),
+            version: self.quality_edit_version(id)?,
+            epoch: self.lsp_epoch,
+        })
+    }
+
+    pub(crate) fn stylelint_fix_is_current(&self, target: &FixTarget) -> bool {
+        self.stylelint_fix_target(target.id).as_ref() == Some(target)
+            && self.quality_edit_is_current(target.id, target.version)
+    }
+
+    pub(crate) fn stylelint_work<T: 'static>(
+        &mut self,
+        target: FixTarget,
+        text: Task<String>,
+        request: impl FnOnce(
+            &StylelintWorker,
+            PathBuf,
+            String,
+            oneshot::Sender<Result<T, StylelintWorkerError>>,
+        ) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<T, StepFailure>> {
+        self.sync_stylelint(cx);
+        let host = &self.code_quality.stylelint;
+        let retiring = host.retiring.clone();
+        let generation = host.generation;
+        let timeout = cx.background_executor().timer(EDIT_LIMIT);
+        cx.spawn(async move |this, cx| {
+            let work = async {
+                let text = text.await;
+                if let Some(retiring) = retiring {
+                    retiring.await;
+                }
+                let (send, receive) = oneshot::channel();
+                this.update(cx, |this, _| {
+                    if !this.stylelint_fix_is_current(&target)
+                        || this.code_quality.stylelint.generation != generation
+                    {
+                        return Err(StepFailure::Stale);
+                    }
+                    let scope = this.stylelint_worker_scope().ok_or(StepFailure::Stale)?;
+                    let host = &mut this.code_quality.stylelint;
+                    let worker = host.worker(&scope).map_err(stylelint_failure)?;
+                    request(worker, target.key.path().to_owned(), text, send);
+                    Ok(())
+                })
+                .map_err(|_| StepFailure::Stale)??;
+                let result = receive.await.map_err(|_| StepFailure::Stale)?;
+                let current = this.update(cx, |this, _| {
+                    this.stylelint_fix_is_current(&target)
+                        && this.code_quality.stylelint.generation == generation
+                });
+                if current.unwrap_or(false) {
+                    result.map_err(stylelint_failure)
+                } else {
+                    Err(StepFailure::Stale)
+                }
+            };
+            match select(std::pin::pin!(work), timeout).await {
+                Either::Left((result, _)) => result,
+                Either::Right(_) => Err(StepFailure::Failed("Stylelint request timed out".into())),
+            }
+        })
+    }
+}
+
+fn stylelint_failure(error: StylelintWorkerError) -> StepFailure {
+    match error {
+        StylelintWorkerError::Unavailable(reason) => StepFailure::Unavailable(reason.to_string()),
+        _ => StepFailure::Failed(error.to_string()),
+    }
+}
+
+pub(crate) fn lsp_diagnostic(row: StylelintDiagnostic) -> Diagnostic {
+    Diagnostic {
+        range: Range {
+            start: Position {
+                line: row.start.line,
+                character: row.start.column,
+            },
+            end: Position {
+                line: row.end.line,
+                character: row.end.column,
+            },
+        },
+        severity: Some(match row.severity {
+            StylelintSeverity::Error => 1,
+            StylelintSeverity::Warning => 2,
+        }),
+        source: Some("stylelint".into()),
+        code: row.rule.map(serde_json::Value::String),
+        message: row.message,
+        tags: Vec::new(),
+        data: None,
     }
 }

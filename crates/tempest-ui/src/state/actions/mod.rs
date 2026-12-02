@@ -201,6 +201,7 @@ pub struct ActionContext {
     pub local_definition: bool,
     pub can_web_complete: bool,
     pub can_web_hover: bool,
+    pub stylelint_active: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -806,4 +807,12 @@ fn visible_highlighting_level(c: &ActionContext) -> bool {
 
 fn server_out_of_memory(c: &ActionContext) -> bool {
     c.server_out_of_memory && c.server_restartable
+}
+
+fn show_context_actions(c: &ActionContext) -> bool {
+    code_action(c) || text_plain(c) && c.document_writable && c.stylelint_active
+}
+
+fn stylelint_fix(c: &ActionContext) -> bool {
+    text_command(c) && c.document_writable && c.stylelint_active
 }

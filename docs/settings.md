@@ -88,6 +88,7 @@ use their defaults. For example:
 | `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S. |
 | `tailwind.lint.unknownClass` | `"hint"` | Show hints for unknown Tailwind classes. Use `"off"` to disable the check. |
 | `stylelint.enabled` | `true` | Run the project’s Stylelint automatically for CSS, SCSS and Less. |
+| `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -528,6 +529,7 @@ expanded when recent projects are available.
 | `WebLanguageServerMenu` | Web Language Servers… | Unbound | Built |
 | `RestartWebLanguageServers` | Restart Web Language Servers | Unbound | Built |
 | `WebLanguageSettings` | Web Languages Settings… | Unbound | Built |
+| `StylelintFixAll` | Fix All Stylelint Problems | Unbound | Built |
 
 <!-- /actions -->
 

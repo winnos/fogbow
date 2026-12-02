@@ -103,7 +103,8 @@ impl Foundation {
         let web = self
             .documents
             .get(id)
-            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some());
+            .and_then(|doc| crate::state::web_lsp::primary(&doc.path))
+            .map(|(kind, _)| kind);
         let steps = Step::plan(&self.settings, web);
         let Some(&step) = steps.first() else {
             return false;
@@ -299,6 +300,7 @@ impl Foundation {
         }
         cx.notify();
         if step != Step::Cleanup
+            && step != Step::StylelintFix
             && self.documents.get(id).is_some_and(|doc| {
                 !(is_script_path(&doc.path)
                     || step == Step::Reformat
@@ -353,6 +355,7 @@ impl Foundation {
                     },
                 )))
             }
+            Step::StylelintFix => Some(Pending::Edit(self.stylelint_fix_edit(id, cx))),
             Step::Reformat => {
                 let (task, cancel) = self.format_save_edit(id, cx);
                 if let Some(State::Running { run, .. }) = self.save_actions.get_mut(&id) {

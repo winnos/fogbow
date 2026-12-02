@@ -234,6 +234,7 @@ fn step_label(step: Step) -> &'static str {
     match step {
         Step::OptimizeImports => "Optimize Imports",
         Step::EslintFix => "ESLint Fix",
+        Step::StylelintFix => "Stylelint Fix",
         Step::Reformat => "Reformat",
         Step::Cleanup => "EditorConfig Cleanup",
     }

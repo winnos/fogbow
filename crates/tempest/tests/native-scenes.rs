@@ -273,6 +273,8 @@ fn web_scene_roots_outlive_the_ready_line() {
         ("web-status-css-ready", "styles/app.css"),
         ("web-status-not-installed", "styles/app.css"),
         ("web-settings-languages", "styles/app.css"),
+        ("web-stylelint-problems", "styles/app.css"),
+        ("web-stylelint-actions", "styles/app.css"),
     ];
     for (_, file) in cases {
         fs::copy(source.join(file), fixture.join(file)).unwrap();
@@ -881,7 +883,7 @@ fn signal_quit_reaps_the_stylelint_worker_process_group() {
             && fixture.join("styles/app.css").is_file(),
         "Stylelint fixture is missing: run fixtures/web-sample/prepare.sh"
     );
-    let mut scene = Scene::start_fixture("web-css-completion-live", &fixture);
+    let mut scene = Scene::start_fixture("web-stylelint-live", &fixture);
     scene.wait_ready();
     let pid = scene
         .log()

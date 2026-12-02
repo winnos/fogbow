@@ -900,7 +900,11 @@ pub fn start(
                         .expect("ESLint worker exited before the ready frame");
                     eprintln!("tempest-scene-eslint-worker pid={pid}");
                 }
-                if web_scene == Some(tempest_ui::state::web_scenes::WebScene::CssCompletionLive)
+                if matches!(
+                    web_scene,
+                    Some(tempest_ui::state::web_scenes::WebScene::CssCompletionLive
+                        | tempest_ui::state::web_scenes::WebScene::StylelintLive)
+                )
                     && let Ok(Some(pid)) = cx.update(|_, cx| view.read(cx).stylelint_worker_pid())
                 {
                     eprintln!("tempest-scene-stylelint-worker pid={pid}");

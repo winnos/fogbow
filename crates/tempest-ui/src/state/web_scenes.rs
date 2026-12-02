@@ -24,6 +24,9 @@ pub enum WebScene {
     TailwindHover,
     TailwindApplyDiagnostic,
     TailwindUnknownClass,
+    StylelintProblems,
+    StylelintActions,
+    StylelintLive,
 }
 
 impl WebScene {
@@ -50,6 +53,9 @@ impl WebScene {
             Self::TailwindCompletion | Self::TailwindHover => "src/index.html",
             Self::TailwindApplyDiagnostic => "src/app.css",
             Self::TailwindUnknownClass => "src/card.tsx",
+            Self::StylelintProblems | Self::StylelintActions | Self::StylelintLive => {
+                "styles/app.css"
+            }
         }
     }
 

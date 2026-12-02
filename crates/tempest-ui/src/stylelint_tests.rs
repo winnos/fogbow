@@ -42,6 +42,17 @@ struct Workbench {
 
 impl Workbench {
     fn new(cx: &mut TestAppContext, trusted: bool, enabled: bool, configured: bool) -> Self {
+        Self::with_fixture(cx, trusted, enabled, configured, SOURCE, |_| {})
+    }
+
+    fn with_fixture(
+        cx: &mut TestAppContext,
+        trusted: bool,
+        enabled: bool,
+        configured: bool,
+        source: &str,
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
         cx.executor().allow_parking();
         let fixture = LanguageFixture::new(false);
         let root = fixture.root.canonicalize().unwrap();
@@ -49,7 +60,7 @@ impl Workbench {
         let next = root.parent().unwrap().join("next");
         fs::create_dir(&next).unwrap();
         for name in ["a.css", "a.scss", "a.less"] {
-            fs::write(root.join(name), SOURCE).unwrap();
+            fs::write(root.join(name), source).unwrap();
         }
         fs::write(
             root.join("package.json"),
@@ -64,6 +75,7 @@ impl Workbench {
             )
             .unwrap();
         }
+        prepare(&root);
         if trusted {
             tempest_project::TrustStore::load(&support)
                 .trust(&root)
@@ -161,6 +173,9 @@ impl Workbench {
         });
     }
 }
+
+#[path = "stylelint_actions_tests.rs"]
+mod actions_tests;
 
 impl Drop for Workbench {
     fn drop(&mut self) {

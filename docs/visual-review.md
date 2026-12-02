@@ -1785,3 +1785,9 @@ the candidate window follows the active field.
 | `web-tailwind-apply-diagnostic` | Squall Light | Problems shows a Tailwind diagnostic for conflicting `@apply` utilities. | pending-manager |
 | `web-tailwind-unknown-class` | Squall Dark | A dotted Hint underlines `bg-gren-500` in TSX and the hover card names the unknown class. | pending-manager |
 | `web-tailwind-unknown-class` | Squall Light | A dotted Hint underlines `bg-gren-500` in TSX and the hover card names the unknown class. | pending-manager |
+| `web-stylelint-problems` | Squall Dark | Stylelint underlines the long hex color and lists the `color-hex-length` warning in Problems. | pending-manager |
+| `web-stylelint-problems` | Squall Light | Stylelint underlines the long hex color and lists the `color-hex-length` warning in Problems. | pending-manager |
+| `web-stylelint-actions` | Squall Dark | The caret popup has a Stylelint section with the rule fix and the current-file fix. | pending-manager |
+| `web-stylelint-actions` | Squall Light | The caret popup has a Stylelint section with the rule fix and the current-file fix. | pending-manager |
+| `web-stylelint-live` | Squall Dark | The project-local Stylelint worker underlines the long hex color and reports it in Problems. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-stylelint-live` | Squall Light | The project-local Stylelint worker underlines the long hex color and reports it in Problems. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |

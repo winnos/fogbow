@@ -1215,6 +1215,16 @@ fn enabled_rule_table() {
                 .chain([RestartServerWithMoreMemory])
                 .collect(),
         ),
+        (
+            ActionContext {
+                stylelint_active: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ShowContextActions, StylelintFixAll])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1365,6 +1375,7 @@ fn enabled_rule_table() {
             RestartServerWithMoreMemory,
             WebLanguageServerMenu,
             RestartWebLanguageServers,
+            StylelintFixAll,
         ]))
         .copied()
         .collect()
@@ -1732,6 +1743,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         WebLanguageServerMenu,
         RestartWebLanguageServers,
         WebLanguageSettings,
+        StylelintFixAll,
     ]
     .into_iter()
     .collect();
