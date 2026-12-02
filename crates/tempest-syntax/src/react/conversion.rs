@@ -982,6 +982,30 @@ export class View extends React.Component<{ step: number }, { count: number; act
     }
 
     #[test]
+    fn react_class_conversion_refuses_a_non_react_base() {
+        for source in [
+            "class Component { constructor() { register(this); } } \
+             class View extends Component { render() { return <b />; } }",
+            "import { Component } from './framework'; \
+             class View extends Component { render() { return <b />; } }",
+            "const React = { Component: CustomBase }; \
+             class View extends React.Component { render() { return <b />; } }",
+            "import { Other as Component } from 'react'; \
+             class View extends Component { render() { return <b />; } }",
+            "import type { Component } from 'react'; \
+             class View extends Component { render() { return <b />; } }",
+        ] {
+            let reasons = convert(source).unwrap_err();
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.0.contains("import from react")),
+                "{source}: {reasons:?}"
+            );
+        }
+    }
+
+    #[test]
     fn react_class_conversion_reuses_or_cleans_up_the_base_import() {
         let source = "import { Component } from \"react\"; class View extends Component { render() { return <b />; } }";
         let output = convert(source).unwrap();
@@ -1107,7 +1131,9 @@ export class View extends React.Component<{ step: number }, { count: number; act
             ),
             ("render() { return arguments.length; }", "arguments object"),
         ] {
-            let source = format!("class View extends Component {{ {body} }}");
+            let source = format!(
+                "import {{ Component }} from 'react'; class View extends Component {{ {body} }}"
+            );
             let reasons = convert(&source).unwrap_err();
             assert!(
                 reasons.iter().any(|entry| entry.0.contains(reason)),

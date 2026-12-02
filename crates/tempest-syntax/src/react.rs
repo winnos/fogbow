@@ -423,11 +423,10 @@ pub fn class_component(
         .filter(|shape| shape.kind == ClassKind::Class)
         .ok_or_else(|| vec![refuse("Select a class component.")])?;
     let mut reasons = Vec::new();
-    if !matches!(shape.extends.as_slice(), [base]
-        if matches!(slice(buffer, base.expression.clone()).as_str(), "Component" | "React.Component"))
+    if !matches!(shape.extends.as_slice(), [base] if is_react_base(tree, buffer, &base.expression))
     {
         reasons.push(refuse(
-            "The class must extend Component or React.Component.",
+            "The class must extend Component or React.Component through an import from react.",
         ));
     }
     if class.has_error() || !shape.implements.is_empty() || shape.ambient {
@@ -578,6 +577,45 @@ pub fn class_component(
         render: render.expect("validated render"),
         state,
     })
+}
+
+fn is_react_base(tree: &TreeSnapshot, buffer: &Buffer, range: &Range<usize>) -> bool {
+    let Some(node) = tree
+        .0
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)
+    else {
+        return false;
+    };
+    let (binding, named) = match node.kind() {
+        "identifier" if text(buffer, node) == "Component" => (node, true),
+        "member_expression"
+            if node
+                .child_by_field_name("property")
+                .is_some_and(|name| text(buffer, name) == "Component")
+                && node.child_by_field_name("optional_chain").is_none() =>
+        {
+            let Some(object) = node.child_by_field_name("object") else {
+                return false;
+            };
+            if object.kind() != "identifier" || text(buffer, object) != "React" {
+                return false;
+            }
+            (object, false)
+        }
+        _ => return false,
+    };
+    let imports = module_bindings(tree, buffer);
+    scope::free_identifiers(tree, buffer, binding.byte_range())
+        .first()
+        .and_then(|reference| module_bindings::react_value_import(&imports, reference))
+        .is_some_and(|import| {
+            if named {
+                import.imported.as_deref() == Some("Component")
+            } else {
+                matches!(import.imported.as_deref(), None | Some("default"))
+            }
+        })
 }
 
 fn literal_state(node: Node<'_>) -> bool {
@@ -995,7 +1033,7 @@ mod tests {
 
     #[test]
     fn react_class_walker_accepts_render_state_handlers_lifecycles_and_prop_types() {
-        let source = "export class Counter extends React.Component<Props> {\
+        let source = "import * as React from 'react'; export class Counter extends React.Component<Props> {\
             static propTypes = {}; state = { count: 0 };\
             increment = () => this.setState({count: this.state.count + 1});\
             componentDidMount() { start(); } componentWillUnmount() { stop(); }\
@@ -1008,14 +1046,19 @@ mod tests {
 
     #[test]
     fn react_class_walker_checks_constructor_state() {
-        let source = "class View extends Component { constructor(props) { super(props);\
+        let source = "import { Component } from 'react'; class View extends Component { constructor(props) { super(props);\
             this.state = { count: 0 }; } render() { return <b />; } }";
         let (tree, buffer) = parse(source);
-        assert!(class_component(&tree, &buffer, 0).unwrap().state.is_some());
+        assert!(
+            class_component(&tree, &buffer, source.find("View").unwrap())
+                .unwrap()
+                .state
+                .is_some()
+        );
         let source = source.replace("super(props);", "super(props); start();");
         let (tree, buffer) = parse(&source);
         assert!(
-            class_component(&tree, &buffer, 0).unwrap_err()[0]
+            class_component(&tree, &buffer, source.find("View").unwrap()).unwrap_err()[0]
                 .0
                 .contains("constructor")
         );

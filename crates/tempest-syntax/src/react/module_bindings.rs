@@ -1,5 +1,6 @@
 //! Read the module bindings a selected JSX fragment can re-import.
 use std::collections::HashMap;
+use std::ops::Range;
 
 use tempest_text::Buffer;
 
@@ -17,6 +18,9 @@ pub struct Import {
     pub specifier: String,
     pub prefix: String,
     pub suffix: String,
+    pub(super) local: Range<usize>,
+    pub(super) imported: Option<String>,
+    pub(super) type_only: bool,
 }
 
 pub fn module_bindings(tree: &TreeSnapshot, buffer: &Buffer) -> HashMap<String, ModuleBinding> {
@@ -82,13 +86,16 @@ pub fn module_bindings(tree: &TreeSnapshot, buffer: &Buffer) -> HashMap<String, 
                     .children(&mut statement.walk())
                     .any(|token| token.kind() == "type");
                 let keyword = if type_only { "import type" } else { "import" };
-                let mut insert = |local, prefix| {
+                let mut insert = |local: tree_sitter::Node<'_>, imported, prefix, type_only| {
                     bindings.insert(
-                        local,
+                        text(buffer, local),
                         ModuleBinding::Import(Import {
                             specifier: specifier.clone(),
                             prefix,
                             suffix: suffix.clone(),
+                            local: local.byte_range(),
+                            imported,
+                            type_only,
                         }),
                     );
                 };
@@ -98,32 +105,44 @@ pub fn module_bindings(tree: &TreeSnapshot, buffer: &Buffer) -> HashMap<String, 
                             .slice(statement.start_byte()..source.start_byte())
                             .unwrap()
                             .to_string();
-                        insert(text(buffer, name), prefix);
+                        insert(name, None, prefix, type_only);
                     }
                     continue;
                 }
                 for binding in clause.named_children(&mut clause.walk()) {
                     match binding.kind() {
                         "identifier" => {
-                            let local = text(buffer, binding);
-                            insert(local.clone(), format!("{keyword} {local} from "));
+                            insert(
+                                binding,
+                                None,
+                                format!("{keyword} {} from ", text(buffer, binding)),
+                                type_only,
+                            );
                         }
                         "namespace_import" => {
                             if let Some(local) = binding.named_child(0) {
-                                let local = text(buffer, local);
-                                insert(local.clone(), format!("{keyword} * as {local} from "));
+                                insert(
+                                    local,
+                                    None,
+                                    format!("{keyword} * as {} from ", text(buffer, local)),
+                                    type_only,
+                                );
                             }
                         }
                         "named_imports" => {
                             for item in binding.named_children(&mut binding.walk()) {
                                 if item.kind() == "import_specifier"
-                                    && let Some(local) = item
-                                        .child_by_field_name("alias")
-                                        .or_else(|| item.child_by_field_name("name"))
+                                    && let Some(name) = item.child_by_field_name("name")
                                 {
+                                    let local = item.child_by_field_name("alias").unwrap_or(name);
                                     insert(
-                                        text(buffer, local),
+                                        local,
+                                        Some(text(buffer, name)),
                                         format!("{keyword} {{ {} }} from ", text(buffer, item)),
+                                        type_only
+                                            || item
+                                                .children(&mut item.walk())
+                                                .any(|token| token.kind() == "type"),
                                     );
                                 }
                             }
@@ -171,4 +190,20 @@ pub fn module_bindings(tree: &TreeSnapshot, buffer: &Buffer) -> HashMap<String, 
         }
     }
     bindings
+}
+
+pub(super) fn react_value_import<'a>(
+    bindings: &'a HashMap<String, ModuleBinding>,
+    reference: &crate::scope::FreeIdentifier,
+) -> Option<&'a Import> {
+    match bindings.get(&reference.name) {
+        Some(ModuleBinding::Import(import))
+            if import.specifier == "react"
+                && !import.type_only
+                && reference.declaration.as_ref() == Some(&import.local) =>
+        {
+            Some(import)
+        }
+        _ => None,
+    }
 }
