@@ -415,3 +415,25 @@ fn pinned_tailwind_v3_and_v4_publish_the_hint_only_on_the_misspelling(cx: &mut T
         println!("Tailwind {version} TSX Hint: Unknown class `bg-gren-500`");
     }
 }
+
+// `custom.scss` defines `.project-card`. No Go to Definition has run, so the
+// stylesheet index has never been built when the first hint pass publishes.
+#[gpui::test]
+#[ignore = "bug: unknown-class hints consult the stylesheet index only after Go to Definition built it (tailwind_unknown.rs:210), so a class defined in a project stylesheet is hinted until then"]
+fn a_project_stylesheet_class_is_not_hinted_before_go_to_definition(cx: &mut TestAppContext) {
+    with_web_servers(cx, install, |work, _| {
+        let text = r#"export const Card = <div className="flex project-card bg-gren-500" />;"#;
+        let id = work.open(&work.write("card.tsx", text));
+        until_frame(work, "Tailwind acknowledged the document", |work| {
+            work.read(|view, _| {
+                view.synced_tailwind_document(view.documents.get(id).unwrap())
+                    .is_some()
+            })
+        });
+        drive(work, id);
+        assert_eq!(
+            hints(work, id),
+            [("bg-gren-500".into(), "Unknown class `bg-gren-500`".into())]
+        );
+    });
+}

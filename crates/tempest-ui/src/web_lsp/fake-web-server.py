@@ -95,6 +95,12 @@ while header := sys.stdin.buffer.readline():
                      "data": {"origin": "tailwind"}},
                     {"label": "flex", "kind": 12, "data": {"origin": "tailwind"}},
                 ]
+                if os.path.exists("tailwind-completion-count"):
+                    with open("tailwind-completion-count") as count:
+                        result = [{"label": f"bg-tone-{index}", "kind": 16,
+                                   "documentation": f"#{index:06x}",
+                                   "data": {"origin": "tailwind"}}
+                                  for index in range(int(count.read()))]
                 send(id=message["id"], result=result)
                 continue
             if language == "html":

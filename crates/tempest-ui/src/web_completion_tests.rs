@@ -21,6 +21,18 @@ pub(crate) fn with_web_servers(
     configure: impl FnOnce(&Path),
     test: impl FnOnce(&mut Workbench, &Fixture),
 ) {
+    with_web_servers_at(cx, false, configure, test)
+}
+
+/// The project folder of `through_symlink` opens as `LINKED_ROOT` inside the fixture.
+pub(crate) const LINKED_ROOT: &str = "linked-project";
+
+pub(crate) fn with_web_servers_at(
+    cx: &mut TestAppContext,
+    through_symlink: bool,
+    configure: impl FnOnce(&Path),
+    test: impl FnOnce(&mut Workbench, &Fixture),
+) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
     let root = fixture.root.canonicalize().unwrap();
@@ -29,7 +41,14 @@ pub(crate) fn with_web_servers(
         symlink(&fake, root.join("node_modules/.bin").join(name)).unwrap();
     }
     configure(&root);
-    let mut work = Workbench::new(&root, cx);
+    let opened = if through_symlink {
+        let link = fixture.temp.path().join(LINKED_ROOT);
+        symlink(&root, &link).unwrap();
+        link
+    } else {
+        root.clone()
+    };
+    let mut work = Workbench::new(&opened, cx);
     work.update(|view, window, cx| {
         window.activate_window();
         view.settings.eslint_enabled = false;

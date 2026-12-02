@@ -53,6 +53,19 @@ impl Workbench {
         source: &str,
         prepare: impl FnOnce(&Path),
     ) -> Self {
+        Self::build(cx, trusted, enabled, configured, source, prepare, false)
+    }
+
+    /// `linked` opens the project through a symlink beside the canonical folder.
+    fn build(
+        cx: &mut TestAppContext,
+        trusted: bool,
+        enabled: bool,
+        configured: bool,
+        source: &str,
+        prepare: impl FnOnce(&Path),
+        linked: bool,
+    ) -> Self {
         cx.executor().allow_parking();
         let fixture = LanguageFixture::new(false);
         let root = fixture.root.canonicalize().unwrap();
@@ -101,11 +114,18 @@ impl Workbench {
             app.bind_keys(actions::key_bindings(app));
             install(support.clone(), &root, |_| {}, app);
         });
+        let opened = if linked {
+            let link = root.parent().unwrap().join("linked-project");
+            symlink(&root, &link).unwrap();
+            link
+        } else {
+            root.clone()
+        };
         let window = cx.add_window(|window, cx| {
             let owner = build_root(
                 window,
                 cx,
-                root.clone(),
+                opened.clone(),
                 None,
                 support,
                 Ok(Default::default()),
@@ -114,7 +134,7 @@ impl Workbench {
                 view.lsp_environment = fixture.environment.clone();
                 view.settings.stylelint_enabled = enabled;
                 view.code_quality.stylelint.command = Some(Box::new(command));
-                view.open_document(root.join("a.css"), cx);
+                view.open_document(opened.join("a.css"), cx);
                 view.focus_editor(window, cx);
             });
             Root::new(owner, window, cx)
@@ -468,4 +488,35 @@ fn switching_projects_reaps_the_stylelint_worker(cx: &mut TestAppContext) {
         })
     });
     assert!(!process_group_alive(pid));
+}
+
+#[gpui::test]
+fn stylelint_lints_a_stylesheet_opened_through_a_symlinked_root(cx: &mut TestAppContext) {
+    let work = Workbench::build(cx, true, true, true, SOURCE, |_| {}, true);
+    work.owner.read_with(cx, |view, _| {
+        let opened = view.project_root.clone().unwrap();
+        assert!(
+            fs::symlink_metadata(&opened)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_ne!(opened, work.root);
+    });
+    work.ready(cx);
+    assert_eq!(
+        work.requests()[0]["file"],
+        work.root.join("a.css").to_str().unwrap()
+    );
+    work.owner.read_with(cx, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let row = doc
+            .diagnostics
+            .entries
+            .iter()
+            .find(|entry| entry.server == SERVER)
+            .unwrap();
+        let start = SOURCE.find("!important").unwrap();
+        assert_eq!(row.range, start..start + "!important".len());
+    });
 }

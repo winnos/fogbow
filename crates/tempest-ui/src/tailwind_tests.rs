@@ -1,7 +1,9 @@
 use crate::{
     state::tailwind::{Inputs, SERVER},
     web_completion::completion_swatch,
-    web_completion_tests::{messages, open, until_frame, with_web_servers},
+    web_completion_tests::{
+        LINKED_ROOT, frame, messages, open, until_frame, with_web_servers, with_web_servers_at,
+    },
 };
 use gpui::TestAppContext;
 use std::{fs, path::Path};
@@ -297,6 +299,93 @@ fn tsx_keeps_primary_rows_and_limits_exclusive_triggers_to_committed_class_text(
                 record["method"] == completion
                     && record["params"]["context"]["triggerCharacter"] == "-"
             }));
+        },
+    );
+}
+
+#[gpui::test]
+fn thousands_of_tailwind_colour_rows_build_only_the_visible_completion_rows(
+    cx: &mut TestAppContext,
+) {
+    const ROWS: usize = 5_000;
+    with_web_servers(
+        cx,
+        |root| {
+            install(root);
+            fs::write(root.join("tailwind.config.js"), "module.exports = {};").unwrap();
+            fs::write(root.join("tailwind-completion-count"), ROWS.to_string()).unwrap();
+        },
+        |work, _| {
+            let id = open(work, "style.css", "a { @apply ; }\n");
+            until_frame(work, "CSS and Tailwind diagnostics", |work| {
+                work.read(|view, _| view.documents.get(id).unwrap().diagnostics.entries.len() == 2)
+            });
+            work.update(|view, _, cx| {
+                view.select_at(11, false, false, cx);
+                assert!(view.trigger_completion(cx));
+            });
+            until_frame(work, "the merged list holds every Tailwind row", |work| {
+                work.read(|view, _| {
+                    view.completion_requests_settled()
+                        && view
+                            .documents
+                            .get(id)
+                            .unwrap()
+                            .completion
+                            .showing
+                            .as_ref()
+                            .is_some_and(|list| list.view.len() == ROWS + 1)
+                })
+            });
+            crate::completion::ROW_RUNS.with(|rows| rows.borrow_mut().clear());
+            work.update(|_, window, cx| {
+                cx.notify();
+                window.refresh();
+            });
+            frame(work);
+            let built = crate::completion::ROW_RUNS.with(|rows| rows.borrow().len());
+            assert!(
+                (1..100).contains(&built),
+                "{built} completion rows were built for {} items",
+                ROWS + 1
+            );
+            assert!(work.bounds("completion-swatch-0").is_some());
+            assert!(work.bounds("completion-swatch-4999").is_none());
+        },
+    );
+}
+
+#[gpui::test]
+fn a_symlinked_project_root_attaches_the_css_server_and_the_tailwind_secondary(
+    cx: &mut TestAppContext,
+) {
+    with_web_servers_at(
+        cx,
+        true,
+        |root| {
+            install(root);
+            fs::write(root.join("tailwind.config.js"), "module.exports = {};").unwrap();
+        },
+        |work, fixture| {
+            let link = fixture.temp.path().join(LINKED_ROOT);
+            work.read(|view, _| {
+                assert_eq!(view.project_root.as_deref(), Some(link.as_path()));
+                assert_ne!(link, work.root);
+            });
+            // Documents keep their canonical file identity, as in the W2 symlink test.
+            let id = work.open(&work.write("site.css", "a { @apply ; }\n"));
+            until_frame(
+                work,
+                "Tailwind attached through the symlinked root",
+                |work| {
+                    work.read(|view, _| {
+                        view.web_lsp_settled() && view.tailwind_document_server(id).is_some()
+                    })
+                },
+            );
+            until_frame(work, "CSS and Tailwind diagnostics", |work| {
+                work.read(|view, _| view.documents.get(id).unwrap().diagnostics.entries.len() == 2)
+            });
         },
     );
 }
