@@ -232,6 +232,12 @@ fn class_edits(
                 .is_some_and(|member| member.text == name)
         })
     });
+    let [mount, unmount] = lifecycles.map(|member| {
+        member
+            .and_then(|member| member.body.as_ref())
+            .map(|range| node(root, range))
+    });
+    check_effect_captures(root, buffer, shape, &handlers, mount, unmount)?;
     let mut requested = Vec::new();
     if !fields.is_empty() {
         requested.push("useState");
@@ -359,6 +365,52 @@ fn class_edits(
     }
     edits.push(Change::new(component.declaration, replacement));
     Ok(edits)
+}
+
+fn check_effect_captures(
+    root: Node<'_>,
+    buffer: &Buffer,
+    shape: &ClassShape,
+    handlers: &HashMap<String, String>,
+    mount: Option<Node<'_>>,
+    unmount: Option<Node<'_>>,
+) -> Result<(), Refusal> {
+    let captured = |name: &str| matches!(name, "props" | "state");
+    let reason = |name| {
+        refuse(format!(
+            "{name} reads props or state that the effect would capture at mount-time."
+        ))
+    };
+    if unmount.is_some_and(|body| {
+        descendants(body)
+            .filter_map(|node| this_member(node, buffer))
+            .any(|name| captured(name.as_str()))
+    }) {
+        return Err(reason("componentWillUnmount"));
+    }
+    let mut pending = mount
+        .into_iter()
+        .map(|body| ("componentDidMount", body))
+        .collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    while let Some((name, body)) = pending.pop() {
+        for member in descendants(body).filter_map(|node| this_member(node, buffer)) {
+            if name != "componentDidMount" && captured(member.as_str()) {
+                return Err(reason(name));
+            }
+            if let Some((handler, _)) = handlers.get_key_value(&member)
+                && seen.insert(handler.as_str())
+                && let Some(initializer) = shape
+                    .members
+                    .iter()
+                    .find(|item| item.name.as_ref().is_some_and(|name| name.text == *handler))
+                    .and_then(|item| item.initializer.as_ref())
+            {
+                pending.push((handler.as_str(), node(root, initializer)));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn member_state_annotation(
@@ -956,8 +1008,9 @@ export class View extends React.Component<{ step: number }, { count: number; act
   }
   static propTypes = { step: Number };
   increment = () => this.setState({ count: this.state.count + this.props.step, active: false });
-  componentDidMount() { register(this.increment); }
-  componentWillUnmount() { unregister(this.increment); }
+  listener = () => report("ready");
+  componentDidMount() { register(this.listener); }
+  componentWillUnmount() { unregister(this.listener); }
   render() { return <b onClick={this.increment}>{this.state.count}</b>; }
 }"#,
         )
@@ -970,8 +1023,8 @@ export class View extends React.Component<{ step: number }, { count: number; act
             "setCount(next0); setActive(next1);",
             ")(count + componentProps.step, false)",
             "React.useEffect(() => {",
-            "register(increment);",
-            "return () => { unregister(increment); };",
+            "register(listener);",
+            "return () => { unregister(listener); };",
             "}, []);",
             "<b onClick={increment}>{count}</b>",
             "View.propTypes = { step: Number };",
@@ -1071,6 +1124,38 @@ export class View extends React.Component<{ step: number }, { count: number; act
                 reasons
                     .iter()
                     .any(|reason| reason.0.contains("calls the hook")),
+                "{source}: {reasons:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn react_class_conversion_refuses_lifecycles_that_would_capture_initial_values() {
+        for (members, name) in [
+            (
+                "componentWillUnmount() { report(this.props.id); }",
+                "componentWillUnmount",
+            ),
+            (
+                "state = { count: 0 }; handler = () => report(this.state.count); \
+                 componentDidMount() { register(this.handler); }",
+                "handler",
+            ),
+            (
+                "handler = () => report(this.props.id); wrapper = () => this.handler(); \
+                 componentDidMount() { register(this.wrapper); }",
+                "handler",
+            ),
+        ] {
+            let source = format!(
+                "import {{ Component }} from 'react'; class View extends Component {{ \
+                 {members} render() {{ return <b />; }} }}"
+            );
+            let reasons = convert(&source).unwrap_err();
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.0.contains(name) && reason.0.contains("mount-time")),
                 "{source}: {reasons:?}"
             );
         }
