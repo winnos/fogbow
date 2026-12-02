@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
+    io,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -108,21 +109,145 @@ impl Options {
 }
 
 pub(crate) fn discover(root: &Path, directory: &Path) -> Result<Options, ResolveError> {
+    let Some((config, follow_references)) = nearest_config(root, directory)? else {
+        return Ok(Options::default());
+    };
+    Loader {
+        root,
+        loaded: HashMap::new(),
+    }
+    .load(config, follow_references)
+}
+
+fn nearest_config(root: &Path, directory: &Path) -> Result<Option<(PathBuf, bool)>, ResolveError> {
     for directory in directory
         .ancestors()
         .take_while(|dir| dir.starts_with(root))
     {
         for name in ["tsconfig.json", "jsconfig.json"] {
             if let Some(config) = config_file(root, &directory.join(name))? {
-                return Loader {
-                    root,
-                    loaded: HashMap::new(),
-                }
-                .load(config, name == "tsconfig.json");
+                return Ok(Some((config, name == "tsconfig.json")));
             }
         }
     }
-    Ok(Options::default())
+    Ok(None)
+}
+
+/// Literal search terms from effective TypeScript path rules that can resolve to a target.
+/// The boolean indicates a catch-all alias with no literal text to search for.
+pub fn path_alias_search_terms(
+    root: &Path,
+    target: &Path,
+    script_extensions: &[&str],
+) -> io::Result<(BTreeSet<String>, bool)> {
+    let files = tempest_project::index_files(root)?;
+    let directories: HashSet<_> = files
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| script_extensions.contains(&ext))
+        })
+        .filter_map(|path| path.parent())
+        .collect();
+    let configs: HashSet<_> = directories
+        .into_iter()
+        .filter_map(|directory| nearest_config(root, &root.join(directory)).ok().flatten())
+        .collect();
+    let mut spellings = vec![target.to_owned(), target.with_extension("")];
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    for (extension, runtime) in [
+        (".d.ts", "js"),
+        (".d.mts", "mjs"),
+        (".d.cts", "cjs"),
+        (".ts", "js"),
+        (".tsx", "jsx"),
+        (".mts", "mjs"),
+        (".cts", "cjs"),
+    ] {
+        if let Some(stem) = file_name.strip_suffix(extension) {
+            spellings.push(target.with_file_name(stem));
+            spellings.push(target.with_file_name(format!("{stem}.{runtime}")));
+            break;
+        }
+    }
+    if file_name.starts_with("index.")
+        && let Some(parent) = target.parent()
+    {
+        spellings.push(parent.to_owned());
+    }
+
+    let mut terms = BTreeSet::new();
+    let mut catch_all = false;
+    for (config, references) in configs {
+        let mut loader = Loader {
+            root,
+            loaded: HashMap::new(),
+        };
+        let Ok(options) = loader.load(config, references) else {
+            continue;
+        };
+        let Some(paths) = &options.paths else {
+            continue;
+        };
+        let Some(directory) = options
+            .base_url
+            .as_ref()
+            .map(|base| base.directory.as_path())
+            .or_else(|| paths.config.parent())
+        else {
+            continue;
+        };
+        let resolves_to_target = |specifier: &str| {
+            options
+                .resolve_paths(specifier)
+                .is_some_and(|result| result.path == target)
+        };
+        for (key, mappings) in &paths.entries {
+            let Some((prefix, suffix)) = key.split_once('*') else {
+                if resolves_to_target(key) {
+                    terms.insert(key.clone());
+                }
+                continue;
+            };
+            if suffix.contains('*') {
+                continue;
+            }
+            for mapping in mappings {
+                if let Some((before, after)) = mapping.split_once('*') {
+                    let (parent, leaf) = before.rsplit_once('/').unwrap_or(("", before));
+                    let Ok(parent) = directory.join(parent).canonicalize() else {
+                        continue;
+                    };
+                    for spelling in &spellings {
+                        let capture = spelling
+                            .strip_prefix(&parent)
+                            .ok()
+                            .and_then(Path::to_str)
+                            .and_then(|path| path.strip_prefix(leaf)?.strip_suffix(after));
+                        if let Some(capture) = capture {
+                            let specifier = format!("{prefix}{capture}{suffix}");
+                            if !specifier.is_empty() && resolves_to_target(&specifier) {
+                                terms.insert(specifier);
+                            }
+                        }
+                    }
+                } else if probe(&directory.join(mapping)).as_deref() == Some(target) {
+                    if let Some(literal) =
+                        [prefix, suffix].into_iter().find(|text| !text.is_empty())
+                    {
+                        terms.insert(literal.to_owned());
+                    } else {
+                        catch_all = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok((terms, catch_all))
 }
 
 struct Loader<'a> {

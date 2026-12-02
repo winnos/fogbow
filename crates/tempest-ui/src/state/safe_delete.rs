@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
-use tempest_project::{DocumentKey, SearchRequest, read_bounded, search_project_with_overlay};
+use tempest_project::{
+    DocumentKey, SearchRequest, read_bounded, search_project_with_overlay,
+    search_project_with_skipped_paths,
+};
 use tempest_syntax::removal::{Removal, text_occurrence};
 use tempest_text::{Buffer, Change, SearchOptions};
 
@@ -106,9 +109,7 @@ pub fn symbol_plan(
     resolve_bytes(key, version, changes, sources, root)
 }
 
-const SCRIPT_GLOBS: &[&str] = &[
-    "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs",
-];
+const SCRIPT_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 const MAX_SEARCH_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 fn search_request(root: &Path, pattern: String, options: SearchOptions) -> SearchRequest {
@@ -116,7 +117,10 @@ fn search_request(root: &Path, pattern: String, options: SearchOptions) -> Searc
         root: root.to_owned(),
         pattern,
         options,
-        include: SCRIPT_GLOBS.iter().map(|glob| (*glob).into()).collect(),
+        include: SCRIPT_EXTENSIONS
+            .iter()
+            .map(|extension| format!("*.{extension}"))
+            .collect(),
         exclude: Vec::new(),
         include_node_modules: false,
         replace_with: None,
@@ -323,8 +327,11 @@ fn scan_importers(
     {
         terms.push(regex::escape(folder));
     }
-    // An exact alias may be spelled without the target's stem.
-    terms.push(r#"\b(?:from|import|require)\b"#.into());
+    // A path alias can spell the target without its stem.
+    let (aliases, catch_all) =
+        tempest_resolve::path_alias_search_terms(&root, &target, SCRIPT_EXTENSIONS)
+            .map_err(|error| error.to_string())?;
+    terms.extend(aliases.iter().map(|alias| regex::escape(alias)));
     let request = search_request(
         &root,
         terms.join("|"),
@@ -335,7 +342,8 @@ fn scan_importers(
         },
     );
     let hits = Mutex::new(Vec::new());
-    let summary = search_project_with_overlay(
+    let skipped = Mutex::new(Vec::new());
+    let summary = search_project_with_skipped_paths(
         &request,
         &|path| {
             overlays
@@ -343,7 +351,11 @@ fn scan_importers(
                 .map(Buffer::snapshot)
         },
         cancelled,
-        &|found| hits.lock().unwrap().push(found.path),
+        &|found| {
+            let mentions_stem = found.matches.iter().any(|hit| hit.matched.contains(name));
+            hits.lock().unwrap().push((found.path, mentions_stem));
+        },
+        &|path| skipped.lock().unwrap().push(path.to_owned()),
     )
     .map_err(|error| error.to_string())?;
     if summary.cancelled || cancelled.load(Ordering::Relaxed) {
@@ -352,32 +364,48 @@ fn scan_importers(
     if summary.capped {
         return Err("the import search reached its result limit".into());
     }
-    if summary.skipped_unreadable + summary.skipped_binary + summary.skipped_too_large != 0 {
-        return Err("some script files could not be searched".into());
-    }
+    let mut unknown = catch_all.then(|| "a catch-all alias could not be checked".to_owned());
     let mut importers = Vec::new();
     let mut hits = hits.into_inner().unwrap();
     hits.sort_unstable();
-    for relative in hits {
+    for (relative, mentions_stem) in hits {
         if cancelled.load(Ordering::Relaxed) {
             return Err("the import search was cancelled".into());
         }
-        let importer = root
-            .join(&relative)
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
-        if importer == target {
-            continue;
-        }
-        let buffer = search_buffer(&importer, overlays)?;
-        let tree = crate::state::move_symbol::parse(&importer, &buffer)
-            .ok_or_else(|| format!("could not parse {}", relative.display()))?;
+        let candidate = (|| {
+            let importer = root
+                .join(&relative)
+                .canonicalize()
+                .map_err(|error| error.to_string())?;
+            if importer == target {
+                return Ok(None);
+            }
+            let buffer = search_buffer(&importer, overlays)?;
+            let tree = crate::state::move_symbol::parse(&importer, &buffer)
+                .ok_or_else(|| "could not parse script".to_owned())?;
+            Ok::<_, String>(Some((importer, buffer, tree)))
+        })();
+        let (importer, buffer, tree) = match candidate {
+            Ok(Some(candidate)) => candidate,
+            Ok(None) => continue,
+            Err(reason) => {
+                if mentions_stem {
+                    unknown.get_or_insert_with(|| format!("{}: {reason}", relative.display()));
+                }
+                continue;
+            }
+        };
         for (range, specifier) in tempest_syntax::module_refs::specifiers(&tree, &buffer) {
             if specifier.contains('\\') {
-                return Err(format!(
-                    "{}: an escaped module path could not be checked",
-                    relative.display()
-                ));
+                if specifier.contains(name) {
+                    unknown.get_or_insert_with(|| {
+                        format!(
+                            "{}: an escaped module path could not be checked",
+                            relative.display()
+                        )
+                    });
+                }
+                continue;
             }
             let resolved = if matches!(specifier.as_str(), "." | "..")
                 || specifier.starts_with("./")
@@ -395,12 +423,16 @@ fn scan_importers(
                 ) {
                     Ok(resolved) => Some(resolved.path),
                     Err(ResolveError::NotFound { unsupported }) if unsupported.is_empty() => None,
-                    Err(error) => return Err(format!("{}: {error}", relative.display())),
+                    Err(error) => {
+                        if specifier.contains(name) {
+                            unknown
+                                .get_or_insert_with(|| format!("{}: {error}", relative.display()));
+                        }
+                        continue;
+                    }
                 }
             };
-            if let Some(resolved) = resolved
-                && resolved.canonicalize().map_err(|error| error.to_string())? == target
-            {
+            if resolved.as_deref() == Some(target.as_path()) {
                 importers.push(Importer {
                     path: relative.clone(),
                     line: buffer.byte_to_line(range.start) + 1,
@@ -409,7 +441,52 @@ fn scan_importers(
             }
         }
     }
+    if importers.is_empty() {
+        for relative in skipped.into_inner().unwrap() {
+            let path = root.join(&relative);
+            if path != target && skipped_mentions(&path, name.as_bytes(), cancelled) {
+                unknown
+                    .get_or_insert_with(|| format!("{} could not be searched", relative.display()));
+                break;
+            }
+        }
+        if let Some(reason) = unknown {
+            return Err(reason);
+        }
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("the import search was cancelled".into());
+    }
     Ok(importers)
+}
+
+fn skipped_mentions(path: &Path, stem: &[u8], cancelled: &AtomicBool) -> bool {
+    use std::{io::Read, sync::atomic::Ordering};
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let overlap = stem.len() - 1;
+    let mut bytes = vec![0; 8192 + overlap];
+    let mut retained = 0;
+    while !cancelled.load(Ordering::Relaxed) {
+        let Ok(read) = file.read(&mut bytes[retained..]) else {
+            return false;
+        };
+        if read == 0 {
+            break;
+        }
+        let end = retained + read;
+        if bytes[..end]
+            .windows(stem.len())
+            .any(|window| window == stem)
+        {
+            return true;
+        }
+        retained = end.min(overlap);
+        bytes.copy_within(end - retained..end, 0);
+    }
+    false
 }
 
 #[cfg(test)]
@@ -536,11 +613,56 @@ mod file_scan_tests {
     }
 
     #[test]
+    fn file_finds_an_alias_without_the_target_stem_in_a_nested_config() {
+        let project = Project::new(true);
+        let target = project.write("lib/factory-impl.ts", "export const value = 1;");
+        project.write(
+            "app/inherited.json",
+            r#"{"compilerOptions":{"paths":{"@factory/*":["../lib/*-impl"]}}}"#,
+        );
+        project.write("app/tsconfig.json", r#"{"extends":"./inherited.json"}"#);
+        project.write("app/use.ts", "import '@factory/factory';");
+        assert_eq!(project.scan(&target).0, UsageCheck::Found(1));
+    }
+
+    #[test]
+    fn file_search_ignores_skipped_scripts_without_the_target_stem() {
+        let project = Project::new(true);
+        let target = project.write("report.ts", "export const value = 1;");
+        project.write("binary.js", "\0import './unrelated';");
+        let oversized = project.write("large.js", "import './unrelated';");
+        let large = fs::OpenOptions::new().write(true).open(oversized).unwrap();
+        large.set_len(MAX_SEARCH_FILE_BYTES + 1).unwrap();
+        assert_eq!(project.scan(&target).0, UsageCheck::None);
+
+        project.write("binary.js", "\0import './report';");
+        assert!(matches!(project.scan(&target).0, UsageCheck::Unknown(_)));
+    }
+
+    #[test]
+    fn file_search_keeps_known_importers_when_an_unsupported_candidate_mentions_the_stem() {
+        let project = Project::new(true);
+        let target = project.write("report.ts", "export const value = 1;");
+        project.write(
+            "vite.config.js",
+            "const dir = './src'; export default { resolve: { alias: { '@': dir } } };",
+        );
+        project.write("candidate.ts", "import '@/unrelated'; // report");
+        assert_eq!(project.scan(&target).0, UsageCheck::None);
+        project.write("candidate.ts", "import '@/report';");
+        assert!(matches!(project.scan(&target).0, UsageCheck::Unknown(_)));
+        project.write("known.ts", "import './report';");
+        let (check, importers) = project.scan(&target);
+        assert_eq!(check, UsageCheck::Found(1));
+        assert_eq!(importers[0].path, Path::new("known.ts"));
+    }
+
+    #[test]
     fn file_finds_its_importer_among_unrelated_imports_beyond_the_match_limit() {
         let project = Project::new(true);
         let target = project.write("lib/report.ts", "export const report = 1;");
         project.write("lib/other.ts", "export const other = 1;");
-        let unrelated = "import { other } from '../lib/other';\n".repeat(5);
+        let unrelated = "import { other } from '../lib/other';\n".repeat(10);
         for index in 0..tempest_project::PROJECT_MATCH_LIMIT / 10 + 1 {
             project.write(&format!("views/view-{index}.ts"), &unrelated);
         }
@@ -551,6 +673,8 @@ mod file_scan_tests {
         let (check, rows) = project.scan(&target);
         assert_eq!(check, UsageCheck::Found(1));
         assert_eq!(rows[0].path, Path::new("uses/consumer.ts"));
+        let unused = project.write("lib/unused.ts", "export const unused = 1;");
+        assert_eq!(project.scan(&unused).0, UsageCheck::None);
     }
 
     #[test]
