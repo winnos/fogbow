@@ -53,6 +53,7 @@ impl Foundation {
             self.arrange_web_server_scene(scene, window, cx);
             self.arrange_web_color_picker(scene, window, cx);
             self.arrange_web_html_tags(scene, window, cx);
+            self.arrange_web_emmet(scene, window, cx);
         }
     }
 
@@ -144,6 +145,12 @@ impl Foundation {
                 WebScene::HtmlAutoClose | WebScene::HtmlTagRename => {
                     self.web_html_tags_ready(scene)
                 }
+                WebScene::EmmetHtmlBefore
+                | WebScene::EmmetHtml
+                | WebScene::EmmetJsxBefore
+                | WebScene::EmmetJsx
+                | WebScene::EmmetCss
+                | WebScene::EmmetError => self.web_emmet_ready(scene),
                 _ => true,
             }
     }
@@ -162,6 +169,75 @@ impl Foundation {
         self.canonical_file_operation_root
             .as_ref()
             .map(|root| root.join(file))
+    }
+}
+
+impl Foundation {
+    fn web_emmet_ready(&self, scene: WebScene) -> bool {
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return false;
+        };
+        let text = buffer.to_string();
+        let caret = doc.selections.selections[0].head;
+        match scene {
+            WebScene::EmmetHtmlBefore => text[..caret].ends_with("ul>li.item*3"),
+            WebScene::EmmetJsxBefore => text[..caret].ends_with("div.foo"),
+            WebScene::EmmetHtml => {
+                text.matches("<li class=\"item\"></li>").count() == 3
+                    && text[..caret].ends_with("<li class=\"item\">")
+                    && doc
+                        .snippet
+                        .as_ref()
+                        .is_some_and(|session| session.current == 0)
+            }
+            WebScene::EmmetJsx => {
+                text[..caret].ends_with("<div className=\"foo\">")
+                    && text[caret..].starts_with("</div>")
+            }
+            WebScene::EmmetCss => text[..caret].ends_with("margin: 10px;"),
+            WebScene::EmmetError => self.dialog.as_ref().is_some_and(|dialog| {
+                dialog.title == "Could not expand Emmet abbreviation"
+                    && dialog.body.contains("unexpected character")
+            }),
+            _ => false,
+        }
+    }
+
+    fn arrange_web_emmet(&mut self, scene: WebScene, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::state::actions::ActionId;
+
+        let (anchor, insert) = match scene {
+            WebScene::EmmetHtmlBefore | WebScene::EmmetHtml => ("</h1>", "\n      ul>li.item*3"),
+            WebScene::EmmetJsxBefore | WebScene::EmmetJsx => ("Web sample", "div.foo"),
+            WebScene::EmmetCss => ("outline-color: rebeccapurple;", "\n  m10"),
+            WebScene::EmmetError => ("</h1>", "\n      div>>"),
+            _ => return,
+        };
+        if self.web_emmet_ready(scene) {
+            return;
+        }
+        let Some(buffer) = self.documents.active().and_then(|doc| doc.buffer.as_ref()) else {
+            return;
+        };
+        let text = buffer.to_string();
+        if text.contains(insert) {
+            return;
+        }
+        let Some(at) = text.find(anchor) else { return };
+        self.select_at(at + anchor.len(), false, false, cx);
+        if matches!(scene, WebScene::EmmetJsxBefore | WebScene::EmmetJsx) {
+            self.select_at(at, true, false, cx);
+        }
+        self.edit(EditCommand::Insert(insert), EditKind::Isolated, cx);
+        match scene {
+            WebScene::EmmetHtmlBefore | WebScene::EmmetJsxBefore => {}
+            WebScene::EmmetError => self.expand_emmet_action(cx),
+            _ => self.editor_command(ActionId::Indent, window, cx),
+        }
+        self.hold_scene_caret(cx);
     }
 }
 

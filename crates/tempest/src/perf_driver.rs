@@ -5084,6 +5084,9 @@ fn run_web<'a>(
         tempest_ui::web_perf::measure_html_tag_keys(view, cx)
             .await
             .unwrap_or_else(|reason| fail(reason));
+        tempest_ui::web_perf::measure_emmet_tabs(view, cx)
+            .await
+            .unwrap_or_else(|reason| fail(reason));
         cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
     })
 }

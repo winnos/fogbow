@@ -29,6 +29,12 @@ pub enum WebScene {
     StylelintLive,
     HtmlAutoClose,
     HtmlTagRename,
+    EmmetHtmlBefore,
+    EmmetHtml,
+    EmmetJsxBefore,
+    EmmetJsx,
+    EmmetCss,
+    EmmetError,
 }
 
 impl WebScene {
@@ -59,6 +65,9 @@ impl WebScene {
                 "styles/app.css"
             }
             Self::HtmlAutoClose | Self::HtmlTagRename => "index.html",
+            Self::EmmetHtmlBefore | Self::EmmetHtml | Self::EmmetError => "index.html",
+            Self::EmmetJsxBefore | Self::EmmetJsx => "src/card.tsx",
+            Self::EmmetCss => "styles/app.css",
         }
     }
 

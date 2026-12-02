@@ -40,6 +40,43 @@ fn web_scenes_open_highlighted_fixtures_without_the_typescript_server(cx: &mut T
 }
 
 #[gpui::test]
+fn emmet_scenes_reach_readiness_in_both_squall_themes(cx: &mut TestAppContext) {
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use std::time::{Duration, Instant};
+
+    cx.executor().allow_parking();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        for scene in [
+            WebScene::EmmetHtmlBefore,
+            WebScene::EmmetHtml,
+            WebScene::EmmetJsxBefore,
+            WebScene::EmmetJsx,
+            WebScene::EmmetCss,
+            WebScene::EmmetError,
+        ] {
+            let mut work = Workbench::new(&root, cx);
+            work.visual.update(|window, cx| {
+                window.activate_window();
+                cx.set_global(ThemeAdapter::new(appearance));
+            });
+            work.update(|view, _, _| view.prepare_web_scene_driver());
+            assert!(!work.read(|view, _| view.web_scene_ready(scene)));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                work.update(|view, window, cx| view.arrange_web_scene(scene, window, cx));
+                work.settle();
+                if work.read(|view, _| view.web_scene_ready(scene)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{appearance:?} {scene:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn web_language_server_scenes_paint_their_ready_surfaces_in_both_themes(cx: &mut TestAppContext) {
     use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
     use std::time::{Duration, Instant};
@@ -77,6 +114,8 @@ fn web_language_server_scenes_paint_their_ready_surfaces_in_both_themes(cx: &mut
                     "settings-web-server-Stylelint",
                     "settings-tailwind-unknown-class",
                     "settings-stylelint-enabled",
+                    "settings-emmet-enabled",
+                    "settings-emmet-jsx",
                 ][..],
             ),
         ] {

@@ -471,6 +471,7 @@ fn scroll_tailwind_frame(window: &mut gpui::Window, view: gpui::Entity<Foundatio
 
 const HTML_FILE: &str = "perf/large.html";
 const TAG_KEY_SAMPLES: usize = 100;
+const EMMET_TAB_SAMPLES: usize = 100;
 
 pub async fn measure_html_tag_keys(
     view: &gpui::Entity<Foundation>,
@@ -592,6 +593,93 @@ impl Foundation {
                     }
                 });
             }
+        }
+    }
+}
+
+pub async fn measure_emmet_tabs(
+    view: &gpui::Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<(), &'static str> {
+    use std::time::{Duration, Instant};
+
+    for index in 0..EMMET_TAB_SAMPLES {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.prepare_emmet_tab(index, cx))?;
+            let view = view.clone();
+            window.on_next_frame(move |window, cx| {
+                view.update(cx, |view, cx| view.run_emmet_tab(index, window, cx));
+            });
+            window.refresh();
+            Ok::<(), &'static str>(())
+        })
+        .map_err(|_| "web perf window closed")??;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !measurement::record(|m| {
+            m.web
+                .as_ref()
+                .is_some_and(|web| web.emmet_tabs.len() > index)
+        })
+        .unwrap_or(false)
+        {
+            if Instant::now() >= deadline {
+                return Err("a submitted HTML frame with the expected Emmet Tab result");
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+    }
+    Ok(())
+}
+
+impl Foundation {
+    fn prepare_emmet_tab(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        use tempest_text::{EditCommand, EditKind};
+
+        let doc = self.documents.active().ok_or("the active HTML document")?;
+        if !doc.path.ends_with(HTML_FILE) {
+            return Err("the active document must be perf/large.html");
+        }
+        let buffer = doc.buffer.as_ref().ok_or("the loaded HTML buffer")?;
+        self.select_at(buffer.line_to_byte(65 + index), false, false, cx);
+        self.edit(
+            EditCommand::Insert(if index.is_multiple_of(2) {
+                "div.foo"
+            } else {
+                ";"
+            }),
+            EditKind::Isolated,
+            cx,
+        );
+        Ok(())
+    }
+
+    fn run_emmet_tab(&mut self, index: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let expected = if index.is_multiple_of(2) {
+            "<div class=\"foo\"></div>"
+        } else {
+            ";"
+        };
+        let started = measurement::now();
+        self.editor_command(crate::state::actions::ActionId::Indent, window, cx);
+        if let Some(doc) = self.documents.active()
+            && let Some(buffer) = &doc.buffer
+            && buffer.line(65 + index).is_some_and(|line| {
+                let line = line.to_string();
+                line.starts_with(expected)
+                    && (index.is_multiple_of(2) || line[expected.len()..].starts_with([' ', '\t']))
+            })
+        {
+            measurement::record(|m| {
+                if let Some(web) = &mut m.web {
+                    web.pending_emmet_tab = Some((doc.id, doc.version, started, None));
+                }
+            });
         }
     }
 }

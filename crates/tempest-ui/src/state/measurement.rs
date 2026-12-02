@@ -2213,6 +2213,15 @@ impl Measurement {
         {
             *paint = Some(at);
         }
+        if let Target::Document(id, version, _) = target
+            && let Some((document, revision, _, paint)) = self
+                .web
+                .as_mut()
+                .and_then(|web| web.pending_emmet_tab.as_mut())
+            && (id, version) == (*document, *revision)
+        {
+            *paint = Some(at);
+        }
         if let Some(run) = &mut self.power_save {
             run.painted(target, at);
         }
@@ -4742,6 +4751,10 @@ pub struct WebReadings {
     pub tag_keystrokes: Vec<f64>,
     #[serde(skip)]
     pub(crate) pending_tag_key: Option<(u64, u64, f64, Option<f64>)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub emmet_tabs: Vec<f64>,
+    #[serde(skip)]
+    pub(crate) pending_emmet_tab: Option<(u64, u64, f64, Option<f64>)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -4757,6 +4770,12 @@ impl WebReadings {
         {
             self.tag_keystrokes.push(submitted - key);
             self.pending_tag_key = None;
+        }
+        if let Some((_, _, key, Some(painted))) = self.pending_emmet_tab
+            && (started..=submitted).contains(&painted)
+        {
+            self.emmet_tabs.push(submitted - key);
+            self.pending_emmet_tab = None;
         }
         if let Some((_, edits, Some(painted))) = self.picker_drag_pending
             && (started..=submitted).contains(&painted)

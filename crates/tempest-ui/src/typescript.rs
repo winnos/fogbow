@@ -18,6 +18,7 @@ pub(crate) enum SettingWrite {
     ServerMemory,
     TailwindUnknownClass,
     StylelintEnabled,
+    Emmet,
 }
 
 impl Foundation {
@@ -116,6 +117,8 @@ impl Foundation {
                             "Finish saving the settings tab before changing Tailwind hints.",
                         SettingWrite::StylelintEnabled =>
                             "Finish saving the settings tab before changing Stylelint.",
+                        SettingWrite::Emmet =>
+                            "Finish saving the settings tab before changing Emmet.",
                     }.into(),
                 ));
             }
@@ -161,6 +164,10 @@ impl Foundation {
                     SettingWrite::StylelintEnabled => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Toggle Stylelint again to use the current settings."
+                    }
+                    SettingWrite::Emmet => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Emmet again to use the current settings."
                     }
                 }
                 .to_owned();

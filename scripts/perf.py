@@ -860,6 +860,7 @@ WEB_INFORMATIONAL_ROWS = {
     'web_tailwind_completion_filter_p95': 50,
     'web_tailwind_completion_scroll_frame_p95': None,
     'web_tag_keystroke_p95': 10,
+    'web_emmet_tab_p95': None,
 }
 
 def fold_readings(record):
@@ -1359,6 +1360,10 @@ def web_readings(record):
     if not isinstance(tags, list) or len(tags) != 100 or not all(map(search_timing, tags)):
         raise RuntimeError('perf-web requires 100 valid submitted HTML tag keystrokes')
     readings['web_tag_keystroke_p95'] = sorted(tags)[94]
+    tabs = web.get('emmet_tabs')
+    if not isinstance(tabs, list) or len(tabs) != 100 or not all(map(search_timing, tabs)):
+        raise RuntimeError('perf-web requires 100 valid submitted Emmet Tabs')
+    readings['web_emmet_tab_p95'] = sorted(tabs)[94]
     return readings
 
 

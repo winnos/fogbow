@@ -132,6 +132,18 @@ pub(crate) fn edit_stylelint_enabled(
     Ok((edited, after))
 }
 
+pub(crate) fn edit_emmet(
+    source: &str,
+    jsx: bool,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let key = if jsx { "emmet.jsx" } else { "emmet.enabled" };
+    let edited = edit_key(source, key, Some(enabled.to_string()))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

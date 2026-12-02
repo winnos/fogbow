@@ -12,7 +12,7 @@ fn leading(buffer: &Buffer, row: usize) -> String {
         .collect()
 }
 
-pub(super) fn newline_unit(indentation: &Indentation) -> String {
+pub(crate) fn newline_unit(indentation: &Indentation) -> String {
     if indentation.insert_spaces {
         " ".repeat(indentation.size)
     } else {

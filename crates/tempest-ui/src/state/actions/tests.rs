@@ -1225,6 +1225,16 @@ fn enabled_rule_table() {
                 .chain([ShowContextActions, StylelintFixAll])
                 .collect(),
         ),
+        (
+            ActionContext {
+                emmet_document: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ExpandEmmetAbbreviation])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1376,6 +1386,7 @@ fn enabled_rule_table() {
             WebLanguageServerMenu,
             RestartWebLanguageServers,
             StylelintFixAll,
+            ExpandEmmetAbbreviation,
         ]))
         .copied()
         .collect()
@@ -1744,6 +1755,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RestartWebLanguageServers,
         WebLanguageSettings,
         StylelintFixAll,
+        ExpandEmmetAbbreviation,
     ]
     .into_iter()
     .collect();

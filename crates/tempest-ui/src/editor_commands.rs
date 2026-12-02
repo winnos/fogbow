@@ -289,6 +289,9 @@ impl Foundation {
         } else {
             self.flush_pending_syntax(cx);
         }
+        if self.emmet_tab(id, cx) {
+            return;
+        }
         self.commit_composition();
         if id == ActionId::Fold {
             self.record_fold_intent();

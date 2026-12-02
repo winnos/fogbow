@@ -443,4 +443,5 @@ pub mod color;
 pub mod css_index;
 pub mod web_symbols;
 
+pub mod emmet_context;
 pub mod html_tags;

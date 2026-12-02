@@ -3569,6 +3569,66 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::HtmlTagRename),
         ],
     },
+    Scene {
+        name: "web-emmet-html-before",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetHtmlBefore),
+        ],
+    },
+    Scene {
+        name: "web-emmet-html",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetHtml),
+        ],
+    },
+    Scene {
+        name: "web-emmet-jsx-before",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetJsxBefore),
+        ],
+    },
+    Scene {
+        name: "web-emmet-jsx",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetJsx),
+        ],
+    },
+    Scene {
+        name: "web-emmet-css",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetCss),
+        ],
+    },
+    Scene {
+        name: "web-emmet-error",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::EmmetError),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

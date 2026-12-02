@@ -514,3 +514,7 @@ mod stylelint_tests;
 mod html_tags;
 #[cfg(test)]
 mod html_tags_tests;
+
+mod emmet;
+#[cfg(test)]
+mod emmet_tests;

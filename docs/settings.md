@@ -89,6 +89,8 @@ use their defaults. For example:
 | `tailwind.lint.unknownClass` | `"hint"` | Show hints for unknown Tailwind classes. Use `"off"` to disable the check. |
 | `stylelint.enabled` | `true` | Run the project’s Stylelint automatically for CSS, SCSS and Less. |
 | `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
+| `emmet.enabled` | `true` | Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less. |
+| `emmet.jsx` | `true` | Expand Emmet abbreviations with Tab in JSX and TSX. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -530,6 +532,7 @@ expanded when recent projects are available.
 | `RestartWebLanguageServers` | Restart Web Language Servers | Unbound | Built |
 | `WebLanguageSettings` | Web Languages Settings… | Unbound | Built |
 | `StylelintFixAll` | Fix All Stylelint Problems | Unbound | Built |
+| `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
 
 <!-- /actions -->
 

@@ -1751,8 +1751,8 @@ the candidate window follows the active field.
 | `web-status-css-ready` | Squall Light | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
 | `web-status-not-installed` | Squall Dark | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
 | `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
-| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints and Stylelint options. | pending-manager |
-| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints and Stylelint options. | pending-manager |
+| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
+| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
 | `web-css-structure` | Squall Dark | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-css-structure` | Squall Light | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-html-structure` | Squall Dark | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
@@ -1795,3 +1795,15 @@ the candidate window follows the active field.
 | `web-html-auto-close` | Squall Light | Typing `>` inserted the closing `section` tag and left the caret between the tags. | pending-manager |
 | `web-html-tag-rename` | Squall Dark | Both `menu` tag names show the linked edit highlight and one real caret remains in the opening name. | pending-manager |
 | `web-html-tag-rename` | Squall Light | Both `menu` tag names show the linked edit highlight and one real caret remains in the opening name. | pending-manager |
+| `web-emmet-html-before` | Squall Dark | The caret follows `ul>li.item*3` in HTML text. | pending-manager |
+| `web-emmet-html-before` | Squall Light | The caret follows `ul>li.item*3` in HTML text. | pending-manager |
+| `web-emmet-html` | Squall Dark | Three list items have the `item` class. The caret is inside the first item. | pending-manager |
+| `web-emmet-html` | Squall Light | Three list items have the `item` class. The caret is inside the first item. | pending-manager |
+| `web-emmet-jsx-before` | Squall Dark | The caret follows `div.foo` in JSX children. | pending-manager |
+| `web-emmet-jsx-before` | Squall Light | The caret follows `div.foo` in JSX children. | pending-manager |
+| `web-emmet-jsx` | Squall Dark | The expanded `div` uses `className="foo"` and the caret is between its tags. | pending-manager |
+| `web-emmet-jsx` | Squall Light | The expanded `div` uses `className="foo"` and the caret is between its tags. | pending-manager |
+| `web-emmet-css` | Squall Dark | The `m10` abbreviation expanded to `margin: 10px;` inside the rule. | pending-manager |
+| `web-emmet-css` | Squall Light | The `m10` abbreviation expanded to `margin: 10px;` inside the rule. | pending-manager |
+| `web-emmet-error` | Squall Dark | The notice shows the parse error for `div>>`. | pending-manager |
+| `web-emmet-error` | Squall Light | The notice shows the parse error for `div>>`. | pending-manager |

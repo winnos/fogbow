@@ -7368,6 +7368,7 @@ dependencies = [
  "shlex",
  "tempest-dap",
  "tempest-diff",
+ "tempest-emmet",
  "tempest-format",
  "tempest-git",
  "tempest-history",

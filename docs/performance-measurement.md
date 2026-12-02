@@ -1806,3 +1806,10 @@ frame with the resulting tag pair.
 | Reading | Measurement | Status |
 |---|---|---|
 | `web_tag_keystroke_p95` | Tag keystroke to the first submitted frame for the resulting document version, nearest-rank p95 | Informational |
+
+The Emmet phase presses Tab 100 times in `perf/large.html`. Fifty presses
+expand `div.foo`, and fifty fall through to indentation.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_emmet_tab_p95` | Tab to the first submitted frame with the expected expansion or indentation, nearest-rank p95 | Informational |

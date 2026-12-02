@@ -4,7 +4,7 @@ use crate::{
     settings_dialog::{page_heading, settings_button},
     state::{
         dialog::Dialog,
-        settings_write::{edit_stylelint_enabled, edit_tailwind_unknown_class},
+        settings_write::{edit_emmet, edit_stylelint_enabled, edit_tailwind_unknown_class},
         tailwind_unknown::Lint,
     },
     theme_adapter::{ThemeAdapter, color, length, weight},
@@ -145,7 +145,56 @@ impl Foundation {
                         cx.notify();
                     })),
             )
+            .child(self.emmet_checkbox(false, a, cx))
+            .child(self.emmet_checkbox(true, a, cx))
             .into_any_element()
+    }
+
+    fn emmet_checkbox(&self, jsx: bool, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let (id, checkbox_id, label, enabled) = if jsx {
+            (
+                "settings-emmet-jsx",
+                "settings-emmet-jsx-checkbox",
+                "Expand Emmet with Tab in JSX and TSX",
+                self.settings.emmet_jsx,
+            )
+        } else {
+            (
+                "settings-emmet-enabled",
+                "settings-emmet-enabled-checkbox",
+                "Enable Emmet",
+                self.settings.emmet_enabled,
+            )
+        };
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .items_center()
+            .gap(length(a.scales.space.step_1))
+            .cursor_pointer()
+            .child(checkbox(
+                checkbox_id,
+                if enabled { Check::On } else { Check::Off },
+                true,
+                a,
+            ))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let enabled = if jsx {
+                    this.settings.emmet_jsx
+                } else {
+                    this.settings.emmet_enabled
+                };
+                if let Err((title, detail)) = this.write_setting(
+                    |source| edit_emmet(source, jsx, !enabled),
+                    SettingWrite::Emmet,
+                    cx,
+                ) {
+                    this.replace_dialog(Some(Dialog::notice(title.into(), detail)));
+                }
+                cx.notify();
+            }))
     }
 }
 

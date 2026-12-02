@@ -1895,6 +1895,7 @@ impl Foundation {
             .active()
             .is_some_and(crate::soft_wrap::can_wrap);
         self.stylelint_action_context(&mut context);
+        self.emmet_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2171,6 +2172,7 @@ impl Render for Foundation {
             .map(|el| crate::analysis::register(el, &context, cx))
             .map(|el| crate::analysis_status::register(el, &context, cx))
             .map(|el| crate::intentions::stylelint_actions::register(el, &context, cx))
+            .map(|el| crate::emmet::register(el, &context, cx))
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
             .when(
                 self.can_edit_configurations()
@@ -2966,6 +2968,10 @@ impl Render for Foundation {
                     return;
                 }
                 if this.html_tag_key(event, window, cx) || this.completion_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.emmet_composing_tab(event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

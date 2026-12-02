@@ -202,6 +202,7 @@ pub struct ActionContext {
     pub can_web_complete: bool,
     pub can_web_hover: bool,
     pub stylelint_active: bool,
+    pub emmet_document: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -815,4 +816,8 @@ fn show_context_actions(c: &ActionContext) -> bool {
 
 fn stylelint_fix(c: &ActionContext) -> bool {
     text_command(c) && c.document_writable && c.stylelint_active
+}
+
+fn expand_emmet(c: &ActionContext) -> bool {
+    text_plain(c) && c.document_writable && c.emmet_document
 }

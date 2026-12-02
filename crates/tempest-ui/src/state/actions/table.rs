@@ -286,6 +286,7 @@ macro_rules! action_table {
             RestartWebLanguageServers, "RestartWebLanguageServers", "Restart Web Language Servers", None, None, 3, Some(|context| context.web_servers_restartable), true;
             WebLanguageSettings, "WebLanguageSettings", "Web Languages Settings…", None, None, 3, Some(always), true;
             StylelintFixAll, "StylelintFixAll", "Fix All Stylelint Problems", None, None, 6, Some(stylelint_fix), true;
+            ExpandEmmetAbbreviation, "ExpandEmmetAbbreviation", "Expand Emmet Abbreviation", None, None, 6, Some(expand_emmet), true;
         }
     };
 }
