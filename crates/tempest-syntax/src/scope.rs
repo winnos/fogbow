@@ -18,6 +18,7 @@ pub struct FreeIdentifier {
     pub name: String,
     pub range: Range<usize>,
     pub binding: Binding,
+    pub declaration: Option<Range<usize>>,
 }
 
 struct Declaration<'tree> {
@@ -41,10 +42,12 @@ pub fn free_identifiers<'tree>(
     while let Some(node) = nodes.pop() {
         if contains(&range, node)
             && matches!(node.kind(), "identifier" | "shorthand_property_identifier")
-            && is_reference(node)
             && let Ok(name) = buffer.slice(node.byte_range())
         {
-            references.push((name.to_string(), node));
+            let name = name.to_string();
+            if is_reference(node, &name) {
+                references.push((name, node));
+            }
         }
         let mut record = |name: Node<'tree>, scope: Node<'tree>, binding| {
             if let Ok(text) = buffer.slice(name.byte_range()) {
@@ -95,6 +98,7 @@ pub fn free_identifiers<'tree>(
                 name,
                 range: reference.byte_range(),
                 binding: binding.map_or(Binding::Global, |declaration| declaration.binding),
+                declaration: binding.map(|declaration| declaration.name.byte_range()),
             })
         })
         .collect()
@@ -104,16 +108,31 @@ fn contains(range: &Range<usize>, node: Node<'_>) -> bool {
     range.start <= node.start_byte() && node.end_byte() <= range.end
 }
 
-fn is_reference(node: Node<'_>) -> bool {
+fn is_reference(node: Node<'_>, name: &str) -> bool {
+    if let Some(parent) = node.parent()
+        && matches!(
+            parent.kind(),
+            "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element"
+        )
+        && parent.child_by_field_name("name") == Some(node)
+    {
+        return parent.kind() != "jsx_closing_element"
+            && !name.starts_with(|c: char| c.is_ascii_lowercase())
+            && !name.contains('-');
+    }
     !std::iter::successors(node.parent(), Node::parent).any(|parent| {
         matches!(
             parent.kind(),
-            "import_statement" | "import_alias" | "export_specifier" | "type_annotation"
+            "import_statement"
+                | "import_alias"
+                | "export_specifier"
+                | "type_annotation"
+                | "jsx_closing_element"
         )
     })
 }
 
-fn function(node: Node<'_>) -> bool {
+pub(crate) fn function(node: Node<'_>) -> bool {
     matches!(
         node.kind(),
         "arrow_function"
@@ -226,6 +245,140 @@ fn bindings<'tree>(node: Node<'tree>, record: &mut impl FnMut(Node<'tree>)) {
     if let Some(field) = field {
         bindings(field, record);
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReactReadKind {
+    Props,
+    State,
+    ThisMember,
+    This,
+    Hook,
+}
+
+#[derive(Debug)]
+pub(crate) struct ReactRead {
+    pub kind: ReactReadKind,
+    pub range: Range<usize>,
+    pub name: Range<usize>,
+    pub from_this: bool,
+}
+
+/// Read member paths as units so extracting `props.title` captures its value rather than
+/// the whole props object. Match the actual parameter declaration, including shadowing.
+pub(crate) fn react_reads(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    range: &Range<usize>,
+    props: Option<&Range<usize>>,
+    references: &[FreeIdentifier],
+) -> Vec<ReactRead> {
+    let mut reads = Vec::new();
+    let mut nodes: Vec<_> = tree
+        .0
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)
+        .into_iter()
+        .collect();
+    while let Some(node) = nodes.pop() {
+        if contains(range, node) {
+            if node.kind() == "call_expression"
+                && let Some(callee) = node.child_by_field_name("function")
+                && let Some(name) = if callee.kind() == "identifier" {
+                    Some(callee)
+                } else {
+                    callee.child_by_field_name("property")
+                }
+                && buffer
+                    .slice(name.byte_range())
+                    .is_ok_and(|text| is_hook_name(&text.to_string()))
+            {
+                reads.push(ReactRead {
+                    kind: ReactReadKind::Hook,
+                    range: node.byte_range(),
+                    name: name.byte_range(),
+                    from_this: false,
+                });
+            }
+            if let Some(read) = member_read(node, buffer, props, references) {
+                reads.push(read);
+                continue;
+            }
+            if node.kind() == "this" {
+                reads.push(ReactRead {
+                    kind: ReactReadKind::This,
+                    range: node.byte_range(),
+                    name: node.byte_range(),
+                    from_this: true,
+                });
+            }
+        }
+        let start = nodes.len();
+        nodes.extend(node.named_children(&mut node.walk()).filter(|child| {
+            child.start_byte() < range.end
+                && range.start < child.end_byte()
+                && !child.is_extra()
+                && child.kind() != "jsx_closing_element"
+        }));
+        nodes[start..].reverse();
+    }
+    reads
+}
+
+fn member_read(
+    node: Node<'_>,
+    buffer: &Buffer,
+    props: Option<&Range<usize>>,
+    references: &[FreeIdentifier],
+) -> Option<ReactRead> {
+    if node.kind() != "member_expression" || node.child_by_field_name("optional_chain").is_some() {
+        return None;
+    }
+    let object = node.child_by_field_name("object")?;
+    let name = node.child_by_field_name("property")?;
+    let kind = match object.kind() {
+        "identifier"
+            if props.is_some()
+                && references.iter().any(|reference| {
+                    reference.range == object.byte_range()
+                        && reference.declaration.as_ref() == props
+                }) =>
+        {
+            ReactReadKind::Props
+        }
+        "member_expression"
+            if object.child_by_field_name("optional_chain").is_none()
+                && object
+                    .child_by_field_name("object")
+                    .is_some_and(|outer| outer.kind() == "this") =>
+        {
+            let property = object.child_by_field_name("property")?;
+            match buffer
+                .slice(property.byte_range())
+                .ok()?
+                .to_string()
+                .as_str()
+            {
+                "props" => ReactReadKind::Props,
+                "state" => ReactReadKind::State,
+                _ => return None,
+            }
+        }
+        "this" => ReactReadKind::ThisMember,
+        _ => return None,
+    };
+    Some(ReactRead {
+        kind,
+        range: node.byte_range(),
+        name: name.byte_range(),
+        from_this: object.kind() != "identifier",
+    })
+}
+
+fn is_hook_name(name: &str) -> bool {
+    name.strip_prefix("use")
+        .and_then(|suffix| suffix.chars().next())
+        .is_some_and(|first| first.is_ascii_uppercase())
 }
 
 #[cfg(test)]

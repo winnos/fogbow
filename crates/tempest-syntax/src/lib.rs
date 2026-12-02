@@ -392,3 +392,5 @@ pub mod call_sites;
 pub mod removal;
 
 pub mod module_refs;
+
+pub mod react;
