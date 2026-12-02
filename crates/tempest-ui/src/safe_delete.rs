@@ -644,6 +644,7 @@ impl Foundation {
     }
 
     pub(crate) fn open_safe_delete_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        use crate::state::refactor::DeleteBaseline;
         use tempest_lsp::code_action::EditSource;
         use tempest_project::TrustStore;
 
@@ -656,6 +657,10 @@ impl Foundation {
         }
         let Some(root) = self.canonical_file_operation_root.clone() else {
             return;
+        };
+        let baseline = match DeleteBaseline::capture(&root, &path) {
+            Ok(baseline) => baseline,
+            Err(conflict) => return self.safe_delete_notice(conflict.reason, cx),
         };
         let sources = self.refactor_sources();
         let overlays = self.safe_delete_overlays();
@@ -671,7 +676,7 @@ impl Foundation {
             let mut plan =
                 crate::state::refactor::EditPlan::empty(TITLE, EditSource::Inline, &work_root)
                     .map_err(|error| error.to_string())?;
-            plan.push_delete(&path, &sources)
+            plan.push_delete_from(baseline, &sources)
                 .map_err(|conflict| conflict.reason)?;
             let result = match trust_dir {
                 Some(dir) => crate::state::safe_delete::file_usages(

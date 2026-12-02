@@ -1325,12 +1325,48 @@ impl Sources {
     }
 }
 
+pub(crate) struct DeleteBaseline {
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+impl DeleteBaseline {
+    pub(crate) fn capture(root: &Path, path: &Path) -> Result<Self, Conflict> {
+        let reject = |reason: io::Error| Conflict::blocking(path, reason);
+        let target =
+            crate::state::file_ops::checked_project_item(Some(root), path).map_err(reject)?;
+        let stamp = Stamp::at(&target).map_err(reject)?;
+        Ok(Self {
+            path: target,
+            stamp,
+        })
+    }
+}
+
 impl EditPlan {
     /// Plan a Tempest-initiated file deletion against the current disk and tab snapshots.
     pub fn push_delete(&mut self, path: &Path, sources: &Sources) -> Result<(), Conflict> {
+        self.push_delete_from(DeleteBaseline::capture(&self.root, path)?, sources)
+    }
+
+    pub(crate) fn push_delete_from(
+        &mut self,
+        baseline: DeleteBaseline,
+        sources: &Sources,
+    ) -> Result<(), Conflict> {
+        let DeleteBaseline {
+            path: target,
+            stamp,
+        } = baseline;
+        let path = target.as_path();
         let reject = |reason: io::Error| Conflict::blocking(path, reason);
-        let target =
-            crate::state::file_ops::checked_project_item(Some(&self.root), path).map_err(reject)?;
+        if !path.starts_with(&self.root) {
+            return Err(Conflict::blocking(
+                path,
+                "The item is outside the project folder",
+            ));
+        }
+        existing_at(path, &stamp).map_err(reject)?;
         let metadata = fs::symlink_metadata(&target).map_err(reject)?;
         if !metadata.is_file() {
             return Err(Conflict::blocking(
@@ -1354,7 +1390,6 @@ impl EditPlan {
                 "File operations have overlapping paths",
             ));
         }
-        let stamp = Stamp::at(&target).map_err(reject)?;
         let remaining = self.deletions.values().fold(MAX_BYTES, |left, (_, bytes)| {
             left.saturating_sub(bytes.len())
         });

@@ -336,6 +336,42 @@ fn file_editing_an_open_importer_during_the_scan_requires_confirmation(cx: &mut 
 
 #[cfg(target_os = "macos")]
 #[gpui::test]
+fn file_replaced_before_the_scan_is_not_trashed(cx: &mut TestAppContext) {
+    use crate::state::trust::FolderTrust;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let support = temporary.path().join("support");
+    tempest_project::TrustStore::load(&support)
+        .trust(&root)
+        .unwrap();
+    let mut work = Workbench::new(&root, cx);
+    let path = work.write("report.ts", "export const original = 1;");
+    let replacement = work.write("replacement.ts", "export const replacement = 1;");
+    work.update(|view, _, cx| {
+        view.folder_trust = Some(FolderTrust::load(root.clone(), support));
+        view.lsp_shutdown_started = true;
+        view.open_safe_delete_file(path.clone(), cx);
+        fs::rename(replacement, &path).unwrap();
+    });
+    work.until("Safe Delete did not finish", |work| {
+        !path.exists() || work.read(|view, _| view.dialog.is_some())
+    });
+    assert_eq!(
+        fs::read_to_string(&path).expect("the replacement was trashed"),
+        "export const replacement = 1;"
+    );
+    work.read(|view, _| {
+        assert!(!matches!(
+            view.dialog.as_ref().unwrap().kind,
+            Kind::SafeDelete { .. }
+        ));
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
 fn file_from_project_tree_lists_importers_and_undo_requires_confirmation(cx: &mut TestAppContext) {
     use crate::state::{focus::FocusRegion, trust::FolderTrust};
     use std::os::unix::fs::symlink;
