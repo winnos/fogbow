@@ -2,14 +2,47 @@ use crate::{
     actions,
     refactor_test_support::{Workbench, with_server},
     state::{dialog::Choice, settings, settings_dialog::Page},
+    theme_adapter::length,
 };
-use gpui::TestAppContext;
+use gpui::{TestAppContext, size};
 
 fn open(work: &mut Workbench) {
     work.visual
         .dispatch_action(actions::TypeScriptServerSettings);
     work.settle();
     assert!(work.bounds("settings-dialog").is_some());
+}
+
+#[gpui::test]
+fn code_style_fits_at_desktop_size_and_the_dialog_resizes_with_the_window(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = style_workbench(root.path(), false, cx);
+    let file = work.write("file.ts", "export {};\n");
+    work.open(&file);
+    work.visual
+        .simulate_resize(size(length(1440.), length(900.)));
+    open_code_style(&mut work);
+
+    let dialog = work.bounds("settings-dialog").unwrap();
+    assert!((f32::from(dialog.size.width) - 1036.8).abs() < 1.);
+    let pane = work.bounds("settings-page-content").unwrap();
+    let content = work.bounds("settings-code-style-page").unwrap();
+    assert_eq!(content.top(), pane.top());
+    assert!(
+        content.bottom() <= pane.bottom(),
+        "{content:?} exceeds {pane:?}"
+    );
+
+    work.visual
+        .simulate_resize(size(length(640.), length(400.)));
+    work.settle();
+    let dialog = work.bounds("settings-dialog").unwrap();
+    let viewport = work.visual.update(|window, _| window.viewport_size());
+    assert!(dialog.left() >= length(16.) && dialog.right() <= viewport.width - length(16.));
+    assert!(dialog.top() >= length(16.) && dialog.bottom() <= viewport.height - length(16.));
+    let pane = work.bounds("settings-page-content").unwrap();
+    let content = work.bounds("settings-code-style-page").unwrap();
+    assert!(content.bottom() > pane.bottom());
 }
 
 #[gpui::test]

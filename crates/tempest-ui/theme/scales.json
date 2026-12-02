@@ -292,8 +292,8 @@
     "welcome.mark.size": 48,
     "paste-history.width": 680,
     "paste-history.preview.lines": 8,
-    "settings-dialog.width": 680,
-    "settings-dialog.height": 360,
+    "settings-dialog.width": 720,
+    "settings-dialog.height": 480,
     "settings-dialog.page-list.width": 184
     ,
     "git-log.lane-width": 12,
@@ -301,5 +301,10 @@
     "git-log.lane-cap": 12,
     "gutter.annotate-author-chars": 12,
     "gutter.annotate-pad": 8
+    ,
+    "settings-dialog.width-ratio": 0.72,
+    "settings-dialog.max-width": 1080,
+    "settings-dialog.height-ratio": 0.78,
+    "settings-dialog.max-height": 780
   }
 }

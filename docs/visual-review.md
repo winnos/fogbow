@@ -1818,3 +1818,20 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `git-vcs-operations` | Squall Light | The popup shows nine numbered actions and the Commit shortcut. Rollback Hunk is dimmed. | pending-manager |
 | `git-vcs-operations-filtered` | Squall Dark | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |
 | `git-vcs-operations-filtered` | Squall Light | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |
+
+### Settings dialog size
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `settings-code-style` | Squall Dark | The Code Style table fits without scrolling at 1440×900. | pending-manager |
+| `settings-code-style` | Squall Light | The Code Style table fits without scrolling at 1440×900. | pending-manager |
+| `settings-code-style-unread` | Squall Dark | The trust note and all Code Style rows fit at 1440×900. | pending-manager |
+| `settings-code-style-unread` | Squall Light | The trust note and all Code Style rows fit at 1440×900. | pending-manager |
+| `settings-typescript-server` | Squall Dark | The expanded dialog shows the memory controls and footer. | pending-manager |
+| `settings-typescript-server` | Squall Light | The expanded dialog shows the memory controls and footer. | pending-manager |
+| `settings-typescript-server-auto` | Squall Dark | Automatic memory settings sit inside the expanded dialog. | pending-manager |
+| `settings-typescript-server-auto` | Squall Light | Automatic memory settings sit inside the expanded dialog. | pending-manager |
+| `settings-memory-telex` | Squall Dark | The marked memory input and server details sit inside the expanded dialog. | pending-manager |
+| `settings-memory-telex` | Squall Light | The marked memory input and server details sit inside the expanded dialog. | pending-manager |
+| `settings-version-control` | Squall Dark | The Version Control page and footer fit inside the expanded dialog. | pending-manager |
+| `settings-version-control` | Squall Light | The Version Control page and footer fit inside the expanded dialog. | pending-manager |

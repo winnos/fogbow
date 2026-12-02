@@ -967,3 +967,6 @@ values and their sources. The read-only page is also available under
 **Editor → Code Style** in the Settings dialog. See the
 [Code Style page](format-and-lint.md#code-style-page) for project defaults and
 configuration changes.
+
+The Settings dialog scales with the window, and the page scrolls when its
+content exceeds the available space.

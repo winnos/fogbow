@@ -8,12 +8,31 @@ use crate::{
         code_style::{Formatter, Row, rows},
         focus::FocusRegion,
         measurement::Target,
-        settings_dialog::{Page, SettingsDialog},
+        settings_dialog::{Page, SettingsDialog, Sizing, size as dialog_size},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 use gpui::{prelude::*, *};
 use tempest_lsp::lifecycle::State;
+
+#[derive(IntoElement)]
+struct SettingsDialogFrame {
+    dialog: Stateful<Div>,
+    sizing: Sizing,
+    margin: f32,
+}
+
+impl RenderOnce for SettingsDialogFrame {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let (width, height) = dialog_size(
+            (viewport.width.into(), viewport.height.into()),
+            self.sizing,
+            self.margin,
+        );
+        self.dialog.w(length(width)).h(length(height))
+    }
+}
 
 pub(crate) struct CodeStylePage {
     pub(crate) header: String,
@@ -205,14 +224,19 @@ impl Foundation {
                 .items_center()
                 .justify_center()
                 .p(length(s.space.step_4))
-                .child(
-                    div()
+                .child(SettingsDialogFrame {
+                    sizing: Sizing {
+                        min_width: s.metric.settings_dialog_width,
+                        max_width: s.metric.settings_dialog_max_width,
+                        width_ratio: s.metric.settings_dialog_width_ratio,
+                        min_height: s.metric.settings_dialog_height,
+                        max_height: s.metric.settings_dialog_max_height,
+                        height_ratio: s.metric.settings_dialog_height_ratio,
+                    },
+                    margin: s.space.step_4,
+                    dialog: div()
                         .id("settings-dialog")
                         .debug_selector(|| "settings-dialog".into())
-                        .w(length(s.metric.settings_dialog_width))
-                        .h(length(s.metric.settings_dialog_height))
-                        .max_w_full()
-                        .max_h_full()
                         .p(length(s.space.step_5))
                         .rounded(length(s.radius.lg))
                         .bg(color(c.surface_overlay))
@@ -252,6 +276,7 @@ impl Foundation {
                                 .child(
                                     div()
                                         .id("settings-page-content")
+                                        .debug_selector(|| "settings-page-content".into())
                                         .flex_1()
                                         .min_w(length(s.space.step_0))
                                         .overflow_y_scroll()
@@ -282,7 +307,7 @@ impl Foundation {
                                     Self::close_settings_dialog,
                                 )),
                         ),
-                )
+                })
                 .into_any_element(),
         )
     }

@@ -441,6 +441,10 @@ tokens!(Metric {
     git_log_lane_cap: f32 => "git-log.lane-cap",
     gutter_annotate_author_chars: f32 => "gutter.annotate-author-chars",
     gutter_annotate_pad: f32 => "gutter.annotate-pad",
+    settings_dialog_width_ratio: f32 => "settings-dialog.width-ratio",
+    settings_dialog_max_width: f32 => "settings-dialog.max-width",
+    settings_dialog_height_ratio: f32 => "settings-dialog.height-ratio",
+    settings_dialog_max_height: f32 => "settings-dialog.max-height",
 });
 
 tokens!(UiFont {
