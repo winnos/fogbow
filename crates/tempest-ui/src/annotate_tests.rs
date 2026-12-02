@@ -811,3 +811,45 @@ fn the_inline_author_and_settings_scenes_reach_ready(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn power_save_does_not_rerun_blame_on_a_head_change_until_it_ends(cx: &mut TestAppContext) {
+    let (fixture, mut work) = opened(cx, "export {};\n");
+    let old_head = fixture.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    work.toggle();
+    work.read(|view| {
+        let state = &view.documents.active().unwrap().annotate;
+        assert!(state.ready().is_some());
+        assert_eq!(
+            state.source.as_ref().unwrap().head.as_deref(),
+            Some(old_head.as_str())
+        );
+    });
+    let new_head = fixture.commit_file("other.ts", "export {};\n");
+    work.status();
+    work.read(|view| {
+        assert!(
+            matches!(&view.git.state.repo, crate::state::git::Repo::Ready(ready)
+                if ready.head.oid.as_deref() == Some(new_head.as_str())),
+            "the status refresh did not reach the new HEAD"
+        );
+        let state = &view.documents.active().unwrap().annotate;
+        assert!(state.read.is_none());
+        assert_eq!(
+            state.source.as_ref().unwrap().head.as_deref(),
+            Some(old_head.as_str())
+        );
+    });
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    work.paint();
+    work.paint();
+    work.read(|view| {
+        let state = &view.documents.active().unwrap().annotate;
+        assert!(state.ready().is_some());
+        assert_eq!(
+            state.source.as_ref().unwrap().head.as_deref(),
+            Some(new_head.as_str())
+        );
+    });
+}

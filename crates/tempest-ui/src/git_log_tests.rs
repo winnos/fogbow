@@ -812,3 +812,170 @@ fn the_filter_scenes_reach_ready(cx: &mut TestAppContext) {
         }
     }
 }
+
+fn import_empty_commits(fixture: &Fixture, count: usize) {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let mut stream = String::new();
+    for index in 1..=count {
+        let subject = format!("Commit {index}");
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{index}\ncommitter Tempest Test <tempest@example.invalid> {} +0000\ndata {}\n{subject}\n",
+            1_700_000_000 + index,
+            subject.len() + 1,
+        ));
+        if index > 1 {
+            stream.push_str(&format!("from :{}\n", index - 1));
+        }
+        stream.push('\n');
+    }
+    let mut child = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(&fixture.root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[gpui::test]
+fn the_log_loads_2000_rows_and_pages_the_rest_near_the_end(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    import_empty_commits(&fixture, 2_100);
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.git.log.idle());
+        assert_eq!(view.git.log.model.rows.len(), 2_000);
+        assert_eq!(view.git.log.model.rows[0].commit.subject, "Commit 2100");
+        assert!(view.git.log.model.cursor.is_some());
+    });
+    let scroll_to = |owner: &Entity<Foundation>, visual: &mut VisualTestContext, row: usize| {
+        owner.update(visual, |view, cx| {
+            view.git
+                .log
+                .scroll
+                .scroll_to_item_strict(row, ScrollStrategy::Top);
+            cx.notify();
+        });
+        draw(visual);
+        visual.run_until_parked();
+        draw(visual);
+    };
+    scroll_to(&owner, &mut visual, 1_000);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.git.log.model.rows.len(), 2_000);
+    });
+    scroll_to(&owner, &mut visual, 1_600);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.git.log.idle());
+        assert_eq!(view.git.log.model.rows.len(), 2_100);
+        assert_eq!(view.git.log.model.rows[2_099].commit.subject, "Commit 1");
+        assert!(view.git.log.model.cursor.is_none());
+    });
+    let painted = (0..2_100)
+        .filter(|index| {
+            visual
+                .debug_bounds(format!("git-log-row-{index}").leak())
+                .is_some()
+        })
+        .count();
+    assert!(
+        (1..=200).contains(&painted),
+        "painted {painted} of 2100 rows"
+    );
+    assert!(visual.debug_bounds("git-log-row-1600").is_some());
+}
+
+#[gpui::test]
+fn telex_in_the_author_and_branch_filters_commits_before_applying(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.git(&["commit", "--allow-empty", "-m", "Base"]);
+    fixture.git(&[
+        "commit",
+        "--allow-empty",
+        "--author",
+        "Nguyễn An <an@example.invalid>",
+        "-m",
+        "Vietnamese author",
+    ]);
+    fixture.git(&["branch", "feature"]);
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    let enter = |owner: &Entity<Foundation>, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            assert!(window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+            assert!(owner.read(cx).input_composition().is_none());
+        });
+        visual.run_until_parked();
+        draw(visual);
+    };
+
+    click(&mut visual, "git-log-filter-Author");
+    visual.simulate_input("Nguy");
+    mark_log_filter(&owner, &mut visual, "ễ");
+    visual.simulate_keystrokes("tab");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.input_composition().unwrap().text, "ễ");
+        assert!(view.git.log.filters.author.is_none());
+    });
+    enter(&owner, &mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_some());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "Nguyễ");
+        assert!(view.git.log.filters.author.is_none());
+    });
+    visual.simulate_input("n");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_none());
+        assert_eq!(view.git.log.filters.author.as_deref(), Some("Nguyễn"));
+        assert_eq!(view.git.log.model.rows.len(), 1);
+        assert_eq!(view.git.log.model.rows[0].commit.author_name, "Nguyễn An");
+    });
+    click(&mut visual, "git-log-clear-Author");
+
+    click(&mut visual, "git-log-filter-Branch");
+    mark_log_filter(&owner, &mut visual, "fea");
+    visual.simulate_keystrokes("tab");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.input_composition().unwrap().text, "fea");
+        assert!(view.git.log.filters.branch.is_none());
+    });
+    enter(&owner, &mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_some());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "fea");
+        assert!(view.git.log.filters.branch.is_none());
+    });
+    mark_log_filter(&owner, &mut visual, "x");
+    visual.simulate_keystrokes("escape");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_some());
+        assert!(view.input_composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "fea");
+        assert!(view.git.log.filters.branch.is_none());
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_none());
+        assert_eq!(
+            view.git.log.filters.branch.as_deref(),
+            Some("refs/heads/feature")
+        );
+    });
+}
