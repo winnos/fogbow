@@ -115,3 +115,67 @@ fn tsconfig_paths_take_precedence_over_a_bundler_alias() {
         }
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn relative_probe_matches_the_alias_probe_for_each_specifier_form() {
+    use tempest_resolve::{ResolveRequest, probe_relative, resolve};
+
+    let project = Project::trusted();
+    project.file(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@bare":["src/bare"],"@folder":["src/folder"],"@mapped":["src/mapped.js"]}}}"#,
+    );
+    project.file("src/bare.js", "");
+    let bare = project.file("src/bare.ts", "");
+    project.file("src/folder/index.js", "");
+    let index = project.file("src/folder/index.ts", "");
+    let mapped = project.file("src/mapped.ts", "");
+    for (alias, relative, expected) in [
+        ("@bare", "./bare", &bare),
+        ("@folder", "./folder", &index),
+        ("@mapped", "./mapped.js", &mapped),
+    ] {
+        assert_eq!(&project.resolve(alias).unwrap().path, expected, "{alias}");
+        assert_eq!(
+            probe_relative(&project.importer, relative).as_ref(),
+            Some(expected),
+            "{relative}"
+        );
+    }
+    assert_eq!(
+        probe_relative(&project.importer, "../src/bare"),
+        Some(bare.clone())
+    );
+    assert_eq!(
+        probe_relative(&index.with_file_name("sibling.ts"), "."),
+        Some(index.clone())
+    );
+    assert_eq!(probe_relative(&project.importer, "./missing"), None);
+    assert_eq!(probe_relative(&project.importer, "bare"), None);
+
+    let link = project.root.parent().unwrap().join("linked");
+    std::os::unix::fs::symlink(&project.root, &link).unwrap();
+    let importer = link.join("src/main.ts");
+    for (alias, relative, expected) in [
+        ("@bare", "./bare", &bare),
+        ("@folder", "./folder", &index),
+        ("@mapped", "./mapped.js", &mapped),
+    ] {
+        let aliased = resolve(
+            &ResolveRequest {
+                project_root: &link,
+                importer: &importer,
+                specifier: alias,
+            },
+            &project.trust,
+        )
+        .unwrap();
+        assert_eq!(&aliased.path, expected, "{alias} through the link");
+        assert_eq!(
+            probe_relative(&importer, relative).as_ref(),
+            Some(expected),
+            "{relative} through the link"
+        );
+    }
+}
