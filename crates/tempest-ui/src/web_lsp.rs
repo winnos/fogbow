@@ -3,17 +3,49 @@ use crate::{
     foundation::Foundation,
     state::{
         documents::{Document, DocumentId},
-        lsp::{Command, Environment, Event, Session, Status},
+        lsp::{Answer, Command, Environment, Event, Session, Status},
         web_lsp::primary,
     },
 };
-use gpui::{Context, Task};
-use std::{collections::HashMap, path::PathBuf};
+use gpui::{BackgroundExecutor, Context, Task};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 use tempest_lsp::{
     lifecycle::{ServerId, State},
+    rpc::Error,
     web::ServerKind,
 };
 use tempest_project::DocumentKey;
+use tokio::sync::oneshot;
+
+type Reply = Result<Result<Answer, Error>, oneshot::error::RecvError>;
+pub(crate) type Incoming = oneshot::Receiver<Result<Answer, Error>>;
+
+pub(crate) async fn receive_with_tailwind<A>(
+    [primary, tailwind]: [Option<Incoming>; 2],
+    executor: &BackgroundExecutor,
+    decode: impl Fn(Reply) -> Option<A>,
+) -> (Option<A>, Option<A>) {
+    use futures::future::{Either, select};
+    let primary = match primary {
+        Some(incoming) => decode(incoming.await),
+        None => None,
+    };
+    let tailwind = match tailwind {
+        Some(incoming) if primary.is_some() => {
+            let deadline = executor.timer(std::time::Duration::from_millis(250));
+            match select(incoming, deadline).await {
+                Either::Left((reply, _)) => decode(reply),
+                Either::Right(_) => None,
+            }
+        }
+        Some(incoming) => decode(incoming.await),
+        None => None,
+    };
+    (primary, tailwind)
+}
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -25,6 +57,16 @@ pub(crate) struct Host {
     pub(crate) tailwind: crate::tailwind::Detection,
     pub(crate) unknown_classes: crate::tailwind_unknown::Host,
     pub(crate) settings_scroll: gpui::ScrollHandle,
+}
+
+impl Host {
+    pub(crate) fn diagnostic_servers(&self) -> Vec<ServerId> {
+        self.sessions
+            .values()
+            .filter_map(|web| web.status.server)
+            .chain(std::iter::once(crate::state::tailwind_unknown::SERVER))
+            .collect()
+    }
 }
 
 struct WebSession {
@@ -82,9 +124,47 @@ fn remove_diagnostics(doc: &mut Document, server: ServerId) {
     }
 }
 
+fn web_language(
+    doc: &Document,
+    kind: ServerKind,
+    trusted: bool,
+    canonical_root: Option<&Path>,
+) -> Option<&'static str> {
+    if kind == ServerKind::Tailwind {
+        let key = doc.key()?;
+        if !trusted || !canonical_root.is_some_and(|root| key.path().starts_with(root)) {
+            return None;
+        }
+        crate::state::tailwind::language(&doc.path)
+    } else {
+        primary(&doc.path)
+            .filter(|(primary, _)| *primary == kind)
+            .map(|(_, language)| language)
+    }
+}
+
 impl Foundation {
     pub(crate) fn sync_web_language_servers(&mut self, trusted: bool, cx: &mut Context<Self>) {
         self.sync_tailwind_detection(cx);
+        self.sync_web_documents(trusted, None, cx);
+        self.sync_tailwind_unknown_classes(cx);
+    }
+
+    pub(crate) fn sync_web_document_for_action(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.power_save()
+            && !self.lsp_shutdown_started
+            && let Some(trusted) = self.server_trust()
+        {
+            self.sync_web_documents(trusted, Some(id), cx);
+        }
+    }
+
+    fn sync_web_documents(
+        &mut self,
+        trusted: bool,
+        requested: Option<DocumentId>,
+        cx: &mut Context<Self>,
+    ) {
         if self.web_language_restart_running() || self.project_switch_waiting {
             return;
         }
@@ -92,21 +172,9 @@ impl Foundation {
             return;
         };
         let canonical_root = self.canonical_file_operation_root.as_deref();
+        let power_save = self.power_save();
         let tailwind = self.web_lsp.sessions.contains_key(&ServerKind::Tailwind);
-        let eligible = |doc: &Document, kind| {
-            if kind == ServerKind::Tailwind {
-                (trusted
-                    && doc.key().is_some_and(|key| {
-                        canonical_root.is_some_and(|root| key.path().starts_with(root))
-                    }))
-                .then(|| crate::state::tailwind::language(&doc.path))
-                .flatten()
-            } else {
-                primary(&doc.path)
-                    .filter(|(primary, _)| *primary == kind)
-                    .map(|(_, language)| language)
-            }
-        };
+        let eligible = |doc: &Document, kind| web_language(doc, kind, trusted, canonical_root);
         for (&kind, web) in &mut self.web_lsp.sessions {
             web.attached.retain(|&id, key| {
                 if let Some(doc) = self.documents.get_mut(id) {
@@ -130,6 +198,9 @@ impl Foundation {
         }
 
         for doc in &mut self.documents.tabs {
+            if power_save && requested != Some(doc.id) {
+                continue;
+            }
             let Some(key) = doc.key().cloned() else {
                 doc.web_edits = None;
                 continue;
@@ -147,15 +218,19 @@ impl Foundation {
                 let Some(language) = eligible(doc, kind) else {
                     continue;
                 };
-                let web = self.web_lsp.sessions.entry(kind).or_insert_with(|| {
-                    WebSession::start(
-                        kind,
-                        root.clone(),
-                        trusted,
-                        self.lsp_environment.clone(),
-                        cx,
-                    )
-                });
+                let web = match self.web_lsp.sessions.entry(kind) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(_) if power_save => continue,
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(WebSession::start(
+                            kind,
+                            root.clone(),
+                            trusted,
+                            self.lsp_environment.clone(),
+                            cx,
+                        ))
+                    }
+                };
                 if web.attached.contains_key(&doc.id) {
                     if !self.rename.holds(doc.id)
                         && let Some(pending) = &doc.web_edits
@@ -188,7 +263,24 @@ impl Foundation {
                 doc.web_edits = None;
             }
         }
-        self.sync_tailwind_unknown_classes(cx);
+    }
+
+    pub(crate) fn set_web_validation_power_save(&mut self, on: bool) {
+        for (&kind, web) in &mut self.web_lsp.sessions {
+            web.session.send(Command::ConfigureWeb(
+                tempest_lsp::web::validation_settings(kind, !on),
+            ));
+            web.published.clear();
+            if on && let Some(server) = web.status.server {
+                for doc in &mut self.documents.tabs {
+                    remove_diagnostics(doc, server);
+                }
+            }
+        }
+        if on {
+            self.validate_diagnostic_hover();
+            self.sync_problems_window();
+        }
     }
 
     pub(crate) fn start_detected_tailwind(&mut self, cx: &mut Context<Self>) {
@@ -211,6 +303,14 @@ impl Foundation {
         self.invalidate_tailwind_unknown_classes();
         if let Some(tailwind) = self.web_lsp.sessions.get(&ServerKind::Tailwind) {
             tailwind.session.send(Command::WatchedFiles(changes));
+        }
+    }
+
+    pub(crate) fn notify_web_document_saved(&self, id: DocumentId) {
+        for web in self.web_lsp.sessions.values() {
+            if let Some(key) = web.attached.get(&id) {
+                web.session.send(Command::Save(key.clone()));
+            }
         }
     }
 
@@ -272,6 +372,7 @@ impl Foundation {
             }
             self.stop_hover_documentation();
         }
+        let power_save = self.power_save();
         let Some(web) = self.web_lsp.sessions.get_mut(&kind) else {
             return;
         };
@@ -301,6 +402,9 @@ impl Foundation {
                 buffer,
                 encoding,
             } => {
+                if power_save {
+                    return;
+                }
                 let Some(doc) =
                     self.documents.tabs.iter().find(|doc| {
                         doc.key() == Some(&key) && web.attached.get(&doc.id) == Some(&key)
@@ -456,21 +560,33 @@ impl Foundation {
         &DocumentKey,
         ServerId,
     )> {
-        if kind == ServerKind::Tailwind && self.server_trust() != Some(true) {
+        if self.lsp_shutdown_started
+            || (kind == ServerKind::Tailwind && self.server_trust() != Some(true))
+        {
             return None;
         }
         let doc = self.documents.get(id)?;
         let web = self.web_lsp.sessions.get(&kind)?;
-        let key = doc
-            .key()
-            .filter(|key| web.attached.get(&id) == Some(*key))?;
-        (doc.web_edits.is_some() && doc.valid_utf8 && doc.mode.language_features_enabled())
-            .then_some((
-                &web.session,
-                web.status.connection.as_ref()?,
-                key,
-                web.status.server?,
-            ))
+        let key = doc.key()?;
+        let attached = doc.web_edits.is_some() && web.attached.get(&id) == Some(key);
+        let available_on_request = self.power_save()
+            && doc.buffer.is_some()
+            && web_language(
+                doc,
+                kind,
+                self.server_trust() == Some(true),
+                self.canonical_file_operation_root.as_deref(),
+            )
+            .is_some();
+        ((attached || available_on_request)
+            && doc.valid_utf8
+            && doc.mode.language_features_enabled())
+        .then_some((
+            &web.session,
+            web.status.connection.as_ref()?,
+            key,
+            web.status.server?,
+        ))
     }
 
     pub(crate) fn synced_tailwind_document(

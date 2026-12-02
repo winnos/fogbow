@@ -12,7 +12,7 @@ for raw in sys.stdin:
     request = json.loads(raw)
     with (root / "stylelint-requests").open("a") as log:
         print(raw.rstrip(), file=log)
-    while (root / "hold-stylelint").exists():
+    while (root / "hold-stylelint").exists() or (root / f"hold-stylelint-{os.getpid()}").exists():
         time.sleep(0.01)
 
     text = request["text"]

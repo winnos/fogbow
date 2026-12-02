@@ -276,15 +276,24 @@ fn tsx_keeps_primary_rows_and_limits_exclusive_triggers_to_committed_class_text(
             work.visual.simulate_input(":");
             until_frame(
                 work,
-                "current TSX syntax after the outside trigger",
+                "only TypeScript receives the shared trigger outside a class attribute",
                 |work| {
                     work.read(|view, _| {
                         let doc = view.documents.get(id).unwrap();
                         doc.syntax.tree(doc.version).is_some() && doc.completion.note.is_none()
-                    })
+                    }) && messages(&fixture.root, completion).len() == before + 1
                 },
             );
-            assert_eq!(messages(&fixture.root, completion).len(), before);
+            let primary_pid = work.read(|view, _| view.language_server_process_id().unwrap());
+            let primary_log =
+                fs::read(fixture.root.join(format!("web-lsp-{primary_pid}.jsonl"))).unwrap();
+            assert!(
+                crate::lsp_trace::complete_records(&primary_log).any(|record| {
+                    record["method"] == completion
+                        && record["params"]["context"]["triggerCharacter"] == ":"
+                })
+            );
+            let before = before + 1;
             work.update(|view, _, cx| view.select_at(inside + 1, false, false, cx));
             work.mark("tiếng");
             assert!(!work.update(|view, _, cx| view.trigger_completion(cx)));
@@ -388,4 +397,149 @@ fn a_symlinked_project_root_attaches_the_css_server_and_the_tailwind_secondary(
             });
         },
     );
+}
+
+fn with_typescript_and_tailwind(
+    cx: &mut TestAppContext,
+    source: &str,
+    test: impl FnOnce(&mut crate::refactor_test_support::Workbench, crate::state::documents::DocumentId),
+) {
+    with_web_servers(cx, install, |work, fixture| {
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web_lsp/fake-web-server.py");
+        work.write("no-web-formatter", "");
+        fs::copy(fake, &fixture.server).unwrap();
+        work.write("tailwind.config.js", "module.exports = {};");
+        work.update(|view, _, cx| {
+            view.lsp_environment.request_timeout = std::time::Duration::from_secs(10);
+            view.tailwind_inputs_changed(&[change("tailwind.config.js", ChangeKind::Changed)], cx);
+        });
+        let path = work.write("card.tsx", source);
+        let id = work.open(&path);
+        work.update(|view, window, cx| {
+            window.activate_window();
+            view.focus_editor(window, cx);
+            assert!(
+                window.is_window_active(),
+                "the completion fixture window is inactive"
+            );
+            assert!(
+                view.focus_handle.is_focused(window),
+                "the editor focus is inactive"
+            );
+        });
+        until_frame(work, "TypeScript and Tailwind ready", |work| {
+            work.read(|view, _| {
+                let doc = view.documents.get(id).unwrap();
+                view.editor_focused()
+                    && view.completion_server_available()
+                    && view.tailwind_document_server(id).is_some()
+                    && doc.syntax.tree(doc.version).is_some()
+            })
+        });
+        test(work, id);
+    });
+}
+
+#[gpui::test]
+fn fix_a1_typescript_keeps_the_slash_trigger_in_an_import(cx: &mut TestAppContext) {
+    let source = "import x from \".\";\n";
+    with_typescript_and_tailwind(cx, source, |work, id| {
+        work.update(|view, _, cx| {
+            assert!(
+                view.lsp_status
+                    .connection
+                    .as_ref()
+                    .unwrap()
+                    .capabilities
+                    .completion
+                    .as_ref()
+                    .unwrap()
+                    .trigger
+                    .contains(&'/')
+            );
+            view.select_at(source.find('.').unwrap() + 1, false, false, cx);
+        });
+        work.visual.simulate_input("/");
+        assert_eq!(work.text(id), "import x from \"./\";\n");
+        until_frame(
+            work,
+            "TypeScript did not receive the import slash trigger",
+            |work| {
+                messages(&work.root, "textDocument/completion")
+                    .iter()
+                    .any(|request| request["params"]["context"]["triggerCharacter"] == "/")
+            },
+        );
+        let pid = work.read(|view, _| view.language_server_process_id().unwrap());
+        let primary = fs::read(work.root.join(format!("web-lsp-{pid}.jsonl"))).unwrap();
+        assert!(
+            crate::lsp_trace::complete_records(&primary).any(|record| {
+                record["method"] == "textDocument/completion"
+                    && record["params"]["context"]["triggerCharacter"] == "/"
+            }),
+            "the import slash was routed exclusively to Tailwind"
+        );
+    });
+}
+
+#[gpui::test]
+fn fix_a2_typescript_completion_survives_a_silent_tailwind(cx: &mut TestAppContext) {
+    let source = "const thing = <main className=\"type\"></main>;\n";
+    with_typescript_and_tailwind(cx, source, |work, _| {
+        fs::write(work.root.join("stall-tailwind"), "").unwrap();
+        work.update(|view, _, cx| {
+            view.select_at(source.find("\"type").unwrap() + 5, false, false, cx);
+            assert!(view.trigger_completion(cx));
+        });
+        primary_before_secondary_timeout(work, "TypeScript completion did not appear", |work| {
+            work.read(|view, _| view.json_completion_ready("typeProperty", false))
+        });
+        assert_eq!(messages(&work.root, "textDocument/completion").len(), 2);
+    });
+}
+
+#[gpui::test]
+fn fix_a2_typescript_hover_survives_a_silent_tailwind(cx: &mut TestAppContext) {
+    let source = "const thing = <main className=\"flex\"></main>;\n";
+    with_typescript_and_tailwind(cx, source, |work, _| {
+        fs::write(work.root.join("stall-tailwind"), "").unwrap();
+        work.update(|view, _, cx| {
+            view.select_at(source.find("flex").unwrap() + 1, false, false, cx);
+            assert!(view.show_hover(cx));
+        });
+        primary_before_secondary_timeout(work, "TypeScript hover did not appear", |work| {
+            work.read(|view, _| view.arrange_hover_scene_ready(false))
+        });
+        assert_eq!(messages(&work.root, "textDocument/hover").len(), 2);
+        work.read(|view, _| {
+            let documentation = view.hover_documentation.documentation.as_ref().unwrap();
+            assert!(format!("{:?}", documentation.model.blocks).contains("typescriptreact hover"));
+        });
+    });
+}
+
+fn primary_before_secondary_timeout(
+    work: &mut crate::refactor_test_support::Workbench,
+    message: &str,
+    ready: impl Fn(&crate::refactor_test_support::Workbench) -> bool,
+) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        frame(work);
+        if ready(work) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{message} within two seconds: {}. Completion and hover requests: {:?} {:?}",
+            work.read(|view, _| view.arrange_completion_scene_evidence()),
+            messages(&work.root, "textDocument/completion"),
+            messages(&work.root, "textDocument/hover")
+        );
+        work.visual
+            .executor()
+            .advance_clock(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

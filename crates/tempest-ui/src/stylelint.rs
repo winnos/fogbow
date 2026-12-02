@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, hash_map::Entry},
     ffi::OsString,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -11,7 +12,7 @@ use futures::{
 use gpui::{Context, Task};
 use tempest_format::{
     StylelintDiagnostic, StylelintSeverity, StylelintWorker, StylelintWorkerError,
-    is_stylelint_config,
+    is_stylelint_config, stylelint_config,
 };
 use tempest_lsp::{
     diagnostics::{Batch, Diagnostic},
@@ -41,6 +42,7 @@ const EDIT_LIMIT: Duration = Duration::from_secs(10);
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
     root: PathBuf,
+    opened_root: PathBuf,
     path: OsString,
     epoch: u64,
 }
@@ -54,8 +56,15 @@ pub(crate) struct Stylelint {
     wake: Option<(Instant, Task<()>)>,
     session: Option<Session>,
     retiring: Option<Exit>,
+    configs: HashMap<DocumentId, ConfigCheck>,
     #[cfg(test)]
     pub(crate) command: Option<Box<dyn Fn() -> tempest_process::Spec>>,
+}
+
+struct ConfigCheck {
+    key: DocumentKey,
+    found: Option<bool>,
+    _task: Task<()>,
 }
 
 pub(crate) struct ConfigChanged;
@@ -84,7 +93,7 @@ impl Stylelint {
     fn worker(&mut self, scope: &Scope) -> Result<&StylelintWorker, StylelintWorkerError> {
         if self.session.is_none() {
             self.session = Some(Session::start(
-                &scope.root,
+                &scope.opened_root,
                 &scope.path,
                 #[cfg(test)]
                 self.command.as_ref().map(|command| command()),
@@ -104,6 +113,7 @@ pub(crate) struct FixTarget {
     pub(crate) key: DocumentKey,
     pub(crate) version: EditVersion,
     epoch: u64,
+    generation: u64,
 }
 
 struct Snapshot {
@@ -155,6 +165,7 @@ impl Foundation {
         let root = self.stylelint_root()?;
         Some(Scope {
             root: root.to_owned(),
+            opened_root: self.project_root.clone()?,
             path: self.lsp_environment.path.clone(),
             epoch: self.lsp_epoch,
         })
@@ -167,14 +178,22 @@ impl Foundation {
         let scope = self.stylelint_worker_scope();
         let automatic = scope.is_some() && self.analysis_allows_project(Passive::StylelintLint);
         let host = &mut self.code_quality.stylelint;
-        if host.scope != scope || host.automatic != automatic {
+        let scope_changed = host.scope != scope;
+        if scope_changed {
+            host.configs.clear();
+        }
+        if scope_changed || host.automatic != automatic {
             host.scope = scope.clone();
             host.automatic = automatic;
             self.reset_stylelint(cx);
         }
-        let Some(scope) = scope.filter(|_| automatic) else {
+        let Some(scope) = scope else {
             return;
         };
+        self.sync_stylelint_configs(&scope.root, cx);
+        if !automatic {
+            return;
+        }
         let host = &mut self.code_quality.stylelint;
         if host.retiring.is_some() {
             return;
@@ -231,6 +250,43 @@ impl Foundation {
         self.start_stylelint_lint(scope, snapshot, cx);
     }
 
+    fn sync_stylelint_configs(&mut self, root: &Path, cx: &mut Context<Self>) {
+        // Action availability is read during rendering, so keep discovery off the UI thread.
+        let configs = &mut self.code_quality.stylelint.configs;
+        configs.retain(|&id, config| {
+            self.documents.get(id).and_then(|doc| candidate(doc, root)) == Some(&config.key)
+        });
+        for (id, key) in self
+            .documents
+            .tabs
+            .iter()
+            .filter_map(|doc| Some((doc.id, candidate(doc, root)?)))
+        {
+            let Entry::Vacant(config) = configs.entry(id) else {
+                continue;
+            };
+            let root = root.to_owned();
+            let path = key.path().to_owned();
+            let work = cx
+                .background_executor()
+                .spawn(async move { stylelint_config(&root, &path).is_some() });
+            let task = cx.spawn(async move |this, cx| {
+                let found = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(config) = this.code_quality.stylelint.configs.get_mut(&id) {
+                        config.found = Some(found);
+                        cx.notify();
+                    }
+                });
+            });
+            config.insert(ConfigCheck {
+                key: key.clone(),
+                found: None,
+                _task: task,
+            });
+        }
+    }
+
     fn reset_stylelint(&mut self, cx: &mut Context<Self>) {
         let host = &mut self.code_quality.stylelint;
         let exit = host.stop();
@@ -256,8 +312,14 @@ impl Foundation {
         self.validate_diagnostic_hover();
     }
 
+    pub(crate) fn cancel_stylelint_save_fix(&mut self, cx: &mut Context<Self>) {
+        self.reset_stylelint(cx);
+        self.sync_stylelint(cx);
+    }
+
     pub(crate) fn stylelint_config_changed(&mut self, cx: &mut Context<Self>) {
-        if self.stylelint_scope().is_some() {
+        if self.stylelint_worker_scope().is_some() {
+            self.code_quality.stylelint.configs.clear();
             self.reset_stylelint(cx);
             self.sync_stylelint(cx);
             cx.notify();
@@ -265,7 +327,7 @@ impl Foundation {
     }
 
     pub(crate) fn stylelint_document_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        let Some(scope) = self.stylelint_scope() else {
+        let Some(scope) = self.stylelint_worker_scope() else {
             return;
         };
         let Some(doc) = self.documents.get(id) else {
@@ -417,6 +479,7 @@ impl Foundation {
         };
         let host = &self.code_quality.stylelint;
         host.retiring.is_none()
+            && host.configs.values().all(|config| config.found.is_some())
             && self.documents.tabs.iter().all(|doc| {
                 candidate(doc, &scope.root).is_none_or(|key| {
                     !document_allows(Passive::StylelintLint, doc)
@@ -446,7 +509,14 @@ impl Foundation {
             key: key.clone(),
             version: self.quality_edit_version(id)?,
             epoch: self.lsp_epoch,
+            generation: self.code_quality.stylelint.generation,
         })
+    }
+
+    pub(crate) fn configured_stylelint_fix_target(&self, id: DocumentId) -> Option<FixTarget> {
+        let target = self.stylelint_fix_target(id)?;
+        let config = self.code_quality.stylelint.configs.get(&id)?;
+        (config.key == target.key && config.found == Some(true)).then_some(target)
     }
 
     pub(crate) fn stylelint_fix_is_current(&self, target: &FixTarget) -> bool {
@@ -469,7 +539,6 @@ impl Foundation {
         self.sync_stylelint(cx);
         let host = &self.code_quality.stylelint;
         let retiring = host.retiring.clone();
-        let generation = host.generation;
         let timeout = cx.background_executor().timer(EDIT_LIMIT);
         cx.spawn(async move |this, cx| {
             let work = async {
@@ -479,9 +548,7 @@ impl Foundation {
                 }
                 let (send, receive) = oneshot::channel();
                 this.update(cx, |this, _| {
-                    if !this.stylelint_fix_is_current(&target)
-                        || this.code_quality.stylelint.generation != generation
-                    {
+                    if !this.stylelint_fix_is_current(&target) {
                         return Err(StepFailure::Stale);
                     }
                     let scope = this.stylelint_worker_scope().ok_or(StepFailure::Stale)?;
@@ -492,10 +559,7 @@ impl Foundation {
                 })
                 .map_err(|_| StepFailure::Stale)??;
                 let result = receive.await.map_err(|_| StepFailure::Stale)?;
-                let current = this.update(cx, |this, _| {
-                    this.stylelint_fix_is_current(&target)
-                        && this.code_quality.stylelint.generation == generation
-                });
+                let current = this.update(cx, |this, _| this.stylelint_fix_is_current(&target));
                 if current.unwrap_or(false) {
                     result.map_err(stylelint_failure)
                 } else {

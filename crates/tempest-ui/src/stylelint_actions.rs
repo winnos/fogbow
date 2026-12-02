@@ -32,7 +32,7 @@ pub(crate) fn register(
                 if let Some(target) = this
                     .documents
                     .active
-                    .and_then(|id| this.stylelint_fix_target(id))
+                    .and_then(|id| this.configured_stylelint_fix_target(id))
                 {
                     this.start_stylelint_fix(target, cx);
                 }
@@ -106,7 +106,7 @@ pub(crate) fn actions_at(
 impl Foundation {
     pub(crate) fn stylelint_action_context(&self, context: &mut ActionContext) {
         context.stylelint_active = self.documents.active.is_some_and(|id| {
-            !self.saving_with_actions(id) && self.stylelint_fix_target(id).is_some()
+            !self.saving_with_actions(id) && self.configured_stylelint_fix_target(id).is_some()
         });
     }
 
@@ -263,7 +263,7 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return false;
         };
-        let Some(target) = self.stylelint_fix_target(doc.id) else {
+        let Some(target) = self.configured_stylelint_fix_target(doc.id) else {
             return false;
         };
         let Some(caret) = doc

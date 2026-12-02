@@ -206,6 +206,25 @@ impl Diagnostics {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    pub(crate) fn retain_servers(&mut self, servers: &[ServerId]) {
+        if self
+            .entries
+            .iter()
+            .all(|row| !servers.contains(&row.server))
+        {
+            self.clear();
+            return;
+        }
+        if self
+            .entries
+            .iter()
+            .any(|row| !servers.contains(&row.server))
+        {
+            Arc::make_mut(&mut self.entries).retain(|row| servers.contains(&row.server));
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     /// Replaces one local producer's diagnostics in document byte coordinates.
     pub fn receive_local(
         &mut self,

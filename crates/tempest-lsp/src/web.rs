@@ -3,8 +3,8 @@
 use crate::{
     capabilities,
     discovery::{Discovery, Found, external_node, external_path},
-    lifecycle::Options,
-    rpc::Router,
+    lifecycle::{Connection, Options},
+    rpc::{Error, Router},
 };
 use serde_json::{Value, json};
 use std::{
@@ -138,21 +138,36 @@ pub fn initialization_options(kind: ServerKind) -> Value {
 }
 
 pub fn settings(kind: ServerKind) -> Value {
+    settings_for(kind, None)
+}
+
+pub fn validation_settings(kind: ServerKind, enabled: bool) -> Value {
+    settings_for(kind, Some(enabled))
+}
+
+fn settings_for(kind: ServerKind, validate: Option<bool>) -> Value {
+    let enabled = validate.unwrap_or(true);
     match kind {
         ServerKind::Css => json!({
-            "css": {"validate": true},
-            "scss": {"validate": true},
-            "less": {"validate": true},
+            "css": {"validate": enabled},
+            "scss": {"validate": enabled},
+            "less": {"validate": enabled},
         }),
         // The HTML server passes the CSS section to its embedded style validator.
         ServerKind::Html => json!({
-            "html": {"validate": {"styles": true, "scripts": true}},
-            "css": {"validate": true},
+            "html": {"validate": {"styles": enabled, "scripts": enabled}},
+            "css": {"validate": enabled},
         }),
-        ServerKind::Tailwind => json!({
-            "tailwindCSS": {"classAttributes": TAILWIND_CLASS_ATTRIBUTES},
-            "editor": {"tabSize": 2},
-        }),
+        ServerKind::Tailwind => {
+            let mut settings = json!({
+                "tailwindCSS": {"classAttributes": TAILWIND_CLASS_ATTRIBUTES},
+                "editor": {"tabSize": 2},
+            });
+            if let Some(validate) = validate {
+                settings["tailwindCSS"]["validate"] = Value::Bool(validate);
+            }
+            settings
+        }
     }
 }
 
@@ -184,6 +199,13 @@ pub(crate) fn register_requests(router: &Router, settings: Option<&Value>) {
     let Some(settings) = settings.cloned() else {
         return;
     };
+    register_configuration(router, settings);
+    for method in ["client/registerCapability", "client/unregisterCapability"] {
+        router.register_request_handler(method, |_| Ok(Value::Null));
+    }
+}
+
+fn register_configuration(router: &Router, settings: Value) {
     router.register_request_handler("workspace/configuration", move |params| {
         let sections = params["items"]
             .as_array()
@@ -199,9 +221,17 @@ pub(crate) fn register_requests(router: &Router, settings: Option<&Value>) {
             .collect();
         Ok(Value::Array(sections))
     });
-    for method in ["client/registerCapability", "client/unregisterCapability"] {
-        router.register_request_handler(method, |_| Ok(Value::Null));
-    }
+}
+
+pub async fn configure(connection: &Connection, settings: &Value) -> Result<(), Error> {
+    register_configuration(&connection.router, settings.clone());
+    connection
+        .router
+        .notify(
+            "workspace/didChangeConfiguration",
+            json!({"settings": settings}),
+        )
+        .await
 }
 
 #[cfg(all(test, unix))]

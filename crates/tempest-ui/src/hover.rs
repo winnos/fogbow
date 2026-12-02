@@ -584,6 +584,9 @@ impl Foundation {
 
     pub(crate) fn request_hover(&mut self, key: WordKey, invoked: bool, cx: &mut Context<Self>) {
         self.sync_language_server(cx);
+        if invoked {
+            self.sync_web_document_for_action(key.document, cx);
+        }
         let Some(current) = self.hover_current(&key) else {
             return;
         };
@@ -604,7 +607,7 @@ impl Foundation {
             self.await_hover_answer(
                 key,
                 ticket,
-                crate::web_hover::merge_hover(routes, invoked),
+                crate::web_hover::merge_hover(routes, invoked, cx.background_executor().clone()),
                 cx,
             );
         }

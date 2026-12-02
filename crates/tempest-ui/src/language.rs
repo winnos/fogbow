@@ -72,12 +72,12 @@ impl Foundation {
         self.lsp_status = Default::default();
         self.lsp_attached.clear();
         self.lsp_versions.clear();
+        let web_servers = self.web_lsp.diagnostic_servers();
         for doc in &mut self.documents.tabs {
-            doc.diagnostics.clear();
-            doc.held.clear();
+            doc.diagnostics.retain_servers(&web_servers);
+            doc.held.retain_servers(&web_servers);
             doc.typescript_published = None;
             doc.lsp_edits = None;
-            doc.web_edits = None;
         }
         self.lsp_restart_running = true;
         let style_exits = self.restart_code_style();

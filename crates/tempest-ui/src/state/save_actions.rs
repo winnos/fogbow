@@ -32,7 +32,7 @@ impl Step {
         if reformat {
             steps.push(Self::Reformat);
         }
-        if !steps.is_empty() {
+        if !steps.is_empty() || settings.actions_on_save_reformat {
             steps.push(Self::Cleanup);
         }
         steps

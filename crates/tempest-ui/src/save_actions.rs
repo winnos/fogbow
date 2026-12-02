@@ -254,6 +254,9 @@ impl Foundation {
         if step == Step::EslintFix {
             self.cancel_eslint_save_fix(cx);
         }
+        if step == Step::StylelintFix {
+            self.cancel_stylelint_save_fix(cx);
+        }
         if !current {
             self.finish_save_actions(id, Some(StopReason::FileChanged), cx);
             return;

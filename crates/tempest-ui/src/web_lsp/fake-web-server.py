@@ -18,6 +18,7 @@ texts = {}
 tailwind = os.path.basename(sys.argv[0]) == "tailwindcss-language-server"
 vocabulary_path = "tailwind-unknown-vocabulary.json"
 oracle = tailwind and os.path.exists(vocabulary_path)
+configuration_requests = 0
 
 
 def offset(text, position):
@@ -40,11 +41,24 @@ while header := sys.stdin.buffer.readline():
         send(id=message["id"], result={"capabilities": {
             "textDocumentSync": 2,
             "completionProvider": {"resolveProvider": True,
-                                   "triggerCharacters": list(" -:/![](") if tailwind else [":", "<"]},
+                                   "triggerCharacters": list(" -:/![](") if tailwind else [":", "<", "/"]},
             "hoverProvider": True,
             "documentFormattingProvider": can_format,
             "documentRangeFormattingProvider": can_format,
         }})
+    elif method == "workspace/didChangeConfiguration":
+        settings = message["params"]["settings"]
+        if "tailwindCSS" in settings:
+            sections = ["tailwindCSS.validate"]
+        elif "html" in settings:
+            sections = ["html.validate.styles", "html.validate.scripts", "css.validate"]
+        elif "css" in settings:
+            sections = ["css.validate", "scss.validate", "less.validate"]
+        else:
+            continue
+        configuration_requests += 1
+        send(id=f"validation-{configuration_requests}", method="workspace/configuration",
+             params={"items": [{"section": section} for section in sections]})
     elif method in ("textDocument/didOpen", "textDocument/didChange"):
         document = message["params"]["textDocument"]
         uri = document["uri"]
@@ -85,6 +99,8 @@ while header := sys.stdin.buffer.readline():
         send(id=message["id"], result=result)
     elif method in ("textDocument/completion", "textDocument/hover",
                     "textDocument/formatting", "textDocument/rangeFormatting"):
+        if tailwind and method in ("textDocument/completion", "textDocument/hover") and os.path.exists("stall-tailwind"):
+            continue
         params = message["params"]
         uri = params["textDocument"]["uri"]
         language = languages[uri]

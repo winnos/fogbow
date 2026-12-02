@@ -972,24 +972,56 @@ mod fold_tests {
         );
     }
 }
-/// Whether a Tailwind trigger at this byte is in a string, attribute value or CSS block.
-/// The byte is the just-inserted character or the caret immediately after it.
-pub fn tailwind_trigger_context(tree: &TreeSnapshot, byte: usize, css: bool) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TailwindContext {
+    Other,
+    ClassAttribute,
+    Stylesheet,
+}
+
+/// Classify a Tailwind trigger at the byte of the just-inserted character.
+pub fn tailwind_trigger_context(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    byte: usize,
+    css: bool,
+    class_attributes: &[&str],
+) -> TailwindContext {
     let root = tree.0.root_node();
     let Some(mut node) = root.descendant_for_byte_range(byte, byte.saturating_add(1)) else {
-        return false;
+        return TailwindContext::Other;
     };
+    let mut in_value = false;
     loop {
         match node.kind() {
-            "comment" | "template_substitution" => return false,
+            "comment" | "template_substitution" => return TailwindContext::Other,
             "string" | "template_string" | "attribute_value" | "quoted_attribute_value" => {
-                return true;
+                in_value = true;
             }
-            "block" if css => return true,
+            "attribute" | "jsx_attribute" => {
+                let is_html = node.kind() == "attribute";
+                return if in_value
+                    && let Some(name) = node.named_child(0)
+                    && buffer.slice(name.byte_range()).is_ok_and(|name| {
+                        let name = name.to_string();
+                        class_attributes.iter().any(|attribute| {
+                            if is_html {
+                                name.eq_ignore_ascii_case(attribute)
+                            } else {
+                                name == *attribute
+                            }
+                        })
+                    }) {
+                    TailwindContext::ClassAttribute
+                } else {
+                    TailwindContext::Other
+                };
+            }
+            "block" if css => return TailwindContext::Stylesheet,
             _ => {}
         }
         let Some(parent) = node.parent() else {
-            return false;
+            return TailwindContext::Other;
         };
         node = parent;
     }

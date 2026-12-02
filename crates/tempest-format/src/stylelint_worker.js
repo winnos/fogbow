@@ -40,7 +40,16 @@ function diagnostic(warning, bom = 0) {
   };
 }
 
-async function answer({ id, file, text, cwd, configFile, modules, root, mode }) {
+async function answer({ id, file, text, cwd, configFile, modules, root, openedRoot, mode }) {
+  const roots = [root, openedRoot].sort((left, right) => right.length - left.length);
+  const relativeMessage = (message) => {
+    for (const dir of roots) {
+      if (dir === path.parse(dir).root) continue;
+      const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
+      message = message.replaceAll(pathToFileURL(prefix).href, "").replaceAll(prefix, "");
+    }
+    return message;
+  };
   try {
     const stylelint = await localStylelint(modules);
     // PostCSS strips the leading BOM before computing edit offsets.
@@ -55,18 +64,18 @@ async function answer({ id, file, text, cwd, configFile, modules, root, mode }) 
     });
     const warnings = results.filter(result => !result.ignored)
       .flatMap(result => result.warnings);
+    const syntaxError = mode === "fix" && warnings.find(row => row.rule === "CssSyntaxError");
     return {
       id,
-      diagnostics: warnings.map(warning => diagnostic(warning, bom)),
+      diagnostics: warnings.map(warning => diagnostic({
+        ...warning,
+        text: relativeMessage(warning.text),
+      }, bom)),
       code: mode === "fix" && results.some(result => !result.ignored) ? code : undefined,
-      error: mode === "fix" ? warnings.find(row => row.rule === "CssSyntaxError")?.text : undefined,
+      error: syntaxError ? relativeMessage(syntaxError.text) : undefined,
     };
   } catch (error) {
-    let text = error instanceof Error ? error.message : String(error);
-    if (root !== path.parse(root).root) {
-      const prefix = root + path.sep;
-      text = text.replaceAll(pathToFileURL(prefix).href, "").replaceAll(prefix, "");
-    }
+    const text = relativeMessage(error instanceof Error ? error.message : String(error));
     return {
       id,
       diagnostics: [diagnostic({ text, severity: "error" })],

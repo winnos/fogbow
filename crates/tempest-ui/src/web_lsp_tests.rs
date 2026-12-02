@@ -291,40 +291,218 @@ fn attach_edit_and_close_route_to_the_matching_servers(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn power_save_holds_diagnostics_without_restarting_the_server(cx: &mut TestAppContext) {
+fn fix_a3_power_save_clears_web_rows_and_resyncs_on_the_same_server(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx, true);
     let css = workbench.open("style.css", cx);
     workbench.ready(cx);
     let original = workbench.pid(ServerKind::Css, cx);
     workbench.owner.update(cx, |view, cx| {
         view.set_power_save(true, cx);
+        let doc = view.documents.get(css).unwrap();
+        assert!(doc.diagnostics.entries.is_empty());
+        assert!(
+            doc.held.entries.is_empty(),
+            "Power Save retained web diagnostics"
+        );
+        view.edit(EditCommand::Insert("x"), EditKind::Isolated, cx);
+        view.sync_language_server(cx);
         assert!(
             view.documents
                 .get(css)
                 .unwrap()
-                .diagnostics
-                .entries
-                .is_empty()
+                .web_edits
+                .as_ref()
+                .is_some_and(|edits| !edits.is_empty()),
+            "Power Save sent a passive web document change"
         );
-        view.edit(EditCommand::Insert("x"), EditKind::Isolated, cx);
+    });
+    let changed_version = workbench
+        .owner
+        .read_with(cx, |view, _| view.documents.get(css).unwrap().version);
+    workbench.owner.update(cx, |view, cx| {
+        view.set_power_save(false, cx);
     });
     workbench.ready(cx);
-    workbench.owner.update(cx, |view, cx| {
+    workbench.owner.read_with(cx, |view, _| {
         let doc = view.documents.get(css).unwrap();
-        assert!(doc.diagnostics.entries.is_empty());
-        let diagnostic = doc.held.entries[0].clone();
-        view.set_power_save(false, cx);
-        assert_eq!(
-            view.documents
-                .get(css)
-                .unwrap()
-                .diagnostics
-                .entries
-                .as_slice(),
-            [diagnostic]
+        assert!(
+            !doc.diagnostics.entries.is_empty(),
+            "web diagnostics did not return"
         );
+        let web = &view.web_lsp.sessions[&ServerKind::Css];
+        assert_eq!(web.published[doc.key().unwrap()], changed_version);
     });
     assert_eq!(workbench.pid(ServerKind::Css, cx), original);
+    cx.quit();
+}
+
+#[gpui::test]
+fn fix_a3_power_save_defers_new_web_sessions(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true);
+    work.owner.update(cx, |view, cx| {
+        view.set_power_save(true, cx);
+        enable_tailwind(view, &work.fixture.root, cx);
+    });
+    for file in ["style.css", "index.html"] {
+        let id = work.open(file, cx);
+        wait(cx, |cx| {
+            work.owner.read_with(cx, |view, _| {
+                view.documents.get(id).is_some_and(|doc| doc.file.is_some())
+            })
+        });
+    }
+    work.owner.update(cx, |view, cx| {
+        view.sync_language_server(cx);
+        assert!(
+            view.web_lsp.sessions.is_empty(),
+            "web sessions started under Power Save"
+        );
+        view.set_power_save(false, cx);
+    });
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            [ServerKind::Css, ServerKind::Html, ServerKind::Tailwind]
+                .iter()
+                .all(|kind| matches!(view.web_server_state(*kind), Some(State::Ready { .. })))
+        })
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn fix_a3_power_save_sends_validation_settings_to_running_web_servers(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true);
+    work.owner
+        .update(cx, |view, cx| enable_tailwind(view, &work.fixture.root, cx));
+    for file in ["style.css", "index.html"] {
+        work.open(file, cx);
+        work.ready(cx);
+    }
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            matches!(
+                view.web_server_state(ServerKind::Tailwind),
+                Some(State::Ready { .. })
+            )
+        })
+    });
+    let css = work.pid(ServerKind::Css, cx);
+    let html = work.pid(ServerKind::Html, cx);
+    let tailwind = work.pid(ServerKind::Tailwind, cx);
+    let paths: [(i32, &[&str]); 3] = [
+        (css, &["/css/validate", "/scss/validate", "/less/validate"]),
+        (
+            html,
+            &[
+                "/html/validate/styles",
+                "/html/validate/scripts",
+                "/css/validate",
+            ],
+        ),
+        (tailwind, &["/tailwindCSS/validate"]),
+    ];
+    for (enabled, request) in [(false, "validation-2"), (true, "validation-3")] {
+        work.owner
+            .update(cx, |view, cx| view.set_power_save(!enabled, cx));
+        wait(cx, |_| {
+            paths.iter().all(|(pid, keys)| {
+                let messages = work.messages(*pid);
+                let pushed = messages
+                    .iter()
+                    .rev()
+                    .find(|frame| frame["method"] == "workspace/didChangeConfiguration")
+                    .is_some_and(|frame| {
+                        keys.iter().all(|key| {
+                            frame["params"]["settings"].pointer(key) == Some(&Value::Bool(enabled))
+                        })
+                    });
+                pushed
+                    && messages.iter().any(|frame| {
+                        frame["id"] == request
+                            && frame["result"]
+                                == Value::Array(vec![Value::Bool(enabled); keys.len()])
+                    })
+            })
+        });
+    }
+    cx.quit();
+}
+
+#[gpui::test]
+fn fix_a4_save_notifies_both_attached_web_servers(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true);
+    work.owner
+        .update(cx, |view, cx| enable_tailwind(view, &work.fixture.root, cx));
+    let id = work.open("style.css", cx);
+    work.ready(cx);
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.tailwind_document_server(id).is_some())
+    });
+    let pids = [
+        work.pid(ServerKind::Css, cx),
+        work.pid(ServerKind::Tailwind, cx),
+    ];
+    work.owner.update(cx, |view, cx| {
+        view.edit(EditCommand::Insert(" "), EditKind::Isolated, cx);
+        view.save_document(id, cx);
+    });
+    wait(cx, |_| {
+        pids.iter().all(|pid| {
+            work.messages(*pid).iter().any(|frame| {
+                frame["method"] == "textDocument/didSave"
+                    && frame["params"]["textDocument"]["uri"]
+                        .as_str()
+                        .is_some_and(|uri| uri.ends_with("/style.css"))
+            })
+        })
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn fix_a9_typescript_restart_preserves_web_attachments_and_diagnostics(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true);
+    let css = work.open("style.css", cx);
+    work.ready(cx);
+    let pid = work.pid(ServerKind::Css, cx);
+    work.open("script.ts", cx);
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.language_server_ready())
+    });
+    work.owner.update(cx, |view, cx| {
+        assert!(view.restart_language_server(cx));
+        assert!(
+            view.web_document_server(css).is_some()
+                && !view
+                    .documents
+                    .get(css)
+                    .unwrap()
+                    .diagnostics
+                    .entries
+                    .is_empty(),
+            "restarting TypeScript disturbed the CSS document"
+        );
+    });
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.language_server_ready())
+    });
+    assert_eq!(work.pid(ServerKind::Css, cx), pid);
+    let messages = work.messages(pid);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|frame| frame["method"] == "textDocument/didOpen")
+            .count(),
+        1
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|frame| frame["method"] == "textDocument/didClose")
+    );
     cx.quit();
 }
 

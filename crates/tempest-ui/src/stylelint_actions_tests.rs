@@ -179,3 +179,121 @@ fn stylelint_save_is_opt_in_and_fixes_before_reformat(cx: &mut TestAppContext) {
     visual.simulate_keystrokes("cmd-z");
     assert_eq!(text(&work, cx), unfixed);
 }
+
+#[gpui::test]
+fn fix_a5_legacy_reformat_setting_still_trims_web_trailing_spaces(cx: &mut TestAppContext) {
+    let source = "a { color: red; }   \n";
+    let work = Workbench::with_fixture(cx, true, false, false, source, |root| {
+        fs::write(
+            root.join(".editorconfig"),
+            "root = true\n[*]\ntrim_trailing_whitespace = true\n",
+        )
+        .unwrap();
+    });
+    work.owner.update(cx, |view, _| {
+        view.settings.actions_on_save_reformat = true;
+        assert!(!view.settings.actions_on_save_reformat_web);
+    });
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    work.type_text("/* edited */\n", cx);
+    visual.simulate_keystrokes("cmd-s");
+    let path = work.root.join("a.css");
+    wait(cx, |_| {
+        fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("/* edited */")
+    });
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "/* edited */\na { color: red; }\n"
+    );
+    work.owner.read_with(cx, |view, _| {
+        let id = view.documents.active.unwrap();
+        let Some(State::Done { reports }) = view.save_actions.get(&id) else {
+            panic!("the legacy setting did not schedule web Cleanup");
+        };
+        assert!(matches!(reports.as_slice(), [row] if row.step == Step::Cleanup && row.outcome == Outcome::Applied));
+    });
+}
+
+#[gpui::test]
+fn fix_a6_cancelled_save_releases_stylelint_for_fix_all(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true, true);
+    work.ready(cx);
+    let original = work.pids()[0];
+    fs::write(work.root.join(format!("hold-stylelint-{original}")), "").unwrap();
+    work.owner.update(cx, |view, _| {
+        view.settings.actions_on_save_stylelint_fix = true
+    });
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    work.type_text("/* edited */\n", cx);
+    visual.simulate_keystrokes("cmd-s");
+    wait(cx, |_| {
+        work.requests()
+            .iter()
+            .any(|request| request["mode"] == "fix")
+    });
+    work.owner.update(cx, |view, cx| {
+        view.cancel_save_actions(view.documents.active.unwrap(), cx);
+    });
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            !view.saving_with_actions(view.documents.active.unwrap())
+        })
+    });
+    palette_fix(&work, cx);
+    let fixed = format!("/* edited */\n{}", SOURCE.replace(" !important", ""));
+    wait(cx, |cx| text(&work, cx) == fixed);
+    assert!(
+        !process_group_alive(original),
+        "the cancelled Stylelint worker was not reaped"
+    );
+}
+
+#[gpui::test]
+fn fix_a7_config_reload_invalidates_an_open_stylelint_quick_fix(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true, true);
+    work.ready(cx);
+    let mut visual = open_actions(&work, cx);
+    fs::write(work.root.join(".stylelintrc.json"), r#"{"rules":{}}"#).unwrap();
+    work.owner
+        .update(cx, |view, cx| view.stylelint_config_changed(cx));
+    if work
+        .owner
+        .read_with(cx, |view, _| view.intentions.is_some())
+    {
+        visual.simulate_keystrokes("enter");
+    }
+    assert_eq!(
+        text(&work, cx),
+        SOURCE,
+        "a fix from the old configuration was applied"
+    );
+}
+
+#[gpui::test]
+fn fix_a8_stylelint_fix_actions_require_a_project_config(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true, false);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| view.stylelint_settled())
+    });
+    work.owner.read_with(cx, |view, _| {
+        assert!(
+            !ActionId::StylelintFixAll
+                .spec()
+                .enabled(&view.action_context(), true),
+            "Fix All was offered without a Stylelint config"
+        );
+    });
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.simulate_keystrokes("alt-enter");
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.intentions.as_ref().is_none_or(|popup| {
+            !popup
+                .list
+                .rows
+                .iter()
+                .any(|row| matches!(row, Row::Section(Section::Stylelint)))
+        }));
+    });
+}

@@ -66,6 +66,7 @@ pub enum Command {
         style: Arc<tempest_lsp::configuration::Style>,
     },
     WatchedFiles(Vec<serde_json::Value>),
+    ConfigureWeb(serde_json::Value),
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -832,6 +833,7 @@ async fn sync_documents(
     let request_timeout = environment.request_timeout;
     let mut style_sync = super::style_sync::StyleSync::default();
     let mut last_memory = None;
+    let mut web_settings = None;
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
     let mut diagnostics = HashMap::<DocumentKey, Vec<Diagnostic>>::new();
@@ -1117,6 +1119,14 @@ async fn sync_documents(
                         let connection = current_connection(&documents, server);
                         style_sync.configure(connection.as_ref(), preferences).await
                     }
+                    Command::ConfigureWeb(settings) => {
+                        let settings = web_settings.insert(settings);
+                        if let Some(connection) = current_connection(&documents, server) {
+                            tempest_lsp::web::configure(&connection, settings).await
+                        } else {
+                            Ok(())
+                        }
+                    }
                     Command::Style { key, style } => {
                         style_sync.set(key, style);
                         Ok(())
@@ -1135,7 +1145,14 @@ async fn sync_documents(
                             if let Some(current) =
                                 server.connection().filter(|c| c.generation == *generation)
                             {
-                                match documents.ready(current.clone()).await {
+                                let ready = async {
+                                    if let Some(settings) = &web_settings {
+                                        tempest_lsp::web::configure(&current, settings).await?;
+                                    }
+                                    documents.ready(current.clone()).await
+                                }
+                                .await;
+                                match ready {
                                     Ok(()) => {
                                         connection = Some(current);
                                         for (key, local) in &versions {

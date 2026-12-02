@@ -1022,6 +1022,7 @@ impl Foundation {
     ) {
         self.sync_language_server(cx);
         let id = current.document.unwrap();
+        self.sync_web_document_for_action(id, cx);
         let doc = self.documents.get_mut(id).unwrap();
         let list = doc.completion.showing.as_mut().unwrap();
         let origin = list.origin_at(identity.index);
@@ -1089,12 +1090,19 @@ impl Foundation {
             return;
         }
         self.sync_language_server(cx);
+        if manual && let Some(id) = self.documents.active {
+            self.sync_web_document_for_action(id, cx);
+        }
         let Some(current) = self.completion_current() else {
             return;
         };
         let doc = self.documents.active().unwrap();
         let caret = doc.selections.selections[0].head;
-        let tailwind_anchor = self.tailwind_context(doc, caret.saturating_sub(1)) == Some(true);
+        use tempest_syntax::structure::TailwindContext;
+        let tailwind_context = self
+            .tailwind_context(doc, caret.saturating_sub(1))
+            .unwrap_or(TailwindContext::Other);
+        let tailwind_anchor = tailwind_context != TailwindContext::Other;
         let web = crate::state::web_lsp::primary(&doc.path).is_some() || tailwind_anchor;
         let Some(start) = (if matches!(trigger, Trigger::Character(_)) {
             Some(caret)
@@ -1110,7 +1118,7 @@ impl Foundation {
             return;
         }
         let id = doc.id;
-        let [primary, tailwind] = self.completion_routes(id, trigger, tailwind_anchor);
+        let [primary, tailwind] = self.completion_routes(id, trigger, tailwind_context);
         if primary.is_none() && tailwind.is_none() {
             return;
         }
@@ -1131,17 +1139,15 @@ impl Foundation {
         self.completion_ui.answer = None;
         crate::measurement::record(|m| m.completion_request(list_id, crate::measurement::now()));
         self.completion_ui.request = Some(cx.spawn(async move |this, cx| {
-            async fn batch(
-                incoming: Option<
-                    tokio::sync::oneshot::Receiver<Result<Answer, tempest_lsp::rpc::Error>>,
-                >,
-            ) -> Option<crate::state::lsp::CompletionAnswer> {
-                match incoming?.await {
+            let (primary, tailwind) = crate::web_lsp::receive_with_tailwind(
+                [primary, tailwind],
+                cx.background_executor(),
+                |reply| match reply {
                     Ok(Ok(Answer::Completion(answer))) => Some(answer),
                     _ => None,
-                }
-            }
-            let (primary, tailwind) = futures::join!(batch(primary), batch(tailwind));
+                },
+            )
+            .await;
             let answer = if primary.is_some() || tailwind.is_some() {
                 crate::measurement::record(|m| {
                     m.completion_reply(list_id, crate::measurement::now())

@@ -4,18 +4,17 @@ use crate::{
     state::{
         completion::{List, WebOrigin},
         documents::{Document, DocumentId},
-        lsp::{Answer, Command, ItemPayload, Query, Session},
+        lsp::{Command, ItemPayload, Query, Session},
         web_lsp::primary,
     },
+    web_lsp::Incoming,
 };
 use tempest_lsp::{
     capabilities::CompletionOptions, completion::Trigger, hover::MarkupKind, lifecycle::Connection,
-    rpc::Error,
 };
 use tempest_project::DocumentKey;
+use tempest_syntax::structure::TailwindContext;
 use tokio::sync::oneshot;
-
-type Incoming = oneshot::Receiver<Result<Answer, Error>>;
 
 pub(crate) fn tailwind_trigger_only(ch: char) -> bool {
     matches!(ch, ' ' | '-' | ':' | '/' | '!' | '[' | ']' | '(')
@@ -120,13 +119,15 @@ impl Foundation {
             })
     }
 
-    pub(crate) fn tailwind_context(&self, doc: &Document, byte: usize) -> Option<bool> {
+    pub(crate) fn tailwind_context(&self, doc: &Document, byte: usize) -> Option<TailwindContext> {
         self.tailwind_document_server(doc.id)?;
         let language = crate::state::tailwind::language(&doc.path)?;
         Some(tempest_syntax::structure::tailwind_trigger_context(
             doc.syntax.tree(doc.version)?,
+            doc.buffer.as_ref()?,
             byte,
             matches!(language, "css" | "less" | "scss"),
+            tempest_lsp::web::TAILWIND_CLASS_ATTRIBUTES,
         ))
     }
 
@@ -152,7 +153,7 @@ impl Foundation {
         &self,
         id: DocumentId,
         trigger: Trigger,
-        tailwind_context: bool,
+        context: TailwindContext,
     ) -> [Option<Target<'_>>; 2] {
         let [primary, tailwind] = self.completion_targets(id);
         let supports = |target: &Target, ch| {
@@ -161,11 +162,14 @@ impl Foundation {
                 .is_some_and(|options| options.trigger.contains(&ch))
         };
         if let Trigger::Character(ch) = trigger {
-            let tailwind = tailwind.filter(|target| supports(target, ch));
+            let tailwind =
+                tailwind.filter(|target| context != TailwindContext::Other && supports(target, ch));
             let primary = primary.filter(|target| {
-                supports(target, ch) && !(tailwind.is_some() && tailwind_trigger_only(ch))
+                supports(target, ch)
+                    && !(tailwind.is_some()
+                        && context == TailwindContext::ClassAttribute
+                        && tailwind_trigger_only(ch))
             });
-            let tailwind = tailwind.filter(|_| tailwind_context || primary.is_some());
             [primary, tailwind]
         } else {
             [primary, tailwind].map(|target| target.filter(|target| target.completion().is_some()))

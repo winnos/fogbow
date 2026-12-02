@@ -115,6 +115,7 @@ struct Request<'a> {
     file: &'a Path,
     text: &'a str,
     root: &'a Path,
+    opened_root: &'a Path,
     cwd: &'a Path,
     modules: &'a Path,
     config_file: &'a Path,
@@ -184,6 +185,8 @@ impl StylelintWorker {
         let root = project_root
             .canonicalize()
             .map_err(|_| StylelintWorkerError::Unavailable(Unavailable::OutsideProject))?;
+        let opened_root = std::path::absolute(project_root)
+            .map_err(|_| StylelintWorkerError::Unavailable(Unavailable::OutsideProject))?;
         let (wake, signal) = UnixStream::pair().map_err(StylelintWorkerError::Failed)?;
         wake.set_nonblocking(true)
             .map_err(StylelintWorkerError::Failed)?;
@@ -194,6 +197,7 @@ impl StylelintWorker {
         let state = Arc::new(State::default());
         let worker = Driver {
             root,
+            opened_root,
             path_env: path_env
                 .map(OsStr::to_owned)
                 .or_else(|| env::var_os("PATH"))
@@ -294,6 +298,7 @@ impl Drop for StylelintWorker {
 
 struct Driver {
     root: PathBuf,
+    opened_root: PathBuf,
     path_env: OsString,
     command: Option<Spec>,
     watchdog: Duration,
@@ -361,6 +366,7 @@ impl Driver {
             file: &file,
             text,
             root: &self.root,
+            opened_root: &self.opened_root,
             cwd: &tool.cwd,
             modules: &modules,
             config_file: &config_file,

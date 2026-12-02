@@ -181,6 +181,7 @@ impl Foundation {
             self.mark_analysis_dirty(cx);
             set_menu_power_save(on, cx);
             self.set_file_watchers_paused(on);
+            self.set_web_validation_power_save(on);
             self.sync_analysis(cx);
             self.sync_tailwind_unknown_classes(cx);
             self.sync_stylelint(cx);

@@ -342,6 +342,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> Task<Result<ComputedEdit, StepFailure>> {
         self.sync_language_server(cx);
+        self.sync_web_document_for_action(id, cx);
         let web = self
             .documents
             .get(id)

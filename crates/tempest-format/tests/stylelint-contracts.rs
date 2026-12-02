@@ -216,3 +216,74 @@ fn stylelint_worker_publishes_pinned_css_and_scss_diagnostics() {
     drop(worker);
     exit.recv_timeout(Duration::from_secs(5)).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn fix_a10_stylelint_warning_strips_both_spellings_of_a_symlinked_root() {
+    use std::{fs, os::unix::fs::symlink, sync::mpsc, time::Duration};
+    use tempest_format::StylelintWorker;
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/web-sample")
+        .canonicalize()
+        .unwrap();
+    assert!(
+        fixture.join("node_modules/.bin/stylelint").is_file(),
+        "Run fixtures/web-sample/prepare.sh first"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("project");
+    fs::create_dir(&root).unwrap();
+    let opened = root.with_file_name("linked-project");
+    symlink(&root, &opened).unwrap();
+    symlink(fixture.join("node_modules"), root.join("node_modules")).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"stylelint":"16.26.1"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".stylelintrc.json"),
+        serde_json::json!({
+            "plugins": ["./plugin.cjs"],
+            "rules": {"test/path": opened.join("linked.css")}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugin.cjs"),
+        r#"
+const stylelint = require("stylelint");
+module.exports = stylelint.createPlugin("test/path", (opened) => (root, result) => {
+  stylelint.utils.report({
+    message: `Check ${root.source.input.file} against ${opened} (test/path)`,
+    node: root.first,
+    result,
+    ruleName: "test/path",
+  });
+});
+"#,
+    )
+    .unwrap();
+    let (finished, exit) = mpsc::channel();
+    let worker = StylelintWorker::spawn(&opened, true, None, move || {
+        let _ = finished.send(());
+    })
+    .unwrap();
+    let (send, receive) = mpsc::channel();
+    worker.lint(opened.join("app.css"), "a {}".into(), move |result| {
+        send.send(result).unwrap();
+    });
+    let rows = receive
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    drop(worker);
+    exit.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        rows[0].message,
+        "Check app.css against linked.css (test/path)"
+    );
+}

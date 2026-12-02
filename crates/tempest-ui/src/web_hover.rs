@@ -4,10 +4,11 @@ use crate::{
     state::{
         documents::DocumentId,
         hover::WordKey,
-        lsp::{Answer, Command, HoverAnswer, Query, Session},
+        lsp::{Command, HoverAnswer, Query, Session},
     },
+    web_lsp::{Incoming, receive_with_tailwind},
 };
-use tempest_lsp::rpc::Error;
+use gpui::BackgroundExecutor;
 use tokio::sync::oneshot;
 
 impl Foundation {
@@ -19,10 +20,7 @@ impl Foundation {
                 .is_some_and(|(_, connection, _, _)| connection.capabilities.hover)
     }
 
-    pub(crate) fn request_web_hover(
-        &self,
-        key: &WordKey,
-    ) -> Option<oneshot::Receiver<Result<Answer, Error>>> {
+    pub(crate) fn request_web_hover(&self, key: &WordKey) -> Option<Incoming> {
         let (session, connection, document_key, _) = self.web_document_server(key.document)?;
         request(session, connection, document_key, key)
     }
@@ -48,8 +46,6 @@ impl Foundation {
     }
 }
 
-type Incoming = oneshot::Receiver<Result<Answer, Error>>;
-
 fn request(
     session: &Session,
     connection: &tempest_lsp::lifecycle::Connection,
@@ -73,13 +69,14 @@ fn request(
 }
 
 pub(crate) async fn merge_hover(
-    [primary, secondary]: [Option<Incoming>; 2],
+    routes: [Option<Incoming>; 2],
     invoked: bool,
+    executor: BackgroundExecutor,
 ) -> Option<HoverAnswer> {
-    async fn answer(incoming: Option<Incoming>, invoked: bool) -> Option<HoverAnswer> {
-        crate::hover::hover_answer(incoming?.await, invoked)
-    }
-    let (primary, secondary) = futures::join!(answer(primary, invoked), answer(secondary, invoked));
+    let (primary, secondary) = receive_with_tailwind(routes, &executor, |reply| {
+        crate::hover::hover_answer(reply, invoked)
+    })
+    .await;
     merge_answers(primary, secondary)
 }
 
