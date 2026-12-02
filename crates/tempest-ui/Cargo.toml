@@ -37,6 +37,7 @@ tempest-format = { path = "../tempest-format" }
 tempest-json = { path = "../tempest-json" }
 globset = "=0.4.21"
 tempest-resolve = { path = "../tempest-resolve" }
+tempest-emmet = { path = "../tempest-emmet" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

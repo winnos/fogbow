@@ -499,6 +499,7 @@ impl Foundation {
                         this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
                         this.eslint_document_saved(id, cx);
+                        this.stylelint_document_saved(id, cx);
                         this.prettier_document_saved(id, cx);
                         this.code_style_document_saved(id, cx);
                         this.request_git_status();

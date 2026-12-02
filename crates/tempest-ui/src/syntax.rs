@@ -30,6 +30,7 @@ impl Foundation {
             return;
         };
         let Some(job) = doc.syntax.request(language, buffer, doc.version, ranges) else {
+            self.request_color_swatches(id, cx);
             return;
         };
         let job = job.with_fold_validation(doc.view_folds());
@@ -74,6 +75,7 @@ impl Foundation {
             });
         })
         .detach();
+        self.request_color_swatches(id, cx);
     }
 
     /// Ordinary input flushes the slot before changing the document or selection.

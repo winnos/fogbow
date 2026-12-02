@@ -61,6 +61,7 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
                         | ActionId::TypeScriptServerSettings
                         | ActionId::CodeStyleSettings
                         | ActionId::PostfixTemplateSettings
+                        | ActionId::WebLanguageSettings
                 ),
                 "{:?}",
                 spec.id

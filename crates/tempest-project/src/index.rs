@@ -44,3 +44,41 @@ pub fn index_files_with_skipped(root: impl AsRef<Path>) -> io::Result<(Vec<PathB
     files.sort();
     Ok((files, skipped))
 }
+
+/// Visit regular project files with the project tree's ignore rules.
+/// Extra directories are pruned before descent.
+pub fn visit_project_files(
+    root: &Path,
+    excluded_directories: &'static [&'static str],
+    cancelled: impl Fn() -> bool,
+    mut visit: impl FnMut(&Path),
+) -> io::Result<()> {
+    if !std::fs::symlink_metadata(root)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a project directory",
+        ));
+    }
+    std::fs::read_dir(root)?;
+    let mut walker = crate::walk::builder(root, false);
+    walker.filter_entry(move |entry| {
+        entry.depth() == 0
+            || (entry.file_name() != ".git"
+                && entry.file_name() != "node_modules"
+                && (!entry.file_type().is_some_and(|kind| kind.is_dir())
+                    || !excluded_directories
+                        .iter()
+                        .any(|name| entry.file_name() == *name)))
+    });
+    for entry in walker.build() {
+        if cancelled() {
+            break;
+        }
+        if let Ok(entry) = entry
+            && entry.file_type().is_some_and(|kind| kind.is_file())
+        {
+            visit(entry.path().strip_prefix(root).map_err(io::Error::other)?);
+        }
+    }
+    Ok(())
+}

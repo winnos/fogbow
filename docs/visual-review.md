@@ -1893,3 +1893,78 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `react-convert-preview` | Squall Light | Refactor Preview shows the relative counter path, the original class and the proposed function with its hook and handler. | pending-manager |
 | `react-convert-refused` | Squall Dark | The notice names the unsupported componentDidUpdate lifecycle. The original timer class is still in the editor. | pending-manager |
 | `react-convert-refused` | Squall Light | The notice names the unsupported componentDidUpdate lifecycle. The original timer class is still in the editor. | pending-manager |
+
+## M6 web languages
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `web-css-highlight` | Squall Dark | `styles/app.css` shows selectors, declaration names and values, and a CSS custom property. | pending-manager |
+| `web-css-highlight` | Squall Light | `styles/app.css` shows selectors, declaration names and values, and a CSS custom property. | pending-manager |
+| `web-scss-highlight` | Squall Dark | `styles/theme.scss` shows `@use`, a line comment, and SCSS variables inside a nested rule. | pending-manager |
+| `web-scss-highlight` | Squall Light | `styles/theme.scss` shows `@use`, a line comment, and SCSS variables inside a nested rule. | pending-manager |
+| `web-less-highlight` | Squall Dark | `styles/legacy.less` shows the `@brand` declaration and reference, and the nested selector. | pending-manager |
+| `web-less-highlight` | Squall Light | `styles/legacy.less` shows the `@brand` declaration and reference, and the nested selector. | pending-manager |
+| `web-html-highlight` | Squall Dark | `index.html` distinguishes the doctype, tag names, attribute names and quoted values. | pending-manager |
+| `web-html-highlight` | Squall Light | `index.html` distinguishes the doctype, tag names, attribute names and quoted values. | pending-manager |
+| `web-css-diagnostics` | Squall Dark | The unknown CSS property is underlined in the editor and appears in Problems. | pending-manager |
+| `web-css-diagnostics` | Squall Light | The unknown CSS property is underlined in the editor and appears in Problems. | pending-manager |
+| `web-status-css-ready` | Squall Dark | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
+| `web-status-css-ready` | Squall Light | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
+| `web-status-not-installed` | Squall Dark | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
+| `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
+| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
+| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
+| `web-css-structure` | Squall Dark | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
+| `web-css-structure` | Squall Light | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
+| `web-html-structure` | Squall Dark | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
+| `web-html-structure` | Squall Light | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
+| `web-css-definition-chooser` | Squall Dark | F12 on the CSS selector shows the SCSS and Less targets with project-relative paths. | pending-manager |
+| `web-css-definition-chooser` | Squall Light | F12 on the CSS selector shows the SCSS and Less targets with project-relative paths. | pending-manager |
+| `web-css-completion` | Squall Dark | The completion list shows `color` and CSS properties matching `col`. | pending-manager |
+| `web-css-completion` | Squall Light | The completion list shows `color` and CSS properties matching `col`. | pending-manager |
+| `web-html-completion` | Squall Dark | The completion list shows HTML attributes on the opening `main` tag. | pending-manager |
+| `web-html-completion` | Squall Light | The completion list shows HTML attributes on the opening `main` tag. | pending-manager |
+| `web-css-hover` | Squall Dark | The hover card shows the description of `color` and a CSS example. | pending-manager |
+| `web-css-hover` | Squall Light | The hover card shows the description of `color` and a CSS example. | pending-manager |
+| `web-css-completion-live` | Squall Dark | The pinned CSS server suggests `display` in `styles/app.css`. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-css-completion-live` | Squall Light | The pinned CSS server suggests `display` in `styles/app.css`. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-color-swatches-css` | Squall Dark | Inline squares precede all ten palette values. Translucent colours and `transparent` show the checkerboard. | pending-manager |
+| `web-color-swatches-css` | Squall Light | Inline squares precede all ten palette values. Translucent colours and `transparent` show the checkerboard. | pending-manager |
+| `web-color-swatches-ts` | Squall Dark | The hex, rgba and hsl strings have inline squares. The name and the string containing a phrase are plain text. | pending-manager |
+| `web-color-swatches-ts` | Squall Light | The hex, rgba and hsl strings have inline squares. The name and the string containing a phrase are plain text. | pending-manager |
+| `web-color-picker` | Squall Dark | The picker sits beside the hex swatch. The saturation and value square, hue strip, opacity strip and hex field are visible. | pending-manager |
+| `web-color-picker` | Squall Light | The picker sits beside the hex swatch. The saturation and value square, hue strip, opacity strip and hex field are visible. | pending-manager |
+| `web-color-picker-alpha` | Squall Dark | The picker sits beside the rgba swatch. The opacity track shows the checkerboard through its translucent end. | pending-manager |
+| `web-color-picker-alpha` | Squall Light | The picker sits beside the rgba swatch. The opacity track shows the checkerboard through its translucent end. | pending-manager |
+| `web-color-picker-telex` | Squall Dark | The picker field shows underlined marked text. The editor still shows its original hex literal. | pending-manager |
+| `web-color-picker-telex` | Squall Light | The picker field shows underlined marked text. The editor still shows its original hex literal. | pending-manager |
+| `web-tailwind-completion` | Squall Dark | Tailwind suggestions with colour squares precede the primary group in an HTML class value. | pending-manager |
+| `web-tailwind-completion` | Squall Light | Tailwind suggestions with colour squares precede the primary group in an HTML class value. | pending-manager |
+| `web-tailwind-hover` | Squall Dark | The hover card shows the generated CSS for `bg-red-500/50`. | pending-manager |
+| `web-tailwind-hover` | Squall Light | The hover card shows the generated CSS for `bg-red-500/50`. | pending-manager |
+| `web-tailwind-apply-diagnostic` | Squall Dark | Problems shows a Tailwind diagnostic for conflicting `@apply` utilities. | pending-manager |
+| `web-tailwind-apply-diagnostic` | Squall Light | Problems shows a Tailwind diagnostic for conflicting `@apply` utilities. | pending-manager |
+| `web-tailwind-unknown-class` | Squall Dark | A dotted Hint underlines `bg-gren-500` in TSX and the hover card names the unknown class. | pending-manager |
+| `web-tailwind-unknown-class` | Squall Light | A dotted Hint underlines `bg-gren-500` in TSX and the hover card names the unknown class. | pending-manager |
+| `web-stylelint-problems` | Squall Dark | Stylelint underlines the long hex color and lists the `color-hex-length` warning in Problems. | pending-manager |
+| `web-stylelint-problems` | Squall Light | Stylelint underlines the long hex color and lists the `color-hex-length` warning in Problems. | pending-manager |
+| `web-stylelint-actions` | Squall Dark | The caret popup has a Stylelint section with the rule fix and the current-file fix. | pending-manager |
+| `web-stylelint-actions` | Squall Light | The caret popup has a Stylelint section with the rule fix and the current-file fix. | pending-manager |
+| `web-stylelint-live` | Squall Dark | The project-local Stylelint worker underlines the long hex color and reports it in Problems. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-stylelint-live` | Squall Light | The project-local Stylelint worker underlines the long hex color and reports it in Problems. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-html-auto-close` | Squall Dark | Typing `>` inserted the closing `section` tag and left the caret between the tags. | pending-manager |
+| `web-html-auto-close` | Squall Light | Typing `>` inserted the closing `section` tag and left the caret between the tags. | pending-manager |
+| `web-html-tag-rename` | Squall Dark | Both `menu` tag names show the linked edit highlight and one real caret remains in the opening name. | pending-manager |
+| `web-html-tag-rename` | Squall Light | Both `menu` tag names show the linked edit highlight and one real caret remains in the opening name. | pending-manager |
+| `web-emmet-html-before` | Squall Dark | The caret follows `ul>li.item*3` in HTML text. | pending-manager |
+| `web-emmet-html-before` | Squall Light | The caret follows `ul>li.item*3` in HTML text. | pending-manager |
+| `web-emmet-html` | Squall Dark | Three list items have the `item` class. The caret is inside the first item. | pending-manager |
+| `web-emmet-html` | Squall Light | Three list items have the `item` class. The caret is inside the first item. | pending-manager |
+| `web-emmet-jsx-before` | Squall Dark | The caret follows `div.foo` in JSX children. | pending-manager |
+| `web-emmet-jsx-before` | Squall Light | The caret follows `div.foo` in JSX children. | pending-manager |
+| `web-emmet-jsx` | Squall Dark | The expanded `div` uses `className="foo"` and the caret is between its tags. | pending-manager |
+| `web-emmet-jsx` | Squall Light | The expanded `div` uses `className="foo"` and the caret is between its tags. | pending-manager |
+| `web-emmet-css` | Squall Dark | The `m10` abbreviation expanded to `margin: 10px;` inside the rule. | pending-manager |
+| `web-emmet-css` | Squall Light | The `m10` abbreviation expanded to `margin: 10px;` inside the rule. | pending-manager |
+| `web-emmet-error` | Squall Dark | The notice shows the parse error for `div>>`. | pending-manager |
+| `web-emmet-error` | Squall Light | The notice shows the parse error for `div>>`. | pending-manager |

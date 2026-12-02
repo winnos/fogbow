@@ -2,6 +2,8 @@ use tempest_emmet::{EmmetError, Expansion, Options, Syntax, expand};
 
 #[path = "emmet/css.rs"]
 mod css;
+#[path = "emmet/extract.rs"]
+mod extract;
 #[path = "emmet/html.rs"]
 mod html;
 #[path = "emmet/invalid.rs"]

@@ -307,13 +307,13 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
                         .await;
                 }
-                cx.update(|window, cx| {
+                cx.update(|window, _| {
                     begin_scroll(
                         window,
                         view.clone(),
                         Some(horizontal),
                         scene == "perf-busy",
-                        cx,
+                        SCROLL_DURATION,
                     )
                 })
                 .ok();
@@ -536,8 +536,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
                         .await;
                 }
-                cx.update(|window, cx| begin_scroll(window, view.clone(), None, false, cx))
-                    .ok();
+                cx.update(|window, _| {
+                    begin_scroll(window, view.clone(), None, false, SCROLL_DURATION)
+                })
+                .ok();
                 cx.background_executor()
                     .timer(Duration::from_millis(10_100))
                     .await;
@@ -773,17 +775,27 @@ mod diagnostic_tests {
     }
 }
 
+const SCROLL_DURATION: Duration = Duration::from_secs(10);
+
 fn begin_scroll(
     window: &mut Window,
     view: Entity<Foundation>,
     editor: Option<bool>,
     request_definition: bool,
-    _cx: &mut App,
+    duration: Duration,
 ) {
     let start = Instant::now();
     let at = measurement::at(start);
-    measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
-    scroll_frame(window, view, start, editor, request_definition, None);
+    measurement::record(|m| m.scroll_window = Some((at, at + duration.as_secs_f64() * 1_000.)));
+    scroll_frame(
+        window,
+        view,
+        start,
+        editor,
+        request_definition,
+        duration,
+        None,
+    );
 }
 fn scroll_frame(
     window: &mut Window,
@@ -791,17 +803,19 @@ fn scroll_frame(
     start: Instant,
     editor: Option<bool>,
     request_definition: bool,
+    duration: Duration,
     fold_origin: Option<f32>,
 ) {
     window.on_next_frame(move |window, cx| {
         require_foreground(window);
-        let elapsed = start.elapsed().as_secs_f32();
-        if elapsed >= 10. {
+        let elapsed = start.elapsed();
+        if elapsed >= duration {
             if request_definition {
                 fail("ready connection for pending definition");
             }
             return;
         }
+        let elapsed = elapsed.as_secs_f32();
         let requested = request_definition
             && view.update(cx, |view, cx| {
                 if !view.language_server_ready() {
@@ -840,6 +854,7 @@ fn scroll_frame(
                 start,
                 editor,
                 request_definition && !requested,
+                duration,
                 fold_origin,
             );
         }
@@ -977,6 +992,7 @@ async fn run_fold(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) 
             start,
             Some(false),
             false,
+            SCROLL_DURATION,
             Some(scroll),
         );
     })
@@ -3621,6 +3637,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-power-save" => Some(run_power_save),
         "perf-postfix" => Some(run_postfix),
         "perf-safe-delete" => Some(run_safe_delete),
+        "perf-web" => Some(run_web),
         _ => None,
     }
 }
@@ -5294,4 +5311,229 @@ fn run_safe_delete<'a>(
         })
         .expect("Safe Delete perf shutdown");
     })
+}
+
+fn run_web<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.open_perf_web_css(cx))
+                .unwrap_or_else(|| fail("the prepared web project"));
+        })
+        .expect("web perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            Foundation::perf_web_css_ready,
+            "a highlighted perf/large.css frame (run fixtures/web-sample/prepare.sh first)",
+        )
+        .await;
+        // Debug builds can submit 300 frames before 300 distinct swatch
+        // viewports have moved. Keep the release scroll window at ten seconds.
+        let scroll_duration = if cfg!(debug_assertions) {
+            Duration::from_secs(15)
+        } else {
+            SCROLL_DURATION
+        };
+        cx.update(|window, cx| {
+            view.read(cx)
+                .start_perf_swatch_scroll()
+                .unwrap_or_else(|| fail("web swatch scroll measurement"));
+            begin_scroll(window, view.clone(), Some(false), false, scroll_duration);
+        })
+        .expect("web scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + scroll_duration + Duration::from_secs(1),
+            |_| {
+                tempest_ui::web_perf::css_scroll_complete()
+                    && tempest_ui::web_perf::swatch_scroll_complete()
+            },
+            "300 submitted CSS scroll frames with visible swatches",
+        )
+        .await;
+        tempest_ui::web_perf::measure_structure_and_index(view, cx)
+            .await
+            .unwrap_or_else(|reason| fail(reason));
+        measure_web_swatch_keys(view, cx).await;
+        measure_web_picker_drag(view, cx).await;
+        measure_web_tailwind_completion(view, cx).await;
+        tempest_ui::web_perf::measure_html_tag_keys(view, cx)
+            .await
+            .unwrap_or_else(|reason| fail(reason));
+        tempest_ui::web_perf::measure_emmet_tabs(view, cx)
+            .await
+            .unwrap_or_else(|reason| fail(reason));
+        cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
+    })
+}
+
+async fn measure_web_swatch_keys(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::{state::measurement::InlayReadings, web_perf};
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| view.prepare_perf_swatch_typing(window, cx))
+            .unwrap_or_else(|| fail("a visible CSS colour literal for typing"));
+    })
+    .expect("web swatch typing window");
+    for index in 0..InlayReadings::KEY_SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                owner
+                    .read(cx)
+                    .request_perf_swatch_key()
+                    .unwrap_or_else(|| fail("web swatch keystroke measurement"));
+                let key = if index.is_multiple_of(2) {
+                    "9"
+                } else {
+                    "backspace"
+                };
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            });
+            window.refresh();
+        })
+        .expect("web swatch typing window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| web_perf::swatch_keys_submitted() > index,
+            &format!(
+                "submitted CSS keystroke {} with visible swatches",
+                index + 1
+            ),
+        )
+        .await;
+    }
+    web_perf::finish_perf_swatches().unwrap_or_else(|reason| fail(reason));
+}
+
+async fn measure_web_picker_drag(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use gpui::{MouseMoveEvent, MouseUpEvent, point};
+    use tempest_ui::web_perf::{PICKER_DRAG_SAMPLES, picker_drag_frames_submitted};
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.prepare_perf_picker_drag(window, cx))
+            .unwrap_or_else(|| fail("a visible CSS swatch for the picker drag"));
+    })
+    .expect("web picker window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |view| view.perf_picker_hue_bounds().is_some(),
+        "a painted hue slider",
+    )
+    .await;
+    for index in 0..PICKER_DRAG_SAMPLES {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            let track = view
+                .read(cx)
+                .perf_picker_hue_bounds()
+                .unwrap_or_else(|| fail("a painted hue slider"));
+            let ratio = if index.is_multiple_of(2) { 0.75 } else { 0.25 };
+            let position = point(track.left() + track.size.width * ratio, track.center().y);
+            let event = if index == 0 {
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            } else {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                })
+            };
+            window.dispatch_event(event, cx);
+            if index + 1 == PICKER_DRAG_SAMPLES {
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+        })
+        .expect("web picker drag window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| picker_drag_frames_submitted() > index,
+            "a submitted hue drag frame",
+        )
+        .await;
+    }
+}
+
+async fn measure_web_tailwind_completion(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    use tempest_ui::web_perf::{TAILWIND_ROWS, measure_tailwind_scroll};
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.prepare_perf_tailwind_completion(window, cx)
+        });
+    })
+    .expect("Tailwind completion window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(10),
+        |view| {
+            view.completion_state()
+                .is_some_and(|state| state.visible && state.item_count == TAILWIND_ROWS)
+        },
+        "a submitted Tailwind completion list of 20,000 colour items",
+    )
+    .await;
+    for key in 0..100 {
+        cx.update(|window, _| completion_frame(window, view.clone(), 1, key))
+            .expect("Tailwind completion filter window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                measurement::record(|m| m.completion_phases[1].samples.len() > key).unwrap_or(false)
+            },
+            "a filtered Tailwind completion frame",
+        )
+        .await;
+    }
+    if !measurement::record(|m| {
+        m.completion_phase = None;
+        m.finish_completion_phase(1) && m.completion_phases[1].item_count == TAILWIND_ROWS
+    })
+    .unwrap_or(false)
+    {
+        fail("100 valid submitted filter frames for the 20,000-row Tailwind list");
+    }
+    measure_tailwind_scroll(view, cx)
+        .await
+        .unwrap_or_else(|reason| fail(reason));
+}
+
+#[test]
+fn the_in_memory_driver_routes_perf_web_to_its_workload() {
+    let scene = tempest_ui::state::scenes::find("perf-web").unwrap();
+    assert_eq!(scene.steps, &[tempest_ui::state::scenes::Step::ShowShell]);
+    let run = in_memory_workload(scene.name).expect("web perf driver");
+    assert!(std::ptr::fn_addr_eq(run, run_web as InMemoryWorkload));
 }

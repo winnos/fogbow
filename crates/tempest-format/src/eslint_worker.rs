@@ -22,7 +22,7 @@ use crate::{
     trimmed_edit,
 };
 
-mod transport;
+pub(crate) mod transport;
 use transport::Transport;
 
 const SCRIPT: &str = include_str!("eslint_worker.js");
@@ -152,7 +152,7 @@ struct WireRequest<'a> {
 }
 
 #[derive(Debug, Deserialize)]
-struct WireReply {
+pub(crate) struct WireReply {
     id: u64,
     #[serde(default)]
     ready: bool,
@@ -160,6 +160,14 @@ struct WireReply {
     output: Option<String>,
     messages: Option<Vec<Message>>,
     style: Option<EslintStyle>,
+}
+
+impl transport::Reply for WireReply {
+    const TOOL: &str = "ESLint";
+
+    fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 #[derive(Clone, Copy)]

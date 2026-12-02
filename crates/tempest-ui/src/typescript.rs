@@ -18,6 +18,9 @@ pub(crate) enum SettingWrite {
     ServerMemory,
     InlineAuthor,
     Postfix,
+    TailwindUnknownClass,
+    StylelintEnabled,
+    Emmet,
 }
 
 impl Foundation {
@@ -116,6 +119,12 @@ impl Foundation {
                             "Finish saving the settings tab before changing the inline author hint.",
                         SettingWrite::Postfix =>
                             "Finish saving the settings tab before changing postfix templates.",
+                        SettingWrite::TailwindUnknownClass =>
+                            "Finish saving the settings tab before changing Tailwind hints.",
+                        SettingWrite::StylelintEnabled =>
+                            "Finish saving the settings tab before changing Stylelint.",
+                        SettingWrite::Emmet =>
+                            "Finish saving the settings tab before changing Emmet.",
                     }.into(),
                 ));
             }
@@ -161,6 +170,18 @@ impl Foundation {
                     SettingWrite::Postfix => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Toggle the template again to use the current settings."
+                    }
+                    SettingWrite::TailwindUnknownClass => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Tailwind hints again to use the current settings."
+                    }
+                    SettingWrite::StylelintEnabled => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Stylelint again to use the current settings."
+                    }
+                    SettingWrite::Emmet => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Emmet again to use the current settings."
                     }
                 }
                 .to_owned();

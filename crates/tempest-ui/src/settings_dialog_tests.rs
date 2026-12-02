@@ -795,3 +795,41 @@ fn postfix_settings_append_their_group_and_persist_keyboard_toggles(cx: &mut Tes
     work.keys("space escape");
     assert!(work.read(|view, _| view.settings.postfix_enabled));
 }
+
+#[gpui::test]
+fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+    let group = work.bounds("settings-languages-group").unwrap();
+    let typescript = work.bounds("settings-typescript-server").unwrap();
+    let web = work.bounds("settings-web-languages").unwrap();
+    assert_eq!(group.bottom(), typescript.top());
+    assert_eq!(typescript.bottom(), web.top());
+    let editor = work.bounds("settings-editor-group").unwrap();
+    let code_style = work.bounds("settings-code-style").unwrap();
+    assert_eq!(editor.bottom(), code_style.top());
+    assert_eq!(code_style.bottom(), group.top());
+    let version_control = work.bounds("settings-version-control-group").unwrap();
+    assert_eq!(web.bottom(), version_control.top());
+    let version_control_page = work.bounds("settings-version-control").unwrap();
+    let completion = work.bounds("settings-completion-group").unwrap();
+    assert_eq!(version_control_page.bottom(), completion.top());
+    let postfix = work.bounds("settings-postfix-templates").unwrap();
+    assert_eq!(completion.bottom(), postfix.top());
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-typescript-server").is_none());
+    assert!(work.bounds("settings-web-languages").is_none());
+    assert!(work.bounds("settings-code-style").is_some());
+    assert!(work.bounds("settings-version-control").is_some());
+    work.click("settings-languages-group");
+    work.click("settings-web-languages");
+    assert!(work.bounds("settings-web-languages-page").is_some());
+    work.read(|view, _| {
+        assert_eq!(
+            view.settings_dialog.as_ref().unwrap().page,
+            Page::WebLanguages
+        );
+        assert!(view.text_target().is_none());
+    });
+}

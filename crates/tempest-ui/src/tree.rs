@@ -39,6 +39,7 @@ pub enum TreeScene {
     Stress,
     LongName,
     ReactSource(&'static str),
+    Web(&'static str),
 }
 #[derive(Default)]
 struct RowText {
@@ -105,6 +106,9 @@ pub(crate) struct PackageManifestChanged;
 
 pub(crate) struct ProjectFilesChanged(pub Arc<[tempest_project::ProjectChange]>);
 impl EventEmitter<ProjectFilesChanged> for ProjectTree {}
+
+pub(crate) struct TailwindInputsRescan;
+impl EventEmitter<TailwindInputsRescan> for ProjectTree {}
 
 impl EventEmitter<StyleConfigChanged> for ProjectTree {}
 
@@ -344,11 +348,15 @@ impl ProjectTree {
             return;
         }
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
-        match ProjectWatcher::new(&self.root, move |event| {
-            #[cfg(test)]
-            probe.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let _ = sender.unbounded_send(event);
-        }) {
+        match ProjectWatcher::with_local_input(
+            &self.root,
+            Some(crate::state::tailwind::SERVER),
+            move |event| {
+                #[cfg(test)]
+                probe.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = sender.unbounded_send(event);
+            },
+        ) {
             Ok(watcher) => self.watcher = Some(watcher),
             Err(error) => {
                 eprintln!("tempest-project-tree: could not start watcher: {error}");
@@ -372,7 +380,19 @@ impl ProjectTree {
         event: Result<ProjectEvent, WatchError>,
         cx: &mut Context<Self>,
     ) {
+        if let Ok(ProjectEvent::Changes(changes)) = &event
+            && let [change] = changes.as_slice()
+            && change.path == Path::new(crate::state::tailwind::SERVER)
+        {
+            cx.emit(crate::tailwind::LocalTailwindInstallChanged(change.clone()));
+            return;
+        }
         // A rescan and the watcher's ready signal carry no changed paths.
+        if matches!(&event, Ok(ProjectEvent::Rescan))
+            || matches!(&event, Ok(ProjectEvent::Changes(changes)) if changes.is_empty())
+        {
+            cx.emit(TailwindInputsRescan);
+        }
         if let Ok(ProjectEvent::Changes(changes)) = &event
             && !changes.is_empty()
         {
@@ -383,6 +403,14 @@ impl ProjectTree {
                 if changes.iter().any(|change| change.path.file_name().is_some_and(|name| name == "package.json")))
         {
             cx.emit(PackageManifestChanged);
+        }
+        if matches!(&event, Ok(ProjectEvent::Rescan))
+            || matches!(&event, Ok(ProjectEvent::Changes(changes)) if changes.iter().any(|change| {
+                change.path.file_name().and_then(|name| name.to_str())
+                    .is_some_and(tempest_format::is_stylelint_config)
+            }))
+        {
+            cx.emit(crate::stylelint::ConfigChanged);
         }
         match &event {
             Ok(ProjectEvent::Rescan) => cx.emit(StyleConfigChanged::ALL),
@@ -783,6 +811,20 @@ impl ProjectTree {
                 }
             }
             None => (),
+            Some(TreeScene::Web(file)) => {
+                let relative = Path::new(file);
+                if let Some(parent) = relative.parent().and_then(Path::to_str)
+                    && !parent.is_empty()
+                    && !self.expand_path(parent, cx)
+                {
+                    return;
+                }
+                let Some(key) = self.state.key_for_path(&self.root.join(relative)) else {
+                    return;
+                };
+                self.state.select(key);
+                self.scene_ready = true;
+            }
         }
     }
     fn file_icon(path: &Path, a: &ThemeAdapter) -> (&'static str, crate::state::theme::Color) {

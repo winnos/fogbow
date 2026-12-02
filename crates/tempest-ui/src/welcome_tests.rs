@@ -461,7 +461,7 @@ fn a_repository_cloned_from_the_welcome_screen_opens_in_the_window(cx: &mut Test
 }
 
 #[gpui::test]
-fn visual_finding_c1_welcome_status_has_no_project_status(cx: &mut TestAppContext) {
+fn welcome_status_has_no_project_status(cx: &mut TestAppContext) {
     let mut work = Workbench::new(cx, &["tiếng"]);
     for state in ["welcome", "welcome-search", "welcome-empty"] {
         if state == "welcome-search" {
@@ -478,7 +478,7 @@ fn visual_finding_c1_welcome_status_has_no_project_status(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn visual_finding_c2_welcome_identity_and_empty_action(cx: &mut TestAppContext) {
+fn welcome_identity_and_empty_action(cx: &mut TestAppContext) {
     let mut work = Workbench::new(cx, &[]);
     let message = work.visual.debug_bounds("welcome-empty").unwrap();
     let primary = work.visual.debug_bounds("welcome-open-folder").unwrap();

@@ -306,7 +306,10 @@ impl Document {
         } else {
             DocumentEdit::Transaction(transaction)
         };
-        let records = self.apply(edit, kind, now)?;
+        let records = match edit {
+            DocumentEdit::Transaction(tx) => self.apply_tag_edit(tx, kind, now)?,
+            _ => self.apply(edit, kind, now)?,
+        };
         self.rewrap_column(&transaction.selections_before);
         Ok(records)
     }

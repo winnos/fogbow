@@ -143,7 +143,12 @@
     "annotate.age-2": "#355E86",
     "annotate.age-3": "#406487",
     "annotate.age-4": "#47688A",
-    "annotate.age-5": "#4D6C8D"
+    "annotate.age-5": "#4D6C8D",
+    "editor.swatch.border": "#656F83",
+    "editor.swatch.checker-light": "#F3F5FA",
+    "editor.swatch.checker-dark": "#AEB7C7",
+    "color-picker.light": "#FFFFFF",
+    "color-picker.dark": "#000000"
   },
   "syntax": {
     "keyword": {

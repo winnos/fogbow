@@ -98,26 +98,61 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if self.start_web_definition(cx) {
+            return true;
+        }
+        self.go_to_server_definition(cx)
+    }
+
+    pub(crate) fn go_to_server_definition(&mut self, cx: &mut Context<Self>) -> bool {
         self.sync_language_server(cx);
-        let connection = self.lsp_status.connection.as_ref().unwrap();
-        let Some(request) = self
-            .navigation
-            .request(&self.documents, connection.generation)
-        else {
+        let Some(id) = self.documents.active else {
             return false;
         };
-        let doc = self.documents.active().unwrap();
+        let stylesheet = self
+            .documents
+            .get(id)
+            .is_some_and(|doc| tempest_syntax::css_index::is_stylesheet(&doc.path));
+        if stylesheet {
+            self.sync_web_document_for_action(id, cx);
+        }
+        let Some(doc) = self.documents.get(id) else {
+            return false;
+        };
+        let (session, connection, key, generation) = if stylesheet {
+            let Some((session, connection, key, _)) = self.web_document_server(id) else {
+                return false;
+            };
+            if !connection.capabilities.definition {
+                return false;
+            }
+            (session, connection, key, u64::from(connection.process_id))
+        } else {
+            let Some((session, connection)) = self
+                .lsp_session
+                .as_ref()
+                .zip(self.lsp_status.connection.as_ref())
+            else {
+                return false;
+            };
+            let Some(key) = doc.key().filter(|key| {
+                self.lsp_attached.get(&doc.id) == Some(*key) && doc.server_snapshot().is_some()
+            }) else {
+                return false;
+            };
+            (session, connection, key, connection.generation)
+        };
         let (reply, incoming) = tokio::sync::oneshot::channel();
-        self.lsp_session
-            .as_ref()
-            .unwrap()
-            .send(Command::Definition {
-                key: doc.key().unwrap().clone(),
-                byte: doc.selections.selections[0].head,
-                version: doc.version,
-                generation: request.generation,
-                reply,
-            });
+        session.send(Command::Definition {
+            key: key.clone(),
+            byte: doc.selections.selections[0].head,
+            version: doc.version,
+            generation: connection.generation,
+            reply,
+        });
+        let Some(request) = self.navigation.request(&self.documents, generation) else {
+            return false;
+        };
         self.definition_pending += 1;
         let measured = crate::measurement::record(|m| {
             m.definition_requests
@@ -373,8 +408,25 @@ impl Foundation {
             && self.navigation.current(
                 request,
                 &self.documents,
-                self.lsp_status.connection.as_ref().map(|c| c.generation),
+                self.definition_generation(request),
             )
+    }
+    pub(crate) fn definition_generation(&self, request: &Request) -> Option<u64> {
+        if request.generation == crate::web_definition::LOCAL_DEFINITION_GENERATION {
+            self.canonical_file_operation_root
+                .as_ref()
+                .map(|_| request.generation)
+        } else if let Some(doc) = self.documents.active()
+            && tempest_syntax::css_index::is_stylesheet(&doc.path)
+        {
+            self.web_document_server(doc.id)
+                .map(|(_, connection, _, _)| u64::from(connection.process_id))
+        } else {
+            self.lsp_status
+                .connection
+                .as_ref()
+                .map(|connection| connection.generation)
+        }
     }
     pub(crate) fn activate_configured_navigation(
         &mut self,

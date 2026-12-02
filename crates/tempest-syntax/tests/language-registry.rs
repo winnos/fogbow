@@ -17,6 +17,11 @@ fn language_for_path_maps_all_m1_extensions() {
         ("mjs", "javascript", "javascript"),
         ("cjs", "javascript", "javascript"),
         ("json", "json", "json"),
+        ("css", "css", "css"),
+        ("scss", "scss", "scss"),
+        ("less", "less", "less"),
+        ("html", "html", "html"),
+        ("htm", "html", "html"),
     ] {
         let language = language_for_path(format!("Dự án thử/source.d.{extension}")).unwrap();
         assert_eq!(language.id, id, "{extension}");
@@ -34,11 +39,11 @@ fn language_for_path_maps_all_m1_extensions() {
 
 #[test]
 fn every_registered_highlight_query_compiles() {
-    assert_eq!(languages().len(), 6);
+    assert_eq!(languages().len(), 10);
     for language in languages() {
         let query = Query::new(&language.grammar, &language.highlight_query).unwrap();
         assert!(query.capture_names().contains(&"string"), "{}", language.id);
-        if !is_json_family(language.id) {
+        if !is_json_family(language.id) && language.id != "html" {
             assert!(
                 query.capture_names().contains(&"keyword"),
                 "{}",
@@ -88,8 +93,13 @@ fn server_definitions_are_plain_lists_and_json_has_no_server() {
         } else {
             assert_eq!(language.servers.len(), 1);
             let server = language.servers[0];
-            assert_eq!(server.id, "typescript-language-server");
-            assert_eq!(server.command, "typescript-language-server");
+            let expected = match language.id {
+                "css" | "scss" | "less" => "vscode-css-language-server",
+                "html" => "vscode-html-language-server",
+                _ => "typescript-language-server",
+            };
+            assert_eq!(server.id, expected);
+            assert_eq!(server.command, expected);
             assert_eq!(server.args, ["--stdio"]);
         }
     }
@@ -117,6 +127,8 @@ fn comment_tokens_follow_languages_and_only_the_approved_json_paths() {
         ".eslintrc.json",
         ".babelrc",
         ".tempest/run.json",
+        "a.scss",
+        "a.less",
     ] {
         let tokens = comment_tokens_for_path(path, None).unwrap();
         assert_eq!(
@@ -140,6 +152,9 @@ fn comment_tokens_follow_languages_and_only_the_approved_json_paths() {
         "a.txt",
         ".prettierrc",
         ".tempest/http-env.json",
+        "a.css",
+        "a.html",
+        "a.htm",
     ] {
         assert!(comment_tokens_for_path(path, None).is_none(), "{path}");
     }

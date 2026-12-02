@@ -36,3 +36,5 @@ pub mod crash;
 pub mod configuration;
 
 pub mod signature_edits;
+
+pub mod web;

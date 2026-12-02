@@ -31,6 +31,7 @@ pub enum SettingType {
     Semicolons,
     TrailingCommas,
     ImportPathStyle,
+    TailwindUnknownClass,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -151,7 +152,7 @@ settings_schema! {
     prettier_enabled: bool, "prettier.enabled", Boolean, true, None, "Use the project's Prettier for Reformat Code and on-save reformat when the project declares it.";
     actions_on_save_optimize_imports: bool, "actionsOnSave.optimizeImports", Boolean, false, None, "Organize imports when saving with ⌘S.";
     actions_on_save_eslint_fix: bool, "actionsOnSave.eslintFix", Boolean, false, None, "Apply ESLint fixes when saving with ⌘S.";
-    actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat with Prettier or the TypeScript formatter when saving with ⌘S.";
+    actions_on_save_reformat: bool, "actionsOnSave.reformat", Boolean, false, None, "Reformat JavaScript and TypeScript with Prettier or the TypeScript formatter when saving with ⌘S.";
     json_schemas: SchemaMappings, "json.schemas", Object, SchemaMappings::default(), None, "Map file globs to JSON Schemas in priority order.";
     breadcrumbs_enabled: bool, "editor.breadcrumbs.enabled", Boolean, true, None, "Show the current TypeScript or JavaScript symbol path beside the editor.";
     breadcrumbs_placement: BreadcrumbsPlacement, "editor.breadcrumbs.placement", BreadcrumbsPlacement, BreadcrumbsPlacement::Bottom, None, "Place the breadcrumb strip at the bottom or top of the editor.";
@@ -180,6 +181,12 @@ settings_schema! {
     git_annotate_inline_author: bool, "git.annotate.inlineAuthor", Boolean, false, None, "Show the author, date and subject of the caret line after its end.";
     postfix_enabled: bool, "editor.postfix.enabled", Boolean, true, None, "Offer postfix templates in JavaScript and TypeScript completion.";
     postfix_disabled: String, "editor.postfix.disabled", String, String::new(), None, "Postfix template keys to disable, separated by semicolons.";
+    actions_on_save_reformat_web: bool, "actionsOnSave.reformatWeb", Boolean, false, None, "Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S.";
+    tailwind_unknown_class: super::tailwind_unknown::Lint, "tailwind.lint.unknownClass", TailwindUnknownClass, super::tailwind_unknown::Lint::Hint, None, "Show hints for unknown Tailwind classes, or turn the check off.";
+    stylelint_enabled: bool, "stylelint.enabled", Boolean, true, None, "Run the project’s Stylelint automatically for CSS, SCSS and Less.";
+    actions_on_save_stylelint_fix: bool, "actionsOnSave.stylelintFix", Boolean, false, None, "Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S.";
+    emmet_enabled: bool, "emmet.enabled", Boolean, true, None, "Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less.";
+    emmet_jsx: bool, "emmet.jsx", Boolean, true, None, "Expand Emmet abbreviations with Tab in JSX and TSX.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -433,6 +440,12 @@ mod tests {
             "git.annotate.inlineAuthor",
             "editor.postfix.enabled",
             "editor.postfix.disabled",
+            "actionsOnSave.reformatWeb",
+            "tailwind.lint.unknownClass",
+            "stylelint.enabled",
+            "actionsOnSave.stylelintFix",
+            "emmet.enabled",
+            "emmet.jsx",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

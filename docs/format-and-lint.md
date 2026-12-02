@@ -106,8 +106,12 @@ After ESLint stops following a second crash, the status bar shows the reason.
 
 ## Reformat Code
 
-Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript or
-TypeScript editor. One Undo restores the original text.
+Press ⌥⌘L or choose **Edit → Reformat Code** in a writable JavaScript,
+TypeScript, CSS, SCSS, Less or HTML editor. One Undo restores the original text.
+
+For CSS, SCSS, Less and HTML, Tempest uses declared Prettier first, then the
+primary CSS or HTML language server when Prettier is disabled or undeclared.
+The server needs range formatting support to reformat a selection.
 
 The TypeScript formatter requires a ready server. With a selection, Tempest
 applies only edits inside the selection. The formatter receives the effective
@@ -129,11 +133,13 @@ step as the text changes. An ignored file stays unchanged.
 Prettier requires a trusted project, Node.js on PATH and an installed
 project-local Prettier. When Prettier is unavailable or fails, Tempest keeps
 the buffer unchanged and shows the reason in the status bar. Set
-`prettier.enabled` to false to use the TypeScript formatter instead.
+`prettier.enabled` to false to use the primary language server's formatter.
 
 The editor's [actions on save](settings.md#actions-on-save) share the editor's
 Optimize Imports, ESLint worker and formatter entry points. The
 `tempest-format::run_on_save` helper described above is a separate library API.
+CSS, SCSS, Less and HTML reformat on ⌘S when `actionsOnSave.reformatWeb` is on.
+This setting defaults to off.
 
 The status bar shows the current step and its position, such as
 `Save: Reformat (3/4)`. Click × to skip the remaining tool steps.
@@ -200,3 +206,33 @@ folder, the page shows why Prettier and ESLint configuration was skipped.
 During a refresh, the page marks the previous values as refreshing. It shows
 settings and defaults until the first resolution. The trailing-comma row
 identifies the TypeScript formatter’s limitation.
+
+## Stylelint
+
+In a trusted project that declares Stylelint and has a local
+`node_modules/.bin/stylelint`, Tempest lints CSS, SCSS and Less on open, on
+save and after a short pause while editing. Node.js must be on PATH. Tempest
+looks from the file's directory to the project root for the nearest
+`.stylelintrc`, `.stylelintrc.*`, `stylelint.config.*` or `stylelint` field in
+`package.json`. Stylelint applies the project's rules, custom syntax and
+ignore settings.
+
+Warnings and errors appear in the editor and in Problems with the Stylelint
+rule as their code. If Stylelint reports a `CssSyntaxError`, for example when
+SCSS needs a project-defined `customSyntax`, Tempest shows the error at the
+range Stylelint reports.
+
+Turn automatic linting off with **Enable Stylelint** in **Settings → Web
+Languages** (`stylelint.enabled`). Power Save Mode stops the worker and clears
+its diagnostics. Tempest lints open stylesheets once when Power Save ends.
+
+Press ⌥↵ on a warning to open the **Stylelint** section of the context
+actions popup. `Stylelint: Fix <rule>` applies the edit supplied for that
+warning when your installed Stylelint provides it. Choose **Stylelint: Fix
+current file** or run **Fix All Stylelint Problems** from the Command Palette
+to apply all available fixes for the current file in one undo step.
+
+Set `actionsOnSave.stylelintFix` to `true` to apply Stylelint fixes on ⌘S. The
+setting defaults to `false`. The save pipeline runs Stylelint before web
+reformatting. With Stylelint enabled, explicit fixes and fixes on save remain
+available in Power Save Mode.

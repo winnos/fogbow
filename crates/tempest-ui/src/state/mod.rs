@@ -226,3 +226,20 @@ pub mod change_signature;
 pub mod safe_delete;
 
 pub mod react_refactor;
+
+pub mod web_scenes;
+
+pub(crate) mod web_lsp;
+
+pub mod css_definitions;
+
+pub(crate) mod color_swatches;
+
+pub(crate) mod color_picker;
+
+pub(crate) mod tailwind;
+pub mod tailwind_unknown;
+
+pub(crate) mod stylelint;
+
+pub(crate) mod html_tags;

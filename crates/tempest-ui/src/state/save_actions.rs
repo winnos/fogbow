@@ -1,4 +1,5 @@
 use std::time::Duration;
+use tempest_lsp::web::ServerKind;
 
 use super::settings::Settings;
 
@@ -6,12 +7,13 @@ use super::settings::Settings;
 pub(crate) enum Step {
     OptimizeImports,
     EslintFix,
+    StylelintFix,
     Reformat,
     Cleanup,
 }
 
 impl Step {
-    pub(crate) fn plan(settings: &Settings) -> Vec<Self> {
+    pub(crate) fn plan(settings: &Settings, web: Option<ServerKind>) -> Vec<Self> {
         let mut steps = Vec::new();
         if settings.actions_on_save_optimize_imports {
             steps.push(Self::OptimizeImports);
@@ -19,10 +21,18 @@ impl Step {
         if settings.actions_on_save_eslint_fix {
             steps.push(Self::EslintFix);
         }
-        if settings.actions_on_save_reformat {
+        if web == Some(ServerKind::Css) && settings.actions_on_save_stylelint_fix {
+            steps.push(Self::StylelintFix);
+        }
+        let reformat = if web.is_some() {
+            settings.actions_on_save_reformat_web
+        } else {
+            settings.actions_on_save_reformat
+        };
+        if reformat {
             steps.push(Self::Reformat);
         }
-        if !steps.is_empty() {
+        if !steps.is_empty() || settings.actions_on_save_reformat {
             steps.push(Self::Cleanup);
         }
         steps
@@ -63,30 +73,41 @@ mod tests {
 
     #[test]
     fn the_plan_filters_disabled_steps_and_puts_cleanup_last() {
-        assert!(Step::plan(&Settings::default()).is_empty());
-        for bits in 0..8 {
+        assert!(Step::plan(&Settings::default(), Some(ServerKind::Css)).is_empty());
+        use Step::{Cleanup, EslintFix, OptimizeImports, Reformat, StylelintFix};
+        let expected: [&[Step]; 16] = [
+            &[],
+            &[OptimizeImports, Cleanup],
+            &[EslintFix, Cleanup],
+            &[OptimizeImports, EslintFix, Cleanup],
+            &[Reformat, Cleanup],
+            &[OptimizeImports, Reformat, Cleanup],
+            &[EslintFix, Reformat, Cleanup],
+            &[OptimizeImports, EslintFix, Reformat, Cleanup],
+            &[StylelintFix, Cleanup],
+            &[OptimizeImports, StylelintFix, Cleanup],
+            &[EslintFix, StylelintFix, Cleanup],
+            &[OptimizeImports, EslintFix, StylelintFix, Cleanup],
+            &[StylelintFix, Reformat, Cleanup],
+            &[OptimizeImports, StylelintFix, Reformat, Cleanup],
+            &[EslintFix, StylelintFix, Reformat, Cleanup],
+            &[OptimizeImports, EslintFix, StylelintFix, Reformat, Cleanup],
+        ];
+        for (bits, steps) in expected.iter().enumerate() {
             let settings = Settings {
                 actions_on_save_optimize_imports: bits & 1 != 0,
                 actions_on_save_eslint_fix: bits & 2 != 0,
                 actions_on_save_reformat: bits & 4 != 0,
+                actions_on_save_reformat_web: bits & 4 != 0,
+                actions_on_save_stylelint_fix: bits & 8 != 0,
                 ..Settings::default()
             };
-            let expected = [
-                vec![],
-                vec![Step::OptimizeImports, Step::Cleanup],
-                vec![Step::EslintFix, Step::Cleanup],
-                vec![Step::OptimizeImports, Step::EslintFix, Step::Cleanup],
-                vec![Step::Reformat, Step::Cleanup],
-                vec![Step::OptimizeImports, Step::Reformat, Step::Cleanup],
-                vec![Step::EslintFix, Step::Reformat, Step::Cleanup],
-                vec![
-                    Step::OptimizeImports,
-                    Step::EslintFix,
-                    Step::Reformat,
-                    Step::Cleanup,
-                ],
-            ];
-            assert_eq!(Step::plan(&settings), expected[bits]);
+            assert_eq!(Step::plan(&settings, Some(ServerKind::Css)), *steps);
+            assert_eq!(
+                Step::plan(&settings, Some(ServerKind::Html)),
+                expected[bits & 7]
+            );
+            assert_eq!(Step::plan(&settings, None), expected[bits & 7]);
         }
     }
 }

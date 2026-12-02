@@ -62,6 +62,48 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let web_scenes = concat!(
+        "web-css-highlight\n",
+        "web-scss-highlight\n",
+        "web-less-highlight\n",
+        "web-html-highlight\n",
+        "perf-web\n",
+        "web-css-diagnostics\n",
+        "web-status-css-ready\n",
+        "web-status-not-installed\n",
+        "web-settings-languages\n",
+        "web-css-structure\n",
+        "web-html-structure\n",
+        "web-css-definition-chooser\n",
+        "web-css-completion\n",
+        "web-html-completion\n",
+        "web-css-hover\n",
+        "web-css-completion-live\n",
+        "web-color-swatches-css\n",
+        "web-color-swatches-ts\n",
+        "web-color-picker\n",
+        "web-color-picker-alpha\n",
+        "web-color-picker-telex\n",
+        "web-tailwind-completion\n",
+        "web-tailwind-hover\n",
+        "web-tailwind-apply-diagnostic\n",
+        "web-tailwind-unknown-class\n",
+        "web-stylelint-problems\n",
+        "web-stylelint-actions\n",
+        "web-stylelint-live\n",
+        "web-html-auto-close\n",
+        "web-html-tag-rename\n",
+        "web-emmet-html-before\n",
+        "web-emmet-html\n",
+        "web-emmet-jsx-before\n",
+        "web-emmet-jsx\n",
+        "web-emmet-css\n",
+        "web-emmet-error\n",
+    );
+    assert!(output.stdout.ends_with(web_scenes.as_bytes()));
+    output
+        .stdout
+        .truncate(output.stdout.len() - web_scenes.len());
     let refactor_gen_scenes = b"surround-popup-ts\nsurround-popup-tsx\nsurround-jsx-linked\npostfix-popup\npostfix-chooser\nsettings-postfix\nperf-postfix\ngenerate-popup\ngenerate-checklist\ngenerate-empty\nintroduce-field-options\nintroduce-field-rename\nchange-signature-dialog\nchange-signature-telex\nchange-signature-preview\nsafe-delete-symbol-dialog\nsafe-delete-file-dialog\nperf-safe-delete\nextract-component-dialog\nextract-component-telex\nreact-convert-preview\nreact-convert-refused\n";
     assert!(output.stdout.ends_with(refactor_gen_scenes));
     output

@@ -59,7 +59,7 @@ use their defaults. For example:
 | `prettier.enabled` | `true` | Use the project's Prettier for Reformat Code when the project declares it. |
 | `actionsOnSave.optimizeImports` | `false` | Organize imports when saving with ⌘S. |
 | `actionsOnSave.eslintFix` | `false` | Apply ESLint fixes when saving with ⌘S. |
-| `actionsOnSave.reformat` | `false` | Reformat with Prettier or the TypeScript formatter when saving with ⌘S. |
+| `actionsOnSave.reformat` | `false` | Reformat JavaScript and TypeScript with Prettier or the TypeScript formatter when saving with ⌘S. |
 | `json.schemas` | `{}` | Ordered object of file globs mapped to absolute or `~/` schema paths, HTTP(S) URLs, or catalogue short names |
 | `editor.breadcrumbs.enabled` | `true` | Show the TypeScript or JavaScript symbol path beside the editor |
 | `editor.breadcrumbs.placement` | `"bottom"` | Place breadcrumbs below (`bottom`) or above (`top`) the editor |
@@ -88,6 +88,12 @@ use their defaults. For example:
 | `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
 | `editor.postfix.enabled` | `true` | Boolean. Offer postfix templates in JavaScript and TypeScript completion. |
 | `editor.postfix.disabled` | `""` | String. Separate disabled template keys with semicolons, for example `"if;log"`. |
+| `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S. |
+| `tailwind.lint.unknownClass` | `"hint"` | Show hints for unknown Tailwind classes. Use `"off"` to disable the check. |
+| `stylelint.enabled` | `true` | Run the project’s Stylelint automatically for CSS, SCSS and Less. |
+| `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
+| `emmet.enabled` | `true` | Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less. |
+| `emmet.jsx` | `true` | Expand Emmet abbreviations with Tab in JSX and TSX. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -542,6 +548,11 @@ expanded when recent projects are available.
 | `ExtractComponent` | Extract Component… | Unbound | Built |
 | `ConvertToFunctionComponent` | Convert to Function Component | Unbound | Built |
 | `ConvertToClassComponent` | Convert to Class Component | Unbound | Built |
+| `WebLanguageServerMenu` | Web Language Servers… | Unbound | Built |
+| `RestartWebLanguageServers` | Restart Web Language Servers | Unbound | Built |
+| `WebLanguageSettings` | Web Languages Settings… | Unbound | Built |
+| `StylelintFixAll` | Fix All Stylelint Problems | Unbound | Built |
+| `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
 
 <!-- /actions -->
 
@@ -779,11 +790,13 @@ active JavaScript or TypeScript editor.
 
 ## Actions on save
 
-The three `actionsOnSave.*` settings default to off. On ⌘S, Tempest runs the
+The `actionsOnSave.*` settings default to off. On ⌘S, Tempest runs the
 enabled actions in order and then applies EditorConfig cleanup before writing
 the file. The order is Optimize Imports, ESLint Fix, then Reformat. One ⌘Z
 undoes the changes made by the run. Save All, save-on-close and quit saves use
-the ordinary save flow.
+the ordinary save flow. Enable `actionsOnSave.reformatWeb` to reformat CSS,
+SCSS, Less and HTML on ⌘S. The `actionsOnSave.reformat` setting controls
+JavaScript and TypeScript.
 
 If you edit the file or start a composition during a run, Tempest discards the
 pending result and saves the snapshot from the last applied step. Your later
@@ -984,3 +997,10 @@ configuration changes.
 ### Postfix Templates
 
 Open **Postfix Templates…** from the command palette or choose **Completion → Postfix Templates** in Settings. Use the global checkbox to turn postfix completion on or off. Each template has a checkbox for its key and an expansion example. Use Up and Down to move between rows and Space to toggle the highlighted checkbox. Settings save to `settings.json` as you change them.
+
+Open **Web Languages Settings…** from the Command Palette or the web
+language server status menu. **Languages → Web Languages** shows the status
+of CSS, HTML, Tailwind CSS and Stylelint. **Restart Web Language Servers**
+restarts the web language sessions for open files. The status rows show any
+discovery reason, including the CSS and HTML install command when the server
+is missing. See [CSS and HTML language servers](language-features.md#css-and-html-language-servers).
