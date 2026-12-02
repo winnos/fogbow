@@ -1,3 +1,4 @@
+use crate::browser::{BrowserGuard, BrowserKind};
 use crate::protocol::SourceBreakpoint;
 use crate::session::{CANCELLATION_POLL, Start, Transport, check_cancelled};
 use crate::{JsDebug, Session, SessionError, SessionEvent};
@@ -8,12 +9,14 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tempest_process::{Event, Running, Spec, find_executable_in, spawn};
 use tempest_project::TrustStore;
 
 pub const DEFAULT_ATTACH_PORT: u16 = 9229;
+pub const DEFAULT_BROWSER_ATTACH_PORT: u16 = 9222;
 const MAX_SOCKET_PATH_BYTES: usize = 103;
 const LISTENING: &[u8] = b"Debug server listening at ";
 
@@ -43,6 +46,33 @@ pub struct AttachConfig<'a> {
     pub path_env: &'a OsStr,
     pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
     pub exception_filters: Vec<String>,
+}
+
+pub struct BrowserConfig<'a> {
+    pub project_root: &'a Path,
+    pub browser: BrowserKind,
+    pub request: BrowserRequest,
+    pub web_root: &'a Path,
+    pub path_env: &'a OsStr,
+    pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    pub exception_filters: Vec<String>,
+}
+
+pub enum BrowserRequest {
+    Launch {
+        target: BrowserTarget,
+        executable: PathBuf,
+        runtime_args: Vec<String>,
+    },
+    Attach {
+        port: u16,
+        url: Option<String>,
+    },
+}
+
+pub enum BrowserTarget {
+    Url(String),
+    File(PathBuf),
 }
 
 impl Session {
@@ -90,6 +120,7 @@ impl Session {
             node,
             config.path_env,
             Start {
+                adapter_id: "pwa-node",
                 request: "launch",
                 arguments,
                 breakpoints: config.breakpoints,
@@ -97,6 +128,7 @@ impl Session {
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
+            None,
             cancelled,
         )
     }
@@ -142,6 +174,7 @@ impl Session {
             node,
             config.path_env,
             Start {
+                adapter_id: "pwa-node",
                 request: "attach",
                 arguments,
                 breakpoints: config.breakpoints,
@@ -149,9 +182,100 @@ impl Session {
                 project_root,
                 trust_directory: trust.directory().to_owned(),
             },
+            None,
             cancelled,
         )
     }
+
+    pub fn launch_browser(
+        js_debug: &JsDebug,
+        mut config: BrowserConfig<'_>,
+        trust: &TrustStore,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
+        let project_root = trusted_root(config.project_root, trust)?;
+        check_cancelled(cancelled)?;
+        let node = find_executable_in(OsStr::new("node"), config.path_env, &project_root)
+            .ok_or(SessionError::NodeNotFound)?;
+        let (browser, profile) = match &mut config.request {
+            BrowserRequest::Launch { executable, .. } => {
+                *executable = executable
+                    .canonicalize()
+                    .ok()
+                    .filter(|path| path.is_file())
+                    .ok_or_else(|| SessionError::BrowserNotFound {
+                        browser: config.browser,
+                        checked: vec![executable.clone()],
+                    })?;
+                let (browser, profile) =
+                    BrowserGuard::new(executable.clone()).map_err(SessionError::Io)?;
+                (Some(browser), Some(profile))
+            }
+            BrowserRequest::Attach { .. } => (None, None),
+        };
+        let arguments = browser_arguments(&config, &project_root, profile.as_deref())?;
+        let request = match config.request {
+            BrowserRequest::Launch { .. } => "launch",
+            BrowserRequest::Attach { .. } => "attach",
+        };
+        start_adapter(
+            js_debug,
+            node,
+            config.path_env,
+            Start {
+                adapter_id: config.browser.adapter_id(),
+                request,
+                arguments,
+                breakpoints: config.breakpoints,
+                exception_filters: config.exception_filters,
+                project_root,
+                trust_directory: trust.directory().to_owned(),
+            },
+            browser,
+            Some(cancelled),
+        )
+    }
+}
+
+fn browser_arguments(
+    config: &BrowserConfig<'_>,
+    project_root: &Path,
+    profile: Option<&Path>,
+) -> Result<Value, SessionError> {
+    let web_root = project_path(config.web_root, project_root)?;
+    let mut arguments = json!({
+        "type": config.browser.adapter_id(), "name": "Tempest", "webRoot": dap_path(&web_root)?,
+    });
+    match &config.request {
+        BrowserRequest::Launch {
+            target,
+            executable,
+            runtime_args,
+        } => {
+            let profile = profile
+                .ok_or_else(|| SessionError::Adapter("Browser profile is missing".into()))?;
+            arguments["request"] = json!("launch");
+            arguments["runtimeExecutable"] = json!(dap_path(executable)?);
+            arguments["runtimeArgs"] = json!(runtime_args);
+            arguments["userDataDir"] = json!(dap_path(profile)?);
+            arguments["cleanUp"] = json!("wholeBrowser");
+            match target {
+                BrowserTarget::Url(url) => arguments["url"] = json!(url),
+                BrowserTarget::File(file) => {
+                    arguments["file"] = json!(dap_path(&project_path(file, project_root)?)?);
+                }
+            }
+        }
+        BrowserRequest::Attach { port, url } => {
+            arguments["request"] = json!("attach");
+            arguments["address"] = json!("127.0.0.1");
+            arguments["port"] = json!(port);
+            if let Some(url) = url {
+                arguments["url"] = json!(url);
+            }
+        }
+    }
+    Ok(arguments)
 }
 
 enum ResolvedTarget<'a> {
@@ -222,6 +346,7 @@ fn start_adapter(
     node: PathBuf,
     path_env: &OsStr,
     start: Start,
+    browser: Option<Arc<BrowserGuard>>,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<(Session, Receiver<SessionEvent>), SessionError> {
     let (directory, socket) = socket_directory()?;
@@ -251,6 +376,7 @@ fn start_adapter(
                 process: Some(running),
                 socket_dir: Some(directory),
                 js_debug: true,
+                browser,
             },
             start,
             cancelled,
@@ -406,8 +532,10 @@ mod tests {
                 process: None,
                 socket_dir: None,
                 js_debug: false,
+                browser: None,
             },
             Start {
+                adapter_id: "pwa-node",
                 request: "launch",
                 arguments,
                 breakpoints: Vec::new(),
@@ -575,6 +703,92 @@ mod tests {
             0o700
         );
         assert_eq!(socket, directory.path().join("dap.sock"));
+    }
+
+    fn browser_config(
+        root: &Path,
+        browser: BrowserKind,
+        request: BrowserRequest,
+    ) -> BrowserConfig<'_> {
+        BrowserConfig {
+            project_root: root,
+            browser,
+            request,
+            web_root: root,
+            path_env: OsStr::new(""),
+            breakpoints: Vec::new(),
+            exception_filters: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn browser_launch_arguments_carry_the_executable_profile_url_and_absolute_web_root() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let config = browser_config(
+            project.path(),
+            BrowserKind::Chrome,
+            BrowserRequest::Launch {
+                target: BrowserTarget::Url("http://localhost:5173".into()),
+                executable: "/Applications/Google Chrome".into(),
+                runtime_args: vec!["--headless=new".into()],
+            },
+        );
+        assert_eq!(
+            browser_arguments(
+                &config,
+                &root,
+                Some(Path::new("/tmp/tempest-browser-profile"))
+            )
+            .unwrap(),
+            json!({
+                "type": "pwa-chrome", "request": "launch", "name": "Tempest",
+                "url": "http://localhost:5173", "webRoot": root,
+                "runtimeExecutable": "/Applications/Google Chrome",
+                "runtimeArgs": ["--headless=new"], "userDataDir": "/tmp/tempest-browser-profile",
+                "cleanUp": "wholeBrowser",
+            })
+        );
+    }
+
+    #[test]
+    fn browser_attach_arguments_use_the_port_and_carry_no_profile() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let config = browser_config(
+            project.path(),
+            BrowserKind::Edge,
+            BrowserRequest::Attach {
+                port: DEFAULT_BROWSER_ATTACH_PORT,
+                url: Some("http://localhost:5173".into()),
+            },
+        );
+        assert_eq!(
+            browser_arguments(&config, &root, None).unwrap(),
+            json!({
+                "type": "pwa-msedge", "request": "attach", "name": "Tempest",
+                "address": "127.0.0.1", "port": 9222, "url": "http://localhost:5173",
+                "webRoot": root,
+            })
+        );
+    }
+
+    #[test]
+    fn a_web_root_outside_the_project_is_refused() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let mut config = browser_config(
+            project.path(),
+            BrowserKind::Chrome,
+            BrowserRequest::Attach {
+                port: DEFAULT_BROWSER_ATTACH_PORT,
+                url: None,
+            },
+        );
+        config.web_root = outside.path();
+        assert!(matches!(browser_arguments(&config, &root, None),
+            Err(SessionError::Adapter(message)) if message == "Program is outside the project"));
     }
 
     #[test]
