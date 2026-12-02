@@ -2,6 +2,29 @@ use super::{Project, assert_not_found};
 use tempest_resolve::{Resolution, ResolveError, Via};
 
 #[test]
+fn solution_reference_contributes_override_option_without_resolution_rules() {
+    let project = Project::trusted();
+    project.file(
+        "tsconfig.json",
+        r#"{"files":[],"references":[{"path":"./tsconfig.app.json"}]}"#,
+    );
+    project.file(
+        "tsconfig.app.json",
+        r#"{"compilerOptions":{"noImplicitOverride":true,"strict":true}}"#,
+    );
+    let source = project.file("src/child.ts", "class Child extends Base {}");
+    assert!(tempest_resolve::no_implicit_override(
+        &project.root,
+        &source,
+        true
+    ));
+    assert_eq!(
+        tempest_resolve::compiler_options(&project.root, &source, true).strict,
+        Some(true)
+    );
+}
+
+#[test]
 fn paths_wildcard_maps_to_a_file_under_base_url() {
     let project = Project::trusted();
     let config = project.file(

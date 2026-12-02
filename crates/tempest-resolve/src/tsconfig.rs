@@ -19,7 +19,13 @@ const MAX_CONFIG_FILES: usize = 16;
 pub(crate) struct Options {
     paths: Option<Rc<Paths>>,
     base_url: Option<BaseUrl>,
-    no_implicit_override: Option<bool>,
+    compiler: CompilerOptions,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompilerOptions {
+    pub no_implicit_override: Option<bool>,
+    pub strict: Option<bool>,
 }
 
 struct Paths {
@@ -41,9 +47,11 @@ impl Options {
         if other.base_url.is_some() {
             self.base_url = other.base_url;
         }
-        if other.no_implicit_override.is_some() {
-            self.no_implicit_override = other.no_implicit_override;
-        }
+        self.compiler.no_implicit_override = other
+            .compiler
+            .no_implicit_override
+            .or(self.compiler.no_implicit_override);
+        self.compiler.strict = other.compiler.strict.or(self.compiler.strict);
     }
 
     fn has_resolution_rules(&self) -> bool {
@@ -323,17 +331,19 @@ impl Loader<'_> {
                 config: config.to_owned(),
                 directory: directory.join(base.value.as_ref()),
             });
-            let no_implicit_override =
-                compiler
-                    .get("noImplicitOverride")
-                    .and_then(|entry| match &entry.value {
-                        Value::BooleanLit(value) => Some(value.value),
-                        _ => None,
-                    });
+            let boolean = |name| {
+                compiler.get(name).and_then(|entry| match &entry.value {
+                    Value::BooleanLit(value) => Some(value.value),
+                    _ => None,
+                })
+            };
             options.overlay(Options {
                 paths,
                 base_url,
-                no_implicit_override,
+                compiler: CompilerOptions {
+                    no_implicit_override: boolean("noImplicitOverride"),
+                    strict: boolean("strict"),
+                },
             });
         }
         if follow_references
@@ -354,9 +364,27 @@ impl Loader<'_> {
                         None => config_file(self.root, &path.join("tsconfig.json"))?,
                     };
                     if let Some(referenced) = referenced {
-                        let candidate = self.load(referenced, false)?;
-                        if candidate.has_resolution_rules() {
-                            return Ok(candidate);
+                        let candidate = match self.load(referenced, false) {
+                            Ok(candidate) => candidate,
+                            // Resolution historically stops at the first matching reference.
+                            Err(_) if options.has_resolution_rules() => continue,
+                            Err(error) => return Err(error),
+                        };
+                        if !options.has_resolution_rules() {
+                            options.paths = candidate.paths;
+                            options.base_url = candidate.base_url;
+                        }
+                        options.compiler.no_implicit_override = options
+                            .compiler
+                            .no_implicit_override
+                            .or(candidate.compiler.no_implicit_override);
+                        options.compiler.strict =
+                            options.compiler.strict.or(candidate.compiler.strict);
+                        if options.has_resolution_rules()
+                            && options.compiler.no_implicit_override.is_some()
+                            && options.compiler.strict.is_some()
+                        {
+                            break;
                         }
                     }
                 }
@@ -428,15 +456,22 @@ impl Loader<'_> {
 }
 
 pub fn no_implicit_override(root: &Path, file: &Path, trusted: bool) -> bool {
+    compiler_options(root, file, trusted)
+        .no_implicit_override
+        .unwrap_or_default()
+}
+
+/// Read the compiler flags from the nearest trusted TypeScript configuration.
+pub fn compiler_options(root: &Path, file: &Path, trusted: bool) -> CompilerOptions {
     if !trusted {
-        return false;
+        return CompilerOptions::default();
     }
     let (Ok(root), Ok(file)) = (root.canonicalize(), file.canonicalize()) else {
-        return false;
+        return CompilerOptions::default();
     };
     file.parent()
         .and_then(|directory| discover(&root, directory).ok())
-        .and_then(|options| options.no_implicit_override)
+        .map(|options| options.compiler)
         .unwrap_or_default()
 }
 
