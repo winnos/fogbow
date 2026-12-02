@@ -1202,9 +1202,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     #[gpui::test]
-    fn visual_finding_c3_current_project_has_room_for_its_name_and_a_check(
-        cx: &mut TestAppContext,
-    ) {
+    fn current_project_has_room_for_its_name_and_a_check(cx: &mut TestAppContext) {
         use super::*;
         init(cx);
         let fixture = tempfile::Builder::new()

@@ -181,7 +181,7 @@ fn stylelint_save_is_opt_in_and_fixes_before_reformat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn fix_a5_legacy_reformat_setting_still_trims_web_trailing_spaces(cx: &mut TestAppContext) {
+fn legacy_reformat_setting_still_trims_web_trailing_spaces(cx: &mut TestAppContext) {
     let source = "a { color: red; }   \n";
     let work = Workbench::with_fixture(cx, true, false, false, source, |root| {
         fs::write(
@@ -217,7 +217,7 @@ fn fix_a5_legacy_reformat_setting_still_trims_web_trailing_spaces(cx: &mut TestA
 }
 
 #[gpui::test]
-fn fix_a6_cancelled_save_releases_stylelint_for_fix_all(cx: &mut TestAppContext) {
+fn cancelled_save_releases_stylelint_for_fix_all(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true, true, true);
     work.ready(cx);
     let original = work.pids()[0];
@@ -251,7 +251,76 @@ fn fix_a6_cancelled_save_releases_stylelint_for_fix_all(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn fix_a7_config_reload_invalidates_an_open_stylelint_quick_fix(cx: &mut TestAppContext) {
+fn cancelling_a_stylelint_save_preserves_a_fix_queued_for_another_file(cx: &mut TestAppContext) {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    let work = Workbench::with_fixture(cx, true, true, true, SOURCE, |root| {
+        fs::write(root.join("b.css"), SOURCE).unwrap();
+    });
+    work.ready(cx);
+    let original = work.pids()[0];
+    fs::write(work.root.join(format!("hold-stylelint-{original}")), "").unwrap();
+    let saving = work.owner.update(cx, |view, _| {
+        view.settings.actions_on_save_stylelint_fix = true;
+        view.documents.active.unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    work.type_text("/* edited */\n", cx);
+    visual.simulate_keystrokes("cmd-s");
+    wait(cx, |_| {
+        work.requests()
+            .iter()
+            .any(|request| request["mode"] == "fix")
+    });
+
+    let other = work.owner.update(cx, |view, cx| {
+        view.open_document(work.root.join("b.css"), cx);
+        view.documents.active.unwrap()
+    });
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.stylelint_fix_target(other).is_some())
+    });
+    let queued = Rc::new(Cell::new(false));
+    let result = Rc::new(RefCell::new(None));
+    let _fix = work.owner.update(cx, |view, cx| {
+        let target = view.stylelint_fix_target(other).unwrap();
+        let queued = queued.clone();
+        let task = view.stylelint_work(
+            target,
+            gpui::Task::ready(SOURCE.into()),
+            move |worker, path, text, send| {
+                worker.fix(path, text, |reply| {
+                    let _ = send.send(reply);
+                });
+                queued.set(true);
+            },
+            cx,
+        );
+        let result = result.clone();
+        cx.spawn(async move |_, _| *result.borrow_mut() = Some(task.await))
+    });
+    wait(cx, |_| queued.get());
+    work.owner
+        .update(cx, |view, cx| view.cancel_save_actions(saving, cx));
+    wait(cx, |_| result.borrow().is_some());
+    let fixed = result
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .expect("the other file's queued fix should succeed");
+    assert_eq!(fixed, Some(SOURCE.replace(" !important", "")));
+    assert!(
+        !process_group_alive(original),
+        "the cancelled Stylelint worker was not reaped"
+    );
+}
+
+#[gpui::test]
+fn config_reload_invalidates_an_open_stylelint_quick_fix(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true, true, true);
     work.ready(cx);
     let mut visual = open_actions(&work, cx);
@@ -272,7 +341,7 @@ fn fix_a7_config_reload_invalidates_an_open_stylelint_quick_fix(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn fix_a8_stylelint_fix_actions_require_a_project_config(cx: &mut TestAppContext) {
+fn stylelint_fix_actions_require_a_project_config(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true, true, false);
     wait(cx, |cx| {
         work.owner.read_with(cx, |view, _| view.stylelint_settled())

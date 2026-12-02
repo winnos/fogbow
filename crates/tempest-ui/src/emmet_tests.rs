@@ -331,14 +331,14 @@ fn assert_emmet_disabled_composing_tab(
 }
 
 #[gpui::test]
-fn fix_b8_emmet_disabled_does_not_intercept_marked_tab(cx: &mut TestAppContext) {
+fn emmet_disabled_does_not_intercept_marked_tab(cx: &mut TestAppContext) {
     assert_emmet_disabled_composing_tab(cx, "a.html", "<p>|</p>", |view| {
         view.settings.emmet_enabled = false;
     });
 }
 
 #[gpui::test]
-fn fix_b8_jsx_emmet_disabled_does_not_intercept_marked_tab(cx: &mut TestAppContext) {
+fn jsx_emmet_disabled_does_not_intercept_marked_tab(cx: &mut TestAppContext) {
     assert_emmet_disabled_composing_tab(cx, "a.tsx", "const x = <p>|</p>;", |view| {
         view.settings.emmet_enabled = true;
         view.settings.emmet_jsx = false;

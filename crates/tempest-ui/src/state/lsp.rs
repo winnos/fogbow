@@ -67,6 +67,11 @@ pub enum Command {
     },
     WatchedFiles(Vec<serde_json::Value>),
     ConfigureWeb(serde_json::Value),
+    Resync {
+        key: DocumentKey,
+        buffer: Buffer,
+        version: u64,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -894,6 +899,20 @@ async fn sync_documents(
                                 result = Err(error);
                                 documents.disconnected();
                             }
+                        }
+                        versions.insert(key.clone(), version);
+                        diagnostics.remove(&key);
+                        acknowledge(&documents, &key, version);
+                        result
+                    }
+                    Command::Resync {
+                        key,
+                        buffer,
+                        version,
+                    } => {
+                        let result = documents.resync(&key, buffer).await.map(|_| ());
+                        if result.is_err() {
+                            documents.disconnected();
                         }
                         versions.insert(key.clone(), version);
                         diagnostics.remove(&key);

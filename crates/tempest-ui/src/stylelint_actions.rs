@@ -174,9 +174,9 @@ impl Foundation {
             target,
             text,
             |worker, path, text, send| {
-                worker.fix(path, text, move |result| {
+                worker.fix_cancellable(path, text, move |result| {
                     let _ = send.send(result);
-                });
+                })
             },
             cx,
         );

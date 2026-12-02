@@ -441,7 +441,7 @@ fn with_typescript_and_tailwind(
 }
 
 #[gpui::test]
-fn fix_a1_typescript_keeps_the_slash_trigger_in_an_import(cx: &mut TestAppContext) {
+fn typescript_keeps_the_slash_trigger_in_an_import(cx: &mut TestAppContext) {
     let source = "import x from \".\";\n";
     with_typescript_and_tailwind(cx, source, |work, id| {
         work.update(|view, _, cx| {
@@ -483,7 +483,7 @@ fn fix_a1_typescript_keeps_the_slash_trigger_in_an_import(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn fix_a2_typescript_completion_survives_a_silent_tailwind(cx: &mut TestAppContext) {
+fn typescript_completion_survives_a_silent_tailwind(cx: &mut TestAppContext) {
     let source = "const thing = <main className=\"type\"></main>;\n";
     with_typescript_and_tailwind(cx, source, |work, _| {
         fs::write(work.root.join("stall-tailwind"), "").unwrap();
@@ -499,7 +499,40 @@ fn fix_a2_typescript_completion_survives_a_silent_tailwind(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn fix_a2_typescript_hover_survives_a_silent_tailwind(cx: &mut TestAppContext) {
+fn tailwind_completion_waits_for_rows_when_the_html_server_returns_empty(cx: &mut TestAppContext) {
+    with_web_servers(
+        cx,
+        |root| {
+            install(root);
+            fs::write(root.join("tailwind.config.js"), "module.exports = {};").unwrap();
+            fs::write(root.join("empty-primary-completion"), "").unwrap();
+            fs::write(root.join("slow-tailwind-completion"), "").unwrap();
+        },
+        |work, _| {
+            let source = r#"<div class="bg-re"></div>"#;
+            let id = open(work, "index.html", source);
+            until_frame(work, "Tailwind acknowledged HTML", |work| {
+                work.read(|view, _| view.tailwind_document_server(id).is_some())
+            });
+            work.update(|view, _, cx| {
+                view.select_at(
+                    source.find("bg-re").unwrap() + "bg-re".len(),
+                    false,
+                    false,
+                    cx,
+                );
+                assert!(view.trigger_completion(cx));
+            });
+            primary_before_secondary_timeout(work, "Tailwind completion did not appear", |work| {
+                work.read(|view, _| view.json_completion_ready("bg-red-500", false))
+            });
+            assert_eq!(messages(&work.root, "textDocument/completion").len(), 2);
+        },
+    );
+}
+
+#[gpui::test]
+fn typescript_hover_survives_a_silent_tailwind(cx: &mut TestAppContext) {
     let source = "const thing = <main className=\"flex\"></main>;\n";
     with_typescript_and_tailwind(cx, source, |work, _| {
         fs::write(work.root.join("stall-tailwind"), "").unwrap();
@@ -545,7 +578,7 @@ fn primary_before_secondary_timeout(
 }
 
 #[test]
-fn fix_b6_nested_configs_follow_ancestor_package_manifests() {
+fn nested_configs_follow_ancestor_package_manifests() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::create_dir_all(root.join("apps/web")).unwrap();
@@ -572,7 +605,7 @@ fn fix_b6_nested_configs_follow_ancestor_package_manifests() {
 }
 
 #[test]
-fn fix_b6_v4_import_after_eight_kib_is_detected() {
+fn v4_import_after_eight_kib_is_detected() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(
         temp.path().join("theme.css"),

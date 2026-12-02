@@ -83,8 +83,21 @@ type LintResult = Result<Vec<StylelintDiagnostic>, StylelintWorkerError>;
 /// request that has both a project configuration and a local installation.
 pub struct StylelintWorker {
     jobs: mpsc::Sender<Job>,
-    wake: UnixStream,
+    wake: Arc<UnixStream>,
     state: Arc<State>,
+}
+
+/// Dropping this handle cancels just its fix, even if it is still queued.
+pub struct StylelintFixCancellation {
+    cancelled: Arc<AtomicBool>,
+    wake: Arc<UnixStream>,
+}
+
+impl Drop for StylelintFixCancellation {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Relaxed);
+        let _ = (&*self.wake).write(&[1]);
+    }
 }
 
 #[derive(Default)]
@@ -97,7 +110,16 @@ struct Job {
     file: PathBuf,
     text: String,
     mode: Mode,
+    cancelled: Option<Arc<AtomicBool>>,
     done: Box<dyn FnOnce(Result<Response, StylelintWorkerError>) + Send>,
+}
+
+impl Job {
+    fn cancelled(&self) -> bool {
+        self.cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(Relaxed))
+    }
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -217,7 +239,11 @@ impl StylelintWorker {
                 exited();
             })
             .map_err(StylelintWorkerError::Failed)?;
-        Ok(Self { jobs, wake, state })
+        Ok(Self {
+            jobs,
+            wake: Arc::new(wake),
+            state,
+        })
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -231,7 +257,7 @@ impl StylelintWorker {
         text: String,
         done: impl FnOnce(LintResult) + Send + 'static,
     ) {
-        self.submit(file, text, Mode::Lint, |result| {
+        self.submit(file, text, Mode::Lint, None, |result| {
             done(result.map(|response| response.diagnostics));
         });
     }
@@ -242,7 +268,7 @@ impl StylelintWorker {
         text: String,
         done: impl FnOnce(LintResult) + Send + 'static,
     ) {
-        self.submit(file, text, Mode::Inspect, |result| {
+        self.submit(file, text, Mode::Inspect, None, |result| {
             done(result.map(|response| response.diagnostics));
         });
     }
@@ -253,7 +279,31 @@ impl StylelintWorker {
         text: String,
         done: impl FnOnce(Result<Option<String>, StylelintWorkerError>) + Send + 'static,
     ) {
-        self.submit(file, text, Mode::Fix, |result| {
+        self.submit_fix(file, text, None, done);
+    }
+
+    pub fn fix_cancellable(
+        &self,
+        file: PathBuf,
+        text: String,
+        done: impl FnOnce(Result<Option<String>, StylelintWorkerError>) + Send + 'static,
+    ) -> StylelintFixCancellation {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.submit_fix(file, text, Some(cancelled.clone()), done);
+        StylelintFixCancellation {
+            cancelled,
+            wake: self.wake.clone(),
+        }
+    }
+
+    fn submit_fix(
+        &self,
+        file: PathBuf,
+        text: String,
+        cancelled: Option<Arc<AtomicBool>>,
+        done: impl FnOnce(Result<Option<String>, StylelintWorkerError>) + Send + 'static,
+    ) {
+        self.submit(file, text, Mode::Fix, cancelled, |result| {
             done(result.and_then(|response| {
                 if let Some(error) = response.error {
                     Err(StylelintWorkerError::Failed(io::Error::other(error)))
@@ -269,12 +319,14 @@ impl StylelintWorker {
         file: PathBuf,
         text: String,
         mode: Mode,
+        cancelled: Option<Arc<AtomicBool>>,
         done: impl FnOnce(Result<Response, StylelintWorkerError>) + Send + 'static,
     ) {
         let job = Job {
             file,
             text,
             mode,
+            cancelled,
             done: Box::new(done),
         };
         match self.jobs.send(job) {
@@ -285,7 +337,7 @@ impl StylelintWorker {
 
     fn notify(&self) {
         // A full socket already has a pending wake.
-        let _ = (&self.wake).write(&[1]);
+        let _ = (&*self.wake).write(&[1]);
     }
 }
 
@@ -314,7 +366,7 @@ impl Driver {
         while !self.state.stop.load(Relaxed) {
             match jobs.try_recv() {
                 Ok(job) => {
-                    let result = self.request(&job.file, &job.text, job.mode);
+                    let result = self.request(&job);
                     (job.done)(result);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
@@ -337,14 +389,12 @@ impl Driver {
         }
     }
 
-    fn request(
-        &mut self,
-        file: &Path,
-        text: &str,
-        mode: Mode,
-    ) -> Result<Response, StylelintWorkerError> {
+    fn request(&mut self, job: &Job) -> Result<Response, StylelintWorkerError> {
+        if job.cancelled() {
+            return Err(StylelintWorkerError::Stopped);
+        }
         let unavailable = StylelintWorkerError::Unavailable;
-        let file = project_file(&self.root, file).map_err(unavailable)?;
+        let file = project_file(&self.root, &job.file).map_err(unavailable)?;
         let Some(config_file) = config_in_project(&self.root, &file) else {
             return Ok(Response::default());
         };
@@ -364,24 +414,29 @@ impl Driver {
         let request = Request {
             id,
             file: &file,
-            text,
+            text: &job.text,
             root: &self.root,
             opened_root: &self.opened_root,
             cwd: &tool.cwd,
             modules: &modules,
             config_file: &config_file,
-            mode,
+            mode: job.mode,
         };
         let mut bytes = serde_json::to_vec(&request)
             .map_err(|error| StylelintWorkerError::Failed(error.into()))?;
         bytes.push(b'\n');
         loop {
-            if self.state.stop.load(Relaxed) {
+            if self.state.stop.load(Relaxed) || job.cancelled() {
                 return Err(StylelintWorkerError::Stopped);
             }
-            match self.exchange(id, &bytes) {
+            match self.exchange(id, &bytes, job) {
                 Ok(response) => return Ok(response),
                 Err(_) if self.state.stop.load(Relaxed) => {
+                    return Err(StylelintWorkerError::Stopped);
+                }
+                Err(_) if job.cancelled() => {
+                    // Reap the blocked child before running the next queued job.
+                    self.finish_child(false);
                     return Err(StylelintWorkerError::Stopped);
                 }
                 Err(error) => {
@@ -394,7 +449,7 @@ impl Driver {
         }
     }
 
-    fn exchange(&mut self, id: u64, mut bytes: &[u8]) -> io::Result<Response> {
+    fn exchange(&mut self, id: u64, mut bytes: &[u8], job: &Job) -> io::Result<Response> {
         if self.child.is_none() {
             let default_command;
             let command = if let Some(command) = &self.command {
@@ -424,7 +479,7 @@ impl Driver {
             .as_mut()
             .expect("Stylelint transport initialized");
         let started = Instant::now();
-        while !self.state.stop.load(Relaxed) {
+        while !self.state.stop.load(Relaxed) && !job.cancelled() {
             let remaining = self.watchdog.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 return Err(io::Error::new(

@@ -287,14 +287,14 @@ fn replacing_an_entire_name_can_pass_through_an_empty_pair(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn fix_b7_htm_auto_closes_tags(cx: &mut TestAppContext) {
+fn htm_auto_closes_tags(cx: &mut TestAppContext) {
     let (_root, owner, mut v) = setup(cx, "a.htm", "<section|");
     input(&owner, &mut v, ">");
     assert_edit(&owner, &v, "<section>|</section>");
 }
 
 #[gpui::test]
-fn fix_b7_htm_renames_matching_tags(cx: &mut TestAppContext) {
+fn htm_renames_matching_tags(cx: &mut TestAppContext) {
     let (_root, owner, mut v) = setup(cx, "a.htm", "<span|>text</span>");
     input(&owner, &mut v, "s");
     assert_edit(&owner, &v, "<spans|>text</spans>");

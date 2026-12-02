@@ -1146,6 +1146,7 @@ impl Foundation {
                     Ok(Ok(Answer::Completion(answer))) => Some(answer),
                     _ => None,
                 },
+                |answer| !answer.items.is_empty(),
             )
             .await;
             let answer = if primary.is_some() || tailwind.is_some() {

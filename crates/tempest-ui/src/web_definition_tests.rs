@@ -268,7 +268,7 @@ fn indexing_runs_on_a_dedicated_utility_thread() {
 }
 
 #[test]
-fn fix_b1_scss_namespaces_take_precedence_over_same_file_and_project_names() {
+fn scss_namespaces_take_precedence_over_same_file_and_project_names() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let declarations = "$accent: red; @mixin ring { color: red; }";
@@ -319,7 +319,7 @@ fn fix_b1_scss_namespaces_take_precedence_over_same_file_and_project_names() {
 }
 
 #[gpui::test]
-fn fix_b1_unresolved_stylesheet_reference_falls_back_to_css_server(cx: &mut TestAppContext) {
+fn unresolved_stylesheet_reference_falls_back_to_css_server(cx: &mut TestAppContext) {
     crate::web_completion_tests::with_web_servers(
         cx,
         |_| {},

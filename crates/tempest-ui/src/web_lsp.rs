@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{BackgroundExecutor, Context, Task};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 use tempest_lsp::{
@@ -27,6 +27,7 @@ pub(crate) async fn receive_with_tailwind<A>(
     [primary, tailwind]: [Option<Incoming>; 2],
     executor: &BackgroundExecutor,
     decode: impl Fn(Reply) -> Option<A>,
+    has_primary_content: impl Fn(&A) -> bool,
 ) -> (Option<A>, Option<A>) {
     use futures::future::{Either, select};
     let primary = match primary {
@@ -34,7 +35,7 @@ pub(crate) async fn receive_with_tailwind<A>(
         None => None,
     };
     let tailwind = match tailwind {
-        Some(incoming) if primary.is_some() => {
+        Some(incoming) if primary.as_ref().is_some_and(has_primary_content) => {
             let deadline = executor.timer(std::time::Duration::from_millis(250));
             match select(incoming, deadline).await {
                 Either::Left((reply, _)) => decode(reply),
@@ -75,6 +76,7 @@ struct WebSession {
     attached: HashMap<DocumentId, DocumentKey>,
     versions: HashMap<DocumentKey, (u64, i32)>,
     published: HashMap<DocumentKey, u64>,
+    resync: HashSet<DocumentId>,
     events: Task<()>,
 }
 
@@ -107,6 +109,7 @@ impl WebSession {
             attached: HashMap::new(),
             versions: HashMap::new(),
             published: HashMap::new(),
+            resync: HashSet::new(),
             events,
         }
     }
@@ -193,6 +196,7 @@ impl Foundation {
                 web.session.send(Command::Close(key.clone()));
                 web.versions.remove(key);
                 web.published.remove(key);
+                web.resync.remove(&id);
                 false
             });
         }
@@ -231,9 +235,17 @@ impl Foundation {
                         ))
                     }
                 };
-                if web.attached.contains_key(&doc.id) {
-                    if !self.rename.holds(doc.id)
-                        && let Some(pending) = &doc.web_edits
+                if web.attached.contains_key(&doc.id) && !self.rename.holds(doc.id) {
+                    if !power_save
+                        && web.resync.remove(&doc.id)
+                        && let Some(buffer) = doc.server_snapshot()
+                    {
+                        web.session.send(Command::Resync {
+                            key: key.clone(),
+                            buffer,
+                            version: doc.version,
+                        });
+                    } else if let Some(pending) = &doc.web_edits
                         && !pending.is_empty()
                     {
                         web.session.send(Command::Change {
@@ -271,6 +283,9 @@ impl Foundation {
                 tempest_lsp::web::validation_settings(kind, !on),
             ));
             web.published.clear();
+            if !on {
+                web.resync.extend(web.attached.keys().copied());
+            }
             if on && let Some(server) = web.status.server {
                 for doc in &mut self.documents.tabs {
                     remove_diagnostics(doc, server);

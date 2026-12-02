@@ -312,11 +312,6 @@ impl Foundation {
         self.validate_diagnostic_hover();
     }
 
-    pub(crate) fn cancel_stylelint_save_fix(&mut self, cx: &mut Context<Self>) {
-        self.reset_stylelint(cx);
-        self.sync_stylelint(cx);
-    }
-
     pub(crate) fn stylelint_config_changed(&mut self, cx: &mut Context<Self>) {
         if self.stylelint_worker_scope().is_some() {
             self.code_quality.stylelint.configs.clear();
@@ -524,7 +519,7 @@ impl Foundation {
             && self.quality_edit_is_current(target.id, target.version)
     }
 
-    pub(crate) fn stylelint_work<T: 'static>(
+    pub(crate) fn stylelint_work<T: 'static, Guard: 'static>(
         &mut self,
         target: FixTarget,
         text: Task<String>,
@@ -533,7 +528,8 @@ impl Foundation {
             PathBuf,
             String,
             oneshot::Sender<Result<T, StylelintWorkerError>>,
-        ) + 'static,
+        ) -> Guard
+        + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<T, StepFailure>> {
         self.sync_stylelint(cx);
@@ -547,17 +543,17 @@ impl Foundation {
                     retiring.await;
                 }
                 let (send, receive) = oneshot::channel();
-                this.update(cx, |this, _| {
-                    if !this.stylelint_fix_is_current(&target) {
-                        return Err(StepFailure::Stale);
-                    }
-                    let scope = this.stylelint_worker_scope().ok_or(StepFailure::Stale)?;
-                    let host = &mut this.code_quality.stylelint;
-                    let worker = host.worker(&scope).map_err(stylelint_failure)?;
-                    request(worker, target.key.path().to_owned(), text, send);
-                    Ok(())
-                })
-                .map_err(|_| StepFailure::Stale)??;
+                let _guard = this
+                    .update(cx, |this, _| {
+                        if !this.stylelint_fix_is_current(&target) {
+                            return Err(StepFailure::Stale);
+                        }
+                        let scope = this.stylelint_worker_scope().ok_or(StepFailure::Stale)?;
+                        let host = &mut this.code_quality.stylelint;
+                        let worker = host.worker(&scope).map_err(stylelint_failure)?;
+                        Ok(request(worker, target.key.path().to_owned(), text, send))
+                    })
+                    .map_err(|_| StepFailure::Stale)??;
                 let result = receive.await.map_err(|_| StepFailure::Stale)?;
                 let current = this.update(cx, |this, _| this.stylelint_fix_is_current(&target));
                 if current.unwrap_or(false) {

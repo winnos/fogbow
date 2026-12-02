@@ -291,7 +291,7 @@ fn attach_edit_and_close_route_to_the_matching_servers(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn fix_a3_power_save_clears_web_rows_and_resyncs_on_the_same_server(cx: &mut TestAppContext) {
+fn web_lsp_power_save_clears_rows_and_resyncs_edits_on_the_same_server(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx, true);
     let css = workbench.open("style.css", cx);
     workbench.ready(cx);
@@ -337,7 +337,58 @@ fn fix_a3_power_save_clears_web_rows_and_resyncs_on_the_same_server(cx: &mut Tes
 }
 
 #[gpui::test]
-fn fix_a3_power_save_defers_new_web_sessions(cx: &mut TestAppContext) {
+fn web_lsp_power_save_resume_revalidates_an_unedited_document(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true);
+    let id = work.open("style.css", cx);
+    work.ready(cx);
+    let pid = work.pid(ServerKind::Css, cx);
+    let (version, code) = work.owner.update(cx, |view, cx| {
+        let doc = view.documents.get(id).unwrap();
+        let version = doc.version;
+        let code = doc.diagnostics.entries[0].code.clone();
+        assert!(doc.web_edits.as_ref().unwrap().is_empty());
+        view.set_power_save(true, cx);
+        assert!(
+            view.documents
+                .get(id)
+                .unwrap()
+                .diagnostics
+                .entries
+                .is_empty()
+        );
+        view.set_power_save(false, cx);
+        (version, code)
+    });
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            let doc = view.documents.get(id).unwrap();
+            view.web_lsp_settled() && doc.diagnostics.entries.iter().any(|row| row.code == code)
+        })
+    });
+    work.owner.read_with(cx, |view, _| {
+        let doc = view.documents.get(id).unwrap();
+        assert_eq!(doc.version, version);
+        assert_eq!(
+            view.web_lsp.sessions[&ServerKind::Css].published[doc.key().unwrap()],
+            version
+        );
+    });
+    assert_eq!(work.pid(ServerKind::Css, cx), pid);
+    let messages = work.messages(pid);
+    let changes: Vec<_> = messages
+        .iter()
+        .filter(|message| message["method"] == "textDocument/didChange")
+        .collect();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0]["params"]["contentChanges"],
+        serde_json::json!([{"text": "a { color: red }\n"}])
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn web_lsp_power_save_defers_new_sessions(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true);
     work.owner.update(cx, |view, cx| {
         view.set_power_save(true, cx);
@@ -370,7 +421,7 @@ fn fix_a3_power_save_defers_new_web_sessions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn fix_a3_power_save_sends_validation_settings_to_running_web_servers(cx: &mut TestAppContext) {
+fn web_lsp_power_save_sends_validation_settings_to_running_servers(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true);
     work.owner
         .update(cx, |view, cx| enable_tailwind(view, &work.fixture.root, cx));
@@ -429,7 +480,7 @@ fn fix_a3_power_save_sends_validation_settings_to_running_web_servers(cx: &mut T
 }
 
 #[gpui::test]
-fn fix_a4_save_notifies_both_attached_web_servers(cx: &mut TestAppContext) {
+fn web_lsp_save_notifies_both_attached_servers(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true);
     work.owner
         .update(cx, |view, cx| enable_tailwind(view, &work.fixture.root, cx));
@@ -461,7 +512,7 @@ fn fix_a4_save_notifies_both_attached_web_servers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn fix_a9_typescript_restart_preserves_web_attachments_and_diagnostics(cx: &mut TestAppContext) {
+fn web_lsp_attachments_and_diagnostics_survive_typescript_restart(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true);
     let css = work.open("style.css", cx);
     work.ready(cx);

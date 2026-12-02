@@ -253,7 +253,7 @@ fn old_and_unmapped_projects_never_publish_a_hint_flood(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn fix_b5_tailwind_checks_tokens_past_the_first_batch(cx: &mut TestAppContext) {
+fn tailwind_checks_tokens_past_the_first_batch(cx: &mut TestAppContext) {
     with_web_servers(cx, install, |work, _| {
         let classes = (0..520)
             .map(|index| format!("made-up-{index}"))
@@ -271,6 +271,49 @@ fn fix_b5_tailwind_checks_tokens_past_the_first_batch(cx: &mut TestAppContext) {
         assert_eq!(observed.len(), 521);
         assert_eq!(messages(&work.root, HOVER).len(), 522);
     });
+}
+
+#[gpui::test]
+fn tailwind_retries_unchecked_tokens_after_a_hover_batch_times_out(cx: &mut TestAppContext) {
+    with_web_servers(
+        cx,
+        |root| {
+            install(root);
+            fs::write(root.join("stall-first-tailwind-hovers"), "").unwrap();
+        },
+        |work, _| {
+            let classes = (0..500)
+                .map(|index| format!("made-up-{index}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let text = format!(r#"<div className="{classes} bg-typo-bottom" />"#);
+            let id = work.open(&work.write("timeout.tsx", &text));
+            until_frame(
+                work,
+                "the first four hover requests reached the server",
+                |work| {
+                    work.visual
+                        .executor()
+                        .advance_clock(Duration::from_millis(20));
+                    messages(&work.root, HOVER).len() == 4
+                },
+            );
+            work.visual.executor().advance_clock(Duration::from_secs(9));
+            drive(work, id);
+            assert!(
+                hover_tokens(work, "timeout.tsx", &text)
+                    .iter()
+                    .any(|token| token == "bg-typo-bottom"),
+                "bottom typo was never requested after {} hover requests",
+                messages(&work.root, HOVER).len()
+            );
+            assert!(
+                hints(work, id)
+                    .iter()
+                    .any(|(token, _)| token == "bg-typo-bottom")
+            );
+        },
+    );
 }
 
 #[gpui::test]
@@ -444,7 +487,7 @@ fn a_project_stylesheet_class_is_not_hinted_before_go_to_definition(cx: &mut Tes
 }
 
 #[gpui::test]
-fn fix_b3_a_mapped_html_document_with_only_unknown_classes_gets_hints(cx: &mut TestAppContext) {
+fn a_mapped_html_document_with_only_unknown_classes_gets_hints(cx: &mut TestAppContext) {
     with_web_servers(cx, install, |work, _| {
         let id = work.open(&work.write("index.html", r#"<div class="bg-redd-500"></div>"#));
         drive(work, id);

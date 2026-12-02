@@ -122,9 +122,18 @@ impl<'a> Number<'a> {
             value
         };
         let mantissa = self.text.split(['e', 'E']).next().unwrap();
+        // Preserve fractional turns and radians when writing a picked hue.
+        let minimum_precision = if value != 0. && self.unit.eq_ignore_ascii_case("turn") {
+            4
+        } else if value != 0. && self.unit.eq_ignore_ascii_case("rad") {
+            3
+        } else {
+            0
+        };
         let precision = mantissa
             .split_once('.')
-            .map_or(0, |(_, digits)| digits.len());
+            .map_or(0, |(_, digits)| digits.len())
+            .max(minimum_precision);
         let unit = self.unit;
         if self.text.contains('e') {
             format!("{value:.precision$e}{unit}")

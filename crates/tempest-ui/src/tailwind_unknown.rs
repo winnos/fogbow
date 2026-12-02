@@ -71,6 +71,7 @@ struct Work {
 #[derive(Default)]
 struct Outcome {
     project_pending: bool,
+    hover_timed_out: bool,
     index: Option<Arc<Index>>,
     learned: HashMap<String, bool>,
     diagnostics: Vec<Diagnostic>,
@@ -301,7 +302,7 @@ impl Foundation {
                 id,
                 Checked {
                     snapshot,
-                    index_current: true,
+                    index_current: !outcome.hover_timed_out,
                     project_pending: outcome.project_pending,
                     tokens,
                 },
@@ -400,6 +401,7 @@ impl Work {
             if let Either::Right(_) =
                 futures::future::select(Box::pin(collect), worker.timer(ORACLE_TIMEOUT)).await
             {
+                outcome.hover_timed_out = true;
                 break;
             }
         }

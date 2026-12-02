@@ -98,6 +98,6 @@ pub use stylelint_config::{is_stylelint_config, stylelint_config};
 mod stylelint_worker;
 #[cfg(unix)]
 pub use stylelint_worker::{
-    StylelintDiagnostic, StylelintFix, StylelintPosition, StylelintSeverity, StylelintWorker,
-    StylelintWorkerError,
+    StylelintDiagnostic, StylelintFix, StylelintFixCancellation, StylelintPosition,
+    StylelintSeverity, StylelintWorker, StylelintWorkerError,
 };

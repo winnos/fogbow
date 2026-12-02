@@ -208,7 +208,7 @@ const ordinary = ["red", "transparent", "1px solid #fff", `#a${x}bc`, "#66\x39"]
 }
 
 #[test]
-fn fix_b2_hsl_angle_units_parse_and_round_trip() {
+fn hsl_angle_units_parse_and_round_trip() {
     for (literal, expected, replacement) in [
         (
             "hsl(0.50turn 100% 50%)",
@@ -239,7 +239,7 @@ fn fix_b2_hsl_angle_units_parse_and_round_trip() {
 }
 
 #[test]
-fn fix_b2_named_color_edits_keep_exact_names() {
+fn named_color_edits_keep_exact_names() {
     assert_eq!(
         write("red", parse("blue").unwrap()).as_deref(),
         Some("blue")
@@ -257,4 +257,22 @@ fn fix_b2_named_color_edits_keep_exact_names() {
         ..parse("blue").unwrap()
     };
     assert_eq!(write("red", near_blue).as_deref(), Some("#0000ff"));
+}
+
+#[test]
+fn hsl_writes_preserve_the_picked_hue_with_coarse_angle_units() {
+    let blue = parse("blue").unwrap();
+    for (literal, unit) in [
+        ("hsl(0turn 100% 50%)", "turn"),
+        ("hsl(0.5turn 100% 50%)", "turn"),
+        ("hsl(1RAD 100% 50%)", "RAD"),
+    ] {
+        let written = write(literal, blue).unwrap();
+        assert!(written.contains(unit), "{written}");
+        assert_eq!(
+            parse(&written).map(Rgba::to_bytes),
+            Some(blue.to_bytes()),
+            "{literal} became {written}"
+        );
+    }
 }

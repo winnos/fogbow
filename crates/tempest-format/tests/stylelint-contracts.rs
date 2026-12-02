@@ -219,7 +219,7 @@ fn stylelint_worker_publishes_pinned_css_and_scss_diagnostics() {
 
 #[cfg(unix)]
 #[test]
-fn fix_a10_stylelint_warning_strips_both_spellings_of_a_symlinked_root() {
+fn stylelint_warning_strips_both_spellings_of_a_symlinked_root() {
     use std::{fs, os::unix::fs::symlink, sync::mpsc, time::Duration};
     use tempest_format::StylelintWorker;
 

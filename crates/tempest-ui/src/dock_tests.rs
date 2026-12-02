@@ -801,7 +801,7 @@ fn persisted_shell(
 }
 
 #[gpui::test]
-fn visual_finding_c4_project_rows_start_at_the_top_of_the_dock_panel(cx: &mut TestAppContext) {
+fn project_rows_start_at_the_top_of_the_dock_panel(cx: &mut TestAppContext) {
     init(cx);
     let project = tempfile::tempdir().unwrap();
     let support = tempfile::tempdir().unwrap();

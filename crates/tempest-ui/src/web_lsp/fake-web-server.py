@@ -20,6 +20,7 @@ tailwind = os.path.basename(sys.argv[0]) == "tailwindcss-language-server"
 vocabulary_path = "tailwind-unknown-vocabulary.json"
 oracle = tailwind and os.path.exists(vocabulary_path)
 configuration_requests = 0
+oracle_hovers = 0
 
 
 def offset(text, position):
@@ -114,6 +115,8 @@ while header := sys.stdin.buffer.readline():
         language = languages[uri]
         if method == "textDocument/completion":
             if tailwind:
+                if os.path.exists("slow-tailwind-completion"):
+                    time.sleep(.5)
                 result = [
                     {"label": "bg-red-500", "kind": 16, "documentation": "#ef4444",
                      "data": {"origin": "tailwind"}},
@@ -126,6 +129,9 @@ while header := sys.stdin.buffer.readline():
                                    "data": {"origin": "tailwind"}}
                                   for index in range(int(count.read()))]
                 send(id=message["id"], result=result)
+                continue
+            if os.path.exists("empty-primary-completion"):
+                send(id=message["id"], result=[])
                 continue
             if language == "html":
                 label = "img" if params["position"]["line"] == 0 else "class"
@@ -142,6 +148,9 @@ while header := sys.stdin.buffer.readline():
                       "```css\n.bg-red-500 { background-color: #ef4444; }\n```"
                       if tailwind else f"**{language} hover**"}}
             if oracle:
+                oracle_hovers += 1
+                if oracle_hovers <= 4 and os.path.exists("stall-first-tailwind-hovers"):
+                    continue
                 text = texts[uri]
                 start = offset(text, params["position"])
                 class_name = re.match(r"""[^\s"'<>]+""", text[start:]).group()

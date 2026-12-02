@@ -73,9 +73,12 @@ pub(crate) async fn merge_hover(
     invoked: bool,
     executor: BackgroundExecutor,
 ) -> Option<HoverAnswer> {
-    let (primary, secondary) = receive_with_tailwind(routes, &executor, |reply| {
-        crate::hover::hover_answer(reply, invoked)
-    })
+    let (primary, secondary) = receive_with_tailwind(
+        routes,
+        &executor,
+        |reply| crate::hover::hover_answer(reply, invoked),
+        |_| true,
+    )
     .await;
     merge_answers(primary, secondary)
 }
