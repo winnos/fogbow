@@ -1387,6 +1387,9 @@ impl Foundation {
         if self.intentions_input_focused() {
             return self.intentions.as_ref().map(|popup| &popup.input);
         }
+        if self.git.stash.form.is_some() {
+            return self.stash_text();
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
@@ -1444,6 +1447,11 @@ impl Foundation {
                 .welcome
                 .as_mut()
                 .map(|welcome| &mut welcome.state.query);
+        }
+        if let Some(form) = &mut self.git.stash.form {
+            return (self.dialog.is_none()
+                && form.model.focus == crate::state::stash::FormFocus::Message)
+                .then_some(&mut form.model.message);
         }
         crate::state::find::line_target_mut(
             &mut self.line_input,
@@ -1539,6 +1547,7 @@ impl Foundation {
             && self.run_dialog.is_none()
             && self.clone_dialog.is_none()
             && self.menu.is_none()
+            && self.git.stash.form.is_none()
     }
     pub(crate) fn find_focused(&self) -> bool {
         self.focus.owns(FocusRegion::Find) && self.line_input.is_none()
@@ -1847,6 +1856,9 @@ impl Foundation {
             .documents
             .active()
             .is_some_and(crate::soft_wrap::can_wrap);
+        self.git_history_action_context(&mut context);
+        context.dialog_open |= self.git.stash.form.is_some();
+        context.stash_dialog_text = self.stash_text().is_some();
         self.refactor_gen_action_context(&mut context);
         context
     }
@@ -1930,6 +1942,10 @@ impl Render for Foundation {
         let breakpoint_popover = self.sync_breakpoint_popover(window, cx);
         self.sync_json(cx);
         self.sync_breakpoints_list();
+        self.load_git_log(cx);
+        self.sync_stash_visibility(cx);
+        self.sync_git_history_visibility(cx);
+        self.sync_annotations(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -2021,6 +2037,7 @@ impl Render for Foundation {
         let mut context = self.action_context();
         context.tree_item_selected |= self.selected_move_source(cx).is_some();
         self.terminal_action_context(&mut context, cx);
+        self.focused_git_history_action_context(&mut context, cx);
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
@@ -2607,6 +2624,54 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(ActionId::Git.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Git, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Git, window, cx);
+                }))
+            })
+            .when(
+                ActionId::GitShowHistory.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::GitShowHistory, window, cx| {
+                            this.run_menu_action(ActionId::GitShowHistory, window, cx);
+                        }),
+                    )
+                },
+            )
+            .when(
+                ActionId::GitShowHistoryForSelection
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::GitShowHistoryForSelection, window, cx| {
+                            this.run_menu_action(ActionId::GitShowHistoryForSelection, window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::StashChanges.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::StashChanges, window, cx| {
+                        this.open_stash_dialog(window, cx);
+                    }))
+                },
+            )
+            .when(ActionId::Annotate.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Annotate, _, cx| {
+                    this.toggle_annotate(cx);
+                }))
+            })
+            .when(
+                ActionId::VcsOperations.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::VcsOperations, window, cx| {
+                        this.open_vcs_operations(window, cx);
+                    }))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -2685,6 +2750,9 @@ impl Render for Foundation {
                 }
                 if this.dialog.is_some() || this.run_dialog.is_some() || this.clone_dialog.is_some()
                 {
+                    return;
+                }
+                if this.git.stash.form.is_some() {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left)
@@ -2800,6 +2868,12 @@ impl Render for Foundation {
                 }
                 if this.run_dialog.is_some() {
                     if this.run_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if this.git.stash.form.is_some() {
+                    if this.stash_dialog_key(event, window, cx) {
                         cx.stop_propagation();
                     }
                     return;
@@ -3077,6 +3151,7 @@ impl Render for Foundation {
                 breakpoint_popover.and_then(|anchor| self.render_breakpoint_popover(anchor, a, cx)),
             )
             .children(hover_panel)
+            .children(self.render_annotation_hover(a))
             .children(self.render_type_info(a, window, cx))
             .children(self.render_quick_definition(a, window, cx))
             .children(self.render_evaluate_panel(a, cx))
@@ -3106,6 +3181,7 @@ impl Render for Foundation {
             .children(self.render_symbol_rename_dialog(a, cx))
             .children(self.render_move_dialog(a, cx))
             .children(self.render_install_notice(a, cx))
+            .children(self.render_stash_dialog(a, cx))
             .into_any_element();
         crate::measurement::language_frame(element, language_paint)
     }
@@ -3185,7 +3261,7 @@ mod stripe_tests {
     }
 
     #[gpui::test]
-    fn future_stripe_button_ignores_click_and_key(cx: &mut TestAppContext) {
+    fn git_stripe_button_matches_the_commit_button_without_a_repository(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_component::init(app);
             app.set_global(ThemeAdapter::new(Appearance::Dark));
@@ -3195,17 +3271,20 @@ mod stripe_tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let git = visual.debug_bounds("stripe-git").unwrap();
-        visual.simulate_mouse_down(git.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(git.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_keystrokes("cmd-9");
-        visual.run_until_parked();
-        assert!(shell.read_with(&visual, |shell, _| {
-            shell
-                .dock
-                .showing(crate::state::dock::ToolWindowId::Project)
-                && !shell.dock.visible_on(crate::state::dock::Side::Bottom)
-        }));
+        for (target, key) in [("stripe-git", "cmd-9"), ("stripe-commit", "cmd-k")] {
+            let button = visual.debug_bounds(target).unwrap();
+            visual.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+            visual.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+            visual.run_until_parked();
+            assert!(!shell.read_with(&visual, |shell, _| {
+                shell.dock.visible_on(crate::state::dock::Side::Bottom)
+            }));
+            visual.simulate_keystrokes(key);
+            visual.run_until_parked();
+            assert!(!shell.read_with(&visual, |shell, _| {
+                shell.dock.visible_on(crate::state::dock::Side::Bottom)
+            }));
+        }
         visual.update(|window, app| {
             for button in BUTTONS.iter().filter(|b| !b.action.spec().is_built()) {
                 assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));

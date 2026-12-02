@@ -16,6 +16,7 @@ use tempest_project::jsonc::ConfigError;
 pub(crate) enum SettingWrite {
     TypeScriptVersion,
     ServerMemory,
+    InlineAuthor,
     Postfix,
 }
 
@@ -111,6 +112,8 @@ impl Foundation {
                             "Finish saving the settings tab before choosing a TypeScript version.",
                         SettingWrite::ServerMemory =>
                             "Finish saving the settings tab before changing the TypeScript memory limit.",
+                        SettingWrite::InlineAuthor =>
+                            "Finish saving the settings tab before changing the inline author hint.",
                         SettingWrite::Postfix =>
                             "Finish saving the settings tab before changing postfix templates.",
                     }.into(),
@@ -150,6 +153,10 @@ impl Foundation {
                     }
                     SettingWrite::ServerMemory => {
                         "Try the restart again to use the current settings."
+                    }
+                    SettingWrite::InlineAuthor => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Change the inline author hint again to use the current settings."
                     }
                     SettingWrite::Postfix => {
                         self.apply_settings(read_settings(&directory), cx);

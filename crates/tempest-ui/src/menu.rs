@@ -165,6 +165,15 @@ impl Foundation {
         pointer: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.request_editor_menu_at(Some(byte), pointer, cx);
+    }
+
+    pub(crate) fn request_editor_menu_at(
+        &mut self,
+        byte: Option<usize>,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         if self.action_context().dialog_open {
             return;
         }
@@ -179,16 +188,18 @@ impl Foundation {
         let Some(buffer) = &doc.buffer else {
             return;
         };
-        if byte > buffer.len_bytes() || !buffer.is_char_boundary(byte) {
-            return;
-        }
-        if !doc
-            .selections
-            .selections
-            .iter()
-            .any(|s| s.range().contains(&byte) || (s.is_empty() && s.head == byte))
-        {
-            doc.selections = tempest_text::SelectionSet::caret(byte);
+        if let Some(byte) = byte {
+            if byte > buffer.len_bytes() || !buffer.is_char_boundary(byte) {
+                return;
+            }
+            if !doc
+                .selections
+                .selections
+                .iter()
+                .any(|s| s.range().contains(&byte) || (s.is_empty() && s.head == byte))
+            {
+                doc.selections = tempest_text::SelectionSet::caret(byte);
+            }
         }
         self.reset_caret(cx);
         self.diagnostic_hover.hide();
@@ -202,6 +213,10 @@ impl Foundation {
         let mut rows = crate::state::menu::editor_rows(&context);
         rows.extend(crate::state::history_run_menu::editor_extra(
             &context, file_name,
+        ));
+        rows.extend(crate::state::history_run_menu::git_editor_rows(
+            &context,
+            self.documents.active().is_some_and(|doc| doc.annotate.on),
         ));
         self.menu = Some(Session {
             state: MenuState::new(rows),
@@ -245,6 +260,41 @@ impl Foundation {
                     .is_some_and(|row| row.action == Some(ActionId::GoToDefinition))
         })
     }
+
+    pub(crate) fn arrange_git_submenu(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        if menu.state.levels.len() == 1
+            && let Some(index) = menu.state.levels[0]
+                .rows
+                .iter()
+                .position(|row| row.label.as_deref() == Some("Git"))
+        {
+            menu.animate = false;
+            menu.state.activate(0, index);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn git_submenu_painted(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| {
+            !menu.closing
+                && menu
+                    .state
+                    .levels
+                    .get(1)
+                    .and_then(|level| level.rows.first())
+                    .is_some_and(|row| row.action == Some(ActionId::GitShowHistory))
+                && menu
+                    .bounds
+                    .borrow()
+                    .get(1)
+                    .and_then(|rows| rows.first())
+                    .is_some_and(|bounds| bounds.width > 0. && bounds.height > 0.)
+        })
+    }
+
     pub(crate) fn open_tree_menu(
         &mut self,
         request: crate::tree::ContextMenuRequest,
@@ -260,6 +310,7 @@ impl Foundation {
         self.menu_generation += 1;
         let context = crate::state::actions::ActionContext {
             history_target: self.history_tree_target(&request).is_some(),
+            git_history_target: self.git_history_tree_target(&request).is_some(),
             ..self.action_context()
         };
         let file_name = request
@@ -273,6 +324,7 @@ impl Foundation {
             file_name,
             request.folder,
         ));
+        rows.extend(crate::state::history_run_menu::git_tree_rows(&context));
         rows.extend(crate::state::history_run_menu::install_tree_row(
             &context,
             &request.path,
@@ -377,6 +429,18 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            id,
+            ActionId::GitShowHistory | ActionId::GitShowHistoryForSelection
+        ) {
+            self.run_git_history_action(id == ActionId::GitShowHistoryForSelection, window, cx);
+            return;
+        }
+        if id == ActionId::Annotate {
+            self.clear_menu(cx);
+            self.toggle_annotate(cx);
+            return;
+        }
         if id == ActionId::New {
             if let Some(menu) = &mut self.menu
                 && let Some(index) = menu.state.levels[0]

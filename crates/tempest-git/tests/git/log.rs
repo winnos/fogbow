@@ -1,6 +1,7 @@
-use std::fs;
+use std::{fs, io::ErrorKind};
 
-use tempest_git::{EdgeKind, GitError, LogPage, LogQuery, LogRefs};
+use tempest_git::{Cancel, EdgeKind, GitError, LogFilter, LogPage, LogQuery, LogRefs};
+use tempest_process::ProcessError;
 
 use crate::support::Fixture;
 
@@ -355,4 +356,221 @@ fn all_includes_a_commit_reachable_only_from_detached_head() {
     let result = page(&f, LogRefs::All, 10);
     assert_eq!(subjects(&result), ["detached", "attached"]);
     assert!(result.rows[0].commit.refs.contains(&"HEAD".into()));
+}
+
+#[test]
+fn a_cancelled_log_returns_interruption() {
+    let f = Fixture::new();
+    commit(&f, "file", "first", 1);
+    commit(&f, "file", "second", 2);
+    let repo = f.open(&f.root);
+    let query = LogQuery {
+        refs: LogRefs::All,
+        limit: 1,
+    };
+    let cursor = repo.log(&query).unwrap().cursor.unwrap();
+    let cancel = Cancel::new();
+    cancel.cancel();
+    for result in [
+        repo.log_filtered(&query, &LogFilter::default(), &cancel),
+        repo.log_more_cancellable(&cursor, 1, &cancel),
+    ] {
+        assert!(
+            matches!(
+                result,
+                Err(GitError::Process(ProcessError::Io(ref error)))
+                    if error.kind() == ErrorKind::Interrupted
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+fn filtered_page(fixture: &Fixture, filter: LogFilter) -> LogPage {
+    fixture
+        .open(&fixture.root)
+        .log_filtered(
+            &LogQuery {
+                refs: LogRefs::Head,
+                limit: 10,
+            },
+            &filter,
+            &Cancel::new(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn author_filter_returns_a_flat_page_of_matching_commits() {
+    let f = Fixture::new();
+    f.git(&["config", "user.name", "A.B"]);
+    commit(&f, "file", "first", 1);
+    f.git(&["config", "user.name", "AxB"]);
+    commit(&f, "file", "second", 2);
+    let page = filtered_page(
+        &f,
+        LogFilter {
+            author: Some("a.b".into()),
+            ..LogFilter::default()
+        },
+    );
+    assert_eq!(subjects(&page), ["first"]);
+    assert!(!page.graph);
+    assert!(
+        page.rows
+            .iter()
+            .all(|row| row.lane == 0 && row.edges.is_empty() && row.width == 0)
+    );
+    assert!(page.cursor.is_none());
+}
+
+#[test]
+fn text_filter_is_case_insensitive_and_literal() {
+    let f = Fixture::new();
+    commit(&f, "file", "Fix A.B", 1);
+    commit(&f, "file", "Fix AxB", 2);
+    f.git(&[
+        "commit",
+        "--allow-empty",
+        "-m",
+        "separate subject",
+        "-m",
+        "BODY: FIX A.B",
+    ]);
+    let page = filtered_page(
+        &f,
+        LogFilter {
+            text: Some("fix a.b".into()),
+            ..LogFilter::default()
+        },
+    );
+    assert_eq!(subjects(&page), ["separate subject", "Fix A.B"]);
+    assert!(!page.graph);
+}
+
+#[test]
+fn a_filter_value_starting_with_a_dash_is_data_not_an_option() {
+    let f = Fixture::new();
+    f.git(&["config", "user.name", "--all"]);
+    commit(&f, "file", "first", 1);
+    f.git(&["config", "user.name", "Another Author"]);
+    commit(&f, "file", "second", 2);
+    let page = filtered_page(
+        &f,
+        LogFilter {
+            author: Some("--all".into()),
+            ..LogFilter::default()
+        },
+    );
+    assert_eq!(subjects(&page), ["first"]);
+}
+
+#[test]
+fn path_filter_keeps_the_graph_connected_through_rewritten_parents() {
+    let f = Fixture::new();
+    commit(&f, "-tracked[1]", "first", 1);
+    commit(&f, "-tracked1", "hidden", 2);
+    commit(&f, "-tracked[1]", "third", 3);
+    let page = filtered_page(
+        &f,
+        LogFilter {
+            paths: vec!["-tracked[1]".into()],
+            ..LogFilter::default()
+        },
+    );
+    assert_eq!(subjects(&page), ["third", "first"]);
+    assert!(page.graph);
+    let [tip, root] = &page.rows[..] else {
+        unreachable!();
+    };
+    assert_eq!(tip.commit.parents, [root.commit.oid.clone()]);
+    assert!(root.commit.parents.is_empty());
+    assert_eq!(tip.edges.len(), 1);
+    assert_eq!(tip.edges[0].kind, EdgeKind::FirstParent);
+    assert_eq!(
+        landing(&page.rows, 0, tip.edges[0].to),
+        Some(root.commit.oid.as_str())
+    );
+    assert!(root.edges.is_empty());
+}
+
+#[test]
+fn filtered_small_pages_equal_one_big_page() {
+    let f = Fixture::new();
+    commit(&f, "tracked", "match first", 1);
+    commit(&f, "other", "match outside", 2);
+    commit(&f, "tracked", "unmatched", 3);
+    commit(&f, "tracked", "match last", 4);
+    let repo = f.open(&f.root);
+    let cancel = Cancel::new();
+    for text in [None, Some("match ".into())] {
+        let graph = text.is_none();
+        let filter = LogFilter {
+            text,
+            paths: vec!["tracked".into()],
+            ..LogFilter::default()
+        };
+        let mut query = LogQuery {
+            refs: LogRefs::Head,
+            limit: 10,
+        };
+        let full = repo.log_filtered(&query, &filter, &cancel).unwrap();
+        assert_eq!(full.graph, graph);
+        assert_eq!(full.rows.len(), if graph { 3 } else { 2 });
+
+        query.limit = 1;
+        let mut current = repo.log_filtered(&query, &filter, &cancel).unwrap();
+        let mut rows = Vec::new();
+        loop {
+            assert_eq!(current.graph, graph);
+            assert_eq!(current.rows.len(), 1);
+            rows.extend(current.rows);
+            let Some(cursor) = current.cursor else { break };
+            current = repo.log_more_cancellable(&cursor, 1, &cancel).unwrap();
+        }
+        assert_eq!(rows, full.rows);
+    }
+}
+
+#[test]
+fn an_unfiltered_log_filtered_equals_log() {
+    let f = Fixture::new();
+    fork(&f, true);
+    let repo = f.open(&f.root);
+    let query = LogQuery {
+        refs: LogRefs::All,
+        limit: 2,
+    };
+    let cancel = Cancel::new();
+    let filtered = repo
+        .log_filtered(&query, &LogFilter::default(), &cancel)
+        .unwrap();
+    assert!(filtered.graph);
+    assert_eq!(filtered, repo.log(&query).unwrap());
+    let cursor = filtered.cursor.unwrap();
+    assert_eq!(
+        repo.log_more_cancellable(&cursor, 2, &cancel).unwrap(),
+        repo.log_more(&cursor, 2).unwrap()
+    );
+}
+
+#[test]
+fn author_and_text_filters_fold_accented_case() {
+    let f = Fixture::new();
+    f.git(&["config", "user.name", "-ÁNH"]);
+    commit(&f, "file", "-ÁNH", 1);
+    f.git(&["config", "user.name", "Another Author"]);
+    commit(&f, "file", "-ANH", 2);
+    for filter in [
+        LogFilter {
+            author: Some("-ánh".into()),
+            ..LogFilter::default()
+        },
+        LogFilter {
+            text: Some("-ánh".into()),
+            ..LogFilter::default()
+        },
+    ] {
+        assert_eq!(subjects(&filtered_page(&f, filter)), ["-ÁNH"]);
+    }
 }

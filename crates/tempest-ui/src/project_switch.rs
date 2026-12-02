@@ -144,7 +144,7 @@ fn track(shutdown: Shutdown, cx: &mut App) -> Shutdown {
     shutdown
 }
 
-fn deadline(limit: Duration) -> oneshot::Receiver<()> {
+pub(crate) fn deadline(limit: Duration) -> oneshot::Receiver<()> {
     let (send, receive) = oneshot::channel();
     std::thread::spawn(move || {
         std::thread::sleep(limit);
@@ -393,12 +393,8 @@ impl Foundation {
         if exits.is_empty() {
             window.defer(cx, replace);
         } else {
-            // The exit signals come from worker threads outside GPUI's executor.
-            let reaped = cx.background_spawn(async move {
-                futures::executor::block_on(join_all(exits));
-            });
             cx.spawn_in(window, async move |this, cx| {
-                reaped.await;
+                join_all(exits).await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if !this.quit_started {
                         window.defer(cx, replace);

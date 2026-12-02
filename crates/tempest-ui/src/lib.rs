@@ -465,6 +465,30 @@ mod settings_dialog;
 #[cfg(test)]
 mod settings_dialog_tests;
 
+mod git_window;
+#[cfg(test)]
+mod git_window_tests;
+
+mod git_log;
+#[cfg(test)]
+mod git_log_tests;
+
+mod git_history;
+#[cfg(test)]
+mod git_history_tests;
+
+mod stash_view;
+#[cfg(test)]
+mod stash_view_tests;
+
+pub use git_scenes::prepare_git_annotate_fixture;
+#[cfg(test)]
+mod annotate_tests;
+
+mod vcs_operations;
+#[cfg(test)]
+mod vcs_operations_tests;
+
 mod refactor_gen;
 mod refactor_gen_scenes;
 mod surround;

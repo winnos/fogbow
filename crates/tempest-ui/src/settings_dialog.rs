@@ -209,6 +209,7 @@ impl Foundation {
         let page = match dialog.page {
             Page::TypeScriptServer => self.typescript_server_page(a, cx),
             Page::CodeStyle => self.code_style_page(a),
+            Page::VersionControl => self.version_control_page(a, cx),
             Page::PostfixTemplates => self.settings_postfix_page(a, cx),
         };
         Some(
@@ -264,6 +265,7 @@ impl Foundation {
                                             a,
                                             cx,
                                         ))
+                                        .child(settings_group(dialog, Page::VersionControl, a, cx))
                                         .child(settings_group(
                                             dialog,
                                             Page::PostfixTemplates,
@@ -307,6 +309,61 @@ impl Foundation {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn version_control_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let checked = self.settings.git_annotate_inline_author;
+        let error = self
+            .settings_dialog
+            .as_ref()
+            .unwrap()
+            .inline_author_error
+            .clone();
+        div()
+            .debug_selector(|| "settings-version-control-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("Version Control", a))
+            .child(
+                div()
+                    .id("settings-inline-author")
+                    .debug_selector(|| "settings-inline-author".into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .cursor_pointer()
+                    .child(checkbox(
+                        "settings-inline-author-checkbox",
+                        if checked { Check::On } else { Check::Off },
+                        true,
+                        a,
+                    ))
+                    .child("Show inline author hint")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let enabled = !this.settings.git_annotate_inline_author;
+                        let error = this
+                            .write_setting(
+                                |source| {
+                                    crate::state::settings_write::edit_inline_author(
+                                        source, enabled,
+                                    )
+                                },
+                                crate::typescript::SettingWrite::InlineAuthor,
+                                cx,
+                            )
+                            .err()
+                            .map(|(title, detail)| format!("{title}. {detail}"));
+                        this.settings_dialog.as_mut().unwrap().inline_author_error = error;
+                        cx.notify();
+                    })),
+            )
+            .when_some(error, |page, message| {
+                page.child(div().text_color(color(c.diag_error)).child(message))
+            })
+            .into_any_element()
     }
 
     fn typescript_server_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
@@ -678,6 +735,12 @@ fn settings_group(
             "settings-languages-group",
             "TypeScript Server",
             "settings-typescript-server",
+        ),
+        Page::VersionControl => (
+            "Version Control",
+            "settings-version-control-group",
+            "Version Control",
+            "settings-version-control",
         ),
         Page::PostfixTemplates => (
             "Completion",

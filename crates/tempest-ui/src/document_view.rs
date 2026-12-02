@@ -267,6 +267,9 @@ impl Foundation {
         if self.respond_branch_delete(choice, cx) {
             return;
         }
+        if self.respond_drop_stash(choice, cx) {
+            return;
+        }
         if matches!(
             choice,
             Choice::TrustRepository | Choice::DontTrustRepository

@@ -1,7 +1,7 @@
 //! Background Git operations for the attached project.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     error::Error,
     path::{Path, PathBuf},
     sync::{
@@ -14,9 +14,9 @@ use std::{
 };
 
 use futures::{
-    StreamExt,
+    FutureExt, StreamExt,
     channel::{mpsc as events, oneshot},
-    future::BoxFuture,
+    future::{BoxFuture, Either, Shared, join, select},
 };
 use gpui::{Context, Div, InteractiveElement as _, Stateful, Task};
 use tempest_git::{
@@ -41,6 +41,7 @@ const REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 const AFTER_WRITE: Duration = Duration::from_millis(250);
 const INDEX_BUSY: &str = "Another Git command is using the repository — try again";
 const MARKER_DEBOUNCE: Duration = Duration::from_millis(120);
+const GIT_READ_EXIT_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -66,6 +67,12 @@ pub(crate) struct Host {
     #[cfg(test)]
     pub(crate) watch_native: bool,
     history_refresh: Option<(Retention, Task<()>)>,
+    pub(crate) window: crate::state::git_window::GitWindow,
+    pub(crate) log: crate::git_log::Host,
+    pub(crate) history: crate::git_history::Host,
+    pub(crate) stash: crate::stash_view::Host,
+    #[cfg(test)]
+    pub(crate) before_blame: Option<Box<dyn FnOnce() + Send>>,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -135,13 +142,46 @@ impl Refresh {
     }
 }
 
+#[derive(Default)]
+struct Reads {
+    next_id: u64,
+    handles: HashMap<u64, Cancel>,
+    drained: Option<oneshot::Sender<()>>,
+}
+
+struct ReadGuard {
+    reads: Arc<Mutex<Reads>>,
+    id: u64,
+}
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        let mut reads = self.reads.lock().unwrap();
+        reads.handles.remove(&self.id);
+        if reads.handles.is_empty()
+            && let Some(drained) = reads.drained.take()
+        {
+            let _ = drained.send(());
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReadOutcome<T> {
+    Done(T),
+    Dropped,
+    Cancelled,
+}
+
 pub(crate) struct GitSession {
     pub(crate) repo: Arc<Repository>,
     pub(crate) history: Arc<HistoryStore>,
     refresh: Refresh,
     control: Arc<Mutex<Control>>,
+    snapshot_cancel: Cancel,
     writes_finished: Arc<AtomicU64>,
-    exited: Option<oneshot::Receiver<()>>,
+    exited: Shared<oneshot::Receiver<()>>,
+    reads: Arc<Mutex<Reads>>,
     _watchers: Option<(GitWatcher, ProjectWatcher)>,
     #[cfg(test)]
     pub(crate) watch_ready: Receiver<()>,
@@ -186,6 +226,7 @@ impl GitSession {
         let (commands, queue) = mpsc::channel();
         let (publish, receiver) = events::unbounded();
         let control = Arc::new(Mutex::new(Control::default()));
+        let snapshot_cancel = Cancel::new();
         let writes_finished = Arc::new(AtomicU64::new(0));
         let refresh = Refresh {
             commands,
@@ -223,6 +264,7 @@ impl GitSession {
             repo: Arc::clone(&repo),
             refresh_queued: Arc::clone(&refresh.queued),
             control: Arc::clone(&control),
+            snapshot_cancel: snapshot_cancel.clone(),
             writes_finished: Arc::clone(&writes_finished),
             publish,
             #[cfg(test)]
@@ -243,8 +285,10 @@ impl GitSession {
                 history,
                 refresh,
                 control,
+                snapshot_cancel,
                 writes_finished,
-                exited: Some(exited),
+                exited: exited.shared(),
+                reads: Default::default(),
                 _watchers: watchers,
                 #[cfg(test)]
                 watch_ready,
@@ -257,6 +301,11 @@ impl GitSession {
     }
 
     #[cfg(test)]
+    pub(crate) fn worker_exit(&self) -> Shared<oneshot::Receiver<()>> {
+        self.exited.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn drain(&self) {
         let (send, done) = mpsc::channel();
         self.refresh.commands.send(Command::Drain(send)).unwrap();
@@ -266,12 +315,16 @@ impl GitSession {
 
 impl Drop for GitSession {
     fn drop(&mut self) {
+        self.snapshot_cancel.cancel();
         let running = {
             let mut control = self.control.lock().unwrap();
             control.stopped = true;
             control.running.take()
         };
         if let Some((_, cancel)) = running {
+            cancel.cancel();
+        }
+        for cancel in self.reads.lock().unwrap().handles.values() {
             cancel.cancel();
         }
         let _ = self.refresh.commands.send(Command::Stop);
@@ -282,6 +335,7 @@ struct Worker {
     repo: Arc<Repository>,
     refresh_queued: Arc<AtomicBool>,
     control: Arc<Mutex<Control>>,
+    snapshot_cancel: Cancel,
     writes_finished: Arc<AtomicU64>,
     publish: events::UnboundedSender<Event>,
     #[cfg(test)]
@@ -341,9 +395,9 @@ impl Worker {
     fn snapshot(&self) -> Result<Ready, GitError> {
         let status = {
             let _span = crate::measurement::WorkSpan::new("git.status");
-            self.repo.status()?
+            self.repo.status_cancellable(&self.snapshot_cancel)?
         };
-        let sequence = match self.repo.sequence() {
+        let sequence = match self.repo.sequence_cancellable(&self.snapshot_cancel) {
             Ok(sequence) => sequence,
             Err(error @ (GitError::Untrusted | GitError::UntrustedWorktree(_))) => {
                 return Err(error);
@@ -433,6 +487,9 @@ impl Foundation {
             .is_some_and(Dialog::is_repository_trust)
         {
             self.replace_dialog(None);
+        }
+        for doc in &mut self.documents.tabs {
+            doc.annotate = Default::default();
         }
     }
 
@@ -545,6 +602,9 @@ impl Foundation {
         } = started;
         self.git.state = GitState::default();
         self.git.state.repo = Repo::Opening;
+        self.git.log = Default::default();
+        self.git.history = Default::default();
+        self.git.window.close_history();
         self.git.marker_root = Some(session.repo.worktree().to_owned());
         self.git.session = Some(session);
         self.git.event_task = Some(cx.spawn(async move |this, cx| {
@@ -587,12 +647,18 @@ impl Foundation {
                 self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
+                self.sync_git_log(true, cx);
+                self.load_stashes(cx);
+                self.sync_annotations(cx);
             }
             Event::Status(snapshot) => {
                 let changed = self.apply_git_snapshot(snapshot);
                 self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
+                self.sync_git_log(false, cx);
+                self.load_stashes(cx);
+                self.sync_annotations(cx);
                 if !changed && !self.documents.active().is_some_and(|doc| doc.is_diff()) {
                     return;
                 }
@@ -781,6 +847,15 @@ impl Foundation {
         }));
     }
 
+    pub(crate) fn git_write_pending(&self) -> bool {
+        self.git.state.activity.is_some()
+            || self
+                .git
+                .session
+                .as_ref()
+                .is_some_and(|session| session.control.lock().unwrap().outstanding > 0)
+    }
+
     pub(crate) fn git_write<T, E>(
         &mut self,
         title: impl Into<String>,
@@ -850,6 +925,59 @@ impl Foundation {
         .detach();
     }
 
+    // The Log, Stash, History and Annotate batches use this for their reads.
+    #[allow(dead_code)]
+    pub(crate) fn git_read_cancellable<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Repository, &Cancel) -> T + Send + 'static,
+        on_done: impl FnOnce(&mut Self, ReadOutcome<T>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<Cancel> {
+        let session = self.git.session.as_ref()?;
+        let marker = self.git.state.begin_read();
+        let epoch = Arc::clone(&session.writes_finished);
+        let before = epoch.load(Ordering::Acquire);
+        let repo = Arc::clone(&session.repo);
+        let cancel = Cancel::new();
+        let id = {
+            let mut reads = session.reads.lock().unwrap();
+            let id = reads.next_id;
+            reads.next_id += 1;
+            reads.handles.insert(id, cancel.clone());
+            id
+        };
+        let guard = ReadGuard {
+            reads: Arc::clone(&session.reads),
+            id,
+        };
+        let job_cancel = cancel.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = job(&repo, &job_cancel);
+            drop(guard);
+            result
+        });
+        let completion_cancel = cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let outcome = if completion_cancel.is_cancelled() {
+                    ReadOutcome::Cancelled
+                } else if this.git.session.as_ref().is_some_and(|current| {
+                    Arc::ptr_eq(&current.writes_finished, &epoch)
+                        && epoch.load(Ordering::Acquire) == before
+                }) && this.git.state.accept(marker)
+                {
+                    ReadOutcome::Done(result)
+                } else {
+                    ReadOutcome::Dropped
+                };
+                on_done(this, outcome, cx);
+            });
+        })
+        .detach();
+        Some(cancel)
+    }
+
     pub(crate) fn cancel_git_write(&self) {
         if let Some(session) = &self.git.session
             && let Some(activity) = &self.git.state.activity
@@ -869,12 +997,29 @@ impl Foundation {
 
     pub(crate) fn shutdown_git(&mut self) -> Option<BoxFuture<'static, ()>> {
         self.git.history_refresh = None;
-        let mut session = self.git.session.take()?;
+        let session = self.git.session.take()?;
         self.git.event_task = None;
-        let exited = session.exited.take()?;
+        let exited = session.exited.clone();
+        let reads_drained = {
+            let mut reads = session.reads.lock().unwrap();
+            (!reads.handles.is_empty()).then(|| {
+                let (drained, wait) = oneshot::channel();
+                reads.drained = Some(drained);
+                wait
+            })
+        };
         drop(session);
+        let timeout = crate::project_switch::deadline(GIT_READ_EXIT_LIMIT);
         Some(Box::pin(async move {
-            let _ = exited.await;
+            let reads = async move {
+                if let Some(drained) = reads_drained
+                    && matches!(select(drained, timeout).await, Either::Right(_))
+                {
+                    log::warn!("Timed out waiting for Git reads to exit");
+                }
+            };
+            // A cancelled write must finish its termination grace and reap the child.
+            let _ = join(exited, reads).await;
         }))
     }
 

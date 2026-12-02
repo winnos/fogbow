@@ -18,6 +18,11 @@ pub(crate) enum Owned {
     RecentChanges(crate::recent_changes::Load),
     HistoryFilter(DocumentId),
     Tsconfig(Vec<std::path::PathBuf>),
+    LogFilter(crate::state::git_log::Field),
+    VcsOperations {
+        tree_focused: bool,
+        items: Vec<crate::state::vcs_operations::Item>,
+    },
     SurroundWith,
     PostfixExpression,
     Generate,
@@ -75,6 +80,12 @@ impl Foundation {
             if let Some(Owned::HistoryFilter(id)) = self.owned_popup() {
                 self.sync_history_filter_input(*id, cx);
             }
+            if let Some(Owned::LogFilter(_)) = self.owned_popup() {
+                self.sync_log_filter(cx);
+            }
+            if let Some(Owned::VcsOperations { .. }) = self.owned_popup() {
+                self.sync_vcs_operations();
+            }
             if self.owned_popup() == Some(&Owned::ChangeSignature) {
                 self.sync_change_signature();
             }
@@ -88,6 +99,10 @@ impl Foundation {
             Some(Owned::RecentChanges(_)) => self.recent_changes_key(event, window, cx),
             Some(Owned::HistoryFilter(id)) => self.history_filter_key(*id, key, window, cx),
             Some(Owned::Tsconfig(_)) => self.tsconfig_chooser_key(key, window, cx),
+            Some(Owned::LogFilter(field)) => self.log_filter_key(*field, key, window, cx),
+            Some(Owned::VcsOperations { .. }) => {
+                self.vcs_operations_key(&event.keystroke, window, cx)
+            }
             Some(Owned::SurroundWith) => self.surround_with_key(event, window, cx),
             Some(Owned::PostfixExpression) => self.postfix_expression_key(event, window, cx),
             Some(Owned::Generate) => self.generate_key(key, window, cx),
@@ -104,6 +119,8 @@ impl Foundation {
             Some(Owned::RecentChanges(_)) => self.sync_recent_changes(cx),
             Some(Owned::HistoryFilter(id)) => self.sync_history_filter_input(*id, cx),
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
+            Some(Owned::LogFilter(_)) => self.sync_log_filter(cx),
+            Some(Owned::VcsOperations { .. }) => self.sync_vcs_operations(),
             Some(Owned::SurroundWith) => self.sync_surround_with(),
             Some(Owned::PostfixExpression) => {}
             Some(Owned::GenerateMembers) => {}
@@ -129,6 +146,8 @@ impl Foundation {
             Owned::RecentChanges(load) => Some(self.render_recent_changes(load, a, window, cx)),
             Owned::HistoryFilter(_) => None,
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
+            Owned::LogFilter(field) => Some(self.render_log_filter(*field, a, window, cx)),
+            Owned::VcsOperations { .. } => Some(self.render_vcs_operations(a, window, cx)),
             Owned::SurroundWith => self.render_surround_with(a, window, cx),
             Owned::PostfixExpression => self.render_postfix_expression(a, window, cx),
             Owned::Generate => self.render_generate(a, window, cx),

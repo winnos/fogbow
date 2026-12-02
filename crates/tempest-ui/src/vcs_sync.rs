@@ -65,6 +65,11 @@ pub(crate) fn register(
                 }))
             },
         )
+        .when(ActionId::Pull.spec().enabled(context, true), |el| {
+            el.on_action(cx.listener(|this, _: &actions::Pull, _, cx| {
+                this.start_vcs_sync(SyncOperation::Pull, cx);
+            }))
+        })
 }
 
 impl Foundation {
@@ -83,7 +88,7 @@ impl Foundation {
             return;
         }
         self.git.state.result_line = None;
-        if operation == SyncOperation::Update {
+        if operation.integrates_worktree() {
             self.save_vcs_worktree(
                 Box::new(move |this, cx| this.enqueue_vcs_sync(operation, cx)),
                 cx,
@@ -110,7 +115,7 @@ impl Foundation {
             }
             this.show_vcs_feedback(feedback);
         };
-        let sent = if operation == SyncOperation::Update {
+        let sent = if operation.integrates_worktree() {
             self.git_mutation(operation.title(), true, job, done)
         } else {
             self.git_write(operation.title(), true, job, done)
@@ -270,6 +275,19 @@ fn run(
                 result => result?,
             };
             Feedback::pushed(report)
+        }
+        SyncOperation::Pull => {
+            let outcome = repo.pull(Integrate::Merge, progress, cancel)?;
+            reload = matches!(
+                outcome,
+                UpdateOutcome::Integrated { .. } | UpdateOutcome::Stopped(_)
+            );
+            match outcome {
+                UpdateOutcome::FetchFailed { remote, error } => {
+                    Feedback::error(operation, error, Some(&remote))
+                }
+                outcome => Feedback::updated(outcome),
+            }
         }
     };
     Ok((feedback, reload))

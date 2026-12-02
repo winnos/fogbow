@@ -85,7 +85,7 @@ macro_rules! action_table {
             UnfoldAll, "UnfoldAll", "Unfold All", None, key("}", ALT | CMD), 2, Some(caret_command), true;
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;
             Structure, "Structure", "Structure", None, key("7", CMD), 4, Some(always), true;
-            Git, "Git", "Git", None, key("9", CMD), 4, None, true;
+            Git, "Git", "Git", None, key("9", CMD), 4, Some(git_repo), true;
             Problems, "Problems", "Problems", None, key("6", CMD), 3, Some(always), true;
             Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;
             Run, "Run", "Run", None, key("4", CMD), 4, Some(always), true;
@@ -282,6 +282,17 @@ macro_rules! action_table {
             RestartServerWithMoreMemory, "RestartServerWithMoreMemory", "Restart TypeScript Server with More Memory", None, None, 3, Some(server_out_of_memory), true;
             TypeScriptServerSettings, "TypeScriptServerSettings", "TypeScript Server Settings…", None, None, 3, Some(always), true;
             CodeStyleSettings, "CodeStyleSettings", "Code Style…", None, None, 3, Some(always), true;
+
+            GitShowHistory, "GitShowHistory", "Git: Show History", Some("Show History"), None, 4, Some(git_history_target), true;
+            GitShowHistoryForSelection, "GitShowHistoryForSelection", "Git: Show History for Selection", Some("Show History for Selection"), None, 4, Some(git_history_selection), true;
+
+            StashChanges, "StashChanges", "Stash Changes…", None, None, 4, Some(git_idle), true;
+
+            Annotate, "Annotate", "Annotate with Git Blame", None, None, 4, Some(git_file), true;
+
+            Pull, "Pull", "Pull", None, None, 4, Some(git_idle), true;
+            VcsOperations, "VcsOperations", "VCS Operations…", None, key("v", CTRL), 4, Some(git_repo), true;
+
             SurroundWith, "SurroundWith", "Surround With…", None, key("t", ALT | CMD), 6, Some(surround_with), true;
             PostfixTemplateSettings, "PostfixTemplateSettings", "Postfix Templates…", None, None, 6, Some(always), true;
             Generate, "Generate", "Generate…", None, None, 6, Some(generate), true;

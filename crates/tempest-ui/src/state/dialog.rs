@@ -21,6 +21,7 @@ pub enum Choice {
     OpenCloned,
     ReplayRefactor,
     ReplayRefactorOthers,
+    DropStash,
     DeleteAnyway,
     ViewUsages,
     ToggleTextOccurrences,
@@ -286,6 +287,7 @@ impl Dialog {
                 || self.document.is_some()
                 || self.is_unsaved()
                 || self.is_branch_delete()
+                || self.is_stash_drop()
             {
                 Choice::Cancel
             } else {
@@ -302,6 +304,7 @@ impl Dialog {
                 || self.is_clone_result()
                 || self.is_mark_resolved()
                 || self.has_refactor_choice()
+                || self.is_stash_drop()
             {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
@@ -396,6 +399,35 @@ impl Dialog {
         })
     }
 }
+impl Dialog {
+    pub fn drop_stash(label: &str) -> Self {
+        let mut dialog = Self::notice(
+            "Drop this stash?".into(),
+            "This removes the stash from the stack.".into(),
+        );
+        dialog.path = Some(label.into());
+        dialog.buttons = vec![
+            Button {
+                choice: Choice::Cancel,
+                title: "Cancel",
+                primary: false,
+            },
+            Button {
+                choice: Choice::DropStash,
+                title: "Drop Stash",
+                primary: true,
+            },
+        ];
+        dialog
+    }
+
+    pub fn is_stash_drop(&self) -> bool {
+        self.buttons
+            .last()
+            .is_some_and(|button| button.choice == Choice::DropStash)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

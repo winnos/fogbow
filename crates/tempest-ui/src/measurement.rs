@@ -3965,3 +3965,65 @@ fn power_save_workload_samples_typing_with_both_settings(cx: &mut gpui::TestAppC
     }
     work.read(|view, _| view.finish_perf_power_save().unwrap());
 }
+
+impl crate::foundation::Foundation {
+    pub fn perf_git_log_repo_ready(&self) -> bool {
+        matches!(self.git.state.repo, crate::state::git::Repo::Ready(_))
+    }
+
+    pub fn open_perf_git_log(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<f64, String> {
+        let (rss_before, _) = resident_mb()?;
+        let opened_at = now();
+        record(|m| m.git_log = Some(crate::state::measurement::GitLogReadings::new(opened_at)))
+            .ok_or("measurement disabled")?;
+        self.show_git_tab(crate::state::git_window::Tab::Log, window, cx);
+        Ok(rss_before)
+    }
+
+    pub fn scroll_perf_git_log(&self, row: usize, cx: &mut gpui::Context<Self>) {
+        self.git
+            .log
+            .scroll
+            .scroll_to_item_strict(row, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn finish_perf_git_log(&self, rss_before: f64) -> Result<(), String> {
+        let (rss_after, _) = resident_mb()?;
+        record(|m| {
+            m.git_log
+                .as_mut()
+                .ok_or("Git Log measurements")?
+                .finish(rss_after - rss_before)
+        })
+        .ok_or("measurement disabled")??;
+        Ok(())
+    }
+
+    pub(crate) fn perf_git_log_paint(&self, rows: usize) -> Option<impl IntoElement + use<>> {
+        use gpui::Styled;
+
+        record(|m| m.git_log.is_some()).filter(|active| *active)?;
+        let scroll = self.git.log.scroll.clone();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                    let at = now();
+                    record(|m| {
+                        if let Some(run) = &mut m.git_log {
+                            run.painted(rows, y, at);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}

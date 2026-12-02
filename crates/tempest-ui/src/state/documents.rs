@@ -92,6 +92,7 @@ pub struct Document {
     pub(crate) typescript_published: Option<u64>,
     pub(crate) typescript_diagnostics_revision: u64,
     pub(crate) code_style: Option<std::sync::Arc<super::code_style::CodeStyle>>,
+    pub annotate: super::annotate::AnnotateState,
 }
 pub struct Indentation {
     pub size: usize,
@@ -158,6 +159,9 @@ impl Document {
         self.tab_label(&name)
     }
     pub(crate) fn tab_label(&self, label: &str) -> String {
+        if let Some(revision) = self.diff().and_then(|tab| tab.revision_label.as_deref()) {
+            return format!("{label} ({revision})");
+        }
         match &self.view {
             Some(super::git_view::GitView::Diff(_)) => format!("{label} (Diff)"),
             Some(super::git_view::GitView::Merge(_)) => format!("{label} (Merge)"),
@@ -382,6 +386,11 @@ impl Document {
             {
                 self.syntax.edited(&records);
             }
+            if self.annotate.on && self.analysis.power_save {
+                self.annotate.pause_after_edit();
+            } else {
+                self.annotate.edited(&records, self.version);
+            }
         }
         Ok(records)
     }
@@ -465,6 +474,7 @@ pub struct SaveBatch {
 }
 pub enum SavePurpose {
     KeepOpen,
+    CreateStash,
     Quit,
     Close(Vec<DocumentId>),
 }
@@ -627,6 +637,7 @@ impl Documents {
             typescript_published: None,
             typescript_diagnostics_revision: 0,
             code_style: None,
+            annotate: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
@@ -889,6 +900,7 @@ impl Documents {
                 doc.saved_history_version = history_version;
                 doc.dirty = doc.history.version() != history_version;
                 let clean = !doc.dirty;
+                doc.annotate.saves += 1;
                 self.successful_save_revision += 1;
                 Ok(clean)
             }

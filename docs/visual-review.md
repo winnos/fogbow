@@ -1169,6 +1169,7 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 | Git | `git-worktree-trust`, `git-gutter-markers`, `git-hunk-popup`, `git-diff-side-by-side`, `git-diff-unified`, `git-merge-view`, `git-merge-resolved`, `git-branches-popup`, `git-branch-actions`, `git-branch-new`, `git-widget-off`, `git-sync-progress`, `git-sync-error`, `git-clone-dialog`, `git-clone-progress`, `git-clone-invalid`, `git-commit-window`, `git-commit-composing`, `git-commit-amend` |
 | Search | `find-in-files-results`, `find-in-files-empty`, `find-in-files-searching`, `find-in-files-telex`, `find-window-pinned-tabs`, `find-window-preview`, `replace-in-files-preview`, `replace-in-files-outcome`, `find-usages-results`, `find-usages-empty`, `usages-popup`, `usages-popup-analysing`, `search-everywhere-all`, `search-everywhere-classes`, `search-everywhere-text`, `search-everywhere-telex` |
 | Debug and Tests | `gutter-breakpoints`, `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`, `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`, `debug-hover-value`, `tests-gutter-icons`, `tests-gutter-menu`, `tests-window-results`, `tests-window-failed-output`, `tests-window-empty`, `tests-window-search-telex`, `tests-subject-chooser`, `tests-gutter-menu-debug`, `debug-test-paused` |
+| M6 VCS UI | `git-log`, `git-revision-diff`, `git-log-filtered`, `git-log-filter-telex`, `git-log-empty`, `git-history-file`, `git-history-selection`, `git-editor-menu-git`, `git-tree-menu-git`, `git-stash-list`, `git-stash-dialog`, `git-stash-drop-confirm`, `git-annotate`, `git-annotate-hover`, `git-inline-author`, `settings-version-control`, `git-vcs-operations`, `git-vcs-operations-filtered` |
 
 ## M3 refactoring and intentions review
 
@@ -1732,6 +1733,91 @@ the candidate window follows the active field.
 | `settings-code-style` | Squall Light | **Editor → Code Style** shows ten values for `src/analysis/quiet.ts`. Sources include `.editorconfig:3`, `.prettierrc`, `eslint.config.js`, Prettier defaults, and Tempest settings. | pending-manager |
 | `settings-code-style-unread` | Squall Dark | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
 | `settings-code-style-unread` | Squall Light | The trust note is visible above values from Tempest settings and defaults. The trailing-comma row says **Not applied by the TypeScript formatter**. | pending-manager |
+
+## M6 VCS UI review
+
+### Existing scene baselines
+
+Re-capture the full non-perf scene set in both Squall themes with
+`scripts/shots.sh <label>`.
+
+| Existing captures | Change to check |
+|---|---|
+| All workbench scenes | The Git stripe button moves from the upper group to the end of the bottom group. |
+| Dock, Run, Debug, Tests, Find, Problems, Services and Commit scenes with the bottom dock visible | Git appears at the end of the bottom dock tab strip. |
+
+### Git Log and revision diff
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-log` | Squall Dark | The selected merge has a connected graph, HEAD and ref chips, author and date. The details pane shows its message and changed file. | pending-manager |
+| `git-log` | Squall Light | The selected merge has a connected graph, HEAD and ref chips, author and date. The details pane shows its message and changed file. | pending-manager |
+| `git-revision-diff` | Squall Dark | The side-by-side diff shows two short commit IDs and the cache change from the merge's first parent. | pending-manager |
+| `git-revision-diff` | Squall Light | The side-by-side diff shows two short commit IDs and the cache change from the merge's first parent. | pending-manager |
+
+### Git Log filters
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-log-filtered` | Squall Dark | Author and Text chips narrow the visible commits to An Nguyen's cache changes. The rows use the full width available for commit information. | pending-manager |
+| `git-log-filtered` | Squall Light | Author and Text chips narrow the visible commits to An Nguyen's cache changes. The rows use the full width available for commit information. | pending-manager |
+| `git-log-filter-telex` | Squall Dark | The Text filter popup shows underlined marked text **tiếng** above the original Log rows. | pending-manager |
+| `git-log-filter-telex` | Squall Light | The Text filter popup shows underlined marked text **tiếng** above the original Log rows. | pending-manager |
+| `git-log-empty` | Squall Dark | The Text chip remains visible above **No commits match the filters**. | pending-manager |
+| `git-log-empty` | Squall Light | The Text chip remains visible above **No commits match the filters**. | pending-manager |
+
+### Git History and context menus
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-history-file` | Squall Dark | History shows the project-relative title and the previous path for the rename. | pending-manager |
+| `git-history-file` | Squall Light | History shows the project-relative title and the previous path for the rename. | pending-manager |
+| `git-history-selection` | Squall Dark | The title names the line range and the uncommitted row appears above the commits that touched the range. | pending-manager |
+| `git-history-selection` | Squall Light | The title names the line range and the uncommitted row appears above the commits that touched the range. | pending-manager |
+| `git-editor-menu-git` | Squall Dark | The editor's Git submenu shows Show History and Show History for Selection. | pending-manager |
+| `git-editor-menu-git` | Squall Light | The editor's Git submenu shows Show History and Show History for Selection. | pending-manager |
+| `git-tree-menu-git` | Squall Dark | The Project tree's Git submenu shows Show History for the clicked file. | pending-manager |
+| `git-tree-menu-git` | Squall Light | The Project tree's Git submenu shows Show History for the clicked file. | pending-manager |
+
+### Stash
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-stash-list` | Squall Dark | The selected stash shows its tracked changes and the Untracked badge on the added note. | pending-manager |
+| `git-stash-list` | Squall Light | The selected stash shows its tracked changes and the Untracked badge on the added note. | pending-manager |
+| `git-stash-dialog` | Squall Dark | The message is visible above Keep index and Include untracked. The dialog states the worktree scope. | pending-manager |
+| `git-stash-dialog` | Squall Light | The message is visible above Keep index and Include untracked. The dialog states the worktree scope. | pending-manager |
+| `git-stash-drop-confirm` | Squall Dark | The confirmation identifies the stash and focuses Cancel. | pending-manager |
+| `git-stash-drop-confirm` | Squall Light | The confirmation identifies the stash and focuses Cancel. | pending-manager |
+
+### Annotate
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-annotate` | Squall Dark | Five age tints show dates and authors. The caret row shows **Not Committed Yet**. Gutter lanes align to the right of the strip. | pending-manager |
+| `git-annotate` | Squall Light | Five age tints show dates and authors. The caret row shows **Not Committed Yet**. Gutter lanes align to the right of the strip. | pending-manager |
+| `git-annotate-hover` | Squall Dark | The card shows the short commit ID, author, date, subject and full message. | pending-manager |
+| `git-annotate-hover` | Squall Light | The card shows the short commit ID, author, date, subject and full message. | pending-manager |
+
+The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as the last Git row.
+
+### Inline author and Version Control settings
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-inline-author` | Squall Dark | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
+| `git-inline-author` | Squall Light | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
+| `settings-version-control` | Squall Dark | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
+| `settings-version-control` | Squall Light | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
+
+### VCS Operations
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-vcs-operations` | Squall Dark | The popup shows nine numbered actions and the Commit shortcut. Rollback Hunk is dimmed. | pending-manager |
+| `git-vcs-operations` | Squall Light | The popup shows nine numbered actions and the Commit shortcut. Rollback Hunk is dimmed. | pending-manager |
+| `git-vcs-operations-filtered` | Squall Dark | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |
+| `git-vcs-operations-filtered` | Squall Light | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |
 
 ## Surround With
 
