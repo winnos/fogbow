@@ -12,7 +12,8 @@ use tempest_lsp::{
     workspace_edit::{Operation, WorkspaceEdit},
 };
 use tempest_syntax::call_sites::{
-    Arguments, Kind, Signature, Site, call_at, callable_alias_references, reference_names_callable,
+    Arguments, Kind, Signature, Site, body_range, call_at, callable_alias_references,
+    forward_default_dependencies, reference_names_callable, signature_at,
 };
 use tempest_text::{Buffer, Change};
 
@@ -479,10 +480,20 @@ pub fn plan_with_renames(
             }
         }
         if declaration {
+            removed_parameter_conflicts(path, &tree, before, &rewrite, &mut conflicts);
             if let Some(change) = jsdoc_changes(rewrite.signature, rewrite.form, before, &changes) {
                 replace_nested(&mut changes, change);
             }
             for change in declaration_changes(rewrite.signature, rewrite.form, before, &changes) {
+                if change.range == rewrite.signature.parameters_range {
+                    default_dependency_conflicts(
+                        path,
+                        before,
+                        &rewrite,
+                        change.text(),
+                        &mut conflicts,
+                    );
+                }
                 replace_nested(&mut changes, change);
             }
         }
@@ -495,6 +506,90 @@ pub fn plan_with_renames(
         }
     }
     Ok(plan)
+}
+
+fn removed_parameter_conflicts(
+    path: &Path,
+    tree: &tempest_syntax::TreeSnapshot,
+    before: &Buffer,
+    rewrite: &Rewrite<'_>,
+    conflicts: &mut Vec<Conflict>,
+) {
+    let origins: HashSet<_> = rewrite
+        .form
+        .rows
+        .iter()
+        .filter_map(|row| row.origin)
+        .collect();
+    if origins.len() == rewrite.signature.parameters.len() {
+        return;
+    }
+    let Some(body) = body_range(tree, rewrite.signature) else {
+        return;
+    };
+    let used: HashSet<_> = tempest_syntax::scope::free_identifiers(tree, before, body)
+        .into_iter()
+        .filter_map(|reference| reference.declaration)
+        .collect();
+    for (index, parameter) in rewrite.signature.parameters.iter().enumerate() {
+        if !origins.contains(&index)
+            && let Some(name) = &parameter.name
+            && used.contains(&name.range)
+        {
+            conflicts.push(site_conflict(
+                path,
+                before,
+                name.range.start,
+                &format!("Parameter `{}` is still used in the body.", name.text),
+            ));
+        }
+    }
+}
+
+fn default_dependency_conflicts(
+    path: &Path,
+    before: &Buffer,
+    rewrite: &Rewrite<'_>,
+    parameters: &str,
+    conflicts: &mut Vec<Conflict>,
+) {
+    if !rewrite
+        .form
+        .rows
+        .iter()
+        .any(|row| !row.default.trim().is_empty())
+    {
+        return;
+    }
+    // Check the actual replacement, including references updated by rename.
+    let prefix = "function changed";
+    let source = Buffer::new(&format!("{prefix}{parameters} {{}}"));
+    let Some(tree) = super::move_symbol::parse(path, &source) else {
+        return;
+    };
+    let Ok(signature) = signature_at(&tree, &source, prefix.len() - 1) else {
+        return;
+    };
+    if signature.parameters.len() != rewrite.form.rows.len() {
+        return;
+    }
+    for (earlier, later) in forward_default_dependencies(&tree, &source, &signature) {
+        let row = &rewrite.form.rows[earlier];
+        let byte = row
+            .origin
+            .map_or(rewrite.signature.parameters_range.start, |index| {
+                rewrite.signature.parameters[index].range.start
+            });
+        conflicts.push(site_conflict(
+            path,
+            before,
+            byte,
+            &format!(
+                "Default of `{}` reads `{}`, which now comes after it.",
+                row.name, rewrite.form.rows[later].name
+            ),
+        ));
+    }
 }
 
 fn describe_plan_error(error: PlanError, root: &Path) -> String {
@@ -828,6 +923,109 @@ mod tests {
         let signature = signature_at(&tree, source, byte).unwrap();
         let form = Form::from_signature(&signature, source, path.ends_with(".ts"));
         (tree, signature, form)
+    }
+
+    fn preview_plan(source: &str, edit: impl FnOnce(&mut Form)) -> EditPlan {
+        use tempest_lsp::sync::{Position, Range};
+        use tempest_project::DocumentKey;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("a.ts");
+        std::fs::write(&path, source).unwrap();
+        let before = Buffer::new(source);
+        let (_, signature, mut form) = read(&before, "a.ts");
+        edit(&mut form);
+        let references = source
+            .lines()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(line, text)| {
+                let start = text.find("total(")?;
+                Some(UsageTarget {
+                    key: DocumentKey::new(&path).unwrap(),
+                    range: Range {
+                        start: Position {
+                            line,
+                            character: start,
+                        },
+                        end: Position {
+                            line,
+                            character: start + 5,
+                        },
+                    },
+                    encoding: Encoding::Utf16,
+                })
+            })
+            .collect();
+        plan(
+            Rewrite {
+                path: &path,
+                version: None,
+                before: &before,
+                signature: &signature,
+                form: &form,
+            },
+            references,
+            Vec::new(),
+            &Sources::capture(&Default::default(), |_| None),
+            &root,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn signature_preview_warns_when_a_removed_parameter_is_still_used() {
+        let plan = preview_plan("function total(x: number) { return x * 2; }", |form| {
+            form.rows.remove(0);
+        });
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!(
+                "Expected a conflict for the removed binding, got {:?}",
+                plan.conflicts
+            );
+        };
+        assert!(!conflict.blocking);
+        assert!(
+            conflict
+                .reason
+                .contains("Parameter `x` is still used in the body")
+        );
+        assert!(!plan.files.is_empty());
+
+        let shadowed = preview_plan(
+            "function total(x: number) { return (x => x * 2)(4) + ({ x: 2 }).x; }",
+            |form| {
+                form.rows.remove(0);
+            },
+        );
+        assert!(shadowed.conflicts.is_empty());
+    }
+
+    #[test]
+    fn signature_preview_warns_when_a_default_moves_before_its_dependency() {
+        let plan = preview_plan("function total(a = 1, b = a) { return b; }", |form| {
+            form.rows.swap(0, 1);
+        });
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!(
+                "Expected a default dependency conflict, got {:?}",
+                plan.conflicts
+            );
+        };
+        assert!(!conflict.blocking);
+        assert!(
+            conflict
+                .reason
+                .contains("Default of `b` reads `a`, which now comes after it")
+        );
+        assert!(!plan.files.is_empty());
+
+        let edited = preview_plan("function total(a = 1, b = a) { return b; }", |form| {
+            form.rows.swap(0, 1);
+            form.rows[0].default = "2".into();
+        });
+        assert!(edited.conflicts.is_empty());
     }
 
     #[test]

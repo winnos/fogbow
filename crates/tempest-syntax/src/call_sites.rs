@@ -304,6 +304,58 @@ fn is_default_export(symbol: Node<'_>, buffer: &Buffer) -> bool {
     })
 }
 
+fn signature_function<'tree>(
+    tree: &'tree TreeSnapshot,
+    signature: &Signature,
+) -> Option<Node<'tree>> {
+    std::iter::successors(node_at(tree, signature.declaration.start), Node::parent)
+        .find(|node| scope::function(*node) && node.byte_range() == signature.declaration)
+}
+
+pub fn body_range(tree: &TreeSnapshot, signature: &Signature) -> Option<Range<usize>> {
+    signature_function(tree, signature)?
+        .child_by_field_name("body")
+        .map(|body| body.byte_range())
+}
+
+/// Parameter indexes for default values that reference a later parameter.
+pub fn forward_default_dependencies(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    signature: &Signature,
+) -> Vec<(usize, usize)> {
+    let references =
+        scope::value_references(tree, buffer, signature.parameters_range.clone(), true);
+    let mut dependencies = Vec::new();
+    for reference in references {
+        if reference.binding != Binding::Parameter {
+            continue;
+        }
+        let Some(declaration) = reference.declaration else {
+            continue;
+        };
+        let Some(later) = signature.parameters.iter().position(|parameter| {
+            parameter
+                .name
+                .as_ref()
+                .is_some_and(|name| name.range == declaration)
+        }) else {
+            continue;
+        };
+        let Some(earlier) = signature.parameters[..later].iter().position(|parameter| {
+            parameter.initializer.as_ref().is_some_and(|range| {
+                range.start <= reference.range.start && reference.range.end <= range.end
+            })
+        }) else {
+            continue;
+        };
+        if !dependencies.contains(&(earlier, later)) {
+            dependencies.push((earlier, later));
+        }
+    }
+    dependencies
+}
+
 fn text(buffer: &Buffer, range: Range<usize>) -> String {
     buffer.slice(range).unwrap().to_string()
 }
