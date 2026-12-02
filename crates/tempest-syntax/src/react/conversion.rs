@@ -1170,6 +1170,29 @@ export class View extends React.Component<{ step: number }, { count: number; act
     }
 
     #[test]
+    fn react_function_conversion_refuses_a_quoted_hook_import() {
+        let source = "import { 'useState' as state } from 'react'; \
+                      function View() { const [n] = state(0); return <b>{n}</b>; }";
+        let buffer = Buffer::new(source);
+        let lang = language_for_path("view.tsx").unwrap();
+        let tree = SyntaxState::new(lang, &buffer).unwrap().snapshot();
+        let reasons = to_class(&tree, &buffer, source.find("View").unwrap(), true).unwrap_err();
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.0.contains("calls the hook state"))
+        );
+    }
+
+    #[test]
+    fn react_class_conversion_accepts_a_quoted_component_import() {
+        let source = "import { 'Component' as Component } from 'react'; \
+                      class View extends Component { render() { return <b />; } }";
+        let output = convert(source).unwrap();
+        assert!(output.contains("function View"), "{output}");
+    }
+
+    #[test]
     fn react_function_conversion_refuses_hooks_in_parameters_and_nested_calls() {
         for source in [
             "function View({ value } = useProps()) { return <b>{value}</b>; }",

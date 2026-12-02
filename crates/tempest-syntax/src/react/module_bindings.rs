@@ -147,9 +147,16 @@ pub fn module_bindings(tree: &TreeSnapshot, buffer: &Buffer) -> HashMap<String, 
                                     && let Some(name) = item.child_by_field_name("name")
                                 {
                                     let local = item.child_by_field_name("alias").unwrap_or(name);
+                                    let imported = text(buffer, name);
+                                    let imported = match imported.as_bytes() {
+                                        [b'\'', .., b'\''] | [b'"', .., b'"'] => {
+                                            imported[1..imported.len() - 1].to_owned()
+                                        }
+                                        _ => imported,
+                                    };
                                     insert(
                                         local,
-                                        Some(text(buffer, name)),
+                                        Some(imported),
                                         format!("{keyword} {{ {} }} from ", text(buffer, item)),
                                         type_only
                                             || item
