@@ -339,6 +339,7 @@ impl Foundation {
             && crate::refactor_gen::script_language(target.key.path()).is_some()
         {
             popup.list.local.push(ActionId::IntroduceField);
+            popup.list.local.push(ActionId::ChangeSignature);
         }
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)

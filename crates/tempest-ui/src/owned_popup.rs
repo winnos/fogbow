@@ -23,6 +23,7 @@ pub(crate) enum Owned {
     Generate,
     GenerateMembers,
     IntroduceField,
+    ChangeSignature,
 }
 
 impl Foundation {
@@ -73,6 +74,9 @@ impl Foundation {
             if let Some(Owned::HistoryFilter(id)) = self.owned_popup() {
                 self.sync_history_filter_input(*id, cx);
             }
+            if self.owned_popup() == Some(&Owned::ChangeSignature) {
+                self.sync_change_signature();
+            }
             return true;
         }
         match self.owned_popup() {
@@ -85,6 +89,7 @@ impl Foundation {
             Some(Owned::Generate) => self.generate_key(key, window, cx),
             Some(Owned::GenerateMembers) => self.generate_members_key(event, window, cx),
             Some(Owned::IntroduceField) => self.introduce_field_key(event, window, cx),
+            Some(Owned::ChangeSignature) => self.change_signature_key(event, window, cx),
             None => false,
         }
     }
@@ -98,6 +103,7 @@ impl Foundation {
             Some(Owned::PostfixExpression) => {}
             Some(Owned::GenerateMembers) => {}
             Some(Owned::IntroduceField) => {}
+            Some(Owned::ChangeSignature) => self.sync_change_signature(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -122,6 +128,7 @@ impl Foundation {
             Owned::Generate => self.render_generate(a, window, cx),
             Owned::GenerateMembers => self.render_generate_members(a, window, cx),
             Owned::IntroduceField => self.render_introduce_field(a, window, cx),
+            Owned::ChangeSignature => self.render_change_signature(a, window, cx),
         }
     }
 

@@ -339,7 +339,7 @@ fn annotation(node: Node<'_>, field: &str) -> Option<Range<usize>> {
         .map(|first| first.start_byte()..annotation.end_byte())
 }
 
-fn parameter(node: Node<'_>, buffer: &Buffer) -> Parameter {
+pub(crate) fn parameter(node: Node<'_>, buffer: &Buffer) -> Parameter {
     let pattern = node
         .child_by_field_name("name")
         .or_else(|| node.child_by_field_name("pattern"))

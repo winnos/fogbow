@@ -218,6 +218,7 @@ pub const MENUS: &[Menu] = &[
             A(ConvertParametersToObject),
             A(MoveSymbol),
             A(IntroduceField),
+            A(ChangeSignature),
         ],
     },
     Menu {
@@ -392,6 +393,7 @@ mod tests {
                 ConvertParametersToObject,
                 MoveSymbol,
                 IntroduceField,
+                ChangeSignature,
                 RunSelected,
                 Stop,
                 Rerun,
@@ -460,6 +462,7 @@ mod tests {
                 .into_iter()
                 .chain(Family::ALL.map(Family::id))
                 .chain([IntroduceField])
+                .chain([ChangeSignature])
                 .collect::<Vec<_>>()
         );
 
@@ -485,6 +488,7 @@ mod tests {
                 ExtractFunction,
                 ConvertExport,
                 IntroduceField,
+                ChangeSignature,
             ],
         );
     }

@@ -484,3 +484,7 @@ mod generate_tests;
 mod introduce_field;
 #[cfg(test)]
 mod introduce_field_tests;
+
+mod change_signature;
+#[cfg(test)]
+mod change_signature_tests;

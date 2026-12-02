@@ -246,6 +246,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         MoveSymbol,
         TypeScriptServerMenu,
         IntroduceField,
+        ChangeSignature,
     ]
     .into_iter()
     .collect();
@@ -1380,6 +1381,7 @@ fn enabled_rule_table() {
             ImplementMembers,
             OverrideMethods,
             IntroduceField,
+            ChangeSignature,
         ]))
         .copied()
         .collect()
@@ -1750,6 +1752,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ImplementMembers,
         OverrideMethods,
         IntroduceField,
+        ChangeSignature,
     ]
     .into_iter()
     .collect();
@@ -2273,6 +2276,22 @@ fn introduce_field_uses_a_separate_shortcut_from_replace() {
     let spec = ActionId::IntroduceField.spec();
     assert_eq!(spec.shortcut, key("f", ALT | CTRL));
     assert_eq!(ActionId::Replace.spec().shortcut, key("f", ALT | CMD));
+    let mut context = ActionContext {
+        can_code_action: true,
+        server_ready: true,
+        ..ready()
+    };
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.symbol_rename_active = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn change_signature_is_available_on_scripts_and_uses_command_f6() {
+    let spec = ActionId::ChangeSignature.spec();
+    assert_eq!(spec.shortcut, key("f6", CMD));
     let mut context = ActionContext {
         can_code_action: true,
         server_ready: true,

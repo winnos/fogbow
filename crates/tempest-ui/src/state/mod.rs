@@ -207,3 +207,5 @@ pub mod generate;
 pub mod override_members;
 
 pub mod introduce_field;
+
+pub mod change_signature;

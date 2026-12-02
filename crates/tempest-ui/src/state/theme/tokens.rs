@@ -425,6 +425,11 @@ tokens!(Metric {
     refactor_gen_popup_mnemonic_width: f32 => "refactor-gen.popup.mnemonic.width",
     settings_postfix_key_width: f32 => "settings-postfix.key.width",
     refactor_gen_checklist_width: f32 => "refactor-gen.checklist.width",
+    change_signature_width: f32 => "change-signature.width",
+    change_signature_row_height: f32 => "change-signature.row.height",
+    change_signature_column_name_width: f32 => "change-signature.column.name.width",
+    change_signature_column_type_width: f32 => "change-signature.column.type.width",
+    change_signature_column_default_width: f32 => "change-signature.column.default.width",
 });
 
 tokens!(UiFont {

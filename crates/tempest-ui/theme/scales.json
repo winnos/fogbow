@@ -298,6 +298,11 @@
     "refactor-gen.popup.width": 280,
     "refactor-gen.popup.mnemonic.width": 24,
     "settings-postfix.key.width": 100,
-    "refactor-gen.checklist.width": 320
+    "refactor-gen.checklist.width": 320,
+    "change-signature.width": 648,
+    "change-signature.row.height": 28,
+    "change-signature.column.name.width": 138,
+    "change-signature.column.type.width": 138,
+    "change-signature.column.default.width": 148
   }
 }
