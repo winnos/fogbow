@@ -339,7 +339,9 @@ export class Middle<T> extends AccountBase<T> {
             let source = Arc::new(Source::parse(doc.path.clone(), buffer.snapshot()).unwrap());
             let shape = source.declaration(SOURCE.find("Account").unwrap()).unwrap();
             let no_implicit_override =
-                tempest_resolve::no_implicit_override(client.root, &doc.path, true);
+                tempest_resolve::compiler_options(client.root, &doc.path, true)
+                    .no_implicit_override
+                    .unwrap_or_default();
             assert!(no_implicit_override);
             let mut visited_middle = false;
             let methods = inherited_methods(

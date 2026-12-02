@@ -663,8 +663,10 @@ impl Foundation {
         cx.spawn_in(window, async move |this, cx| {
             let (source, no_implicit_override) = executor
                 .spawn(async move {
-                    let flag =
-                        typescript && tempest_resolve::no_implicit_override(&root, &path, true);
+                    let flag = typescript
+                        && tempest_resolve::compiler_options(&root, &path, true)
+                            .no_implicit_override
+                            .unwrap_or_default();
                     (Source::parse(path, buffer), flag)
                 })
                 .await;

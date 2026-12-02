@@ -2,6 +2,46 @@ use super::{Project, assert_not_found};
 use tempest_resolve::{Resolution, ResolveError, Via};
 
 #[test]
+fn solution_flags_use_the_reference_that_includes_the_source() {
+    let project = Project::trusted();
+    let source = project.file("src/child.ts", "");
+    project.file(
+        "tsconfig.json",
+        r#"{"files":[],"references":[{"path":"./tsconfig.tools.json"},{"path":"./tsconfig.app.json"}]}"#,
+    );
+    project.file(
+        "tsconfig.tools.json",
+        r#"{"include":["tools/**/*.ts"],"compilerOptions":{"noImplicitOverride":false}}"#,
+    );
+    project.file(
+        "tsconfig.app.json",
+        r#"{"include":["src/**/*.ts"],"compilerOptions":{"noImplicitOverride":true}}"#,
+    );
+    assert_eq!(
+        tempest_resolve::compiler_options(&project.root, &source, true).no_implicit_override,
+        Some(true)
+    );
+}
+
+#[test]
+fn solution_root_paths_do_not_hide_the_referenced_project_flags() {
+    let project = Project::trusted();
+    let source = project.file("src/child.ts", "");
+    project.file(
+        "tsconfig.json",
+        r#"{"files":[],"compilerOptions":{"paths":{"@/*":["src/*"]}},"references":[{"path":"./tsconfig.app.json"}]}"#,
+    );
+    project.file(
+        "tsconfig.app.json",
+        r#"{"files":["src/child.ts"],"compilerOptions":{"noImplicitOverride":true}}"#,
+    );
+    assert_eq!(
+        tempest_resolve::compiler_options(&project.root, &source, true).no_implicit_override,
+        Some(true)
+    );
+}
+
+#[test]
 fn solution_reference_contributes_override_option_without_resolution_rules() {
     let project = Project::trusted();
     project.file(
@@ -10,16 +50,11 @@ fn solution_reference_contributes_override_option_without_resolution_rules() {
     );
     project.file(
         "tsconfig.app.json",
-        r#"{"compilerOptions":{"noImplicitOverride":true,"strict":true}}"#,
+        r#"{"compilerOptions":{"noImplicitOverride":true}}"#,
     );
     let source = project.file("src/child.ts", "class Child extends Base {}");
-    assert!(tempest_resolve::no_implicit_override(
-        &project.root,
-        &source,
-        true
-    ));
     assert_eq!(
-        tempest_resolve::compiler_options(&project.root, &source, true).strict,
+        tempest_resolve::compiler_options(&project.root, &source, true).no_implicit_override,
         Some(true)
     );
 }

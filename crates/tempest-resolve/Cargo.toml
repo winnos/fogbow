@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+globset = "=0.4.21"
 tempest-project = { path = "../tempest-project" }
 tempest-syntax = { path = "../tempest-syntax" }
 tree-sitter.workspace = true

@@ -7226,6 +7226,7 @@ dependencies = [
 name = "tempest-resolve"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "tempest-project",
  "tempest-syntax",
  "tempfile",
