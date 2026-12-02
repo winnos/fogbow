@@ -61,7 +61,7 @@ impl Foundation {
     ) -> DisplayMapSnapshot<'a> {
         let view = doc.view_of(group);
         let source = match preview {
-            Some(record) if !view.folds.is_empty() => {
+            Some(record) if !view.folds.is_identity() => {
                 FoldSetSnapshot::Preview(view.fold_cache.previewed(
                     view.folds,
                     doc.version,

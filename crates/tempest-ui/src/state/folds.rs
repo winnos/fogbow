@@ -79,10 +79,14 @@ pub struct DisplayMap {
     hidden: Vec<RangeInclusive<usize>>,
     before: Vec<usize>,
     ranked: HiddenTree,
+    lenses: Vec<(usize, usize)>,
 }
 
 impl PartialEq for DisplayMap {
     fn eq(&self, other: &Self) -> bool {
+        if self.lenses != other.lenses {
+            return false;
+        }
         if self.ranked_view().is_none() && other.ranked_view().is_none() {
             return self.hidden == other.hidden;
         }
@@ -97,6 +101,12 @@ impl PartialEq for DisplayMap {
 }
 
 impl Eq for DisplayMap {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisplayRowKind {
+    Text(usize),
+    Lens(usize),
+}
 
 impl DisplayMap {
     fn build(folds: &[IndexedFold]) -> Self {
@@ -141,15 +151,17 @@ impl DisplayMap {
     }
 
     pub fn display_rows(&self, line_count: usize) -> usize {
+        line_count - self.hidden_rows() + self.lenses.len()
+    }
+
+    fn hidden_rows(&self) -> usize {
         if let Some(root) = self.ranked_view() {
-            return line_count - root.hidden;
+            return root.hidden;
         }
-        line_count
-            - self
-                .hidden
-                .len()
-                .checked_sub(1)
-                .map_or(0, |index| self.hidden_through(index))
+        self.hidden
+            .len()
+            .checked_sub(1)
+            .map_or(0, |index| self.hidden_through(index))
     }
 
     fn at_or_before(&self, row: usize) -> Option<usize> {
@@ -162,19 +174,56 @@ impl DisplayMap {
     }
 
     pub fn to_display(&self, row: usize) -> usize {
+        let (visible, display) = self.folded_display(row);
+        if self.lenses.is_empty() {
+            return display;
+        }
+        display + self.lenses.partition_point(|&(line, _)| line <= visible)
+    }
+
+    // The visible buffer line and its display row before inserting lenses.
+    fn folded_display(&self, row: usize) -> (usize, usize) {
         if let Some(root) = self.ranked_view() {
             let (before, header) = root.find_row(row);
-            return header.unwrap_or(row) - before;
+            let visible = header.unwrap_or(row);
+            return (visible, visible - before);
         }
         let Some(index) = self.at_or_before(row) else {
-            return row;
+            return (row, row);
         };
         let range = &self.hidden[index];
         if row <= *range.end() {
-            range.start() - 1 - self.before[index]
+            let header = range.start() - 1;
+            (header, header - self.before[index])
         } else {
-            row - self.hidden_through(index)
+            (row, row - self.hidden_through(index))
         }
+    }
+
+    fn project_lenses(&mut self, lines: &[usize]) {
+        self.lenses.clear();
+        for &line in lines {
+            let (visible, display) = self.folded_display(line);
+            if visible == line {
+                self.lenses.push((line, display + self.lenses.len()));
+            }
+        }
+    }
+
+    pub fn has_lenses(&self) -> bool {
+        !self.lenses.is_empty()
+    }
+
+    pub(crate) fn lens_lines(&self) -> impl Iterator<Item = usize> + '_ {
+        self.lenses.iter().map(|&(line, _)| line)
+    }
+
+    pub fn lens_at(&self, display: usize) -> Option<usize> {
+        let index = self
+            .lenses
+            .binary_search_by_key(&display, |&(_, row)| row)
+            .ok()?;
+        Some(self.lenses[index].0)
     }
 
     fn before_display(&self, display: usize) -> usize {
@@ -192,7 +241,33 @@ impl DisplayMap {
         start
     }
 
+    /// A lens row resolves to its declaration for scroll anchors and bounds.
     pub fn to_buffer(&self, display: usize) -> usize {
+        match self.row_kind(display) {
+            DisplayRowKind::Text(line) | DisplayRowKind::Lens(line) => line,
+        }
+    }
+
+    /// Resolve a text row, leaving lens rows unavailable to text hit tests.
+    pub fn text_line(&self, display: usize) -> Option<usize> {
+        match self.row_kind(display) {
+            DisplayRowKind::Text(line) => Some(line),
+            DisplayRowKind::Lens(_) => None,
+        }
+    }
+
+    pub(crate) fn row_kind(&self, display: usize) -> DisplayRowKind {
+        if self.lenses.is_empty() {
+            return DisplayRowKind::Text(self.folded_buffer(display));
+        }
+        let before = self.lenses.partition_point(|&(_, row)| row < display);
+        match self.lenses.get(before) {
+            Some(&(line, row)) if row == display => DisplayRowKind::Lens(line),
+            _ => DisplayRowKind::Text(self.folded_buffer(display - before)),
+        }
+    }
+
+    fn folded_buffer(&self, display: usize) -> usize {
         if let Some(root) = self.ranked_view() {
             return display + root.before_display(display, |_| {});
         }
@@ -215,7 +290,7 @@ impl DisplayMap {
         (row <= *range.end()).then(|| range.start() - 1)
     }
 
-    /// Step among visible rows. The caller bounds downward steps by the buffer's
+    /// Step among visible text rows. The caller bounds downward steps by the buffer's
     /// line count, which can change without changing fold geometry.
     pub fn step(&self, row: usize, down: bool) -> Option<usize> {
         let display = self.to_display(row);
@@ -224,11 +299,25 @@ impl DisplayMap {
         } else if let Some(header) = self.outer_header(row) {
             Some(header)
         } else {
-            Some(self.to_buffer(display.checked_sub(1)?))
+            let previous = display.checked_sub(1)?;
+            let text = previous.checked_sub(usize::from(self.lens_at(previous).is_some()))?;
+            Some(self.to_buffer(text))
         }
     }
 
-    pub fn runs(&self, display: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+    pub fn rows(
+        &self,
+        display: Range<usize>,
+    ) -> impl Iterator<Item = (usize, DisplayRowKind)> + '_ {
+        display.map(|row| (row, self.row_kind(row)))
+    }
+
+    /// Contiguous buffer runs represented by the text rows in this display range.
+    pub fn runs(&self, mut display: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+        if self.has_lenses() {
+            let without_lenses = |row| row - self.lenses.partition_point(|&(_, lens)| lens < row);
+            display = without_lenses(display.start)..without_lenses(display.end);
+        }
         let mut remaining = display.end.saturating_sub(display.start);
         let (mut row, mut ranges) = if let Some(root) = self.ranked_view().filter(|_| remaining > 0)
         {
@@ -523,6 +612,7 @@ pub struct Folds {
     active: BTreeSet<usize>,
     by_end: Vec<EndAnchor>,
     map: DisplayMap,
+    lens_lines: Vec<usize>,
     needs_validation: bool,
     language: Option<&'static str>,
     pub generation: u64,
@@ -538,6 +628,7 @@ impl Clone for Folds {
             active: self.active.clone(),
             by_end: self.by_end.clone(),
             map: self.map.clone(),
+            lens_lines: self.lens_lines.clone(),
             needs_validation: self.needs_validation,
             language: self.language,
             generation: self.generation,
@@ -553,6 +644,23 @@ impl Folds {
 
     pub fn is_empty(&self) -> bool {
         self.active.is_empty()
+    }
+
+    pub fn is_identity(&self) -> bool {
+        self.is_empty() && !self.map.has_lenses()
+    }
+
+    /// Set declaration lines in the current buffer's coordinates.
+    pub fn set_lens_lines(&mut self, mut lines: Vec<usize>) -> bool {
+        lines.sort_unstable();
+        lines.dedup();
+        if self.lens_lines == lines {
+            return false;
+        }
+        self.lens_lines = lines;
+        self.map.project_lenses(&self.lens_lines);
+        self.generation = next_fold_generation();
+        true
     }
 
     pub fn len(&self) -> usize {
@@ -817,14 +925,16 @@ impl Folds {
                 .expect("active fold has a hidden run")
                 .replacing(root.header + 1..root.last + 1, kept);
         }
+        let mut map = DisplayMap {
+            ranked,
+            ..DisplayMap::default()
+        };
+        map.project_lenses(&self.lens_lines);
         Some(FoldReveal {
             source: self.generation,
             generation: next_fold_generation(),
             removed,
-            map: DisplayMap {
-                ranked,
-                ..DisplayMap::default()
-            },
+            map,
         })
     }
 
@@ -1005,6 +1115,7 @@ impl Folds {
 
     fn rebuild(&mut self) {
         self.map = DisplayMap::build(&self.entries);
+        self.map.project_lenses(&self.lens_lines);
         self.generation = next_fold_generation();
     }
 
@@ -1111,6 +1222,46 @@ impl Folds {
     }
 
     fn edit(&mut self, record: &AppliedTransaction, preserve_headers: bool) {
+        self.edit_folds(record, preserve_headers);
+        if self.edit_lenses(record) {
+            self.map.project_lenses(&self.lens_lines);
+            self.generation = next_fold_generation();
+        }
+    }
+
+    fn edit_lenses(&mut self, record: &AppliedTransaction) -> bool {
+        if self.lens_lines.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut bytes = record.before.len_bytes();
+        for edit in &record.edits {
+            let start = edit.start_position;
+            let end = edit.old_end_position;
+            let new_end = edit.new_end_position.row;
+            let removes_eof = start.row < end.row && end.column > 0 && edit.old_range.end == bytes;
+            bytes = bytes - edit.old_range.len() + edit.new_range.len();
+            self.lens_lines.retain_mut(|line| {
+                let old = *line;
+                if old < start.row || (old == start.row && start.column > 0) {
+                    return true;
+                }
+                // The first row's start is inside the deletion only at column zero.
+                // The ending row survives through its suffix unless the edit reaches EOF.
+                if old < end.row || (old == end.row && removes_eof) {
+                    changed = true;
+                    return false;
+                }
+                *line = old - end.row + new_end;
+                changed |= *line != old;
+                true
+            });
+            self.lens_lines.dedup();
+        }
+        changed
+    }
+
+    fn edit_folds(&mut self, record: &AppliedTransaction, preserve_headers: bool) {
         self.compact();
         let Some(last) = self.by_end.last() else {
             return;
@@ -1381,7 +1532,7 @@ impl FoldCache {
         selections: &SelectionSet,
         current: Option<Range<usize>>,
     ) -> Option<Rc<FoldReveal>> {
-        if folds.is_empty() {
+        if folds.is_identity() {
             return None;
         }
         let key = (version, composition_generation, folds.generation);
@@ -1461,6 +1612,171 @@ mod tests {
         let mut folds = Folds::default();
         assert!(folds.insert(&buffer, fold.clone()));
         (buffer, folds, fold)
+    }
+
+    #[test]
+    fn lens_rows_round_trip_with_and_without_a_fold() {
+        use DisplayRowKind::{Lens, Text};
+
+        let (buffer, mut folds, _) = fixture();
+        let folded = folds.map().clone();
+        assert!(folds.set_lens_lines(vec![4, 2, 1, 1]));
+        let generation = folds.generation;
+        assert!(!folds.set_lens_lines(vec![1, 2, 4]));
+        assert_eq!(folds.generation, generation);
+
+        let map = folds.map();
+        assert_ne!(map, &folded);
+        assert_eq!(map, &map.clone());
+        assert_eq!(map.display_rows(buffer.line_count()), 6);
+        assert_eq!(
+            map.rows(0..6).collect::<Vec<_>>(),
+            [
+                (0, Text(0)),
+                (1, Lens(1)),
+                (2, Text(1)),
+                (3, Lens(4)),
+                (4, Text(4)),
+                (5, Text(5))
+            ]
+        );
+        assert_eq!(map.to_display(2), 2);
+        assert_eq!(map.to_display(3), 2);
+        assert_eq!(map.runs(1..5).collect::<Vec<_>>(), [1..2, 4..5]);
+        assert_eq!(map.runs(1..2).next(), None);
+        assert_eq!(map.step(1, false), Some(0));
+        assert_eq!(map.step(1, true), Some(4));
+        assert_eq!(map.step(4, false), Some(1));
+        assert_eq!(folds.unit(2), 1..=3);
+
+        folds.clear();
+        assert!(folds.is_empty());
+        assert!(!folds.is_identity());
+        let map = folds.map();
+        let rows = map.display_rows(buffer.line_count());
+        assert_eq!(rows, 9);
+        assert_eq!(map.lens_at(map.to_display(2) - 1), Some(2));
+        for (display, kind) in map.rows(0..rows) {
+            match kind {
+                Text(line) => {
+                    assert_eq!(map.text_line(display), Some(line));
+                    assert_eq!(map.to_display(line), display);
+                }
+                Lens(line) => {
+                    assert_eq!(map.text_line(display), None);
+                    assert_eq!(map.to_display(line), display + 1);
+                }
+            }
+            assert_eq!(
+                map.to_buffer(display),
+                match kind {
+                    Text(line) | Lens(line) => line,
+                }
+            );
+        }
+
+        folds.set_lens_lines(vec![0, 1]);
+        assert_eq!(folds.map().step(0, false), None);
+        assert_eq!(folds.map().step(0, true), Some(1));
+
+        let edit = record(&buffer, vec![Change::new(0..0, "\n")]);
+        let preview = folds.previewed(&edit);
+        assert!(preview.is_empty());
+        assert_eq!(preview.map().lens_lines().collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(folds.map().lens_lines().collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn lens_edits_track_surviving_lines_in_sequential_coordinates() {
+        let mut buffer = Buffer::new("pre\nlens\nplain\nother");
+        let mut folds = Folds::default();
+        folds.set_lens_lines(vec![1, 3]);
+        let mut selections = SelectionSet::caret(0);
+        let changes = [
+            vec![Change::new(0..0, "\n"), Change::new(5..6, "E")],
+            vec![Change::new(5..5, "\n")],
+            vec![Change::new(5..11, "")],
+            vec![Change::new(5..buffer.len_bytes() - 4, "")],
+        ];
+        for (changes, expected) in changes.into_iter().zip([&[2, 4][..], &[3, 5], &[3], &[]]) {
+            let tx = Transaction::new(changes, selections.clone(), selections.clone());
+            let applied = tx.apply(&mut buffer, &mut selections).unwrap();
+            folds.edited(&[applied]);
+            assert_eq!(folds.map().lens_lines().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn lens_lines_invalidate_both_fold_caches() {
+        let (buffer, mut folds, _) = fixture();
+        let cache = FoldCache::default();
+        let selections = SelectionSet::caret(buffer.line_to_byte(2));
+        let preview_edit = record(&buffer, vec![Change::new(0..0, "\n")]);
+        let before = cache.previewed(&folds, 0, 1, &preview_edit);
+        let reveal = cache
+            .effective(&folds, 0, 0, &buffer, &selections, None)
+            .unwrap();
+        assert!(!reveal.map.has_lenses());
+        assert!(folds.set_lens_lines(vec![1, 2]));
+        let preview = cache.previewed(&folds, 0, 1, &preview_edit);
+        assert!(!before.map().has_lenses());
+        assert_eq!(preview.map().lens_at(2), Some(2));
+        let reveal = cache
+            .effective(&folds, 0, 0, &buffer, &selections, None)
+            .unwrap();
+        assert_eq!(reveal.map.lens_at(3), Some(2));
+        folds.apply_reveal(&reveal);
+        assert_eq!(folds.map(), &reveal.map);
+        assert!(folds.set_lens_lines(Vec::new()));
+        let cleared = cache.previewed(&folds, 0, 1, &preview_edit);
+        assert!(!cleared.map().has_lenses());
+        assert!(
+            cache
+                .effective(&folds, 0, 0, &buffer, &selections, None)
+                .is_none()
+        );
+
+        let (_, mut folded, _) = fixture();
+        folded.set_lens_lines(vec![2]);
+        let reveal = cache
+            .effective(&folded, 0, 0, &buffer, &selections, None)
+            .unwrap();
+        assert!(reveal.map.has_lenses());
+        folded.set_lens_lines(Vec::new());
+        let cleared = cache
+            .effective(&folded, 0, 0, &buffer, &selections, None)
+            .unwrap();
+        assert!(!cleared.map.has_lenses());
+    }
+
+    #[test]
+    fn an_empty_lens_list_keeps_fold_work_unchanged() {
+        use crate::state::measurement::{clear_fold_work, enable_fold_work, fold_work};
+
+        let (buffer, folds, _) = fixture();
+        let sample = |mut folds: Folds| {
+            DISPLAY_MAP_BUILDS.set(0);
+            DISPLAY_MAP_PROBES.set(0);
+            FOLD_EDIT_VISITS.set(0);
+            enable_fold_work();
+            let rows = folds.map().display_rows(buffer.line_count());
+            assert_eq!(folds.map().runs(0..rows).collect::<Vec<_>>(), [0..2, 4..6]);
+            assert_eq!(folds.map().step(4, false), Some(1));
+            edit_one(&mut folds, &buffer, 0..0, "\n");
+            let measured = fold_work().unwrap();
+            clear_fold_work();
+            (
+                measured,
+                DISPLAY_MAP_BUILDS.get(),
+                DISPLAY_MAP_PROBES.get(),
+                FOLD_EDIT_VISITS.get(),
+            )
+        };
+        let expected = sample(folds.clone());
+        let mut cleared = folds;
+        cleared.set_lens_lines(vec![1, 4]);
+        cleared.set_lens_lines(Vec::new());
+        assert_eq!(sample(cleared), expected);
     }
 
     fn record(buffer: &Buffer, changes: Vec<Change>) -> AppliedTransaction {

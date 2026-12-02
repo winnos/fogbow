@@ -430,6 +430,9 @@ impl DisplayMapSnapshot<'_> {
     }
 
     fn is_empty(&self) -> bool {
+        if self.has_lenses() {
+            return false;
+        }
         let folds = self.source.folds();
         self.reveal
             .as_ref()
