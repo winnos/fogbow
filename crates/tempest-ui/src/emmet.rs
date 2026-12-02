@@ -197,10 +197,15 @@ fn tab_allowed(
         let Some(language) = language_for_path(&doc.path) else {
             return false;
         };
-        let Ok(state) = SyntaxState::new(language, buffer) else {
-            return false;
+        fallback = match doc.syntax.caught_up_tree(language, buffer) {
+            Some(tree) => tree,
+            None => {
+                let Ok(state) = SyntaxState::new(language, buffer) else {
+                    return false;
+                };
+                state.snapshot()
+            }
         };
-        fallback = state.snapshot();
         &fallback
     };
     match syntax {

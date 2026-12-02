@@ -445,3 +445,6 @@ pub mod web_symbols;
 
 pub mod emmet_context;
 pub mod html_tags;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use parse::parser_bytes_read;

@@ -170,7 +170,10 @@ impl Document {
                 {
                     return None;
                 }
-                parsed = SyntaxState::new(language, buffer).ok()?.snapshot();
+                parsed = match self.syntax.caught_up_tree(language, buffer) {
+                    Some(tree) => tree,
+                    None => SyntaxState::new(language, buffer).ok()?.snapshot(),
+                };
                 &parsed
             }
         };

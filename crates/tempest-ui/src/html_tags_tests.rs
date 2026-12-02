@@ -299,3 +299,75 @@ fn htm_renames_matching_tags(cx: &mut TestAppContext) {
     input(&owner, &mut v, "s");
     assert_edit(&owner, &v, "<spans|>text</spans>");
 }
+
+#[gpui::test]
+fn tag_mirror_and_emmet_tab_do_bounded_work_with_a_stale_tree(cx: &mut TestAppContext) {
+    let mut text = String::from("<!doctype html>\n<html lang=\"en\"><body>\n");
+    for index in 0..2_000 {
+        text.push_str(&format!("<div class=\"item-{index}\">Item {index}</div>\n"));
+    }
+    text.push_str("</body></html>\n");
+    let start = text.find("<div").unwrap();
+    let marked = format!("{}|{}", &text[..start], &text[start..]);
+    let (_root, owner, mut v) = setup(cx, "a.html", &marked);
+    let published = |owner: &Entity<Foundation>, v: &VisualTestContext| {
+        owner.read_with(v, |view, _| {
+            let doc = view.documents.active().unwrap();
+            doc.syntax.tree(doc.version).is_some()
+        })
+    };
+    assert!(published(&owner, &v), "setup publishes the tree");
+
+    // Like the perf workload: an edit, then the key before the background job returns.
+    input(&owner, &mut v, "<section");
+    assert!(!published(&owner, &v), "the tree is one edit behind");
+    let before = tempest_syntax::parser_bytes_read();
+    input(&owner, &mut v, ">");
+    let auto_close = tempest_syntax::parser_bytes_read() - before;
+    assert!(state(&owner, &v).0[start..].starts_with("<section></section><div"));
+
+    owner.update(&mut v, |view, cx| {
+        view.select_at(start + "<section".len(), false, false, cx)
+    });
+    assert!(!published(&owner, &v), "the tree is still behind");
+    let before = tempest_syntax::parser_bytes_read();
+    input(&owner, &mut v, "x");
+    let mirror = tempest_syntax::parser_bytes_read() - before;
+    assert!(state(&owner, &v).0[start..].starts_with("<sectionx></sectionx><div"));
+
+    let row = text[..start].lines().count() + 60;
+    let line = owner.read_with(&v, |view, _| {
+        view.documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .line_to_byte(row)
+    });
+    owner.update(&mut v, |view, cx| view.select_at(line, false, false, cx));
+    input(&owner, &mut v, "div.foo");
+    assert!(
+        !published(&owner, &v),
+        "the tree is behind the abbreviation"
+    );
+    let before = tempest_syntax::parser_bytes_read();
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.editor_command(crate::state::actions::ActionId::Indent, window, cx)
+        });
+    });
+    let emmet = tempest_syntax::parser_bytes_read() - before;
+    assert!(state(&owner, &v).0[line..].starts_with("<div class=\"foo\"></div><div"));
+
+    eprintln!(
+        "document {} bytes; parser bytes read per key: auto_close={auto_close} mirror={mirror} emmet={emmet}",
+        text.len()
+    );
+    // Local edits should read only a small fraction of the document.
+    let bound = text.len() / 10;
+    assert!(
+        mirror < bound && emmet < bound,
+        "mirror={mirror} emmet={emmet} bound={bound}"
+    );
+}

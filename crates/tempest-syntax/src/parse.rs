@@ -174,6 +174,17 @@ fn implicit_comment_invalidations(old: &Tree, new: &Tree) -> Vec<InputEdit> {
     invalidations
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BYTES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+/// Bytes supplied to tree-sitter input callbacks on the calling thread.
+pub fn parser_bytes_read() -> usize {
+    BYTES_READ.with(std::cell::Cell::get)
+}
+
 fn parse_buffer(parser: &mut Parser, buffer: &Buffer, old_tree: Option<&Tree>) -> Tree {
     // Retain borrowed rope chunks, not a flattened document. Tree-sitter may
     // request a byte inside a UTF-8 codepoint, so slice bytes rather than str.
@@ -194,7 +205,11 @@ fn parse_buffer(parser: &mut Parser, buffer: &Buffer, old_tree: Option<&Tree>) -
                     return &[][..];
                 }
                 let index = chunks.partition_point(|(start, _)| *start <= byte) - 1;
-                &chunks[index].1[byte - chunks[index].0..]
+                let (start, chunk) = chunks[index];
+                let remaining = &chunk[byte - start..];
+                #[cfg(any(test, feature = "test-support"))]
+                BYTES_READ.with(|read| read.set(read.get() + remaining.len()));
+                remaining
             },
             old_tree,
             None,

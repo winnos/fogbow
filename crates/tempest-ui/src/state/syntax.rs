@@ -104,6 +104,10 @@ pub struct DocumentSyntax {
     pub(crate) candidates: Arc<Vec<FoldCandidate>>,
     validation: Option<Vec<Fold>>,
     published: Option<(u64, TreeSnapshot)>,
+    /// Every record applied after the published tree's version, in order.
+    unpublished: Vec<AppliedTransaction>,
+    /// How many of `unpublished` the in-flight job covers.
+    in_job: usize,
     pub pending_command: Option<PendingCommand>,
     pub(crate) command_context: CommandContext,
     pub expansion: super::expand::Expansion,
@@ -180,6 +184,8 @@ impl DocumentSyntax {
             self.candidates_completed = None;
             self.candidates = Arc::default();
             self.published = None;
+            self.unpublished.clear();
+            self.in_job = 0;
             self.expansion.clear();
             self.spans = Arc::default();
             self.swatches = SwatchState::default();
@@ -194,6 +200,18 @@ impl DocumentSyntax {
             .as_ref()
             .filter(|(v, _)| *v == version)
             .map(|(_, tree)| tree)
+    }
+
+    /// The newest published tree, brought to `buffer` by the records since it.
+    pub(crate) fn caught_up_tree(
+        &self,
+        language: &LanguageConfig,
+        buffer: &Buffer,
+    ) -> Option<TreeSnapshot> {
+        let (_, tree) = self.published.as_ref()?;
+        tree.clone()
+            .reparse_after_edits(language, buffer, &self.unpublished)
+            .ok()
     }
 
     pub(crate) fn request_swatches(&mut self, buffer: &Buffer, version: u64) -> Option<ScanJob> {
@@ -239,6 +257,7 @@ impl DocumentSyntax {
             self.swatches.snapshot = self.swatches.snapshot.shifted(record);
             shift_candidates(Arc::make_mut(&mut self.candidates), record);
             self.pending.push(record.clone());
+            self.unpublished.push(record.clone());
             self.generation += 1;
         }
     }
@@ -278,6 +297,7 @@ impl DocumentSyntax {
         }
         let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
         self.job = Some(id);
+        self.in_job = self.unpublished.len();
         Some(SyntaxJob {
             id,
             language,
@@ -304,6 +324,8 @@ impl DocumentSyntax {
         match result.result {
             Ok(result) => {
                 self.published = Some((result.version, result.worker.state.snapshot()));
+                self.unpublished.drain(..self.in_job);
+                self.in_job = 0;
                 self.worker = Some(result.worker);
                 let candidates_ready =
                     result.version == version && result.header_windows == self.header_windows;
