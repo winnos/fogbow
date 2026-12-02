@@ -131,6 +131,7 @@ pub(crate) struct Origin {
     pub(crate) warn_copy_imports: bool,
     pub(crate) history: HistoryMark,
     pub(crate) open_created: Option<(DocumentId, PathBuf)>,
+    pub(crate) atomic_preview: bool,
 }
 
 pub(crate) enum HistoryMark {
@@ -172,6 +173,7 @@ impl Origin {
             warn_copy_imports: false,
             history: HistoryMark::Refactor,
             open_created: None,
+            atomic_preview: false,
         }
     }
 

@@ -12,8 +12,10 @@ use super::{
     change_signature::identifier,
     generate::{hover_signatures, hover_type},
     lsp::HoverAnswer,
-    refactor::{EditPlan, PlanError, Sources, resolve_byte_files_with},
+    refactor::{EditPlan, Sources, resolve_byte_files_with},
 };
+
+mod file;
 
 pub const TITLE: &str = "Extract Component";
 
@@ -40,12 +42,20 @@ pub struct Prop {
     rewrites: Vec<(Range<usize>, String)>,
 }
 
+pub struct Options<'a> {
+    pub name: &'a str,
+    pub kind: Kind,
+    pub destination: Option<&'a str>,
+    pub types: &'a HashMap<usize, String>,
+}
+
 #[derive(Debug)]
 pub struct Extraction {
     pub props: Vec<Prop>,
     syntax: react::Extraction,
     occupied: HashSet<String>,
     typescript: bool,
+    dependencies: file::Dependencies,
 }
 
 impl Extraction {
@@ -114,7 +124,7 @@ impl Extraction {
                 let name = if !first.member && first.name != "key" {
                     first.name.clone()
                 } else {
-                    let base = match first.name.as_str() {
+                    let base = match first.name.trim_start_matches('#') {
                         "key" => "itemKey".into(),
                         name if !identifier(name, false) => format!("{name}Value"),
                         name => name.to_owned(),
@@ -162,6 +172,7 @@ impl Extraction {
             .collect();
         Ok(Self {
             props,
+            dependencies: file::Dependencies::read(tree, before, &syntax),
             syntax,
             occupied,
             typescript: path.extension().is_some_and(|ext| ext == "tsx"),
@@ -186,10 +197,18 @@ impl Extraction {
         hover_type(answer, &prop.source_name)
             .filter(|annotation| parses_type(annotation))
             .or_else(|| {
-                hover_signatures(answer).find_map(|signature| {
-                    let annotation = top_level_annotation(signature)?;
-                    parses_type(annotation).then(|| annotation.to_owned())
-                })
+                let (head, annotation) = top_level_annotation(hover_signatures(answer).next()?)?;
+                let function = head
+                    .strip_prefix("(method) ")
+                    .or_else(|| head.strip_prefix("function "))
+                    .or_else(|| head.strip_prefix("(alias) function "));
+                let annotation = if let Some(function) = function {
+                    let parameters = &function[function.find(['<', '('])?..];
+                    format!("{parameters} => {annotation}")
+                } else {
+                    annotation.to_owned()
+                };
+                parses_type(&annotation).then_some(annotation)
             })
     }
 
@@ -197,51 +216,79 @@ impl Extraction {
         &self,
         path: &Path,
         version: u64,
-        name: &str,
-        kind: Kind,
-        types: &HashMap<usize, String>,
+        options: Options<'_>,
         sources: &Sources,
         root: &Path,
     ) -> Result<EditPlan, String> {
+        let Options {
+            name,
+            kind,
+            destination,
+            types,
+        } = options;
         self.validate_name(name)?;
+        let before = sources
+            .open_buffer(path, version)
+            .ok_or("The open source snapshot is unavailable.")?;
+        let destination = destination
+            .map(|value| {
+                if let Some(reason) = self.separate_file_reason(types) {
+                    return Err(reason);
+                }
+                Self::separate_path(root, path, value)
+            })
+            .transpose()?;
+        let component_parent = self.react_parent(name);
+        let import_edits = destination
+            .as_ref()
+            .map(|destination| self.dependencies.selection_imports(path, destination))
+            .transpose()?
+            .unwrap_or_default();
+        let (replacement, definition) = self
+            .render(before, name, kind, types, &component_parent, import_edits)
+            .ok_or("The source selection changed.")?;
+        let (creates, insertion) = if let Some(destination) = destination {
+            let mut imports = self.dependencies.imports(path, &destination, types)?;
+            imports.push_str(&class_import(kind, &component_parent));
+            if !imports.is_empty() {
+                imports.push('\n');
+            }
+            let specifier = self.dependencies.import_path(path, &destination)?;
+            let import = file::import_binding(name, name, &specifier, false);
+            (
+                vec![(destination, format!("{imports}export {definition}\n"))],
+                format!("{import}\n"),
+            )
+        } else {
+            let mut prefix = class_import(kind, &component_parent);
+            if !prefix.is_empty() {
+                prefix.push('\n');
+            }
+            (Vec::new(), format!("{prefix}{definition}\n\n"))
+        };
+        let at = self.syntax.insert_before;
+        let mut changes = vec![
+            Change::new(at..at, insertion),
+            Change::new(self.syntax.selection.range.clone(), replacement),
+        ];
         let mut plan = resolve_byte_files_with(
             [(path.to_owned(), Some(version))],
-            Vec::new(),
+            creates,
             sources,
             root,
-            |path, before| {
-                self.changes(before, name, kind, types)
-                    .ok_or_else(|| PlanError::InvalidRange(path.to_owned()))
-            },
+            |_, _| Ok(std::mem::take(&mut changes)),
         )
         .map_err(|error| error.to_string())?;
         plan.label = TITLE.into();
         Ok(plan)
     }
 
-    fn changes(
-        &self,
-        before: &Buffer,
-        name: &str,
-        kind: Kind,
-        types: &HashMap<usize, String>,
-    ) -> Option<Vec<Change>> {
-        let parent = fresh_name("ReactComponent", |alias| {
+    fn react_parent(&self, name: &str) -> String {
+        fresh_name("ReactComponent", |alias| {
             alias == name
                 || self.occupied.contains(alias)
                 || self.props.iter().any(|prop| prop.name == alias)
-        });
-        let (replacement, definition) = self.render(before, name, kind, types, &parent)?;
-        let prefix = if kind == Kind::Class {
-            format!("import {{ Component as {parent} }} from \"react\";\n\n")
-        } else {
-            String::new()
-        };
-        let insertion = self.syntax.insert_before;
-        Some(vec![
-            Change::new(insertion..insertion, format!("{prefix}{definition}\n\n")),
-            Change::new(self.syntax.selection.range.clone(), replacement),
-        ])
+        })
     }
 
     fn render(
@@ -251,31 +298,28 @@ impl Extraction {
         kind: Kind,
         types: &HashMap<usize, String>,
         parent: &str,
+        mut edits: Vec<(Range<usize>, String)>,
     ) -> Option<(String, String)> {
         let selection = &self.syntax.selection;
         let mut jsx = before.slice(selection.range.clone()).ok()?.to_string();
-        let mut edits = self
-            .props
-            .iter()
-            .flat_map(|prop| {
-                prop.rewrites
-                    .iter()
-                    .map(|(range, name)| (range.clone(), name.as_str()))
-            })
-            .collect::<Vec<_>>();
+        edits.extend(
+            self.props
+                .iter()
+                .flat_map(|prop| prop.rewrites.iter().cloned()),
+        );
         let mut replacement = format!("<{name}");
         if let Some(key) = &selection.key {
             replacement.push(' ');
             replacement.push_str(&before.slice(key.clone()).ok()?.to_string());
             let offset = key.start - selection.range.start;
             let start = selection.range.start + jsx[..offset].trim_end_matches([' ', '\t']).len();
-            edits.push((start..key.end, ""));
+            edits.push((start..key.end, String::new()));
         }
         edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         for (range, text) in edits {
             jsx.replace_range(
                 range.start - selection.range.start..range.end - selection.range.start,
-                text,
+                &text,
             );
         }
         if selection.fragment_needed {
@@ -323,6 +367,14 @@ impl Extraction {
     }
 }
 
+fn class_import(kind: Kind, parent: &str) -> String {
+    if kind == Kind::Class {
+        file::import_binding("Component", parent, "react", false)
+    } else {
+        String::new()
+    }
+}
+
 fn fresh_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_owned();
@@ -333,7 +385,7 @@ fn fresh_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .expect("a fresh identifier")
 }
 
-fn top_level_annotation(signature: &str) -> Option<&str> {
+fn top_level_annotation(signature: &str) -> Option<(&str, &str)> {
     let mut depth = 0usize;
     let mut quote = None;
     let mut escaped = false;
@@ -352,7 +404,7 @@ fn top_level_annotation(signature: &str) -> Option<&str> {
             '\'' | '"' | '\x60' => quote = Some(ch),
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ':' if depth == 0 => return Some(signature[index + 1..].trim()),
+            ':' if depth == 0 => return Some((&signature[..index], signature[index + 1..].trim())),
             _ => {}
         }
     }
@@ -360,22 +412,38 @@ fn top_level_annotation(signature: &str) -> Option<&str> {
 }
 
 fn parses_type(annotation: &str) -> bool {
+    parsed_type(annotation).is_some()
+}
+
+fn parsed_type(annotation: &str) -> Option<(SyntaxState, Buffer)> {
     if annotation.is_empty() || annotation.contains('…') {
-        return false;
+        return None;
     }
     let source = Buffer::new(&format!("type Parsed = {annotation};"));
     let Ok(syntax) = SyntaxState::new(language_for_path(Path::new("type.ts")).unwrap(), &source)
     else {
-        return false;
+        return None;
     };
     let root = syntax.tree().root_node();
-    !root.has_error()
+    (!root.has_error()
         && root.named_child_count() == 1
         && root.named_child(0).is_some_and(|alias| {
             alias.child_by_field_name("value").is_some_and(|ty| {
                 ty.start_byte() == "type Parsed = ".len() && ty.end_byte() + 1 == source.len_bytes()
             })
-        })
+        }))
+    .then_some((syntax, source))
+}
+
+fn annotation_names(annotation: &str) -> Vec<String> {
+    let Some((syntax, source)) = parsed_type(annotation) else {
+        return Vec::new();
+    };
+    let range = "type Parsed = ".len()..source.len_bytes() - 1;
+    tempest_syntax::class_shape::type_identifiers_at(&syntax.snapshot(), range)
+        .into_iter()
+        .filter_map(|range| source.slice(range).ok().map(|text| text.to_string()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -422,6 +490,14 @@ mod tests {
             infer("const score: (x: number) => { result: string }"),
             Some("(x: number) => { result: string }".into())
         );
+        assert_eq!(
+            infer("function score<T>(value: T): T"),
+            Some("<T>(value: T) => T".into())
+        );
+        assert_eq!(
+            infer("(method) Score.total(value: number): void"),
+            Some("(value: number) => void".into())
+        );
         assert_eq!(infer("(property) score: string | … 18 more …"), None);
         assert_eq!(infer("(property) score: { without: }"), None);
         assert_eq!(
@@ -445,6 +521,7 @@ mod tests {
                 Kind::Class,
                 &HashMap::new(),
                 "ReactComponent",
+                Vec::new(),
             )
             .unwrap();
         assert_eq!(
@@ -472,6 +549,7 @@ mod tests {
                 Kind::Functional,
                 &HashMap::new(),
                 "ReactComponent",
+                Vec::new(),
             )
             .unwrap();
         assert_eq!(

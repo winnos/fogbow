@@ -172,6 +172,7 @@ fn accepting_from_refactor_this_opens_preview_before_the_one_step_edit(cx: &mut 
                 work.read(|view, _| view.refactor.preview.is_some())
             });
             assert_eq!(work.text(id), SOURCE);
+            work.keys("space");
             work.read(|view, _| {
                 let preview = view.refactor.preview.as_ref().unwrap();
                 assert!(preview.can_apply());
@@ -195,4 +196,113 @@ fn accepting_from_refactor_this_opens_preview_before_the_one_step_edit(cx: &mut 
             });
         },
     );
+}
+
+#[gpui::test]
+fn separate_file_is_disabled_for_a_nonexported_module_binding(cx: &mut TestAppContext) {
+    const PRIVATE: &str = "const message = 'hidden';\nfunction View() { return <b>{message}</b>; }";
+    with_server_capabilities(cx, "", "codeActionProvider=True", |work, _| {
+        let path = work.write("private.tsx", PRIVATE);
+        work.open(&path);
+        select(work, PRIVATE, "<b>{message}</b>");
+        open_extract(work);
+        assert!(work.bounds("extract-component-separate-reason").is_some());
+        work.click("extract-component-Create in a separate file");
+        work.read(|view, _| {
+            let session = view.refactor_gen.extract_component.as_ref().unwrap();
+            assert_eq!(
+                session.separate_reason.as_deref(),
+                Some("message is a non-exported module binding.")
+            );
+            assert!(!session.separate);
+        });
+        assert!(
+            work.bounds("extract-component-Project-relative path")
+                .is_none()
+        );
+    });
+}
+
+#[gpui::test]
+fn path_composition_stays_in_the_path_field_through_a_symlinked_root(cx: &mut TestAppContext) {
+    with_server_capabilities(cx, "", "codeActionProvider=True", |work, _| {
+        let folder = tempfile::tempdir().unwrap();
+        let parent = folder.path().join("parent");
+        std::os::unix::fs::symlink(work.root.parent().unwrap(), &parent).unwrap();
+        let link = parent.join(work.root.file_name().unwrap());
+        work.until("Folder trust did not persist", |work| {
+            work.read(|view, _| view.server_trust() == Some(true))
+        });
+        work.update(|view, _, cx| view.open_project(link.clone(), cx));
+        work.read(|view, _| assert_eq!(view.project_root.as_deref(), Some(link.as_path())));
+        let path = work.write("view.tsx", SOURCE);
+        let id = work.open(&path);
+        select(work, SOURCE, JSX);
+        open_extract(work);
+        work.mark("TitleLabel");
+        work.keys("enter tab tab space tab");
+        work.read(|view, _| {
+            let session = view.refactor_gen.extract_component.as_ref().unwrap();
+            assert_eq!(session.field, Field::Path);
+            assert_eq!(session.path_text(), "TitleLabel.tsx");
+            assert!(session.separate);
+        });
+        work.keys("cmd-a");
+        work.mark("tiếng");
+        work.settle();
+        work.update(|view, window, cx| {
+            let bounds = view
+                .input
+                .line_bounds
+                .expect("native path field is painted");
+            assert!(view.bounds_for_range(0..5, bounds, window, cx).is_some());
+        });
+        work.keys("tab");
+        work.read(|view, _| {
+            assert!(view.input_composition().is_some());
+            assert_eq!(
+                view.refactor_gen.extract_component.as_ref().unwrap().field,
+                Field::Path
+            );
+        });
+        work.keys("escape");
+        work.read(|view, _| {
+            assert!(view.input_composition().is_none());
+            assert_eq!(view.line_input.as_ref().unwrap().text(), "TitleLabel.tsx");
+        });
+        work.keys("cmd-a");
+        work.mark("Tiếng.tsx");
+        work.keys("enter");
+        work.read(|view, _| {
+            let session = view.refactor_gen.extract_component.as_ref().unwrap();
+            assert_eq!(session.field, Field::Path);
+            assert_eq!(session.path_text(), "Tiếng.tsx");
+            assert!(view.input_composition().is_none());
+            assert_eq!(view.owned_popup(), Some(&Owned::ExtractComponent));
+        });
+        work.keys("tab");
+        work.read(|view, _| {
+            assert_eq!(
+                view.refactor_gen.extract_component.as_ref().unwrap().field,
+                Field::Name
+            )
+        });
+        work.keys("enter");
+        work.until("The edited path must reach Refactor Preview", |work| {
+            work.read(|view, _| view.refactor.preview.is_some())
+        });
+        let destination = work.root.join("Tiếng.tsx");
+        work.read(|view, _| {
+            let preview = view.refactor.preview.as_ref().unwrap();
+            let model = preview.test_model();
+            assert!(preview.can_apply());
+            assert!(model.plan().files.iter().any(|file| {
+                file.key.path() == destination
+                    && crate::refactor_preview::test_display_path(view, file.key.path())
+                        == "Tiếng.tsx"
+            }));
+        });
+        assert!(!destination.exists());
+        assert_eq!(work.text(id), SOURCE);
+    });
 }

@@ -10,6 +10,9 @@ use crate::{
     scope::{self, Binding, FreeIdentifier, ReactReadKind},
 };
 
+mod module_bindings;
+pub use module_bindings::{ModuleBinding, module_bindings};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Refusal(pub String);
 
@@ -172,24 +175,37 @@ pub fn extraction(
             .named_descendant_for_byte_range(read.range.start, read.range.end)
             .expect("read is in the tree");
         let valid_this = class.as_ref().is_some_and(|class| {
-            std::iter::successors(node.parent(), Node::parent)
-                .find(|outer| scope::function(*outer) && outer.kind() != "arrow_function")
-                .is_none_or(|outer| {
-                    outer.kind() == "method_definition"
-                        && class.members.iter().any(|member| {
-                            member
-                                .body
-                                .as_ref()
-                                .is_some_and(|body| contains(body, &read.range))
-                                && !member.modifiers.is_static
-                        })
-                })
+            let receiver = std::iter::successors(node.parent(), Node::parent)
+                .find(|outer| scope::function(*outer) && outer.kind() != "arrow_function");
+            class.members.iter().any(|member| {
+                !member.modifiers.is_static
+                    && match receiver {
+                        Some(outer) => {
+                            outer.kind() == "method_definition"
+                                && outer
+                                    .child_by_field_name("body")
+                                    .as_ref()
+                                    .map(Node::byte_range)
+                                    == member.body
+                                && member.body.is_some()
+                        }
+                        None => member
+                            .initializer
+                            .as_ref()
+                            .is_some_and(|range| contains(range, &read.range)),
+                    }
+            })
         });
-        let reason = if read.from_this && !valid_this {
+        let reason = if writes_value(node) {
+            Some(format!(
+                "The selection writes to {name}, which cannot be extracted as a prop."
+            ))
+        } else if read.from_this && !valid_this {
             Some("The selection uses this outside the component's instance scope.".into())
         } else {
             match read.kind {
                 ReactReadKind::This => Some("The selection uses this directly.".into()),
+                ReactReadKind::Super => Some("The selection uses super.".into()),
                 ReactReadKind::ThisMember
                     if !class.as_ref().is_some_and(|class| {
                         class.members.iter().any(|member| {
@@ -229,7 +245,14 @@ pub fn extraction(
                 let node = root
                     .named_descendant_for_byte_range(reference.range.start, reference.range.end)
                     .expect("reference is in the tree");
-                captures.push(capture(node, reference.name, reference.range, false));
+                if writes_value(node) {
+                    refusals.push(refuse(format!(
+                        "The selection writes to {}, which cannot be extracted as a prop.",
+                        reference.name
+                    )));
+                } else {
+                    captures.push(capture(node, reference.name, reference.range, false));
+                }
             }
             Binding::Module | Binding::Import | Binding::Global => dependencies.push(reference),
         }
@@ -245,6 +268,22 @@ pub fn extraction(
         captures,
         dependencies,
     })
+}
+
+fn writes_value(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "parenthesized_expression" | "array_pattern" | "object_pattern" | "pair_pattern" => {
+                node = parent;
+            }
+            "update_expression" => return parent.child_by_field_name("argument") == Some(node),
+            "assignment_expression" | "augmented_assignment_expression" | "for_in_statement" => {
+                return parent.child_by_field_name("left") == Some(node);
+            }
+            _ => break,
+        }
+    }
+    false
 }
 
 fn capture(node: Node<'_>, name: String, hover: Range<usize>, member: bool) -> Capture {
@@ -720,6 +759,29 @@ mod tests {
                 .any(|reason| reason.0.contains("this directly"))
         );
         assert!(reasons.iter().any(|reason| reason.0.contains("hook useId")));
+    }
+
+    #[test]
+    fn react_refuses_direct_writes_to_captured_props() {
+        let source = "function View(props: {score: number}) { let count = 0; \
+            return <b>{count++}{props.score = 1}</b>; }";
+        let (tree, buffer) = parse(source);
+        let reasons = extraction(
+            &tree,
+            &buffer,
+            range(source, "<b>{count++}{props.score = 1}</b>"),
+        )
+        .unwrap_err();
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.0.contains("writes to score"))
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.0.contains("writes to count"))
+        );
     }
 
     #[test]

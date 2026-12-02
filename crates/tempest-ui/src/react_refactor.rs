@@ -1,5 +1,5 @@
 //! Extract Component on the shared owned-popup form.
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use gpui::{prelude::*, *};
 use tempest_text::Buffer;
@@ -15,7 +15,7 @@ use crate::{
         lsp::{Answer, Query},
         move_symbol::parse,
         popup::Popup,
-        react_refactor::{Extraction, Kind, TITLE},
+        react_refactor::{Extraction, Kind, Options, TITLE},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -25,6 +25,8 @@ pub(crate) enum Field {
     #[default]
     Name,
     Kind,
+    SeparateFile,
+    Path,
 }
 
 pub(crate) struct Session {
@@ -33,6 +35,46 @@ pub(crate) struct Session {
     pub(crate) name: String,
     pub(crate) kind: Kind,
     pub(crate) field: Field,
+    root: PathBuf,
+    types: HashMap<usize, String>,
+    pub(crate) separate: bool,
+    pub(crate) path: Option<String>,
+    pub(crate) separate_reason: Option<String>,
+}
+
+impl Session {
+    pub(crate) fn path_text(&self) -> String {
+        self.path.clone().unwrap_or_else(|| {
+            let name = if self.name.is_empty() {
+                "Component"
+            } else {
+                &self.name
+            };
+            Extraction::default_path(&self.root, self.target.key.path(), name).unwrap_or_default()
+        })
+    }
+
+    fn validation(&self) -> Result<(), String> {
+        self.extraction.validate_name(&self.name)?;
+        if self.separate {
+            Extraction::separate_path(&self.root, self.target.key.path(), &self.path_text())?;
+        }
+        Ok(())
+    }
+
+    fn next_field(&self, backwards: bool) -> Field {
+        let fields = match (self.separate_reason.is_none(), self.separate) {
+            (true, true) => &[Field::Name, Field::Kind, Field::SeparateFile, Field::Path][..],
+            (true, false) => &[Field::Name, Field::Kind, Field::SeparateFile][..],
+            (false, _) => &[Field::Name, Field::Kind][..],
+        };
+        let index = fields
+            .iter()
+            .position(|&field| field == self.field)
+            .unwrap_or(0);
+        let offset = if backwards { fields.len() - 1 } else { 1 };
+        fields[(index + offset) % fields.len()]
+    }
 }
 
 impl Foundation {
@@ -43,17 +85,18 @@ impl Foundation {
         let Some(target) = self.intentions_target() else {
             return;
         };
-        if !self
+        let Some(root) = self
             .canonical_file_operation_root
             .as_ref()
-            .is_some_and(|root| project_script(target.key.path(), root))
-        {
+            .filter(|root| project_script(target.key.path(), root))
+            .cloned()
+        else {
             self.extract_component_notice(
                 "Extract Component requires a file in project source.",
                 cx,
             );
             return;
-        }
+        };
         let doc = self.documents.get(target.document).unwrap();
         if doc.selections.selections.len() != 1 {
             self.extract_component_notice("Select one complete JSX fragment to extract.", cx);
@@ -74,18 +117,64 @@ impl Foundation {
         });
         cx.spawn_in(window, async move |owner, cx| {
             let result = prepare.await;
+            let mut types = HashMap::new();
+            if let Ok(extraction) = &result
+                && extraction.typescript()
+            {
+                let requests = owner
+                    .update_in(cx, |view, _, _| {
+                        view.extract_component_target_is_live(&target, generation)
+                            .then(|| {
+                                if !view
+                                    .lsp_status
+                                    .connection
+                                    .as_ref()
+                                    .is_some_and(|connection| connection.capabilities.hover)
+                                {
+                                    return Vec::new();
+                                }
+                                extraction
+                                    .props
+                                    .iter()
+                                    .filter_map(|prop| {
+                                        view.intentions_request(
+                                            &target,
+                                            Query::Hover { byte: prop.hover },
+                                        )
+                                        .map(|request| (prop, request))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                    })
+                    .ok()
+                    .flatten();
+                let Some(requests) = requests else { return };
+                for (prop, request) in requests {
+                    if let Ok(Ok(Answer::Hover(Some(answer)))) = request.await
+                        && let Some(annotation) = extraction.infer_type(prop, &answer)
+                    {
+                        types.insert(prop.hover, annotation);
+                    }
+                }
+            }
             let _ = owner.update_in(cx, |view, window, cx| {
                 if !view.extract_component_target_is_live(&target, generation) {
                     return;
                 }
                 match result {
                     Ok(extraction) => {
+                        let separate_reason = extraction.separate_file_reason(&types);
                         view.refactor_gen.extract_component = Some(Session {
                             target,
                             extraction,
                             name: String::new(),
                             kind: Kind::Functional,
                             field: Field::Name,
+                            root,
+                            types,
+                            separate: false,
+                            path: None,
+                            separate_reason,
                         });
                         view.open_owned_popup(
                             Owned::ExtractComponent,
@@ -114,15 +203,27 @@ impl Foundation {
     pub(crate) fn sync_extract_component(&mut self) {
         if let (Some(session), Some(input)) =
             (&mut self.refactor_gen.extract_component, &self.line_input)
-            && session.field == Field::Name
         {
-            session.name = input.buffer.serialize();
+            match session.field {
+                Field::Name => session.name = input.buffer.serialize(),
+                Field::Path => {
+                    let value = input.buffer.serialize();
+                    if value != session.path_text() {
+                        session.path = Some(value);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
     fn load_extract_component_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.refactor_gen.extract_component.as_ref().unwrap();
-        let text = (session.field == Field::Name).then(|| session.name.clone());
+        let text = match session.field {
+            Field::Name => Some(session.name.clone()),
+            Field::Path => Some(session.path_text()),
+            _ => None,
+        };
         self.load_owned_form_line(text.as_deref(), window, cx);
     }
 
@@ -147,10 +248,7 @@ impl Foundation {
         let session = self.refactor_gen.extract_component.as_ref().unwrap();
         match event.keystroke.key.as_str() {
             "tab" => {
-                let next = match session.field {
-                    Field::Name => Field::Kind,
-                    Field::Kind => Field::Name,
-                };
+                let next = session.next_field(event.keystroke.modifiers.shift);
                 self.focus_extract_component_field(next, window, cx);
             }
             "left" | "right" | "space" if session.field == Field::Kind => {
@@ -164,6 +262,9 @@ impl Foundation {
                 );
             }
             "escape" => self.cancel_extract_component(window, cx),
+            "space" if session.field == Field::SeparateFile => {
+                self.toggle_extract_component_file(window, cx);
+            }
             "enter" => self.accept_extract_component(window, cx),
             _ => return false,
         }
@@ -186,13 +287,22 @@ impl Foundation {
         self.close_popup(window, cx);
     }
 
+    fn toggle_extract_component_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_extract_component_field(Field::SeparateFile, window, cx);
+        let session = self.refactor_gen.extract_component.as_mut().unwrap();
+        if session.separate_reason.is_none() {
+            session.separate = !session.separate;
+        }
+        cx.notify();
+    }
+
     fn accept_extract_component(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition();
         self.sync_extract_component();
         let Some(session) = self.refactor_gen.extract_component.as_ref() else {
             return;
         };
-        if session.extraction.validate_name(&session.name).is_err() {
+        if session.validation().is_err() {
             return;
         }
         if !self.extract_component_target_is_live(&session.target, self.popup_generation) {
@@ -200,52 +310,27 @@ impl Foundation {
             self.extract_component_notice("The source selection changed.", cx);
             return;
         }
-        let Some(root) = self.canonical_file_operation_root.clone() else {
-            return;
-        };
         let session = self.refactor_gen.extract_component.take().unwrap();
-        let requests = session
-            .extraction
-            .props
-            .iter()
-            .enumerate()
-            .filter_map(|(index, prop)| {
-                session
-                    .extraction
-                    .typescript()
-                    .then(|| {
-                        self.intentions_request(&session.target, Query::Hover { byte: prop.hover })
-                    })
-                    .flatten()
-                    .map(|request| (index, request))
-            })
-            .collect::<Vec<_>>();
+        let destination = session.separate.then(|| session.path_text());
         let sources = self.refactor_sources();
         self.close_popup(window, cx);
         let generation = self.popup_generation;
-        let executor = cx.background_executor().clone();
+        let target = session.target.clone();
+        let worker = cx.background_spawn(async move {
+            session.extraction.plan(
+                session.target.key.path(),
+                session.target.version,
+                Options {
+                    name: &session.name,
+                    kind: session.kind,
+                    destination: destination.as_deref(),
+                    types: &session.types,
+                },
+                &sources,
+                &session.root,
+            )
+        });
         cx.spawn_in(window, async move |owner, cx| {
-            let mut types = HashMap::new();
-            for (index, request) in requests {
-                let prop = &session.extraction.props[index];
-                if let Ok(Ok(Answer::Hover(Some(answer)))) = request.await
-                    && let Some(annotation) = session.extraction.infer_type(prop, &answer)
-                {
-                    types.insert(prop.hover, annotation);
-                }
-            }
-            let target = session.target.clone();
-            let worker = executor.spawn(async move {
-                session.extraction.plan(
-                    session.target.key.path(),
-                    session.target.version,
-                    &session.name,
-                    session.kind,
-                    &types,
-                    &sources,
-                    &root,
-                )
-            });
             let plan = worker.await;
             let _ = owner.update_in(cx, |view, _, cx| {
                 if !view.extract_component_target_is_live(&target, generation) {
@@ -255,6 +340,7 @@ impl Foundation {
                     Ok(plan) => {
                         let mut origin = Origin::new(TITLE);
                         origin.preview = true;
+                        origin.atomic_preview = true;
                         view.start_refactor(plan, origin, cx);
                     }
                     Err(reason) => view.extract_component_notice(reason, cx),
@@ -275,7 +361,7 @@ impl Foundation {
         let c = &a.theme.color;
         let ring = a.theme.shadow.popover.ring;
         let margin = 2. * length(s.space.step_4);
-        let problem = session.extraction.validate_name(&session.name).err();
+        let problem = session.validation().err();
         let row = || div().flex().items_center().gap(length(s.space.step_2));
         let label = |text| {
             div()
@@ -350,6 +436,68 @@ impl Foundation {
                                 },
                             ),
                         ))
+                        .child(
+                            row().child(
+                                div()
+                                    .id("extract-component-separate-file")
+                                    .debug_selector(|| {
+                                        "extract-component-Create in a separate file".into()
+                                    })
+                                    .h(length(s.metric.button_height))
+                                    .px(length(s.space.step_2))
+                                    .flex()
+                                    .items_center()
+                                    .gap(length(s.space.step_2))
+                                    .rounded(length(s.radius.sm))
+                                    .border(length(s.border.hairline))
+                                    .when(session.field == Field::SeparateFile, |el| {
+                                        el.border_color(color(c.focus_ring))
+                                    })
+                                    .child(crate::commit_panel::checkbox(
+                                        "extract-component-separate-check",
+                                        if session.separate {
+                                            crate::commit_panel::Check::On
+                                        } else {
+                                            crate::commit_panel::Check::Off
+                                        },
+                                        session.separate_reason.is_none(),
+                                        a,
+                                    ))
+                                    .child("Create in a separate file")
+                                    .when(session.separate_reason.is_some(), |el| {
+                                        el.text_color(color(c.text_disabled))
+                                    })
+                                    .when(session.separate_reason.is_none(), |el| {
+                                        el.cursor_pointer().on_click(cx.listener(
+                                            |this, _, window, cx| {
+                                                this.toggle_extract_component_file(window, cx);
+                                            },
+                                        ))
+                                    }),
+                            ),
+                        )
+                        .when_some(session.separate_reason.clone(), |el, reason| {
+                            el.child(
+                                div()
+                                    .id("extract-component-separate-reason")
+                                    .debug_selector(|| "extract-component-separate-reason".into())
+                                    .text_color(color(c.text_muted))
+                                    .child(reason),
+                            )
+                        })
+                        .when(session.separate, |el| {
+                            el.child(
+                                row()
+                                    .child(label("Path"))
+                                    .child(self.extract_component_text(
+                                        Field::Path,
+                                        &session.path_text(),
+                                        "Project-relative path",
+                                        a,
+                                        cx,
+                                    )),
+                            )
+                        })
                         .child(
                             row()
                                 .justify_end()

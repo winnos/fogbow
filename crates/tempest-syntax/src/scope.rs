@@ -271,6 +271,7 @@ pub(crate) enum ReactReadKind {
     State,
     ThisMember,
     This,
+    Super,
     Hook,
 }
 
@@ -322,12 +323,16 @@ pub(crate) fn react_reads(
                 reads.push(read);
                 continue;
             }
-            if node.kind() == "this" {
+            if matches!(node.kind(), "this" | "super") {
                 reads.push(ReactRead {
-                    kind: ReactReadKind::This,
+                    kind: if node.kind() == "this" {
+                        ReactReadKind::This
+                    } else {
+                        ReactReadKind::Super
+                    },
                     range: node.byte_range(),
                     name: node.byte_range(),
-                    from_this: true,
+                    from_this: node.kind() == "this",
                 });
             }
         }

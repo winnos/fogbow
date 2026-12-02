@@ -1365,3 +1365,13 @@ impl EditPlan {
         Ok(())
     }
 }
+
+impl Sources {
+    pub(crate) fn open_buffer(&self, path: &Path, version: u64) -> Option<&Buffer> {
+        self.open
+            .get(path)
+            .filter(|source| source.version == version)?
+            .buffer
+            .as_ref()
+    }
+}

@@ -1216,7 +1216,7 @@ async fn profile_extraction(
 
 #[test]
 fn extract_component_infers_real_tsx_props_and_undoes_in_one_step() {
-    use tempest_ui::state::react_refactor::Kind;
+    use tempest_ui::state::react_refactor::{Kind, Options};
     with_react_sample(async |client, mut documents| {
         assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
         let (extraction, types) = profile_extraction(client, &documents).await;
@@ -1224,9 +1224,12 @@ fn extract_component_infers_real_tsx_props_and_undoes_in_one_step() {
             .plan(
                 client.key.path(),
                 client.version,
-                "ScorePanel",
-                Kind::Functional,
-                &types,
+                Options {
+                    name: "ScorePanel",
+                    kind: Kind::Functional,
+                    destination: None,
+                    types: &types,
+                },
                 &Sources::capture(&documents, |_| None),
                 client.root,
             )
@@ -1267,5 +1270,107 @@ fn extract_component_infers_real_tsx_props_and_undoes_in_one_step() {
                 .serialize(),
             PROFILE_CARD
         );
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn extract_component_file_rewrites_imports_and_undo_trashes_the_created_file() {
+    use tempest_ui::state::{
+        react_refactor::{Extraction, Kind, Options},
+        refactor::FsOp,
+    };
+    with_react_sample(async |client, mut documents| {
+        assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+        let (extraction, types) = profile_extraction(client, &documents).await;
+        let alias_home = tempfile::tempdir().unwrap();
+        let alias = alias_home.path().join("react");
+        std::os::unix::fs::symlink(client.root, &alias).unwrap();
+        let source_alias = alias.join("src/profile-card.tsx");
+        assert_eq!(
+            Extraction::default_path(&alias, &source_alias, "ScorePanel").unwrap(),
+            "src/ScorePanel.tsx"
+        );
+        fs::create_dir(client.root.join("src/components")).unwrap();
+        let name = format!(
+            "ScorePanel{}",
+            client
+                .root
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches(".tmp")
+        );
+        let target = format!("src/components/{name}.tsx");
+        let destination = client.root.join(&target);
+        assert_eq!(
+            Extraction::separate_path(&alias, &source_alias, &target).unwrap(),
+            destination
+        );
+        let plan = extraction
+            .plan(
+                client.key.path(),
+                client.version,
+                Options {
+                    name: &name,
+                    kind: Kind::Functional,
+                    destination: Some(&target),
+                    types: &types,
+                },
+                &Sources::capture(&documents, |_| None),
+                &alias,
+            )
+            .unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        assert!(matches!(plan.ops.as_slice(), [FsOp::Create { path }] if path == &destination));
+        assert_eq!(plan.files.len(), 2);
+        assert!(!destination.exists());
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        let text = fs::read_to_string(&destination).unwrap();
+        assert!(
+            text.contains("import { Badge } from \"../badge.js\";"),
+            "{text}"
+        );
+        assert!(text.contains(&format!("export function {name}")), "{text}");
+        assert!(text.contains("score: number"), "{text}");
+        let changed = documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize();
+        assert!(
+            changed.contains(&format!(
+                "import {{ {name} }} from \"./components/{name}.js\";"
+            )),
+            "{changed}"
+        );
+        assert!(
+            changed.contains(&format!(
+                "<{name} showScore={{showScore}} initials={{initials}} score={{props.score}} />"
+            )),
+            "{changed}"
+        );
+        assert!(
+            history
+                .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!destination.exists());
+        assert!(history.newest(Direction::Undo).is_none());
+        assert_eq!(
+            documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            PROFILE_CARD
+        );
+        assert_eq!(fs::read_to_string(&source_alias).unwrap(), PROFILE_CARD);
     });
 }
