@@ -1284,6 +1284,16 @@ fn with_react_sample_file(
     replacement: Option<&str>,
     exercise: impl AsyncFnOnce(&Client<'_>, Documents),
 ) {
+    with_react_sample_project(filename, replacement, &[], false, exercise);
+}
+
+fn with_react_sample_project(
+    filename: &str,
+    replacement: Option<&str>,
+    additional_files: &[(&str, &str)],
+    no_unused_locals: bool,
+    exercise: impl AsyncFnOnce(&Client<'_>, Documents),
+) {
     let fixture = pinned_typescript::Fixture::new(false);
     let root = fixture.0.path().canonicalize().unwrap();
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/react-sample");
@@ -1295,6 +1305,15 @@ fn with_react_sample_file(
         }
     }
     fs::copy(sample.join("tsconfig.json"), root.join("tsconfig.json")).unwrap();
+    if no_unused_locals {
+        let mut config: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("tsconfig.json")).unwrap()).unwrap();
+        config["compilerOptions"]["noUnusedLocals"] = true.into();
+        fs::write(root.join("tsconfig.json"), config.to_string()).unwrap();
+    }
+    for (name, contents) in additional_files {
+        fs::write(root.join(name), contents).unwrap();
+    }
     let path = root.join("src").join(filename);
     if let Some(replacement) = replacement {
         fs::write(&path, replacement).unwrap();
@@ -1502,6 +1521,70 @@ fn extract_component_file_rewrites_imports_and_undo_trashes_the_created_file() {
         );
         assert_eq!(fs::read_to_string(&source_alias).unwrap(), PROFILE_CARD);
     });
+}
+
+#[test]
+fn extract_component_file_leaves_no_unused_source_import_under_no_unused_locals() {
+    use tempest_ui::state::react_refactor::{Kind, Options};
+    let extracted = std::cell::RefCell::new((String::new(), String::new()));
+    with_react_sample(async |client, mut documents| {
+        let (extraction, types) = profile_extraction(client, &documents).await;
+        let plan = extraction
+            .plan(
+                client.key.path(),
+                client.version,
+                Options {
+                    name: "ScorePanel",
+                    kind: Kind::Functional,
+                    destination: Some("src/ScorePanel.tsx"),
+                    types: &types,
+                },
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+        Application::apply(plan, &mut documents, Duration::ZERO).unwrap();
+        let source = documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize();
+        assert!(
+            source.contains("score={props.score}"),
+            "member props are passed by value: {source}"
+        );
+        let component = fs::read_to_string(client.root.join("src/ScorePanel.tsx")).unwrap();
+        extracted.replace((source, component));
+    });
+    let (source, component) = extracted.into_inner();
+    let published = std::cell::RefCell::new(Vec::new());
+    for no_unused_locals in [false, true] {
+        with_react_sample_project(
+            "profile-card.tsx",
+            Some(source.as_str()),
+            &[("src/ScorePanel.tsx", component.as_str())],
+            no_unused_locals,
+            async |client, _| {
+                published.borrow_mut().push((
+                    no_unused_locals,
+                    client
+                        .diagnostics
+                        .iter()
+                        .map(|diagnostic| (diagnostic.severity, diagnostic.message.clone()))
+                        .collect::<Vec<_>>(),
+                ));
+            },
+        );
+    }
+    let published = published.into_inner();
+    assert!(
+        published
+            .iter()
+            .all(|(_, diagnostics)| diagnostics.is_empty()),
+        "{published:?}\n{source}"
+    );
 }
 
 #[test]
