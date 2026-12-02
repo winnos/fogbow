@@ -155,6 +155,7 @@ pub fn extraction(
         &selection.range,
         props.as_ref().map(Node::byte_range).as_ref(),
         &references,
+        |_, _| false,
     );
     let in_key = |range: &Range<usize>| {
         selection
@@ -801,14 +802,38 @@ pub fn function_component(
     if !scope::function(function) || !crate::top_level::contains_jsx(tree, body.byte_range()) {
         return Err(no_component());
     }
-    let reads = scope::react_reads(tree, buffer, &function.byte_range(), None, &[]);
+    let range = function.byte_range();
+    let module = module_bindings(tree, buffer);
+    let import_references = scope::free_identifiers(tree, buffer, range.clone())
+        .into_iter()
+        .filter_map(|reference| {
+            let import = module_bindings::react_value_import(&module, &reference)?;
+            Some((reference.range, import))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let reads = scope::react_reads(tree, buffer, &range, None, &[], |callee, name| {
+        if callee == name {
+            import_references
+                .get(&name.byte_range())
+                .and_then(|import| import.imported.as_deref())
+                .is_some_and(|name| name.starts_with("use"))
+        } else {
+            callee
+                .child_by_field_name("object")
+                .and_then(|object| import_references.get(&object.byte_range()))
+                .is_some_and(|import| matches!(import.imported.as_deref(), None | Some("default")))
+                && text(buffer, name)
+                    .trim_matches(['"', '\''])
+                    .starts_with("use")
+        }
+    });
     let mut refusals = reads
         .iter()
         .filter(|read| read.kind == ReactReadKind::Hook)
         .map(|read| {
             refuse(format!(
                 "The component calls the hook {}.",
-                slice(buffer, read.name.clone())
+                slice(buffer, read.name.clone()).trim_matches(['"', '\''])
             ))
         })
         .collect::<Vec<_>>();

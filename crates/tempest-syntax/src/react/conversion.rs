@@ -1138,6 +1138,37 @@ export class View extends React.Component<{ step: number }, { count: number; act
     }
 
     #[test]
+    fn react_function_conversion_refuses_imported_hooks_called_through_aliases() {
+        for (import, call, name) in [
+            (
+                "import { useState as state } from 'react';",
+                "state(0)",
+                "state",
+            ),
+            ("import * as UI from 'react';", "UI.useId()", "useId"),
+            ("import * as UI from 'react';", "UI.use(0)", "use"),
+            (
+                "import * as UI from 'react';",
+                "UI['useState'](0)",
+                "useState",
+            ),
+        ] {
+            let source =
+                format!("{import} function View() {{ const [n] = {call}; return <b>{{n}}</b>; }}");
+            let buffer = Buffer::new(&source);
+            let lang = language_for_path("view.tsx").unwrap();
+            let tree = SyntaxState::new(lang, &buffer).unwrap().snapshot();
+            let reasons = to_class(&tree, &buffer, source.find("View").unwrap(), true).unwrap_err();
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.0.contains(&format!("calls the hook {name}"))),
+                "{source}: {reasons:?}"
+            );
+        }
+    }
+
+    #[test]
     fn react_function_conversion_refuses_hooks_in_parameters_and_nested_calls() {
         for source in [
             "function View({ value } = useProps()) { return <b>{value}</b>; }",

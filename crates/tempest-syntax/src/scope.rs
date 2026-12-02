@@ -465,6 +465,7 @@ pub(crate) fn react_reads(
     range: &Range<usize>,
     props: Option<&Range<usize>>,
     references: &[FreeIdentifier],
+    imported_hook: impl Fn(Node<'_>, Node<'_>) -> bool,
 ) -> Vec<ReactRead> {
     let mut reads = Vec::new();
     let mut nodes: Vec<_> = tree
@@ -477,7 +478,7 @@ pub(crate) fn react_reads(
         if contains(range, node) {
             if node.kind() == "call_expression"
                 && let Some(callee) = node.child_by_field_name("function")
-                && let Some(name) = hook_name(callee, buffer)
+                && let Some(name) = hook_name(callee, buffer, &imported_hook)
             {
                 reads.push(ReactRead {
                     kind: ReactReadKind::Hook,
@@ -565,7 +566,11 @@ fn member_read(
     })
 }
 
-fn hook_name<'tree>(mut callee: Node<'tree>, buffer: &Buffer) -> Option<Node<'tree>> {
+fn hook_name<'tree>(
+    mut callee: Node<'tree>,
+    buffer: &Buffer,
+    imported_hook: &impl Fn(Node<'tree>, Node<'tree>) -> bool,
+) -> Option<Node<'tree>> {
     while matches!(
         callee.kind(),
         "parenthesized_expression"
@@ -585,11 +590,12 @@ fn hook_name<'tree>(mut callee: Node<'tree>, buffer: &Buffer) -> Option<Node<'tr
             .filter(|index| index.kind() == "string")?,
         _ => return None,
     };
-    buffer
-        .slice(name.byte_range())
-        .ok()
-        .is_some_and(|text| is_hook_name(text.to_string().trim_matches(['"', '\''])))
-        .then_some(name)
+    (imported_hook(callee, name)
+        || buffer
+            .slice(name.byte_range())
+            .ok()
+            .is_some_and(|text| is_hook_name(text.to_string().trim_matches(['"', '\'']))))
+    .then_some(name)
 }
 
 fn is_hook_name(name: &str) -> bool {
