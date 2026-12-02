@@ -1,4 +1,6 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, io::ErrorKind, path::PathBuf};
+
+use tempest_process::ProcessError;
 
 use crate::{
     Cancel, ChangedFile, Entry, GitError, PathChange, Repository, commit::parse_changed_files,
@@ -264,7 +266,16 @@ impl Repository {
         self.stash_drop_cancellable(oid, &Cancel::default())
     }
 
-    fn stash_drop_cancellable(&self, oid: &str, cancel: &Cancel) -> Result<(), GitError> {
+    pub fn stash_drop_cancellable(&self, oid: &str, cancel: &Cancel) -> Result<(), GitError> {
+        self.stash_drop_inner(oid, cancel, true)
+    }
+
+    fn stash_drop_inner(
+        &self,
+        oid: &str,
+        cancel: &Cancel,
+        interrupt_drop: bool,
+    ) -> Result<(), GitError> {
         if !valid_oid(oid) {
             return Err(stale_stash());
         }
@@ -274,7 +285,17 @@ impl Repository {
             .map(|record| &record.stash)
             .find(|entry| entry.oid.eq_ignore_ascii_case(oid))
             .ok_or_else(stale_stash)?;
-        self.drop_at(entry.index, &entry.oid, &records, cancel)
+        if !interrupt_drop && cancel.is_cancelled() {
+            return Err(GitError::Process(ProcessError::Io(
+                ErrorKind::Interrupted.into(),
+            )));
+        }
+        self.drop_at(
+            entry.index,
+            &entry.oid,
+            &records,
+            interrupt_drop.then_some(cancel),
+        )
     }
 
     pub fn stash_pop(&self, oid: &str) -> Result<PopOutcome, GitError> {
@@ -286,7 +307,9 @@ impl Repository {
         oid: &str,
         cancel: &Cancel,
     ) -> Result<PopOutcome, GitError> {
-        self.stash_pop_with(oid, cancel, || self.stash_drop_cancellable(oid, cancel))
+        // Once the numeric drop starts, Pop needs its output to verify the
+        // removed OID and finish any recovery even if cancellation is requested.
+        self.stash_pop_with(oid, cancel, || self.stash_drop_inner(oid, cancel, false))
     }
 
     fn stash_pop_with(
@@ -316,13 +339,13 @@ impl Repository {
         index: usize,
         expected: &str,
         records: &[StashRecord],
-        cancel: &Cancel,
+        cancel: Option<&Cancel>,
     ) -> Result<(), GitError> {
         let selector = format!("stash@{{{index}}}");
         let args = ["stash", "drop", &selector].map(OsString::from);
-        let output =
-            self.git
-                .invoke_raw_with_env(&args, &[], Mode::Write, None, &[], Some(cancel))?;
+        let output = self
+            .git
+            .invoke_raw_with_env(&args, &[], Mode::Write, None, &[], cancel)?;
         if output.code != Some(0) {
             if self
                 .stash_list()?
@@ -447,7 +470,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::test_support::Fixture;
+    use crate::test_support::{Fixture, SleepingHook};
 
     fn stack() -> (Fixture, Repository, Stash, Stash) {
         let fixture = Fixture::new();
@@ -467,7 +490,7 @@ mod tests {
         let _guard = crate::lock_hook_fixture();
         let (_fixture, repo, expected, other) = stack();
         let records = repo.stash_records().unwrap();
-        let result = repo.drop_at(0, &expected.oid, &records, &Cancel::default());
+        let result = repo.drop_at(0, &expected.oid, &records, None);
         assert!(
             matches!(result, Err(GitError::StaleStash { restored: true, dropped: Some(oid) }) if oid == other.oid)
         );
@@ -484,13 +507,62 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_pop_during_a_stale_drop_preserves_the_other_stash() {
+        let _guard = crate::lock_hook_fixture();
+        let (fixture, mut repo, expected, other) = stack();
+        repo.stash_drop(&other.oid).unwrap();
+        // Replace the stack after Pop resolves the selector. Disable hooks
+        // for the external commands so the hold belongs to Pop's drop.
+        repo.git.program = fixture.script(
+            "replace-stash",
+            &format!(
+                "case \" $* \" in\n\
+                 *' stash drop stash@{{0}} ')\n\
+                 git -c core.hooksPath=/dev/null stash drop 'stash@{{0}}' >/dev/null &&\n\
+                 git -c core.hooksPath=/dev/null stash store -m 'On main: other' {} || exit 1;;\n\
+                 esac\nexec git \"$@\"",
+                other.oid
+            ),
+        );
+        let holder = SleepingHook::watch_pid(fixture.root.join(".git/hooks/drop.pid"));
+        fixture.hook(
+            "reference-transaction",
+            "[ \"$1\" = committed ] && [ ! -e .git/hooks/drop.pid ] || exit 0\n\
+             read -r old new ref && [ \"$ref\" = refs/stash ] || exit 0\n\
+             printf '%s\\n' \"$$\" > .git/hooks/drop.pid\n\
+             exec /bin/sleep 1",
+        );
+        let cancel = Cancel::new();
+        let result = holder.cancel_while_running(&cancel, || {
+            repo.stash_pop_cancellable(&expected.oid, &cancel)
+        });
+        assert_eq!(fs::read(fixture.root.join("file")).unwrap(), b"first\n");
+        assert_eq!(
+            repo.stash_list().unwrap().as_slice(),
+            std::slice::from_ref(&other),
+            "interrupted drop lost the replacement stash: {result:?}"
+        );
+        assert_eq!(
+            result.unwrap(),
+            PopOutcome {
+                apply: ApplyOutcome::Clean,
+                dropped: false,
+                drop_error: Some(StashDropError::Stale {
+                    restored: true,
+                    dropped: Some(other.oid),
+                }),
+            }
+        );
+    }
+
+    #[test]
     fn stash_pop_reports_a_clean_apply_when_the_drop_races() {
         let _guard = crate::lock_hook_fixture();
         let (fixture, repo, expected, other) = stack();
         let records = repo.stash_records().unwrap();
         let result = repo
             .stash_pop_with(&expected.oid, &Cancel::default(), || {
-                repo.drop_at(0, &expected.oid, &records, &Cancel::default())
+                repo.drop_at(0, &expected.oid, &records, None)
             })
             .unwrap();
         assert_eq!(
@@ -526,7 +598,7 @@ mod tests {
             expected.oid
         ));
         let records = repo.stash_records().unwrap();
-        let result = repo.drop_at(1, &other.oid, &records, &Cancel::default());
+        let result = repo.drop_at(1, &other.oid, &records, None);
         assert!(
             matches!(result, Err(GitError::StaleStash { restored: false, dropped: Some(oid) }) if oid == expected.oid)
         );

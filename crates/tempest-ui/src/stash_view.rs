@@ -15,6 +15,7 @@ use crate::{
         actions::ActionId,
         dialog::{Choice, Dialog},
         dock::ToolWindowId,
+        documents::SavePurpose,
         focus::FocusRegion,
         git::Repo,
         git_window::Tab,
@@ -54,6 +55,10 @@ impl Foundation {
         matches!(self.git.state.repo, Repo::Ready(_))
             && self.git.session.is_some()
             && !self.git_write_pending()
+            && !self
+                .save_batch
+                .as_ref()
+                .is_some_and(|batch| matches!(batch.purpose, SavePurpose::CreateStash))
     }
 
     pub(crate) fn open_stash_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -184,6 +189,9 @@ impl Foundation {
             }),
             cx,
         );
+        if let Some(batch) = &mut self.save_batch {
+            batch.purpose = SavePurpose::CreateStash;
+        }
     }
 
     pub(crate) fn sync_stash_visibility(&mut self, cx: &mut Context<Self>) {
@@ -459,7 +467,7 @@ impl Foundation {
             self.git_write(
                 "Dropping stash…",
                 false,
-                move |repo, _, _| repo.stash_drop(&oid),
+                move |repo, _, cancel| repo.stash_drop_cancellable(&oid, cancel),
                 |this, result, cx| match result {
                     Ok(()) => this.git.state.result_line = Some("Stash dropped".into()),
                     Err(error) => this.stash_notice("Could not drop stash", error.to_string(), cx),

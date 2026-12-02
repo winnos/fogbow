@@ -101,7 +101,7 @@ impl Fixture {
         self.held_hook(name, "trap '' TERM\n")
     }
 
-    fn held_hook(&self, name: &str, setup: &str) -> HeldHook {
+    pub(crate) fn held_hook(&self, name: &str, setup: &str) -> HeldHook {
         let socket = self.root.with_file_name("hook.sock");
         let receiver = UnixListener::bind(&socket).unwrap();
         install_script(

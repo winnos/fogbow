@@ -652,10 +652,20 @@ impl Repository {
         &self,
         integrate: Integrate,
         cancel: &Cancel,
-    ) -> Result<Option<BlockReason>, GitError> {
+    ) -> Result<Option<BlockReason>, SyncError> {
+        let status = self
+            .status_for_cancellable(None, cancel)
+            .map_err(|error| match error {
+                GitError::Process(ProcessError::Io(error))
+                    if error.kind() == io::ErrorKind::Interrupted && cancel.is_cancelled() =>
+                {
+                    SyncError::Cancelled
+                }
+                error => error.into(),
+            })?;
         let mut tracked = Vec::new();
         let mut untracked = Vec::new();
-        for entry in self.status_for_cancellable(None, cancel)?.entries {
+        for entry in status.entries {
             match entry {
                 Entry::Tracked { path, .. } | Entry::Conflicted { path, .. } => tracked.push(path),
                 Entry::Untracked { path } => untracked.push(path),

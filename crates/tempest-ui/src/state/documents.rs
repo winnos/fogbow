@@ -474,6 +474,7 @@ pub struct SaveBatch {
 }
 pub enum SavePurpose {
     KeepOpen,
+    CreateStash,
     Quit,
     Close(Vec<DocumentId>),
 }

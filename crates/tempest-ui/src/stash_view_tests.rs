@@ -1,4 +1,9 @@
-use std::{fs, os::unix::fs::symlink, path::Path, sync::mpsc};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
 use gpui::{
     Context, Entity, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
@@ -598,6 +603,96 @@ fn creating_a_stash_saves_the_dirty_editor_contents(cx: &mut TestAppContext) {
     assert_eq!(fixture.git(&["stash", "list", "--format=%gd"]), "stash@{0}");
     assert_eq!(fixture.git(&["show", "stash@{0}:cache.txt"]), "unsaved");
     assert_eq!(fs::read_to_string(&path).unwrap(), "original\n");
+}
+
+fn stash_restore_during_save(cx: &mut TestAppContext, pop: bool) {
+    let fixture = Fixture::new();
+    create_stack(&fixture, false);
+    fixture.commit_file("editor.txt", "original\n");
+    let path = fixture.root.join("editor.txt");
+    let mut work = Workbench::new(&fixture, cx);
+    work.show();
+    work.update(|view, window, cx| {
+        view.open_document(path.clone(), cx);
+        view.focus_editor(window, cx);
+    });
+    work.draw();
+    work.update(|view, window, cx| {
+        view.replace_text_in_range(Some(0..8), "unsaved", window, cx);
+    });
+    work.open_dialog();
+    work.update(|view, window, cx| {
+        // Keep save completion parked on the UI executor until the restore
+        // handler has had a chance to run.
+        let enter = gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(view.stash_dialog_key(&enter, window, cx));
+        assert!(view.save_batch.is_some(), "stash save did not start");
+        assert!(view.git.stash.list.selected().is_some());
+        assert!(!view.git_write_pending(), "stash write already started");
+        if pop {
+            view.pop_stash(cx);
+        } else {
+            view.apply_stash(cx);
+        }
+        assert!(
+            !view.git_write_pending(),
+            "a restore started while Stash Changes was saving"
+        );
+    });
+    work.draw();
+    work.drain();
+    assert_eq!(fixture.git(&["show", "stash@{0}:editor.txt"]), "unsaved");
+    assert_eq!(fixture.git(&["show", "stash@{0}:cache.txt"]), "base");
+}
+
+#[gpui::test]
+fn stash_apply_waits_for_the_pending_stash_save(cx: &mut TestAppContext) {
+    stash_restore_during_save(cx, false);
+}
+
+#[gpui::test]
+fn stash_pop_waits_for_the_pending_stash_save(cx: &mut TestAppContext) {
+    stash_restore_during_save(cx, true);
+}
+
+struct DropHookGuard(PathBuf);
+
+impl Drop for DropHookGuard {
+    fn drop(&mut self) {
+        if let Ok(contents) = fs::read_to_string(&self.0)
+            && let Ok(pid) = contents.trim().parse::<libc::pid_t>()
+            && pid > 1
+        {
+            // SAFETY: this PID was recorded by the fixture hook just before exec.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+#[gpui::test]
+fn shutdown_reaps_a_held_stash_drop_within_the_exit_limit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    create_stack(&fixture, false);
+    let mut work = Workbench::new(&fixture, cx);
+    work.show();
+    let guard = DropHookGuard(fixture.root.join(".git/hooks/drop.pid"));
+    let hook = fixture.held_hook(
+        "reference-transaction",
+        "[ \"$1\" = committed ] || exit 0\nprintf '%s\\n' \"$$\" > .git/hooks/drop.pid\n",
+    );
+    work.update(|view, _, cx| {
+        view.request_drop_stash(cx);
+        assert!(view.respond_drop_stash(Choice::DropStash, cx));
+    });
+    let socket = hook.wait_until_running();
+    let exit = work.update(|view, _, _| view.shutdown_git().unwrap());
+    crate::project_switch::block_on_exits([exit], crate::project_switch::EXIT_LIMIT);
+    assert_hook_stopped(socket, "bounded Git shutdown");
+    fs::remove_file(&guard.0).unwrap();
 }
 
 fn shutdown_during_stash_restore(cx: &mut TestAppContext, pop: bool) {
