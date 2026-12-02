@@ -315,6 +315,13 @@ fn scan_importers(
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| "the file name is unavailable".to_owned())?;
+    let name = match target_relative.extension().and_then(|ext| ext.to_str()) {
+        Some("ts" | "mts" | "cts") => name
+            .strip_suffix(".d")
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(name),
+        _ => name,
+    };
     let mut terms = vec![regex::escape(name)];
     if target_relative
         .file_name()
@@ -565,6 +572,32 @@ mod file_scan_tests {
         let (check, rows) = project.scan(&target);
         assert_eq!(check, UsageCheck::Found(1));
         assert_eq!(rows[0].specifier, "./lib/utils");
+    }
+
+    #[test]
+    fn file_resolves_runtime_extensions_to_typescript_before_literal_javascript() {
+        let project = Project::new(true);
+        let ts = project.write("foo.ts", "export const value = 1;");
+        let js = project.write("foo.js", "export const value = 2;");
+        let mts = project.write("foo.mts", "export const value = 3;");
+        project.write("foo.mjs", "export const value = 4;");
+        let cts = project.write("foo.cts", "export const value = 5;");
+        project.write("foo.cjs", "export const value = 6;");
+        let declaration = project.write("types.d.ts", "export declare const value: number;");
+        project.write("types.js", "export const value = 7;");
+        project.write(
+            "ts-consumer.tsx",
+            "import './foo.js'; import './foo.mjs'; import './foo.cjs'; import './types.js';",
+        );
+        project.write("js-consumer.js", "import './foo.js';");
+        for target in [ts, mts, cts, declaration] {
+            let (check, rows) = project.scan(&target);
+            assert_eq!(check, UsageCheck::Found(1), "{}", target.display());
+            assert_eq!(rows[0].path, Path::new("ts-consumer.tsx"));
+        }
+        let (check, rows) = project.scan(&js);
+        assert_eq!(check, UsageCheck::Found(1));
+        assert_eq!(rows[0].path, Path::new("js-consumer.js"));
     }
 
     #[test]

@@ -15,7 +15,18 @@ pub fn probe_relative(importer: &std::path::Path, specifier: &str) -> Option<std
     let specifier = std::path::Path::new(specifier);
     match specifier.components().next()? {
         Component::CurDir | Component::ParentDir => {
-            probe::probe(&importer.parent()?.join(specifier))
+            let candidate = importer.parent()?.join(specifier);
+            let typescript = matches!(
+                importer
+                    .extension()
+                    .and_then(|extension| extension.to_str()),
+                Some("ts" | "tsx" | "mts" | "cts")
+            );
+            if typescript {
+                probe::probe_typescript(&candidate)
+            } else {
+                probe::probe(&candidate)
+            }
         }
         _ => None,
     }
