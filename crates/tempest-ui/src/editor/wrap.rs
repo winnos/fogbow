@@ -322,40 +322,66 @@ pub(super) struct RowSource {
     pub ordinal: usize,
 }
 
+pub(super) struct RowSources {
+    pub text: Vec<RowSource>,
+    /// (Display row, declaration line) in display order.
+    pub lens_rows: Vec<(usize, usize)>,
+}
+
 pub(super) fn row_sources(
     map: Option<&WrapMap>,
     visible: Range<usize>,
     runs: &[Range<usize>],
     buffer: &Buffer,
-) -> Vec<RowSource> {
+    folds: &DisplayMap,
+) -> RowSources {
+    let mut text = Vec::new();
+    let mut lens_rows = Vec::new();
     if let Some(map) = map {
+        text.reserve(visible.len());
         let mut lines = runs.iter().cloned().flatten().enumerate().peekable();
-        return map
-            .rows(buffer, visible)
-            .into_iter()
-            .map(|slice| {
-                while lines.peek().unwrap().1 < slice.line {
-                    lines.next();
-                }
-                RowSource {
-                    display: slice.display,
-                    index: slice.line,
-                    ordinal: lines.peek().unwrap().0,
-                    slice: Some(slice),
-                }
+        for slice in map.rows(buffer, visible) {
+            if slice.lens {
+                lens_rows.push((slice.display, slice.line));
+                continue;
+            }
+            while lines.peek().unwrap().1 < slice.line {
+                lines.next();
+            }
+            text.push(RowSource {
+                display: slice.display,
+                index: slice.line,
+                ordinal: lines.peek().unwrap().0,
+                slice: Some(slice),
+            });
+        }
+    } else if folds.has_lenses() {
+        use crate::state::folds::DisplayRowKind;
+
+        for (display, row) in folds.rows(visible) {
+            match row {
+                DisplayRowKind::Text(index) => text.push(RowSource {
+                    display,
+                    index,
+                    slice: None,
+                    ordinal: text.len(),
+                }),
+                DisplayRowKind::Lens(index) => lens_rows.push((display, index)),
+            }
+        }
+    } else {
+        text = visible
+            .zip(runs.iter().cloned().flatten())
+            .enumerate()
+            .map(|(ordinal, (display, index))| RowSource {
+                display,
+                index,
+                slice: None,
+                ordinal,
             })
             .collect();
     }
-    visible
-        .zip(runs.iter().cloned().flatten())
-        .enumerate()
-        .map(|(ordinal, (display, index))| RowSource {
-            display,
-            index,
-            slice: None,
-            ordinal,
-        })
-        .collect()
+    RowSources { text, lens_rows }
 }
 
 pub(super) fn shape_row(
@@ -631,6 +657,9 @@ pub(super) fn fold_press(
         return None;
     }
     let slice = wrap.row_at(buffer, (y / line).floor() as usize);
+    if slice.lens {
+        return None;
+    }
     let local_y = length(y - slice.display as f32 * line);
     let text_left = bounds.left() + length(lanes.width);
     let fold_right = bounds.left() + length(lanes.fold.end);

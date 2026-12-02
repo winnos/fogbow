@@ -304,6 +304,7 @@ pub(crate) struct Layout {
     navigation: Option<crate::state::wrap::Navigation>,
     sticky: Vec<sticky::Header>,
     annotate_hitbox: Option<Hitbox>,
+    lens_rows: Vec<(usize, usize)>,
 }
 // The normalized secondary tail is ordered and disjoint, so skip offscreen
 // selections with two binary searches instead of walking the entire set.
@@ -1234,6 +1235,9 @@ impl Foundation {
                 return None;
             }
             let display = (y / line).floor() as usize;
+            if map.has_lenses() {
+                map.text_line(display)?;
+            }
             let row = map.to_buffer(display);
             let top = bounds.origin.y + length(scales.space.step_1 + display as f32 * line - v.y);
             let text_left = bounds.origin.x + length(gutter);
@@ -1503,12 +1507,22 @@ impl Foundation {
         let x = f32::from(point.x - bounds.origin.x) - gutter + v.x;
         let y = f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y;
         if let Some(wrap) = wrap.as_deref() {
+            if map.has_lenses()
+                && wrap
+                    .row_at(&buffer, (y / s.typography.code_md.line).floor() as usize)
+                    .lens
+            {
+                return None;
+            }
             let (byte, placeholder) =
                 wrap::hit_at(wrap, &buffer, &map, x, y, v.tab_width, a, window);
             return Some((ime_index(byte), placeholder));
         }
         let row = (y.max(0.) / s.typography.code_md.line).floor() as usize;
         let display = row.min(map.display_rows(buffer.line_count()) - 1);
+        if map.has_lenses() {
+            map.text_line(display)?;
+        }
         let row = map.to_buffer(display);
         if let Some(fold) = map.header(row) {
             let position_x = position_x_in(&map);
@@ -1807,7 +1821,12 @@ impl Element for EditorElement {
             v.visible.clone(),
             &buffer_runs,
             &self.buffer,
+            display_map,
         );
+        let wrap::RowSources {
+            text: row_sources,
+            lens_rows,
+        } = row_sources;
         let bookmark_rows = bookmarks::rows(owner, doc, &lanes);
         let rows = row_sources
             .into_iter()
@@ -2222,6 +2241,7 @@ impl Element for EditorElement {
             navigation,
             sticky,
             annotate_hitbox,
+            lens_rows,
         }
     }
     fn paint(
@@ -3018,6 +3038,7 @@ impl Element for EditorElement {
             .collect::<Vec<_>>();
         let annotate_hitbox = layout.annotate_hitbox.clone();
         let click_cells = annotation_cells.clone();
+        let lens_rows = std::mem::take(&mut layout.lens_rows);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
                 && event.position.x < bounds.origin.x
@@ -3133,6 +3154,14 @@ impl Element for EditorElement {
             let v = viewport.borrow();
             let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
             let row = (y.max(0.) / line_height).floor() as usize;
+            if y >= 0.
+                && lens_rows
+                    .binary_search_by_key(&row, |&(display, _)| display)
+                    .is_ok()
+            {
+                cx.stop_propagation();
+                return;
+            }
             let Some(row) = rows.iter().min_by_key(|r| r.display.abs_diff(row)) else {
                 return;
             };

@@ -102,8 +102,22 @@ pub(super) fn record_top(
     display_rows: usize,
 ) {
     let display = ((v.y / line).ceil() as usize).min(display_rows.saturating_sub(1));
+    // Use the declaration's byte when the viewport starts at a lens row.
     v.top_text = Some((
         buffer.line_to_byte(map.to_buffer(display)),
         v.y - display as f32 * line,
     ));
+}
+
+impl Document {
+    /// Change one pane's lens rows while retaining its top text anchor.
+    pub fn set_view_lens_lines(&mut self, group: GroupId, lines: Vec<usize>) -> bool {
+        let changed = self.view_folds_mut(group).set_lens_lines(lines);
+        if changed {
+            let mut viewport = self.view_of(group).viewport.borrow_mut();
+            // At the start of the file, a new first lens should remain visible.
+            viewport.restore_top |= viewport.y > 0. && viewport.top_text.is_some();
+        }
+        changed
+    }
 }
