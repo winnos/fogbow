@@ -1837,3 +1837,10 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `settings-version-control` | Squall Light | The Version Control page and footer fit inside the expanded dialog. | pending-manager |
 | `settings-code-style-unread` | Squall Dark | The smaller, muted formatter note is indented beneath the Trailing commas row. | pending-manager |
 | `settings-code-style-unread` | Squall Light | The smaller, muted formatter note is indented beneath the Trailing commas row. | pending-manager |
+
+### Checked menu rows
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `highlight-level-menu` | Squall Dark | All problems uses normal text with a trailing accent check. | pending-manager |
+| `highlight-level-menu` | Squall Light | All problems uses normal text with a trailing accent check. | pending-manager |

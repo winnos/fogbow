@@ -17,6 +17,7 @@ pub struct Row {
     pub choice: Option<usize>,
     pub configuration: Option<usize>,
     pub annotation: Option<&'static str>,
+    pub checked: bool,
     pub disabled_reason: Option<&'static str>,
     stripe: Option<StripeCommand>,
 }
@@ -32,6 +33,7 @@ impl Row {
             choice: None,
             configuration: None,
             annotation: None,
+            checked: false,
             disabled_reason: None,
             stripe: None,
         }
@@ -47,6 +49,7 @@ impl Row {
             choice: None,
             configuration: None,
             annotation: None,
+            checked: false,
             disabled_reason: None,
             stripe: None,
         }
@@ -391,6 +394,18 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constructors_leave_rows_unchecked() {
+        let rows = [
+            Row::action(ActionId::TogglePowerSave, &ActionContext::default(), true),
+            Row::separator(),
+            Row::recent_project(Path::new("/recent/project")),
+            Row::choice("Choice".into(), 0),
+            Row::configuration("Temporary configuration".into(), 0, true, None),
+        ];
+        assert!(rows.iter().all(|row| !row.checked));
+    }
     #[test]
     fn editor_menu_rows_and_their_enabled_state() {
         let ready = ActionContext {

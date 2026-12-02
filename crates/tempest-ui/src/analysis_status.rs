@@ -68,13 +68,13 @@ impl Foundation {
         .map(|(level, action)| {
             let mut row = Row::action(action, &context, true);
             row.label = Some(level_label(level).into());
-            row.annotation = (current == Some(level)).then_some("✓");
+            row.checked = current == Some(level);
             row
         })
         .collect();
         rows.push(Row::separator());
         let mut power_save = Row::action(ActionId::TogglePowerSave, &context, true);
-        power_save.annotation = self.power_save().then_some("✓");
+        power_save.checked = self.power_save();
         rows.push(power_save);
         self.commit_composition();
         self.open_choice_menu(rows, anchor, cx);

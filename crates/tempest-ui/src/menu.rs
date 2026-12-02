@@ -929,7 +929,8 @@ impl Foundation {
         let s = &a.scales;
         let id = row.action;
         let current_project = row.project_path.is_some() && row.annotation == Some("Current");
-        let annotated = row.annotation.is_some() && !current_project;
+        let checked = row.checked || current_project;
+        let annotated = row.annotation.is_some() && !checked;
         let bounds = self.menu.as_ref().unwrap().bounds.clone();
         let mut el = div()
             .id(("menu-row", depth * 32 + index))
@@ -993,7 +994,15 @@ impl Foundation {
                             height: rect.size.height.into(),
                         };
                     },
-                    |_, _, _, _| {},
+                    move |_, _, _window, _| {
+                        #[cfg(test)]
+                        crate::analysis_status_tests::observe_menu_ink(
+                            depth,
+                            index,
+                            false,
+                            _window.text_style().color,
+                        );
+                    },
                 )
                 .absolute()
                 .top(length(s.space.step_0))
@@ -1006,16 +1015,38 @@ impl Foundation {
                     .debug_selector(move || format!("recent-project-parent-{index}")),
             );
         }
-        if let Some(annotation) = row.annotation {
-            let tag = if current_project {
-                div()
-                    .debug_selector(move || format!("current-project-check-{depth}-{index}"))
-                    .text_color(color(a.theme.color.accent_fg))
-                    .child("✓")
-                    .into_any_element()
+        let tag = if checked {
+            let check = if current_project {
+                "current-project-check"
             } else {
-                annotation.into_any_element()
+                "menu-check"
             };
+            let tag = div()
+                .debug_selector(move || format!("{check}-{depth}-{index}"))
+                .text_color(color(a.theme.color.accent_fg))
+                .child("✓");
+            #[cfg(test)]
+            let tag = tag.child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        crate::analysis_status_tests::observe_menu_ink(
+                            depth,
+                            index,
+                            true,
+                            window.text_style().color,
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+            Some(tag.into_any_element())
+        } else {
+            row.annotation
+                .map(|annotation| annotation.into_any_element())
+        };
+        if let Some(tag) = tag {
             el = el.child(
                 div()
                     .debug_selector(move || format!("menu-annotation-{depth}-{index}"))
@@ -1263,6 +1294,8 @@ mod tests {
             visual.debug_bounds("current-project-check-0-0").is_some(),
             "the current project row must show a check mark"
         );
+        assert!(visual.debug_bounds("menu-check-0-0").is_none());
+        assert!(visual.debug_bounds("menu-annotation-icon-0-0").is_none());
     }
 
     #[gpui::test]
