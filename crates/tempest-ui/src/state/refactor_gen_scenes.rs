@@ -9,4 +9,6 @@ pub enum RefactorGenScene {
     GeneratePopup,
     GenerateChecklist,
     GenerateEmpty,
+    IntroduceFieldOptions,
+    IntroduceFieldRename,
 }

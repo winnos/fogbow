@@ -1765,3 +1765,12 @@ the candidate window follows the active field.
 | `generate-checklist` | Squall Light | The Constructor checklist shows both selected fields, a full-width highlight and Select all, Select none and OK. | pending-manager |
 | `generate-empty` | Squall Dark | The test file shows **Nothing to generate here** at the caret. | pending-manager |
 | `generate-empty` | Squall Light | The test file shows **Nothing to generate here** at the caret. | pending-manager |
+
+## Introduce Field
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `introduce-field-options` | Squall Dark | The caret-anchored list shows the option groups and a disabled Constructor row on the selected field initializer. | pending-manager |
+| `introduce-field-options` | Squall Light | The caret-anchored list shows the option groups and a disabled Constructor row on the selected field initializer. | pending-manager |
+| `introduce-field-rename` | Squall Dark | The declaration and both uses select the linked field name. | pending-manager |
+| `introduce-field-rename` | Squall Light | The declaration and both uses select the linked field name. | pending-manager |

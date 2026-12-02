@@ -1,7 +1,9 @@
 use gpui::{Context, Window};
 
 use crate::{
-    foundation::Foundation, owned_popup::Owned, state::refactor_gen_scenes::RefactorGenScene,
+    foundation::Foundation,
+    owned_popup::Owned,
+    state::{refactor_gen_scenes::RefactorGenScene, refactor_scenes::RefactorScene},
 };
 
 impl Foundation {
@@ -75,6 +77,38 @@ impl Foundation {
             self.hold_scene_caret(cx);
             return;
         }
+        if matches!(
+            scene,
+            RefactorGenScene::IntroduceFieldOptions | RefactorGenScene::IntroduceFieldRename
+        ) {
+            self.focus_editor(window, cx);
+            if scene == RefactorGenScene::IntroduceFieldOptions {
+                let expression = "Math.round(this.price * 1.1)";
+                let start = self
+                    .documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .to_string()
+                    .find(expression)
+                    .expect("field initializer scene expression");
+                self.select_at(start, false, false, cx);
+                self.select_at(start + expression.len(), true, false, cx);
+                self.open_introduce_field(window, cx);
+            } else {
+                self.seed_symbol_rename_scene(
+                    RefactorScene::RenameInPlace,
+                    "roundedPrice",
+                    window,
+                    cx,
+                );
+            }
+            self.document_scene_ready = true;
+            self.hold_scene_caret(cx);
+            return;
+        }
         let selected = match scene {
             RefactorGenScene::SurroundPopupTs => "console.log(\"Reading:\", celsius)",
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
@@ -86,6 +120,9 @@ impl Foundation {
             RefactorGenScene::GeneratePopup
             | RefactorGenScene::GenerateChecklist
             | RefactorGenScene::GenerateEmpty => unreachable!(),
+            RefactorGenScene::IntroduceFieldOptions | RefactorGenScene::IntroduceFieldRename => {
+                unreachable!()
+            }
         };
         let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
         let start = buffer
@@ -137,6 +174,13 @@ impl Foundation {
                     self.owned_popup() == Some(&Owned::GenerateMembers)
                         && self.refactor_gen.list_bounds.get().width > 0.
                 }
+                RefactorGenScene::IntroduceFieldOptions => {
+                    self.owned_popup() == Some(&Owned::IntroduceField)
+                        && self.refactor_gen.list_bounds.get().width > 0.
+                }
+                RefactorGenScene::IntroduceFieldRename => {
+                    self.symbol_rename_scene_ready(RefactorScene::RenameInPlace)
+                }
             }
     }
 
@@ -151,6 +195,9 @@ impl Foundation {
             | RefactorGenScene::SettingsPostfix => "postfix.ts",
             RefactorGenScene::GeneratePopup | RefactorGenScene::GenerateChecklist => "account.ts",
             RefactorGenScene::GenerateEmpty => "account.test.ts",
+            RefactorGenScene::IntroduceFieldOptions | RefactorGenScene::IntroduceFieldRename => {
+                "introduce-field.ts"
+            }
         };
         Some(
             self.canonical_file_operation_root
@@ -290,6 +337,7 @@ mod tests {
             "src/refactor-gen/postfix.ts",
             "src/refactor-gen/account.ts",
             "src/refactor-gen/account.test.ts",
+            "src/refactor-gen/introduce-field.ts",
         ] {
             let path = root.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -362,6 +410,21 @@ mod tests {
                             assert_eq!(items.len(), 1);
                             assert_eq!(items[0].text, "Nothing to generate here");
                         }
+                        RefactorGenScene::IntroduceFieldOptions => {
+                            let items = &view.popup.as_ref().unwrap().state.items;
+                            assert!(items.iter().any(|item| {
+                                !item.enabled
+                                    && item.text == "Constructor · Used in a field initializer"
+                            }));
+                        }
+                        RefactorGenScene::IntroduceFieldRename => {
+                            let doc = view.documents.active().unwrap();
+                            assert_eq!(doc.selections.selections.len(), 3);
+                            assert!(doc.selections.selections.iter().all(|selection| {
+                                doc.buffer.as_ref().unwrap().slice(selection.range())
+                                    .unwrap().to_string() == "roundedPrice"
+                            }));
+                        }
                         _ => {}
                     }
                 });
@@ -377,6 +440,8 @@ mod tests {
                         Some("generate-popup")
                     }
                     RefactorGenScene::GenerateChecklist => Some("generate-checklist"),
+                    RefactorGenScene::IntroduceFieldOptions => Some("introduce-field-options"),
+                    RefactorGenScene::IntroduceFieldRename => None,
                 } {
                     assert!(
                         work.bounds(selector).is_some(),
@@ -386,6 +451,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 9);
+        assert_eq!(count, 11);
     }
 }

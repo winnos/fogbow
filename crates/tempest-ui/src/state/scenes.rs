@@ -3369,6 +3369,26 @@ pub const SCENES: &[Scene] = &[
             Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::GenerateEmpty),
         ],
     },
+    Scene {
+        name: "introduce-field-options",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::IntroduceFieldOptions),
+        ],
+    },
+    Scene {
+        name: "introduce-field-rename",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::IntroduceFieldRename),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

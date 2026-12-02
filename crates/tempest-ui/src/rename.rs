@@ -1079,7 +1079,7 @@ impl Foundation {
                         {
                             return false;
                         }
-                        this.seed_symbol_rename_scene(scene, window, cx);
+                        this.seed_symbol_rename_scene(scene, "namedExample", window, cx);
                         true
                     })
                     .ok()
@@ -1095,9 +1095,10 @@ impl Foundation {
         .detach();
     }
 
-    fn seed_symbol_rename_scene(
+    pub(crate) fn seed_symbol_rename_scene(
         &mut self,
         scene: crate::state::refactor_scenes::RefactorScene,
+        name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1114,7 +1115,7 @@ impl Foundation {
         };
         let source = buffer.to_string();
         let mut occurrences = source
-            .match_indices("namedExample")
+            .match_indices(name)
             .map(|(byte, name)| byte..byte + name.len());
         let Some(primary) = occurrences.next() else {
             return;

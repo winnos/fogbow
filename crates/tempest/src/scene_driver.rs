@@ -3184,7 +3184,7 @@ mod tests {
             .iter()
             .filter(|scene| refactor_gen_kind(scene).is_some())
             .collect();
-        assert_eq!(scenes.len(), 9);
+        assert_eq!(scenes.len(), 11);
         for scene in &scenes {
             assert!(scene.tree_required);
             assert!(!features_main(scene));

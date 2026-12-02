@@ -529,6 +529,7 @@ expanded when recent projects are available.
 | `Generate` | Generate… | Unbound | Built |
 | `ImplementMembers` | Implement Members… | `ctrl-i` | Built |
 | `OverrideMethods` | Override Methods… | `ctrl-o` | Built |
+| `IntroduceField` | Introduce Field… | `ctrl-alt-f` | Built |
 
 <!-- /actions -->
 

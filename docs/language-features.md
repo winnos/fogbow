@@ -36,6 +36,7 @@ tooltips show the effective bindings.
 | `Generate` | ⌘N in a script editor | Open the Generate popup |
 | `ImplementMembers` | ⌃I | Choose interface and abstract members to implement |
 | `OverrideMethods` | ⌃O | Choose inherited methods to override |
+| `IntroduceField` | ⌃⌥F | Introduce a class field from an expression |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -557,3 +558,26 @@ Computed or unresolved base classes cannot list overrides. Server-backed
 rows show a reason when the server is unavailable. Outside a class the
 popup shows Test File… when relevant. When no row applies, it shows
 **Nothing to generate here**.
+
+## Introduce Field
+
+Select an expression inside a JavaScript, JSX, TypeScript or TSX class.
+Press ⌃⌥F or choose **Introduce Field…** from **Refactor → Refactor This…**
+under **More Refactorings**. The command is also in the Refactor menu.
+⌘⌥F opens Replace.
+
+Use ↑ and ↓ to move across option groups and ←, → or Space to change the
+value. Enter applies the edit and selects the new name for linked editing.
+Enter again confirms the rename. Escape closes the options without applying
+or exits linked editing. One ⌘Z restores the file after the edit and rename.
+
+| Option | When it applies |
+|---|---|
+| **Field declaration** | The expression must be available outside the method. A static member introduces a static field here. |
+| **Constructor** | The expression must be available outside the method. This choice is disabled for field initializers. A new constructor in a derived class forwards its arguments to `super` before assigning the field. |
+| **Current method** | The selected occurrences must share a statement block in the current method. TypeScript needs a type from quick info on an identifier or member access. |
+| **This occurrence / All N occurrences** | All matches include expressions with the same syntax and text apart from whitespace in the enclosing class and receiver context. Expressions using method locals or parameters match only in that method. |
+| **Visibility / readonly** | TypeScript defaults to private. Choose protected, public or omit the modifier. The current-method option disables readonly. JavaScript omits both controls. |
+
+The introduced name starts with a unique suggestion. An existing class
+member's name is refused inline while renaming the introduced field.
