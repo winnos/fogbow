@@ -37,7 +37,7 @@ pub(crate) struct Panel {
     pub(crate) task: Option<Task<()>>,
     worker: Option<Worker>,
     debounce: Option<Task<()>>,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
     model_current: Option<PathBuf>,
     model_git_generation: u64,
     model_dirty: bool,
@@ -188,7 +188,14 @@ impl Foundation {
         if panel.task.is_some() || panel.debounce.is_some() {
             return;
         }
-        let pending = if !panel.started && showing && allowed {
+        let first_scan = !panel.started && showing && allowed;
+        let pending = if first_scan {
+            let at = crate::measurement::now();
+            crate::measurement::record(|m| {
+                if let Some(run) = &mut m.todo_tree {
+                    run.scan_started(at);
+                }
+            });
             Pending::default()
         } else if let Some(pending) = panel.pending.take(allowed) {
             pending
@@ -212,6 +219,14 @@ impl Foundation {
                         panel.worker = Some(worker);
                         panel.snapshot = snapshot;
                         panel.error = None;
+                        if first_scan {
+                            let at = crate::measurement::now();
+                            crate::measurement::record(|m| {
+                                if let Some(run) = &mut m.todo_tree {
+                                    run.scan_finished(at);
+                                }
+                            });
+                        }
                     }
                     Err(error) => {
                         panel.error = Some(error.to_string());
@@ -527,6 +542,9 @@ impl Foundation {
                     .w_full()
                     .track_scroll(&panel.scroll),
                 )
+            })
+            .when_some(self.perf_todo_tree_paint(rows), |el, paint| {
+                el.relative().child(paint)
             })
             .into_any_element()
     }

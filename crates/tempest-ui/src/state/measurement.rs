@@ -1916,6 +1916,8 @@ pub struct Measurement {
     pub power_save: Option<PowerSaveReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_log: Option<GitLogReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo_tree: Option<TodoTreeReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2401,6 +2403,9 @@ impl Measurement {
             run.submitted(draw_start, submitted);
         }
         if let Some(run) = &mut self.git_log {
+            run.submitted(draw_start, submitted);
+        }
+        if let Some(run) = &mut self.todo_tree {
             run.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
@@ -4810,6 +4815,174 @@ fn git_log_readings_serialize_their_samples() {
             "page_adopt_ms": vec![3.; 49],
             "all_pages_ms": frame + 3. - 10.,
             "rss_delta_mb": 42.,
+        })
+    );
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct TodoTreeReadings {
+    pub complete: bool,
+    pub hit_count: usize,
+    pub first_scan_ms: Option<f64>,
+    pub open_to_frame_ms: Option<f64>,
+    pub scroll_frame_p95: Option<f64>,
+    pub scroll_frames: usize,
+    pub rss_delta_mb: Option<f64>,
+    #[serde(skip)]
+    opened_at: f64,
+    #[serde(skip)]
+    scan_started_at: Option<f64>,
+    #[serde(skip)]
+    rss_before: f64,
+    #[serde(skip)]
+    painted: Option<TodoTreePaint>,
+    #[serde(skip)]
+    last_scroll_y: Option<f32>,
+    #[serde(skip)]
+    scroll_ms: Vec<f64>,
+}
+
+#[derive(Debug)]
+struct TodoTreePaint {
+    rows: usize,
+    file_count: usize,
+    y: f32,
+    at: f64,
+}
+
+impl TodoTreeReadings {
+    pub const FILE_COUNT: usize = 2_000;
+    pub const HITS_PER_FILE: usize = 10;
+    pub const HIT_COUNT: usize = Self::FILE_COUNT * Self::HITS_PER_FILE;
+    pub const SCROLL_SAMPLES: usize = 300;
+
+    pub(crate) fn new(opened_at: f64, rss_before: f64) -> Self {
+        Self {
+            opened_at,
+            rss_before,
+            scroll_ms: Vec::with_capacity(Self::SCROLL_SAMPLES),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn scan_started(&mut self, at: f64) {
+        self.scan_started_at = Some(at);
+    }
+
+    pub(crate) fn scan_finished(&mut self, at: f64) {
+        self.first_scan_ms = self.scan_started_at.take().map(|start| at - start);
+    }
+
+    pub(crate) fn painted(&mut self, rows: usize, file_count: usize, y: f32, at: f64) {
+        self.painted = Some(TodoTreePaint {
+            rows,
+            file_count,
+            y,
+            at,
+        });
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some(frame) = self.painted.take() else {
+            return;
+        };
+        if frame.at > submitted {
+            self.painted = Some(frame);
+            return;
+        }
+        if frame.at < started
+            || self.first_scan_ms.is_none()
+            || frame.file_count != Self::FILE_COUNT
+            || frame.rows != Self::FILE_COUNT + Self::HIT_COUNT
+        {
+            return;
+        }
+        self.hit_count = frame.rows - frame.file_count;
+        self.open_to_frame_ms
+            .get_or_insert(submitted - self.opened_at);
+        if self.scroll_frames < Self::SCROLL_SAMPLES
+            && self
+                .last_scroll_y
+                .replace(frame.y)
+                .is_some_and(|y| y != frame.y)
+        {
+            self.scroll_ms.push(submitted - started);
+            self.scroll_frames += 1;
+        }
+    }
+
+    pub(crate) fn finish(&mut self, rss_after: f64) -> Result<(), &'static str> {
+        if self.open_to_frame_ms.is_none() || self.scroll_frames != Self::SCROLL_SAMPLES {
+            return Err("insufficient TODO hits or submitted pages");
+        }
+        self.rss_delta_mb = Some(rss_after - self.rss_before);
+        self.scroll_frame_p95 = Some(distribution(&self.scroll_ms).p95);
+        self.complete = true;
+        Ok(())
+    }
+}
+
+#[test]
+fn perf_todo_tree_requires_a_scan_and_submitted_scroll_changes() {
+    let mut measurement = Measurement {
+        todo_tree: Some(TodoTreeReadings::new(10., 100.)),
+        ..Default::default()
+    };
+    let paint = |measurement: &mut Measurement, rows, y, at| {
+        measurement
+            .todo_tree
+            .as_mut()
+            .unwrap()
+            .painted(rows, TodoTreeReadings::FILE_COUNT, y, at);
+    };
+    let rows = TodoTreeReadings::FILE_COUNT + TodoTreeReadings::HIT_COUNT;
+    paint(&mut measurement, rows, 0., 12.);
+    measurement.submitted(11., 13., None, None);
+    let run = measurement.todo_tree.as_mut().unwrap();
+    assert_eq!(run.open_to_frame_ms, None);
+    run.scan_started(14.);
+    run.scan_finished(22.);
+    paint(&mut measurement, rows - 10, 0., 23.);
+    measurement.submitted(22., 24., None, None);
+    assert_eq!(
+        measurement.todo_tree.as_ref().unwrap().open_to_frame_ms,
+        None
+    );
+    paint(&mut measurement, rows, 0., 26.);
+    measurement.submitted(24., 25., None, None);
+    assert_eq!(
+        measurement.todo_tree.as_ref().unwrap().open_to_frame_ms,
+        None
+    );
+    measurement.submitted(25., 27., None, None);
+    paint(&mut measurement, rows, 0., 28.);
+    measurement.submitted(27., 29., None, None);
+    let run = measurement.todo_tree.as_mut().unwrap();
+    assert_eq!(run.scroll_frames, 0);
+    assert!(run.finish(115.).is_err());
+    let mut frame = 30.;
+    for index in 1..=TodoTreeReadings::SCROLL_SAMPLES {
+        paint(&mut measurement, rows, -(index as f32), frame + 1.);
+        let submitted = frame + index as f64;
+        measurement.submitted(frame, submitted, None, None);
+        frame = submitted + 1.;
+    }
+    measurement
+        .todo_tree
+        .as_mut()
+        .unwrap()
+        .finish(115.)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&measurement).unwrap()["todo_tree"],
+        serde_json::json!({
+            "complete": true,
+            "hit_count": 20_000,
+            "first_scan_ms": 8.,
+            "open_to_frame_ms": 17.,
+            "scroll_frame_p95": 285.,
+            "scroll_frames": 300,
+            "rss_delta_mb": 15.,
         })
     );
 }

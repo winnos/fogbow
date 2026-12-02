@@ -1900,6 +1900,76 @@ class ProblemsTreeTests(unittest.TestCase):
         ])
 
 
+class TodoTreeTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'todo_tree': {'complete': True, 'hit_count': 20_000, 'scroll_frames': 300,
+                              'first_scan_ms': 42, 'open_to_frame_ms': 65,
+                              'scroll_frame_p95': 4.125, 'rss_delta_mb': 12.5}}
+
+    def test_requires_the_complete_workload_and_finite_readings(self):
+        with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+            perf.todo_tree_readings({})
+        for field, value, message in [
+                ('complete', False, 'completed workload record'),
+                ('hit_count', 19_999, 'exactly 20000 hits'),
+                ('hit_count', 20_000.0, 'exactly 20000 hits'),
+                ('scroll_frames', 299, 'at least 300 submitted pages'),
+                ('first_scan_ms', -1, 'invalid first_scan_ms'),
+                ('open_to_frame_ms', None, 'invalid open_to_frame_ms'),
+                ('open_to_frame_ms', 41, 'before the scan finished'),
+                ('scroll_frame_p95', True, 'invalid scroll_frame_p95'),
+                ('scroll_frame_p95', float('nan'), 'invalid scroll_frame_p95'),
+                ('rss_delta_mb', float('inf'), 'invalid rss_delta_mb')]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['todo_tree'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.todo_tree_readings(record)
+        record = self.record()
+        record['todo_tree']['rss_delta_mb'] = -1
+        self.assertEqual(perf.todo_tree_readings(record)['todo_tree_rss_delta_mb'], -1)
+
+    def test_reports_non_gating_rows(self):
+        limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        values = perf.todo_tree_readings(self.record())
+        self.assertTrue(limits.keys().isdisjoint(values))
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('todo_tree_')], [
+            'todo_tree_first_scan_ms | informational | 42.000 ms | informational',
+            'todo_tree_open_to_frame_ms | informational | 65.000 ms | informational',
+            'todo_tree_scroll_frame_p95 | informational | 4.125 ms | informational',
+            'todo_tree_rss_delta_mb | informational | 12.500 MB | informational',
+            'todo_tree_hit_count | informational | 20000 hits | informational',
+        ])
+        rows, _ = perf.compare({}, perf.todo_tree_readings(None))
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all(row.endswith('NOT MEASURED') for row in rows))
+
+    def test_opts_in_without_a_typescript_fixture(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
+            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            with patch.object(sys, 'argv', ['perf.sh', 'todo', 'perf-todo-tree']), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display), \
+                 patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
+                 patch.object(perf, 'run', return_value=self.record()) as launch:
+                options = perf.arguments()
+                table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[:2], ('perf-todo-tree', None))
+            self.assertFalse(missed)
+            self.assertIn('todo_tree_hit_count | informational | 20000 hits', table)
+            self.assertNotIn('perf-todo-tree', perf.SCENARIOS)
+
+
 class JsonValidateTests(unittest.TestCase):
     @staticmethod
     def record():

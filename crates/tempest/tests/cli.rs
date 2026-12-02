@@ -62,6 +62,11 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let todo_perf = b"perf-todo-tree\n";
+    assert!(output.stdout.ends_with(todo_perf));
+    output
+        .stdout
+        .truncate(output.stdout.len() - todo_perf.len());
     let todo_scenes =
         b"todo-window\ntodo-window-current-file\ntodo-window-empty\ntodo-window-power-save\n";
     assert!(output.stdout.ends_with(todo_scenes));

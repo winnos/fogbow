@@ -4027,3 +4027,74 @@ impl crate::foundation::Foundation {
         )
     }
 }
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_todo_tree(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), String> {
+        use crate::state::{dock::ToolWindowId, measurement::TodoTreeReadings};
+
+        if self.todo_window.started || self.power_save() {
+            return Err("TODO perf requires an unscanned project with Power Save off".into());
+        }
+        let (rss_before, _) = resident_mb()?;
+        let opened_at = now();
+        record(|m| m.todo_tree = Some(TodoTreeReadings::new(opened_at, rss_before)))
+            .ok_or("measurement disabled")?;
+        self.toggle_tool_window(ToolWindowId::Todo, window, cx);
+        Ok(())
+    }
+
+    pub fn scroll_perf_todo_tree(&self, cx: &mut gpui::Context<Self>) {
+        let scroll = &self.todo_window.scroll.0.borrow().base_handle;
+        let mut offset = scroll.offset();
+        let bottom = -scroll.max_offset().y;
+        offset.y = if offset.y > bottom {
+            (offset.y - scroll.bounds().size.height).max(bottom)
+        } else {
+            Default::default()
+        };
+        scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    pub fn finish_perf_todo_tree(&self) -> Result<(), String> {
+        let (rss_after, _) = resident_mb()?;
+        record(|m| {
+            m.todo_tree
+                .as_mut()
+                .ok_or("missing TODO measurements")?
+                .finish(rss_after)
+        })
+        .ok_or("measurement disabled")??;
+        Ok(())
+    }
+
+    pub(crate) fn perf_todo_tree_paint(&self, rows: usize) -> Option<impl IntoElement + use<>> {
+        use gpui::Styled;
+
+        if !self.todo_window.settled() || !record(|m| m.todo_tree.is_some()).unwrap_or(false) {
+            return None;
+        }
+        let scroll = self.todo_window.scroll.clone();
+        let file_count = self.todo_window.snapshot.len();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                    let at = now();
+                    record(|m| {
+                        if let Some(run) = &mut m.todo_tree {
+                            run.painted(rows, file_count, y, at);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}

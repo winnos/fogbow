@@ -1763,3 +1763,23 @@ a commit graph, each `--topo-order --skip` page walks the whole history, so
 | `log_rss_delta_mb` | App resident memory after the final submission minus the reading before Log opens, in decimal MB | 200 MB |
 
 All five rows are informational. Both frame p95s use nearest rank.
+
+## TODO tree
+
+Run `scripts/perf.sh <label> perf-todo-tree` on the frozen release. The harness
+opens an empty temporary project for each attempt. The driver writes 2,000
+TypeScript files under `todo-stress/`, each with ten TODO comments, then opens
+the TODO tool window in Project scope. The normal lazy index scans those
+files, and the existing virtual list displays the results. The driver pages
+through the list and records 300 submitted frames with changed scroll offsets.
+
+| Reading | Measurement |
+|---|---|
+| `todo_tree_first_scan_ms` | First scan dispatch to the UI adopting the index snapshot |
+| `todo_tree_open_to_frame_ms` | Opening TODO to submission of the first frame with all 20,000 hits available in the expanded list |
+| `todo_tree_scroll_frame_p95` | Draw start to submission for 300 paging frames, nearest-rank p95 |
+| `todo_tree_rss_delta_mb` | App resident memory after the last sampled page minus the reading just before opening TODO, in decimal MB |
+| `todo_tree_hit_count` | Hit rows in the submitted expanded list, required to equal 20,000 |
+
+File generation finishes before these measurements begin. All five readings
+are informational and show `NOT MEASURED` when the scenario is omitted.

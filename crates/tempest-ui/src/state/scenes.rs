@@ -3506,6 +3506,12 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::TodoPowerSave),
         ],
     },
+    Scene {
+        name: "perf-todo-tree",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4397,4 +4403,13 @@ pub enum NavWorkbenchScene {
     TodoCurrentFile,
     TodoEmpty,
     TodoPowerSave,
+}
+
+#[cfg(test)]
+#[test]
+fn perf_todo_tree_is_registered() {
+    let scene = find("perf-todo-tree").unwrap();
+    assert!(scene.tree_required);
+    assert!(!scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell, Step::MainTree]);
 }

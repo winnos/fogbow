@@ -654,6 +654,10 @@ def language_process_overhead(stderr, process_ms):
 def run(scenario, fixture, log, identity, file=None, memory=None,
         *, display=None, window=None, fresh_since=None, diagnostic=None, snippet=False):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
+        if scenario == 'perf-todo-tree':
+            # Existing markers in the sample would change the exact workload count.
+            fixture = Path(runtime, 'todo-project')
+            fixture.mkdir()
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                     'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
@@ -742,6 +746,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 large_untracked_readings(value)
             if scenario == 'perf-git-log':
                 git_log_readings(value)
+            if scenario == 'perf-todo-tree':
+                todo_tree_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -813,6 +819,10 @@ REFACTOR_INFORMATIONAL_ROWS = {
     'refactor_preview_scroll_frame_p95': 10,
 }
 PROBLEMS_TREE_INFORMATIONAL_ROWS = {'problems_tree_scroll_frame_p95': None, 'problems_tree_update_ms': None}
+TODO_TREE_INFORMATIONAL_ROWS = dict.fromkeys((
+    'todo_tree_first_scan_ms', 'todo_tree_open_to_frame_ms', 'todo_tree_scroll_frame_p95',
+    'todo_tree_rss_delta_mb', 'todo_tree_hit_count',
+))
 DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS = {
     'debug_breakpoints_scroll_frame_p95': 10, 'debug_breakpoints_toggle_p95': 16,
 }
@@ -1729,6 +1739,7 @@ def compare(limits, values, snippet=None):
                             *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items(),
                             *REFACTOR_INFORMATIONAL_ROWS.items(),
                             *PROBLEMS_TREE_INFORMATIONAL_ROWS.items(),
+                            *TODO_TREE_INFORMATIONAL_ROWS.items(),
                             *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items(),
                             *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items(),
@@ -1742,10 +1753,12 @@ def compare(limits, values, snippet=None):
                             *GIT_LOG_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
-            unit = 'MB' if name == 'log_rss_delta_mb' else 'ms'
+            unit = {'log_rss_delta_mb': 'MB', 'todo_tree_rss_delta_mb': 'MB',
+                    'todo_tree_hit_count': 'hits'}.get(name, 'ms')
+            precision = 0 if unit == 'hits' else 3
             if threshold is not None:
                 note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} {unit}'
-            rows.append(f'{name} | informational | {values[name]:.3f} {unit} | {note}')
+            rows.append(f'{name} | informational | {values[name]:.{precision}f} {unit} | {note}')
         elif name in {'hover_show_ms', 'hover_show_large_ms', 'hover_sweep_frame_max'} and values.get('hover_not_run_reason'):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
@@ -1755,6 +1768,7 @@ def compare(limits, values, snippet=None):
         elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
+              or name in TODO_TREE_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS
               or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
@@ -1824,7 +1838,7 @@ def arguments():
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
-                                      'perf-json-validate',
+                                      'perf-json-validate', 'perf-todo-tree',
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
@@ -1935,6 +1949,8 @@ def run_diagnostic(destination, fixture, identity, window, options, display):
         path = LARGE_UNTRACKED
     if scenario == 'perf-git-log':
         path = LARGE_LOG
+    if scenario == 'perf-todo-tree':
+        path = None  # run() creates an empty project per attempt.
     record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
                                              display=display, window=window, fresh_since=fresh, diagnostic=options),
                       destination, scenario, window)
@@ -1963,7 +1979,7 @@ def run_set(destination, scenarios, identity, window, options):
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
-        scenario not in {'perf-large-untracked', 'perf-git-log'} for scenario in scenarios)
+        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-todo-tree'} for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
             raise NotRun('fixture', f'large fixture is missing: {LARGE}')
@@ -1985,6 +2001,7 @@ def run_set(destination, scenarios, identity, window, options):
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
+    todo_tree = None
     refactor = None
     json_validate = debug_breakpoints = None
     debug_console = debug_attach_picker = None
@@ -2024,6 +2041,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('untracked', LARGE_UNTRACKED)]
             if scenario == 'perf-git-log':
                 projects = [('large-log', LARGE_LOG)]
+            if scenario == 'perf-todo-tree':
+                projects = [('todo', None)]
             if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
@@ -2053,6 +2072,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-test-tree': test_tree = result
                 elif scenario == 'perf-refactor': refactor = result
                 elif scenario == 'perf-problems-tree': problems_tree = result
+                elif scenario == 'perf-todo-tree': todo_tree = result
                 elif scenario == 'perf-json-validate': json_validate = result
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 elif scenario == 'perf-debug-console': debug_console = result
@@ -2081,6 +2101,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(test_tree_readings(test_tree))
     values.update(refactor_readings(refactor))
     values.update(problems_tree_readings(problems_tree))
+    values.update(todo_tree_readings(todo_tree))
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
     values.update(debug_console_readings(debug_console))
@@ -2128,6 +2149,27 @@ def problems_tree_readings(record):
         raise RuntimeError('perf-problems-tree has invalid timings')
     return {'problems_tree_scroll_frame_p95': sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1],
             'problems_tree_update_ms': update}
+
+
+def todo_tree_readings(record):
+    if record is None:
+        return TODO_TREE_INFORMATIONAL_ROWS.copy()
+    tree = record.get('todo_tree') if isinstance(record, dict) else None
+    if not isinstance(tree, dict) or tree.get('complete') is not True:
+        raise RuntimeError('perf-todo-tree requires a completed workload record')
+    hits, frames = tree.get('hit_count'), tree.get('scroll_frames')
+    if type(hits) is not int or hits != 20_000:
+        raise RuntimeError('perf-todo-tree requires exactly 20000 hits')
+    if type(frames) is not int or frames < 300:
+        raise RuntimeError('perf-todo-tree requires at least 300 submitted pages')
+    for name in ('first_scan_ms', 'open_to_frame_ms', 'scroll_frame_p95', 'rss_delta_mb'):
+        value = tree.get(name)
+        minimum = -sys.float_info.max if name == 'rss_delta_mb' else 0
+        if type(value) not in (int, float) or not minimum <= value <= sys.float_info.max:
+            raise RuntimeError(f'perf-todo-tree has invalid {name}')
+    if tree['open_to_frame_ms'] < tree['first_scan_ms']:
+        raise RuntimeError('perf-todo-tree submitted the tree before the scan finished')
+    return {row: tree[row.removeprefix('todo_tree_')] for row in TODO_TREE_INFORMATIONAL_ROWS}
 
 
 def verify_large_log(root):

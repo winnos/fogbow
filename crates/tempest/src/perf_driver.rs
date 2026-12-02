@@ -3619,6 +3619,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-history" => Some(run_history),
         "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         "perf-power-save" => Some(run_power_save),
+        "perf-todo-tree" => Some(run_todo_tree),
         _ => None,
     }
 }
@@ -4049,6 +4050,116 @@ fn the_in_memory_driver_routes_perf_problems_tree_to_its_workload() {
         run,
         run_problems_tree as InMemoryWorkload
     ));
+}
+
+fn run_todo_tree<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("TODO fixture root"));
+        cx.background_executor()
+            .spawn(async move { prepare_todo_tree_fixture(&root) })
+            .await
+            .unwrap_or_else(|error| fail(&format!("TODO fixture: {error}")));
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_todo_tree(window, cx))
+                .unwrap_or_else(|error| fail(&error));
+        })
+        .expect("TODO perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            |_| {
+                measurement::record(|m| m.todo_tree.as_ref().unwrap().open_to_frame_ms.is_some())
+                    .unwrap_or(false)
+            },
+            "a submitted TODO tree with 20,000 hits in 2,000 expanded files",
+        )
+        .await;
+        cx.update(|window, _| {
+            page_todo_tree(window, view.clone());
+            window.refresh();
+        })
+        .expect("TODO paging window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(15),
+            |_| todo_paging_complete(),
+            "300 submitted TODO paging frames",
+        )
+        .await;
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_todo_tree()
+                .unwrap_or_else(|error| fail(&error));
+            cx.quit();
+        })
+        .expect("TODO perf shutdown");
+    })
+}
+
+fn prepare_todo_tree_fixture(root: &std::path::Path) -> std::io::Result<()> {
+    use tempest_ui::state::measurement::TodoTreeReadings;
+
+    let stress = root.join("todo-stress");
+    std::fs::create_dir(&stress)?;
+    let source: String = (1..=TodoTreeReadings::HITS_PER_FILE)
+        .map(|line| format!("// TODO: investigate item {line}\n"))
+        .collect();
+    for index in 0..TodoTreeReadings::FILE_COUNT {
+        std::fs::write(stress.join(format!("file-{index:04}.ts")), &source)?;
+    }
+    Ok(())
+}
+
+fn todo_paging_complete() -> bool {
+    use tempest_ui::state::measurement::TodoTreeReadings;
+
+    measurement::record(|m| {
+        m.todo_tree.as_ref().unwrap().scroll_frames >= TodoTreeReadings::SCROLL_SAMPLES
+    })
+    .unwrap_or(false)
+}
+
+fn page_todo_tree(window: &mut Window, view: Entity<Foundation>) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if !todo_paging_complete() {
+            view.update(cx, |view, cx| view.scroll_perf_todo_tree(cx));
+            page_todo_tree(window, view);
+            window.refresh();
+        }
+    });
+}
+
+#[test]
+fn perf_todo_tree_routes_to_the_workload_and_generates_20_000_comments() {
+    let run = in_memory_workload("perf-todo-tree").expect("TODO driver");
+    assert!(std::ptr::fn_addr_eq(run, run_todo_tree as InMemoryWorkload));
+    let root = tempfile::tempdir().unwrap();
+    prepare_todo_tree_fixture(root.path()).unwrap();
+    let files: Vec<_> = root
+        .path()
+        .join("todo-stress")
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 2_000);
+    for file in files {
+        let contents = std::fs::read_to_string(file).unwrap();
+        assert_eq!(contents.lines().count(), 10);
+        assert!(contents.lines().all(|line| line.starts_with("// TODO: ")));
+    }
+    assert_eq!(
+        prepare_todo_tree_fixture(root.path()).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
 }
 
 fn run_json_validate<'a>(
