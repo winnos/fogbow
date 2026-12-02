@@ -408,21 +408,22 @@ fn check_effect_captures(
             "{name} reads props or state that the effect would capture at mount-time."
         ))
     };
-    if unmount.is_some_and(|body| {
-        descendants(body)
-            .filter_map(|node| this_member(node, buffer))
-            .any(|name| captured(name.as_str()))
-    }) {
-        return Err(reason("componentWillUnmount"));
-    }
     let mut pending = mount
         .into_iter()
         .map(|body| ("componentDidMount", body))
+        .chain(unmount.map(|body| ("componentWillUnmount", body)))
         .collect::<Vec<_>>();
     let mut seen = HashSet::new();
     while let Some((name, body)) = pending.pop() {
-        for member in descendants(body).filter_map(|node| this_member(node, buffer)) {
-            if name != "componentDidMount" && captured(member.as_str()) {
+        for (expression, member) in descendants(body)
+            .filter_map(|expression| this_member(expression, buffer).map(|name| (expression, name)))
+        {
+            if captured(&member)
+                && (name != "componentDidMount"
+                    || std::iter::successors(expression.parent(), Node::parent)
+                        .take_while(|ancestor| *ancestor != body)
+                        .any(crate::scope::function))
+            {
                 return Err(reason(name));
             }
             if let Some((handler, _)) = handlers.get_key_value(&member)
@@ -1218,6 +1219,45 @@ export class View extends React.Component<{ step: number }, { count: number; act
                     .any(|reason| reason.0.contains(name) && reason.0.contains("mount-time")),
                 "{source}: {reasons:?}"
             );
+        }
+    }
+
+    #[test]
+    fn react_class_conversion_refuses_mount_closures_reading_state() {
+        let source = "import { Component } from 'react'; class View extends Component { \
+                      state = { n: 0 }; componentDidMount() { \
+                      setInterval(() => this.setState({ n: this.state.n + 1 }), 1000); \
+                      } render() { return <b />; } }";
+        let reasons = convert(source).unwrap_err();
+        assert!(reasons.iter().any(|reason| {
+            reason.0.contains("componentDidMount") && reason.0.contains("mount-time")
+        }));
+    }
+
+    #[test]
+    fn react_class_conversion_refuses_mount_listeners_reading_props() {
+        let source = "import { Component } from 'react'; class View extends Component { \
+                      componentDidMount() { \
+                      window.addEventListener('resize', () => report(this.props.id)); \
+                      } render() { return <b />; } }";
+        let reasons = convert(source).unwrap_err();
+        assert!(reasons.iter().any(|reason| {
+            reason.0.contains("componentDidMount") && reason.0.contains("mount-time")
+        }));
+    }
+
+    #[test]
+    fn react_class_conversion_refuses_unmount_handlers_reading_props() {
+        for call in ["this.listener()", "this.wrapper()"] {
+            let source = format!(
+                "import {{ Component }} from 'react'; class View extends Component {{ \
+                 listener = () => report(this.props.id); wrapper = () => this.listener(); \
+                 componentWillUnmount() {{ {call}; }} render() {{ return <b />; }} }}"
+            );
+            let reasons = convert(&source).unwrap_err();
+            assert!(reasons.iter().any(|reason| {
+                reason.0.contains("listener") && reason.0.contains("mount-time")
+            }));
         }
     }
 
