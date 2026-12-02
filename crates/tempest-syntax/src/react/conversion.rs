@@ -655,7 +655,7 @@ fn identifiers(root: Node<'_>, buffer: &Buffer) -> HashSet<String> {
         .collect()
 }
 
-fn descendants(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+pub(super) fn descendants(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     let mut pending = vec![root];
     std::iter::from_fn(move || {
         let node = pending.pop()?;

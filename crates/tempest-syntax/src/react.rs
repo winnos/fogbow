@@ -162,6 +162,20 @@ pub fn extraction(
             .as_ref()
             .is_some_and(|key| contains(key, range))
     };
+    if let Some(method) = conversion::descendants(selected).find(|node| {
+        matches!(node.kind(), "member_expression" | "subscript_expression")
+            && contains(&selection.range, &node.byte_range())
+            && !in_key(&node.byte_range())
+            && is_call_receiver(*node)
+            && node
+                .child_by_field_name("object")
+                .is_some_and(|receiver| is_props_or_state(receiver, buffer, props, &references))
+    }) {
+        return Err(vec![refuse(format!(
+            "Extracting this call would remove the receiver of {}.",
+            text(buffer, method)
+        ))]);
+    }
     let mut refusals = Vec::new();
     let mut captures = Vec::new();
     let mut dependencies = Vec::new();
@@ -273,6 +287,68 @@ pub fn extraction(
     })
 }
 
+fn is_props_or_state(
+    mut receiver: Node<'_>,
+    buffer: &Buffer,
+    props: Option<Node<'_>>,
+    references: &[FreeIdentifier],
+) -> bool {
+    while matches!(
+        receiver.kind(),
+        "parenthesized_expression"
+            | "non_null_expression"
+            | "as_expression"
+            | "satisfies_expression"
+    ) {
+        let Some(value) = receiver
+            .named_children(&mut receiver.walk())
+            .find(|node| !node.is_extra())
+        else {
+            return false;
+        };
+        receiver = value;
+    }
+    if receiver.kind() == "identifier" {
+        return props.is_some_and(|props| {
+            references.iter().any(|reference| {
+                reference.range == receiver.byte_range()
+                    && reference.declaration.as_ref() == Some(&props.byte_range())
+            })
+        });
+    }
+    receiver
+        .child_by_field_name("object")
+        .is_some_and(|object| object.kind() == "this")
+        && receiver
+            .child_by_field_name("property")
+            .or_else(|| {
+                receiver
+                    .child_by_field_name("index")
+                    .filter(|index| index.kind() == "string")
+            })
+            .is_some_and(|property| {
+                matches!(
+                    text(buffer, property).trim_matches(['"', '\'']),
+                    "props" | "state"
+                )
+            })
+}
+
+fn is_call_receiver(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "parenthesized_expression"
+            | "non_null_expression"
+            | "as_expression"
+            | "satisfies_expression" => node = parent,
+            _ => {
+                return parent.kind() == "call_expression"
+                    && parent.child_by_field_name("function") == Some(node);
+            }
+        }
+    }
+    false
+}
 fn writes_value(mut node: Node<'_>) -> bool {
     while let Some(parent) = node.parent() {
         match parent.kind() {
@@ -855,6 +931,43 @@ mod tests {
                 .any(|reason| reason.0.contains("this directly"))
         );
         assert!(reasons.iter().any(|reason| reason.0.contains("hook useId")));
+    }
+
+    #[test]
+    fn react_extraction_refuses_calls_that_would_lose_their_receiver() {
+        for (header, calls, footer) in [
+            (
+                "function View(props) {",
+                [
+                    "props.getLabel()",
+                    "(props.getLabel)()",
+                    "props['getLabel']()",
+                    "props?.getLabel()",
+                ],
+                "}",
+            ),
+            (
+                "class View extends Component { render() {",
+                [
+                    "this.props.getLabel()",
+                    "this.state.getLabel()",
+                    "this.props['getLabel']()",
+                    "this['state'].getLabel()",
+                ],
+                "} }",
+            ),
+        ] {
+            for call in calls {
+                let jsx = format!("<span>{{{call}}}</span>");
+                let source = format!("{header} return {jsx}; {footer}");
+                let (tree, buffer) = parse(&source);
+                let reasons = extraction(&tree, &buffer, range(&source, &jsx)).unwrap_err();
+                assert!(
+                    reasons.iter().any(|reason| reason.0.contains("receiver")),
+                    "{source}: {reasons:?}"
+                );
+            }
+        }
     }
 
     #[test]
