@@ -18,6 +18,167 @@ pub fn to_function(
     class_edits(tree, buffer, component, typed).map_err(|reason| vec![reason])
 }
 
+pub fn to_class(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    byte: usize,
+    typed: bool,
+) -> Result<Vec<Change>, Vec<Refusal>> {
+    let component = super::function_component(tree, buffer, byte)?;
+    function_edits(tree, buffer, component, typed).map_err(|reason| vec![reason])
+}
+
+fn function_edits(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    component: super::FunctionComponent,
+    typed: bool,
+) -> Result<Vec<Change>, Refusal> {
+    let root = tree.0.root_node();
+    let statement = node(root, &component.declaration);
+    let function = declaration(statement);
+    let (mut prefix, suffix) = declaration_affixes(statement, function, buffer)?;
+    let variable = function
+        .parent()
+        .filter(|parent| parent.kind() == "variable_declarator");
+    let name = if let Some(variable) = variable {
+        if !variable
+            .child_by_field_name("name")
+            .is_some_and(|name| name.kind() == "identifier")
+        {
+            return Err(refuse("The component requires a simple variable name."));
+        }
+        if let Some(annotation) = variable.child_by_field_name("type") {
+            prefix = slice(buffer, statement.start_byte()..annotation.start_byte())
+                + &slice(buffer, annotation.end_byte()..function.start_byte());
+        }
+        function
+            .child_by_field_name("name")
+            .map(|name| name.byte_range())
+    } else {
+        component.name
+    };
+    let body = node(root, &component.body);
+    for inner in descendants(function) {
+        if !(inner.kind() == "this"
+            || (inner.kind() == "meta_property" && has_token(inner, "new"))
+            || (inner.kind() == "identifier" && text(buffer, inner) == "arguments"))
+        {
+            continue;
+        }
+        if std::iter::successors(inner.parent(), Node::parent).find(|ancestor| {
+            crate::scope::function(*ancestor)
+                && (ancestor.kind() != "arrow_function" || *ancestor == function)
+        }) == Some(function)
+        {
+            return Err(refuse(
+                "The function uses this, arguments or new.target from its component scope.",
+            ));
+        }
+    }
+    let mut taken = identifiers(root, buffer);
+    let (imports, mut edits) = react_imports(root, buffer, &["Component"], &mut taken, None);
+    let parent = &imports["Component"];
+    let generics = function
+        .child_by_field_name("type_parameters")
+        .map_or_else(String::new, |generics| text(buffer, generics));
+    let mut render = Vec::new();
+    let mut base = parent.clone();
+    let mut jsdoc = String::new();
+    if let Some(parameter) = component.parameters.first() {
+        let binding = node(root, &parameter.binding);
+        if parameter.rest
+            || !matches!(
+                binding.kind(),
+                "identifier" | "object_pattern" | "array_pattern"
+            )
+        {
+            return Err(refuse("The component requires a single props binding."));
+        }
+        let reassigned = crate::scope::free_identifiers(tree, buffer, component.body.clone())
+            .iter()
+            .any(|read| {
+                read.declaration.as_ref().is_some_and(|declaration| {
+                    super::contains(&parameter.binding, declaration)
+                        && super::writes_value(node(root, &read.range))
+                })
+            });
+        if reassigned && binding.kind() != "identifier" {
+            return Err(refuse(
+                "The component reassigns a destructured props binding.",
+            ));
+        }
+        let keyword = if reassigned { "let" } else { "const" };
+        let binding = text(buffer, binding);
+        let props = if let Some(initial) = &parameter.initializer {
+            format!(
+                "this.props === undefined ? {} : this.props",
+                slice(buffer, initial.clone())
+            )
+        } else {
+            "this.props".into()
+        };
+        render.push(format!("{keyword} {binding} = {props};"));
+        if typed {
+            let mut ty = parameter.annotation.as_ref().map_or_else(
+                || {
+                    variable
+                        .and_then(|variable| variable.child_by_field_name("type")?.named_child(0))
+                        .map_or_else(
+                            || "any".into(),
+                            |ty| format!("Parameters<{}>[0]", text(buffer, ty)),
+                        )
+                },
+                |range| slice(buffer, range.clone()),
+            );
+            if parameter.optional || parameter.initializer.is_some() {
+                ty = format!("({ty}) | undefined");
+            }
+            base.push_str(&format!("<{ty}>"));
+        } else {
+            let tag = crate::declaration::preceding_jsdoc(statement, buffer).and_then(|comment| {
+                crate::call_sites::read_jsdoc(comment, buffer)
+                    .params
+                    .into_iter()
+                    .next()
+            });
+            let ty = tag
+                .as_ref()
+                .and_then(|tag| tag.ty.clone())
+                .map_or_else(|| "any".into(), |range| slice(buffer, range));
+            let extends = format!("@extends {{{parent}<{ty}>}}");
+            if let Some(tag) = tag {
+                edits.push(Change::new(tag.tag_start..tag.name.end, extends));
+            } else {
+                jsdoc = format!("/** {extends} */\n");
+            }
+        }
+    }
+    render.push(if component.expression_body {
+        format!("return {};", text(buffer, body))
+    } else if component.parameters.is_empty() {
+        // The original block becomes render's body when there are no new bindings.
+        slice(buffer, body.start_byte() + 1..body.end_byte() - 1)
+    } else {
+        // Isolate the original body from the generated props binding.
+        text(buffer, body)
+    });
+    let returns = function
+        .child_by_field_name("return_type")
+        .map_or_else(String::new, |ty| annotation(buffer, Some(&ty.byte_range())));
+    let name = name.map_or(String::new(), |range| format!(" {}", slice(buffer, range)));
+    let render = render
+        .iter()
+        .map(|statement| format!("    {statement}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let replacement = format!(
+        "{jsdoc}{prefix}class{name}{generics} extends {base} {{\n  render(){returns} {{\n{render}\n  }}\n}}{suffix}"
+    );
+    edits.push(Change::new(component.declaration, replacement));
+    Ok(edits)
+}
+
 fn class_edits(
     tree: &TreeSnapshot,
     buffer: &Buffer,
@@ -831,6 +992,64 @@ export class View extends React.Component<{ step: number }, { count: number; act
             output.starts_with("import { Component } from \"react\";"),
             "{output}"
         );
+    }
+
+    #[test]
+    fn react_function_conversion_handles_typed_arrows_and_reuses_react_bindings() {
+        for (import, base) in [
+            ("import { Component as Parent } from \"react\";\n", "Parent"),
+            ("import * as React from \"react\";\n", "React.Component"),
+            ("import { createElement } from \"react\";\n", "Component"),
+            ("", "Component"),
+        ] {
+            let source =
+                format!("{import}export const View = ({{ label }}: Props) => <b>{{label}}</b>;");
+            let buffer = Buffer::new(&source);
+            let lang = language_for_path("view.tsx").unwrap();
+            let tree = SyntaxState::new(lang, &buffer).unwrap().snapshot();
+            let mut changes = to_class(&tree, &buffer, source.find("View").unwrap(), true).unwrap();
+            changes.sort_by_key(|edit| (edit.range.start, edit.range.end));
+            let mut output = source;
+            for edit in changes.into_iter().rev() {
+                output.replace_range(edit.range.clone(), edit.text());
+            }
+            assert!(
+                output.contains(&format!("const View = class extends {base}<Props>")),
+                "{output}"
+            );
+            assert!(output.contains("const { label } = this.props;"), "{output}");
+            assert!(output.contains("return <b>{label}</b>;"), "{output}");
+            assert_eq!(output.matches("from \"react\"").count(), 1, "{output}");
+            assert!(
+                !SyntaxState::new(lang, &Buffer::new(&output))
+                    .unwrap()
+                    .tree()
+                    .root_node()
+                    .has_error(),
+                "{output}"
+            );
+        }
+    }
+
+    #[test]
+    fn react_function_conversion_refuses_hooks_in_parameters_and_nested_calls() {
+        for source in [
+            "function View({ value } = useProps()) { return <b>{value}</b>; }",
+            "const View = () => <b>{(useId)()}</b>;",
+            "const View = () => <b>{React[\"useId\"]()}</b>;",
+            "const View = () => <b>{items.map(() => React.useId())}</b>;",
+        ] {
+            let buffer = Buffer::new(source);
+            let lang = language_for_path("view.tsx").unwrap();
+            let tree = SyntaxState::new(lang, &buffer).unwrap().snapshot();
+            let reasons = to_class(&tree, &buffer, source.find("View").unwrap(), true).unwrap_err();
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.0.contains("calls the hook")),
+                "{source}: {reasons:?}"
+            );
+        }
     }
 
     #[test]

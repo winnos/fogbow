@@ -250,6 +250,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         SafeDelete,
         ExtractComponent,
         ConvertToFunctionComponent,
+        ConvertToClassComponent,
     ]
     .into_iter()
     .collect();
@@ -1390,6 +1391,7 @@ fn enabled_rule_table() {
             SafeDelete,
             ExtractComponent,
             ConvertToFunctionComponent,
+            ConvertToClassComponent,
         ]))
         .copied()
         .collect()
@@ -1764,6 +1766,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SafeDelete,
         ExtractComponent,
         ConvertToFunctionComponent,
+        ConvertToClassComponent,
     ]
     .into_iter()
     .collect();

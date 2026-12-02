@@ -11,7 +11,7 @@ use crate::{
 };
 
 mod conversion;
-pub use conversion::to_function;
+pub use conversion::{to_class, to_function};
 
 mod module_bindings;
 pub use module_bindings::{ModuleBinding, module_bindings};
@@ -610,8 +610,7 @@ pub fn function_component(
     if !scope::function(function) || !crate::top_level::contains_jsx(tree, body.byte_range()) {
         return Err(no_component());
     }
-    let references = scope::free_identifiers(tree, buffer, body.byte_range());
-    let reads = scope::react_reads(tree, buffer, &body.byte_range(), None, &references);
+    let reads = scope::react_reads(tree, buffer, &function.byte_range(), None, &[]);
     let mut refusals = reads
         .iter()
         .filter(|read| read.kind == ReactReadKind::Hook)
@@ -622,6 +621,9 @@ pub fn function_component(
             ))
         })
         .collect::<Vec<_>>();
+    if function.has_error() {
+        refusals.push(refuse("The function component declaration is incomplete."));
+    }
     if function
         .children(&mut function.walk())
         .any(|node| matches!(node.kind(), "async" | "*"))

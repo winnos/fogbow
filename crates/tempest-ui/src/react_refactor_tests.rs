@@ -113,6 +113,7 @@ fn refactor_this_offers_react_actions_only_in_jsx_and_incomplete_selection_has_a
                 for id in [
                     ActionId::ExtractComponent,
                     ActionId::ConvertToFunctionComponent,
+                    ActionId::ConvertToClassComponent,
                 ] {
                     assert_eq!(popup.list.local.contains(&id), offered, "{file}, {id:?}");
                 }
@@ -374,5 +375,106 @@ fn to_function_uses_refactor_preview_and_one_undo(cx: &mut TestAppContext) {
         work.until("Undo did not restore the class", |work| {
             work.text(id) == COUNTER
         });
+    });
+}
+
+#[gpui::test]
+fn to_class_uses_the_jsx_badge_in_refactor_preview_and_one_undo(cx: &mut TestAppContext) {
+    const BADGE: &str = include_str!("../../../fixtures/react-sample/src/badge.jsx");
+    with_server_capabilities(cx, "", "codeActionProvider=True", |work, _| {
+        let path = work.write("badge.jsx", BADGE);
+        let id = work.open(&path);
+        select(work, BADGE, "Badge");
+        work.until("Refactor This is unavailable", |work| {
+            work.read(|view, _| view.intentions_target().is_some())
+        });
+        work.keys("ctrl-t");
+        work.until("Convert to Class Component row did not load", |work| {
+            work.read(|view, _| {
+                view.intentions.as_ref().is_some_and(|popup| {
+                    popup.list.loaded
+                        && popup
+                            .list
+                            .local
+                            .contains(&ActionId::ConvertToClassComponent)
+                })
+            })
+        });
+        work.keys("c l a s s");
+        work.read(|view, _| {
+            assert_eq!(
+                view.intentions
+                    .as_ref()
+                    .unwrap()
+                    .list
+                    .selected()
+                    .unwrap()
+                    .local,
+                Some(ActionId::ConvertToClassComponent)
+            );
+        });
+        work.keys("enter");
+        work.visual
+            .update(|window, cx| window.simulate_next_frame(cx));
+        work.until(
+            "Convert to Class Component did not open Refactor Preview",
+            |work| {
+                work.read(|view, _| {
+                    view.refactor
+                        .preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.can_apply())
+                })
+            },
+        );
+        assert_eq!(work.text(id), BADGE);
+        work.keys("cmd-enter");
+        work.until("Apply did not convert the function", |work| {
+            work.text(id).contains("class Badge")
+        });
+        let changed = work.text(id);
+        assert!(
+            changed.contains("import { Component } from \"react\";"),
+            "{changed}"
+        );
+        assert!(
+            changed.contains("const { label } = this.props;"),
+            "{changed}"
+        );
+        assert!(
+            changed.contains("return <strong>{label}</strong>;"),
+            "{changed}"
+        );
+        work.keys("cmd-z");
+        work.until("Undo did not restore the function", |work| {
+            work.text(id) == BADGE
+        });
+    });
+}
+
+#[gpui::test]
+fn to_class_refuses_the_hook_and_leaves_the_source_untouched(cx: &mut TestAppContext) {
+    use crate::state::react_refactor::Conversion;
+    const HOOK: &str = "export function View() { return <b>{React.useId()}</b>; }";
+    with_server_capabilities(cx, "", "codeActionProvider=True", |work, _| {
+        let path = work.write("hook.tsx", HOOK);
+        let id = work.open(&path);
+        select(work, HOOK, "View");
+        work.until("The script server is not ready", |work| {
+            work.read(|view, _| view.intentions_target().is_some())
+        });
+        work.update(|view, window, cx| {
+            view.convert_react_component(Conversion::ToClass, window, cx)
+        });
+        work.until("The hook refusal did not reach the notice", |work| {
+            work.read(|view, _| {
+                view.dialog.as_ref().is_some_and(|dialog| {
+                    dialog.title == "Convert to Class Component"
+                        && dialog.body.contains("calls the hook useId")
+                })
+            })
+        });
+        work.read(|view, _| assert!(view.refactor.preview.is_none()));
+        assert_eq!(work.text(id), HOOK);
     });
 }

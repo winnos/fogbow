@@ -303,14 +303,7 @@ pub(crate) fn react_reads(
         if contains(range, node) {
             if node.kind() == "call_expression"
                 && let Some(callee) = node.child_by_field_name("function")
-                && let Some(name) = if callee.kind() == "identifier" {
-                    Some(callee)
-                } else {
-                    callee.child_by_field_name("property")
-                }
-                && buffer
-                    .slice(name.byte_range())
-                    .is_ok_and(|text| is_hook_name(&text.to_string()))
+                && let Some(name) = hook_name(callee, buffer)
             {
                 reads.push(ReactRead {
                     kind: ReactReadKind::Hook,
@@ -396,6 +389,33 @@ fn member_read(
         name: name.byte_range(),
         from_this: object.kind() != "identifier",
     })
+}
+
+fn hook_name<'tree>(mut callee: Node<'tree>, buffer: &Buffer) -> Option<Node<'tree>> {
+    while matches!(
+        callee.kind(),
+        "parenthesized_expression"
+            | "non_null_expression"
+            | "as_expression"
+            | "satisfies_expression"
+    ) {
+        callee = callee
+            .named_children(&mut callee.walk())
+            .find(|node| !node.is_extra())?;
+    }
+    let name = match callee.kind() {
+        "identifier" => callee,
+        "member_expression" => callee.child_by_field_name("property")?,
+        "subscript_expression" => callee
+            .child_by_field_name("index")
+            .filter(|index| index.kind() == "string")?,
+        _ => return None,
+    };
+    buffer
+        .slice(name.byte_range())
+        .ok()
+        .is_some_and(|text| is_hook_name(text.to_string().trim_matches(['"', '\''])))
+        .then_some(name)
 }
 
 fn is_hook_name(name: &str) -> bool {

@@ -1181,7 +1181,12 @@ fn with_react_sample_file(
     if let Some(replacement) = replacement {
         fs::write(&path, replacement).unwrap();
     }
-    with_started_typescript(fixture, &root, &path, "typescriptreact", exercise);
+    let language = if filename.ends_with(".jsx") {
+        "javascriptreact"
+    } else {
+        "typescriptreact"
+    };
+    with_started_typescript(fixture, &root, &path, language, exercise);
 }
 
 async fn profile_extraction(
@@ -1456,4 +1461,45 @@ fn convert_to_function_refuses_legacy_timer_with_lifecycle_reason() {
             "{error}"
         );
     });
+}
+
+#[test]
+fn convert_to_class_badge_keeps_jsdoc_props_on_the_pinned_server() {
+    use tempest_ui::state::react_refactor::Conversion;
+    let before = include_str!("../../../fixtures/react-sample/src/badge.jsx");
+    let converted = std::cell::RefCell::new(String::new());
+    with_react_sample_file("badge.jsx", None, async |client, mut documents| {
+        assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+        let plan = Conversion::ToClass
+            .plan(
+                client.key.path(),
+                client.version,
+                before.find("Badge").unwrap(),
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        Application::apply(plan, &mut documents, Duration::ZERO).unwrap();
+        let after = documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize();
+        assert!(
+            after.contains("@extends {Component<{ label: string }>"),
+            "{after}"
+        );
+        assert!(after.contains("const { label } = this.props;"), "{after}");
+        converted.replace(after);
+    });
+    with_react_sample_file(
+        "badge.jsx",
+        Some(&converted.into_inner()),
+        async |client, _| {
+            assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+        },
+    );
 }

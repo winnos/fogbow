@@ -266,7 +266,7 @@ fn text(buffer: &Buffer, range: Range<usize>) -> String {
     buffer.slice(range).unwrap().to_string()
 }
 
-fn read_jsdoc(node: Node<'_>, buffer: &Buffer) -> JsDoc {
+pub(crate) fn read_jsdoc(node: Node<'_>, buffer: &Buffer) -> JsDoc {
     let range = node.byte_range();
     let comment = text(buffer, range.clone());
     let mut start = range.start;

@@ -222,6 +222,7 @@ pub const MENUS: &[Menu] = &[
             A(SafeDelete),
             A(ExtractComponent),
             A(ConvertToFunctionComponent),
+            A(ConvertToClassComponent),
         ],
     },
     Menu {
@@ -400,6 +401,7 @@ mod tests {
                 SafeDelete,
                 ExtractComponent,
                 ConvertToFunctionComponent,
+                ConvertToClassComponent,
                 RunSelected,
                 Stop,
                 Rerun,
@@ -472,6 +474,7 @@ mod tests {
                 .chain([SafeDelete])
                 .chain([ExtractComponent])
                 .chain([ConvertToFunctionComponent])
+                .chain([ConvertToClassComponent])
                 .collect::<Vec<_>>()
         );
 
@@ -501,6 +504,7 @@ mod tests {
                 SafeDelete,
                 ExtractComponent,
                 ConvertToFunctionComponent,
+                ConvertToClassComponent,
             ],
         );
     }

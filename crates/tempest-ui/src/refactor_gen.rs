@@ -144,6 +144,22 @@ pub(crate) fn register(
             ))
         },
     )
+    .when(
+        ActionId::ConvertToClassComponent
+            .spec()
+            .enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ConvertToClassComponent, window, cx| {
+                    this.convert_react_component(
+                        crate::state::react_refactor::Conversion::ToClass,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+        },
+    )
 }
 
 pub(crate) struct List {

@@ -292,6 +292,7 @@ macro_rules! action_table {
             SafeDelete, "SafeDelete", "Safe Delete…", None, key("delete", CMD), 6, Some(safe_delete), false;
             ExtractComponent, "ExtractComponent", "Extract Component…", None, None, 6, Some(script_refactor), false;
             ConvertToFunctionComponent, "ConvertToFunctionComponent", "Convert to Function Component", None, None, 6, Some(script_refactor), false;
+            ConvertToClassComponent, "ConvertToClassComponent", "Convert to Class Component", None, None, 6, Some(script_refactor), false;
         }
     };
 }

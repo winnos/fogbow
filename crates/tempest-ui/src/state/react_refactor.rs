@@ -567,12 +567,14 @@ mod tests {
 #[derive(Clone, Copy, Debug)]
 pub enum Conversion {
     ToFunction,
+    ToClass,
 }
 
 impl Conversion {
     pub fn title(self) -> &'static str {
         match self {
             Self::ToFunction => "Convert to Function Component",
+            Self::ToClass => "Convert to Class Component",
         }
     }
 
@@ -595,6 +597,7 @@ impl Conversion {
         let typed = path.extension().is_some_and(|extension| extension == "tsx");
         let mut changes = match self {
             Self::ToFunction => react::to_function(&syntax.snapshot(), before, byte, typed),
+            Self::ToClass => react::to_class(&syntax.snapshot(), before, byte, typed),
         }
         .map_err(|reasons| {
             reasons
