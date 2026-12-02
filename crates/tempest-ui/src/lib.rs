@@ -506,3 +506,7 @@ mod tailwind_tests;
 mod tailwind_unknown;
 #[cfg(test)]
 mod tailwind_unknown_tests;
+
+mod stylelint;
+#[cfg(test)]
+mod stylelint_tests;

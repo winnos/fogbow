@@ -72,3 +72,107 @@ assert(configured.results[0].warnings.every(({ rule }) => rule !== "CssSyntaxErr
     );
     print!("{}", String::from_utf8_lossy(&output.stdout));
 }
+
+#[cfg(unix)]
+#[test]
+fn stylelint_worker_publishes_pinned_css_and_scss_diagnostics() {
+    use std::{fs, os::unix::fs::symlink, sync::mpsc, time::Duration};
+    use tempest_format::{StylelintPosition, StylelintSeverity, StylelintWorker};
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/web-sample")
+        .canonicalize()
+        .unwrap();
+    assert!(
+        fixture.join("node_modules/.bin/stylelint").is_file(),
+        "Run fixtures/web-sample/prepare.sh first"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    symlink(fixture.join("node_modules"), root.join("node_modules")).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{
+        "devDependencies": {"stylelint":"16.26.1"},
+        "stylelint": {"rules":{"color-hex-length":"short"}}
+    }"#,
+    )
+    .unwrap();
+    let (finished, exit) = mpsc::channel();
+    let worker = StylelintWorker::spawn(root, true, None, move || {
+        let _ = finished.send(());
+    })
+    .unwrap();
+    let lint = |name: &str| {
+        let (send, receive) = mpsc::channel();
+        worker.lint(
+            root.join(name),
+            fs::read_to_string(
+                fixture
+                    .join("styles")
+                    .join(Path::new(name).file_name().unwrap()),
+            )
+            .unwrap(),
+            move |result| send.send(result).unwrap(),
+        );
+        receive
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap()
+    };
+
+    let rows = lint("app.css");
+    let hex = rows
+        .iter()
+        .find(|row| row.rule.as_deref() == Some("color-hex-length"))
+        .unwrap();
+    assert_eq!(
+        hex.start,
+        StylelintPosition {
+            line: 1,
+            column: 12
+        }
+    );
+    assert_eq!(
+        hex.end,
+        StylelintPosition {
+            line: 1,
+            column: 19
+        }
+    );
+
+    let rows = lint("theme.scss");
+    let [syntax] = rows.as_slice() else {
+        panic!("expected one syntax diagnostic, got {rows:?}")
+    };
+    assert_eq!(syntax.rule.as_deref(), Some("CssSyntaxError"));
+    assert_eq!(syntax.message, "Unknown word SCSS (CssSyntaxError)");
+    assert_eq!(syntax.severity, StylelintSeverity::Error);
+    assert_eq!(syntax.start, StylelintPosition { line: 2, column: 3 });
+    assert_eq!(syntax.end, StylelintPosition { line: 2, column: 7 });
+    fs::create_dir(root.join("nested")).unwrap();
+    let config = root.join("nested/.stylelintrc.json");
+    fs::write(
+        &config,
+        r#"{"customSyntax":"postcss-scss","rules":{"color-hex-length":"short"}}"#,
+    )
+    .unwrap();
+    assert!(
+        lint("nested/theme.scss")
+            .iter()
+            .all(|diagnostic| diagnostic.rule.as_deref() != Some("CssSyntaxError"))
+    );
+
+    fs::write(&config, "invalid JSON").unwrap();
+    let rows = lint("nested/app.css");
+    let [error] = rows.as_slice() else {
+        panic!("expected one configuration error, got {rows:?}");
+    };
+    assert!(error.message.contains("nested/.stylelintrc.json"));
+    assert_eq!(error.severity, StylelintSeverity::Error);
+    assert_eq!(error.rule, None);
+
+    drop(worker);
+    exit.recv_timeout(Duration::from_secs(5)).unwrap();
+}

@@ -403,6 +403,14 @@ impl ProjectTree {
         {
             cx.emit(PackageManifestChanged);
         }
+        if matches!(&event, Ok(ProjectEvent::Rescan))
+            || matches!(&event, Ok(ProjectEvent::Changes(changes)) if changes.iter().any(|change| {
+                change.path.file_name().and_then(|name| name.to_str())
+                    .is_some_and(tempest_format::is_stylelint_config)
+            }))
+        {
+            cx.emit(crate::stylelint::ConfigChanged);
+        }
         match &event {
             Ok(ProjectEvent::Rescan) => cx.emit(StyleConfigChanged::ALL),
             Ok(ProjectEvent::Changes(changes)) => {

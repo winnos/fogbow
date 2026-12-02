@@ -40,6 +40,7 @@ pub enum Passive {
     FileWatchers,
     CodeStyle,
     TailwindUnknownClass,
+    StylelintLint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +179,7 @@ pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {
         | Passive::FileWatchers
         | Passive::CodeStyle => !power_save,
         Passive::TailwindUnknownClass => effective == Level::All && !power_save,
+        Passive::StylelintLint => effective == Level::All && !power_save,
     }
 }
 
@@ -251,6 +253,7 @@ mod tests {
                 TailwindUnknownClass,
                 [true, false, false, false, false, false],
             ),
+            (StylelintLint, [true, false, false, false, false, false]),
         ];
         for (producer, expected) in table {
             for ((level, power_save), allowed) in states.into_iter().zip(expected) {

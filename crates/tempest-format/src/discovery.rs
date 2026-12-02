@@ -11,6 +11,7 @@ pub enum Tool {
     Eslint,
     Tsx,
     TsNode,
+    Stylelint,
 }
 
 impl Tool {
@@ -20,6 +21,7 @@ impl Tool {
             Self::Eslint => "eslint",
             Self::Tsx => "tsx",
             Self::TsNode => "ts-node",
+            Self::Stylelint => "stylelint",
         }
     }
 }
@@ -159,7 +161,7 @@ pub(crate) fn installed_major(modules: &Path, tool: Tool) -> Option<u32> {
         .ok()
 }
 
-fn read_manifest(path: &Path) -> Option<serde_json::Value> {
+pub(crate) fn read_manifest(path: &Path) -> Option<serde_json::Value> {
     use std::io::Read;
 
     let mut options = fs::OpenOptions::new();

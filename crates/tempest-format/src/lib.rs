@@ -90,3 +90,14 @@ pub use code_style::{PrettierStyle, prettier_style};
 
 #[cfg(unix)]
 pub use eslint_worker::EslintStyle;
+
+mod stylelint_config;
+pub use stylelint_config::{is_stylelint_config, stylelint_config};
+
+#[cfg(unix)]
+mod stylelint_worker;
+#[cfg(unix)]
+pub use stylelint_worker::{
+    StylelintDiagnostic, StylelintPosition, StylelintSeverity, StylelintWorker,
+    StylelintWorkerError,
+};

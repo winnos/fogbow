@@ -2,7 +2,11 @@ use crate::{
     commit_panel::{Check, checkbox},
     foundation::Foundation,
     settings_dialog::{page_heading, settings_button},
-    state::{settings_write::edit_tailwind_unknown_class, tailwind_unknown::Lint},
+    state::{
+        dialog::Dialog,
+        settings_write::{edit_stylelint_enabled, edit_tailwind_unknown_class},
+        tailwind_unknown::Lint,
+    },
     theme_adapter::{ThemeAdapter, color, length, weight},
     typescript::SettingWrite,
     web_status::{server_detail, server_name},
@@ -43,7 +47,15 @@ impl Foundation {
                         Some(server_row(server_name(kind), detail, a))
                     }),
             )
-            .child(server_row("Stylelint", "Not started", a))
+            .child(server_row(
+                "Stylelint",
+                if self.stylelint_worker_pid().is_some() {
+                    "Running"
+                } else {
+                    "Not started"
+                },
+                a,
+            ))
             .child(div().flex().child(settings_button(
                 "settings-web-restart",
                 "Restart Web Language Servers",
@@ -101,6 +113,37 @@ impl Foundation {
                             .child(message),
                     )
                 },
+            )
+            .child(
+                div()
+                    .id("settings-stylelint-enabled")
+                    .debug_selector(|| "settings-stylelint-enabled".into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .cursor_pointer()
+                    .child(checkbox(
+                        "settings-stylelint-enabled-checkbox",
+                        if self.settings.stylelint_enabled {
+                            Check::On
+                        } else {
+                            Check::Off
+                        },
+                        true,
+                        a,
+                    ))
+                    .child("Enable Stylelint")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let enabled = !this.settings.stylelint_enabled;
+                        if let Err((title, detail)) = this.write_setting(
+                            |source| edit_stylelint_enabled(source, enabled),
+                            SettingWrite::StylelintEnabled,
+                            cx,
+                        ) {
+                            this.replace_dialog(Some(Dialog::notice(title.into(), detail)));
+                        }
+                        cx.notify();
+                    })),
             )
             .into_any_element()
     }

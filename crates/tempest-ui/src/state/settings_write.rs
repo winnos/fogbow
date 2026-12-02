@@ -122,6 +122,16 @@ pub(crate) fn edit_tailwind_unknown_class(
     Ok((edited, after))
 }
 
+pub(crate) fn edit_stylelint_enabled(
+    source: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, "stylelint.enabled", Some(enabled.to_string()))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

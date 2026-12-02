@@ -1751,8 +1751,8 @@ the candidate window follows the active field.
 | `web-status-css-ready` | Squall Light | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
 | `web-status-not-installed` | Squall Dark | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
 | `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
-| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints option. | pending-manager |
-| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints option. | pending-manager |
+| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints and Stylelint options. | pending-manager |
+| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows Restart and the checked Tailwind hints and Stylelint options. | pending-manager |
 | `web-css-structure` | Squall Dark | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-css-structure` | Squall Light | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-html-structure` | Squall Dark | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |

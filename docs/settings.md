@@ -87,6 +87,7 @@ use their defaults. For example:
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
 | `actionsOnSave.reformatWeb` | `false` | Reformat CSS, SCSS, Less and HTML with Prettier or their language server when saving with ⌘S. |
 | `tailwind.lint.unknownClass` | `"hint"` | Show hints for unknown Tailwind classes. Use `"off"` to disable the check. |
+| `stylelint.enabled` | `true` | Run the project’s Stylelint automatically for CSS, SCSS and Less. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

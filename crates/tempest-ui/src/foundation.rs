@@ -685,7 +685,12 @@ impl Foundation {
                 if self.code_style_settings_changed(&settings) {
                     self.code_style.invalidate_settings();
                 }
+                let stylelint_changed =
+                    settings.stylelint_enabled != self.settings.stylelint_enabled;
                 self.settings = settings;
+                if stylelint_changed {
+                    self.sync_stylelint(cx);
+                }
                 if tailwind_lint_changed {
                     self.sync_tailwind_unknown_classes(cx);
                 }
@@ -904,6 +909,15 @@ impl Foundation {
                         this.eslint_config_changed(cx);
                     }
                     this.code_style_config_changed(*event, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &project,
+            |this, project, _: &crate::stylelint::ConfigChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.stylelint_config_changed(cx);
                 }
             },
         )
@@ -2018,6 +2032,7 @@ impl Render for Foundation {
         self.sync_intention_bulb(cx);
         self.sync_project_errors(cx);
         self.sync_eslint(cx);
+        self.sync_stylelint(cx);
         self.sync_problems_window();
         self.sync_save_actions();
         self.sync_outline(cx);

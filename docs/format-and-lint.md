@@ -206,3 +206,22 @@ folder, the page shows why Prettier and ESLint configuration was skipped.
 During a refresh, the page marks the previous values as refreshing. It shows
 settings and defaults until the first resolution. The trailing-comma row
 identifies the TypeScript formatter’s limitation.
+
+## Stylelint
+
+In a trusted project that declares Stylelint and has a local
+`node_modules/.bin/stylelint`, Tempest lints CSS, SCSS and Less on open, on
+save and after a short pause while editing. Node.js must be on PATH. Tempest
+looks from the file's directory to the project root for the nearest
+`.stylelintrc`, `.stylelintrc.*`, `stylelint.config.*` or `stylelint` field in
+`package.json`. Stylelint applies the project's rules, custom syntax and
+ignore settings.
+
+Warnings and errors appear in the editor and in Problems with the Stylelint
+rule as their code. If Stylelint reports a `CssSyntaxError`, for example when
+SCSS needs a project-defined `customSyntax`, Tempest shows the error at the
+range Stylelint reports.
+
+Turn automatic linting off with **Enable Stylelint** in **Settings → Web
+Languages** (`stylelint.enabled`). Power Save Mode stops the worker and clears
+its diagnostics. Tempest lints open stylesheets once when Power Save ends.

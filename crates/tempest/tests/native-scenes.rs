@@ -866,3 +866,49 @@ fn signal_quit_reaps_the_tailwind_secondary_process_group() {
         "Tailwind group {group} survived SIGTERM"
     );
 }
+
+#[test]
+fn signal_quit_reaps_the_stylelint_worker_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    assert!(
+        fixture.join("node_modules/.bin/stylelint").is_file()
+            && fixture.join(".stylelintrc.json").is_file()
+            && fixture.join("styles/app.css").is_file(),
+        "Stylelint fixture is missing: run fixtures/web-sample/prepare.sh"
+    );
+    let mut scene = Scene::start_fixture("web-css-completion-live", &fixture);
+    scene.wait_ready();
+    let pid = scene
+        .log()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("tempest-scene-stylelint-worker pid=")?
+                .parse::<i32>()
+                .ok()
+        })
+        .expect("live scene must report the Stylelint worker PID");
+    let group = unsafe { libc::getpgid(pid) };
+    assert_eq!(group, pid, "Stylelint must lead its own process group");
+    scene.record_groups();
+    assert!(
+        scene.groups.contains(&group),
+        "Stylelint must belong to this app instance"
+    );
+    // A stopped worker cannot exit on app EOF alone.
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "SIGTERM: {status}\n{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "Stylelint process group {group} survived"
+    );
+}

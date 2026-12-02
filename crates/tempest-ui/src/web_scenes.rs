@@ -51,6 +51,7 @@ impl Foundation {
     pub fn web_scene_ready(&self, scene: WebScene) -> bool {
         self.web_document_ready(scene.file())
             && self.swatches_settled()
+            && self.stylelint_settled()
             && (if self.web_lsp.seeded_features {
                 self.completion_requests_settled() && self.hover_request.is_none()
             } else {

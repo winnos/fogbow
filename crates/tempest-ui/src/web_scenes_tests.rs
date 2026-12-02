@@ -76,6 +76,7 @@ fn web_language_server_scenes_paint_their_ready_surfaces_in_both_themes(cx: &mut
                     "settings-web-server-Tailwind CSS",
                     "settings-web-server-Stylelint",
                     "settings-tailwind-unknown-class",
+                    "settings-stylelint-enabled",
                 ][..],
             ),
         ] {

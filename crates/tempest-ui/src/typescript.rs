@@ -17,6 +17,7 @@ pub(crate) enum SettingWrite {
     TypeScriptVersion,
     ServerMemory,
     TailwindUnknownClass,
+    StylelintEnabled,
 }
 
 impl Foundation {
@@ -113,6 +114,8 @@ impl Foundation {
                             "Finish saving the settings tab before changing the TypeScript memory limit.",
                         SettingWrite::TailwindUnknownClass =>
                             "Finish saving the settings tab before changing Tailwind hints.",
+                        SettingWrite::StylelintEnabled =>
+                            "Finish saving the settings tab before changing Stylelint.",
                     }.into(),
                 ));
             }
@@ -154,6 +157,10 @@ impl Foundation {
                     SettingWrite::TailwindUnknownClass => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Toggle Tailwind hints again to use the current settings."
+                    }
+                    SettingWrite::StylelintEnabled => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Stylelint again to use the current settings."
                     }
                 }
                 .to_owned();
