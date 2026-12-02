@@ -2160,6 +2160,8 @@ impl Render for Foundation {
             "Tempest Find"
         } else if self.focus.owns(FocusRegion::Tree) && !context.dialog_open {
             "Tempest ProjectTree"
+        } else if self.focus.owns(FocusRegion::NavigationBar) && !context.dialog_open {
+            "Tempest NavigationBar"
         } else {
             "Tempest"
         };
@@ -2768,6 +2770,16 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(
+                ActionId::JumpToNavigationBar.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::JumpToNavigationBar, window, cx| {
+                            this.jump_to_navigation_bar(window, cx);
+                        },
+                    ))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3038,6 +3050,10 @@ impl Render for Foundation {
                         }
                     }
                     window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.focused_navigation_bar_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

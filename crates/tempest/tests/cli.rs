@@ -62,6 +62,11 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let keyboard_scene = b"navigation-bar-focused\n";
+    assert!(output.stdout.ends_with(keyboard_scene));
+    output
+        .stdout
+        .truncate(output.stdout.len() - keyboard_scene.len());
     let navigation_bar_scenes =
         b"navigation-bar\nnavigation-bar-dropdown\nnavigation-bar-filter-telex\n";
     assert!(output.stdout.ends_with(navigation_bar_scenes));

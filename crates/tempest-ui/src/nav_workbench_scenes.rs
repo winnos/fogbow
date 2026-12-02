@@ -51,6 +51,13 @@ impl Foundation {
             | NavWorkbenchScene::NavigationBarFilterTelex => {
                 self.arrange_navigation_bar_scene(kind, window, cx);
             }
+            NavWorkbenchScene::NavigationBarFocused => {
+                self.arrange_navigation_bar_scene(NavWorkbenchScene::NavigationBar, window, cx);
+                if self.navigation_bar_scene_ready(NavWorkbenchScene::NavigationBar) {
+                    self.jump_to_navigation_bar(window, cx);
+                    self.hold_scene_caret(cx);
+                }
+            }
         }
     }
 
@@ -108,6 +115,14 @@ impl Foundation {
             NavWorkbenchScene::NavigationBar
             | NavWorkbenchScene::NavigationBarDropdown
             | NavWorkbenchScene::NavigationBarFilterTelex => self.navigation_bar_scene_ready(kind),
+            NavWorkbenchScene::NavigationBarFocused => {
+                use crate::state::navigation_bar::Target;
+                let crumbs = self.navigation_crumbs();
+                self.navigation_bar_scene_ready(NavWorkbenchScene::NavigationBar)
+                    && self
+                        .focused_navigation_crumb(crumbs.len())
+                        .is_some_and(|index| matches!(crumbs[index].target, Target::File(_)))
+            }
         }
     }
 

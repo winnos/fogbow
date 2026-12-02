@@ -3572,6 +3572,16 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::NavigationBarFilterTelex),
         ],
     },
+    Scene {
+        name: "navigation-bar-focused",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBarFocused),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4469,6 +4479,7 @@ pub enum NavWorkbenchScene {
     NavigationBar,
     NavigationBarDropdown,
     NavigationBarFilterTelex,
+    NavigationBarFocused,
 }
 
 #[cfg(test)]

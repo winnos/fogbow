@@ -1917,3 +1917,10 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `navigation-bar-dropdown` | Squall Light | The popup sits below the file crumb and highlights the active file across the full row. | pending-manager |
 | `navigation-bar-filter-telex` | Squall Dark | The filter shows the underlined Telex mark and the list responds to the visible query. | pending-manager |
 | `navigation-bar-filter-telex` | Squall Light | The filter shows the underlined Telex mark and the list responds to the visible query. | pending-manager |
+
+### Navigation Bar keyboard focus
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `navigation-bar-focused` | Squall Dark | The current file crumb has the focus highlight. The project, folder and symbol crumbs remain visible. | pending-manager |
+| `navigation-bar-focused` | Squall Light | The current file crumb has the focus highlight. The project, folder and symbol crumbs remain visible. | pending-manager |

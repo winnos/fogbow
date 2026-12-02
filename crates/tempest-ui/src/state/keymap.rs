@@ -1093,3 +1093,30 @@ fn bookmark_keymap_binds_picker_list_and_digit_jumps() {
         assert!(passthrough.iter().any(|stroke| stroke.keystroke() == key));
     }
 }
+
+#[cfg(test)]
+#[test]
+fn navigation_bar_keymap_allows_the_document_start_shortcut_to_be_rebound() {
+    let defaults = Keymap::default();
+    let jump = ActionId::JumpToNavigationBar;
+    let start = ActionId::MoveToDocumentStart;
+    assert_eq!(
+        defaults.effective_shortcut(jump).unwrap().keystroke(),
+        "alt-home"
+    );
+    assert_eq!(
+        defaults.effective_shortcut(start).unwrap().keystroke(),
+        "cmd-up"
+    );
+
+    let custom = load(
+        &defaults,
+        Some(r#"[{"key":"cmd-up","action":"JumpToNavigationBar"}]"#),
+    )
+    .unwrap();
+    assert_eq!(
+        custom.effective_shortcut(jump).unwrap().keystroke(),
+        "cmd-up"
+    );
+    assert!(custom.effective_shortcut(start).is_none());
+}

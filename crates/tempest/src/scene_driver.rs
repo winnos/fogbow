@@ -1428,6 +1428,7 @@ fn nav_workbench_trusted(kind: Option<tempest_ui::state::scenes::NavWorkbenchSce
     matches!(
         kind,
         Some(NavigationBar | NavigationBarDropdown | NavigationBarFilterTelex)
+            | Some(NavigationBarFocused)
     )
 }
 
@@ -3559,6 +3560,7 @@ mod tests {
             ("navigation-bar", NavigationBar),
             ("navigation-bar-dropdown", NavigationBarDropdown),
             ("navigation-bar-filter-telex", NavigationBarFilterTelex),
+            ("navigation-bar-focused", NavigationBarFocused),
         ] {
             let scene = find(name).unwrap();
             assert!(scene.tree_required);

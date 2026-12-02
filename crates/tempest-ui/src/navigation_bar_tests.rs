@@ -8,7 +8,9 @@ use crate::{
     foundation::Foundation,
     outline_tests::Harness,
     owned_popup::Owned,
-    state::{actions::ActionId, dock::ToolWindowId, navigation_bar::Target, settings},
+    state::{
+        actions::ActionId, dock::ToolWindowId, focus::FocusRegion, navigation_bar::Target, settings,
+    },
     theme_adapter::ThemeAdapter,
 };
 
@@ -227,6 +229,63 @@ fn the_stress_folder_builds_only_visible_rows(cx: &mut TestAppContext) {
     assert!(work.visual.debug_bounds("navigation-entry-0").is_none());
 }
 
+#[gpui::test]
+fn keyboard_focus_starts_on_the_file_and_down_opens_the_focused_folder(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let folder = work.root.join("nested");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("notes.txt");
+    fs::copy(&work.path, &file).unwrap();
+    let root = work.root.clone();
+    work.update(|view, _, cx| view.open_project(root, cx));
+    work.open(&file);
+    toggle(&mut work);
+
+    work.keys("alt-home");
+    work.read(|view, _| assert_eq!(view.focused_navigation_crumb(3), Some(2)));
+    work.keys("left left left");
+    work.read(|view, _| assert_eq!(view.focused_navigation_crumb(3), Some(0)));
+    work.keys("right down");
+    work.read(|view, _| {
+        assert!(view.navigation_dropdown_ready());
+        assert_eq!(selected_label(view), "nested");
+        assert!(view.focus.owns(FocusRegion::Query));
+    });
+    work.keys("escape");
+    work.read(|view, _| assert!(view.editor_focused()));
+    assert!(work.visual.debug_bounds("navigation-bar").is_some());
+}
+
+#[gpui::test]
+fn escape_hides_the_temporary_bar_and_preserves_the_editor_caret(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    work.caret(2);
+    let head = |view: &Foundation| view.documents.active().unwrap().selections.selections[0].head;
+    let before = work.read(|view, _| head(view));
+    assert!(before > 0);
+
+    work.keys("alt-home");
+    assert!(work.visual.debug_bounds("navigation-bar").is_some());
+    work.read(|view, _| {
+        assert!(view.focus.owns(FocusRegion::NavigationBar));
+        assert_eq!(view.focused_navigation_crumb(2), Some(1));
+        assert!(!view.settings.navigation_bar_enabled);
+    });
+    work.keys("escape");
+    assert!(work.visual.debug_bounds("navigation-bar").is_none());
+    work.read(|view, _| {
+        assert!(view.editor_focused());
+        assert_eq!(head(view), before);
+    });
+
+    work.keys("cmd-up");
+    work.read(|view, _| {
+        assert!(view.editor_focused());
+        assert_eq!(head(view), 0);
+    });
+    assert!(work.visual.debug_bounds("navigation-bar").is_none());
+}
+
 const MARK: &str = "tiếng";
 
 fn composing(cx: &mut TestAppContext) -> Workbench {
@@ -235,8 +294,14 @@ fn composing(cx: &mut TestAppContext) -> Workbench {
     fs::write(&sibling, "matched by the composition").unwrap();
     let root = work.root.clone();
     work.update(|view, _, cx| view.open_project(root, cx));
-    toggle(&mut work);
-    click(&mut work, "navigation-crumb-1");
+    work.keys("alt-home");
+    work.keys("enter");
+    work.read(|view, _| {
+        assert!(view.navigation_dropdown_ready());
+        assert_eq!(selected_label(view), "notes.txt");
+        assert!(!view.settings.navigation_bar_enabled);
+    });
+    assert!(work.visual.debug_bounds("navigation-bar").is_some());
     work.update(|view, window, cx| {
         view.replace_and_mark_text_in_range(None, MARK, None, window, cx)
     });
@@ -274,6 +339,8 @@ fn telex_enter_commits_without_opening_the_selected_file(cx: &mut TestAppContext
     });
     work.keys("enter");
     assert_ne!(work.id(), document);
+    work.read(|view, _| assert!(view.editor_focused()));
+    assert!(work.visual.debug_bounds("navigation-bar").is_none());
 }
 
 #[gpui::test]
@@ -286,7 +353,11 @@ fn telex_escape_clears_the_mark_before_closing(cx: &mut TestAppContext) {
         assert_eq!(view.popup.as_ref().unwrap().state.query(), "");
     });
     work.keys("escape");
-    work.read(|view, _| assert!(view.popup.is_none()));
+    work.read(|view, _| {
+        assert!(view.popup.is_none());
+        assert!(view.editor_focused());
+    });
+    assert!(work.visual.debug_bounds("navigation-bar").is_none());
 }
 
 #[gpui::test]

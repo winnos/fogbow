@@ -309,6 +309,7 @@ macro_rules! action_table {
             Bookmarks, "Bookmarks", "Bookmarks", None, key("2", CMD), 6, Some(always), true;
             TodoWindow, "TodoWindow", "TODO", None, None, 6, Some(always), true;
             ToggleNavigationBar, "ToggleNavigationBar", "Navigation Bar", None, None, 6, Some(always), true;
+            JumpToNavigationBar, "JumpToNavigationBar", "Jump to Navigation Bar", None, key("home", ALT), 6, Some(|context| context.has_project && !context.text_field_target), true;
         }
     };
 }

@@ -9,7 +9,8 @@ use crate::{
     popup::highlight,
     state::{
         documents::DocumentId,
-        navigation_bar::{self, Crumb, Folder, Target, Trail},
+        focus::FocusRegion,
+        navigation_bar::{self, Crumb, Folder, KeyboardFocus, Target, Trail},
         popup::{Effect, Popup},
         tree::filter_entries,
     },
@@ -20,6 +21,7 @@ use crate::{
 pub(crate) struct NavigationBar {
     bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     pub(crate) dropdown: Option<Dropdown>,
+    keyboard: KeyboardFocus,
     #[cfg(test)]
     pub(crate) rows_built: std::cell::Cell<usize>,
 }
@@ -50,9 +52,60 @@ impl Foundation {
     }
 
     pub(crate) fn navigation_bar_needs_outline(&self) -> bool {
-        self.settings.navigation_bar_enabled
-            && self.project_root.is_some()
-            && self.symbol_crumbs_available()
+        self.navigation_bar_shown() && self.project_root.is_some() && self.symbol_crumbs_available()
+    }
+
+    fn navigation_bar_shown(&self) -> bool {
+        self.settings.navigation_bar_enabled || self.navigation_bar.keyboard.temporary
+    }
+
+    pub(crate) fn focused_navigation_crumb(&self, count: usize) -> Option<usize> {
+        if !self.focus.owns(FocusRegion::NavigationBar) {
+            return None;
+        }
+        self.navigation_bar.keyboard.selected(count)
+    }
+
+    pub(crate) fn jump_to_navigation_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_root.is_none() {
+            return;
+        }
+        self.clear_menu(cx);
+        self.close_signature();
+        self.close_completion();
+        self.restore_editor_from_dock(cx);
+        self.navigation_bar.keyboard = KeyboardFocus::start(
+            &self.navigation_crumbs(),
+            !self.settings.navigation_bar_enabled,
+        );
+        self.focus_region(FocusRegion::NavigationBar, window, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    pub(crate) fn focused_navigation_bar_key(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.focus.owns(FocusRegion::NavigationBar) || key.modifiers.modified() {
+            return false;
+        }
+        let count = self.navigation_crumbs().len();
+        match key.key.as_str() {
+            "left" | "right" => {
+                self.navigation_bar.keyboard.step(count, key.key == "left");
+                cx.notify();
+            }
+            "down" | "enter" => {
+                if let Some(index) = self.focused_navigation_crumb(count) {
+                    self.open_navigation_crumb(index, window, cx);
+                }
+            }
+            "escape" => self.focus_editor(window, cx),
+            _ => return false,
+        }
+        true
     }
 
     pub(crate) fn navigation_crumbs(&self) -> Vec<Crumb> {
@@ -81,7 +134,7 @@ impl Foundation {
     }
 
     pub(crate) fn navigation_bar(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<Div> {
-        if !self.settings.navigation_bar_enabled || self.dock.maximized() {
+        if !self.navigation_bar_shown() || self.dock.maximized() {
             return None;
         }
         let crumbs = self.navigation_crumbs();
@@ -90,6 +143,7 @@ impl Foundation {
         }
         let s = &a.scales;
         let c = &a.theme.color;
+        let focused = self.focused_navigation_crumb(crumbs.len());
         let mut bar = div()
             .debug_selector(|| "navigation-bar".into())
             .h(length(s.metric.navigation_bar_height))
@@ -131,6 +185,10 @@ impl Foundation {
                     .px(length(s.space.step_2))
                     .cursor_pointer()
                     .hover(|el| el.bg(color(c.fill_hover)).text_color(color(c.text_primary)))
+                    .when(focused == Some(index), |el| {
+                        el.bg(color(c.fill_selected))
+                            .text_color(color(c.text_primary))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_navigation_crumb(index, window, cx);
                     }))
@@ -304,11 +362,21 @@ impl Foundation {
                 self.project_root.as_ref() != Some(&dropdown.root)
                     || self.documents.active != dropdown.document
             })
-            || !self.settings.navigation_bar_enabled
+            || !self.navigation_bar_shown()
             || self.dock.maximized()
         {
             self.close_popup(window, cx);
             self.navigation_bar.dropdown = None;
+        }
+        if self.focus.owns(FocusRegion::NavigationBar)
+            && (!self.navigation_bar_shown() || self.project_root.is_none())
+        {
+            self.focus_editor(window, cx);
+        }
+        if !self.focus.owns(FocusRegion::NavigationBar)
+            && !matches!(self.owned_popup(), Some(Owned::NavigationBar))
+        {
+            self.navigation_bar.keyboard = KeyboardFocus::default();
         }
     }
 

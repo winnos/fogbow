@@ -915,6 +915,7 @@ fn enabled_rule_table() {
                 .chain([DebugAttach])
                 .chain([TogglePowerSave])
                 .chain([TypeScriptServerMenu])
+                .chain([JumpToNavigationBar])
                 .collect(),
         ),
         (
@@ -1227,6 +1228,7 @@ fn enabled_rule_table() {
                 .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .chain([DebugAttach, TogglePowerSave, RefreshProjectErrors])
                 .chain([TypeScriptServerMenu])
+                .chain([JumpToNavigationBar])
                 .collect(),
         ),
         (
@@ -1408,6 +1410,7 @@ fn enabled_rule_table() {
             JumpToBookmark7,
             JumpToBookmark8,
             JumpToBookmark9,
+            JumpToNavigationBar,
         ]))
         .copied()
         .collect()
@@ -1800,6 +1803,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
+        JumpToNavigationBar,
     ]
     .into_iter()
     .collect();

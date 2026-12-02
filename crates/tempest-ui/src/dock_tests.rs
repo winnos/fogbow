@@ -91,6 +91,7 @@ fn shift_escape_hides_the_bottom_dock_from_dock_editor_and_find_focus(cx: &mut T
             FocusRegion::Editor => v.simulate_keystrokes("escape"),
             FocusRegion::Find => v.simulate_keystrokes("cmd-f"),
             FocusRegion::Tree | FocusRegion::Query => unreachable!(),
+            FocusRegion::NavigationBar => unreachable!(),
         }
         owner.read_with(&v, |view, _| assert!(view.focus.owns(region)));
         v.simulate_keystrokes("shift-escape");

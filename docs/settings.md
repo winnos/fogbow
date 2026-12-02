@@ -547,6 +547,7 @@ expanded when recent projects are available.
 | `Bookmarks` | Bookmarks | `cmd-2` | Built |
 | `TodoWindow` | TODO | Unbound | Built |
 | `ToggleNavigationBar` | Navigation Bar | Unbound | Built |
+| `JumpToNavigationBar` | Jump to Navigation Bar | `alt-home` | Built |
 
 <!-- /actions -->
 
@@ -1024,3 +1025,22 @@ To add the same pattern in `settings.json`, enter
 An invalid expression shows an error and leaves the saved settings intact.
 The TODO window rescans after a pattern change. Power Save Mode queues the
 rescan until analysis resumes.
+
+## Navigation Bar
+
+Choose **View → Navigation Bar** to keep the bar visible. Press ⌥Home to focus
+the current file crumb. On a Mac laptop, press fn⌥←. When the bar is off, the
+shortcut shows it temporarily and hides it after you choose a file or symbol or
+press Escape.
+
+Use ← and → to move between crumbs, then press ↓ or Enter to open a dropdown.
+Type to filter, use ↑ and ↓ to select an entry, and press Enter to open it. Use → to
+enter a folder and ← to return to its parent listing. Escape returns focus to the
+editor.
+
+⌘↑ moves to the start of the document by default. To use the JetBrains macOS
+shortcut for the Navigation Bar, add this entry to the `keymap.json` array.
+
+```json
+{"key":"cmd-up","action":"JumpToNavigationBar"}
+```

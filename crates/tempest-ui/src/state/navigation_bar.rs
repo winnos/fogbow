@@ -39,6 +39,36 @@ impl Crumb {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct KeyboardFocus {
+    index: usize,
+    pub temporary: bool,
+}
+
+impl KeyboardFocus {
+    pub fn start(crumbs: &[Crumb], temporary: bool) -> Self {
+        let index = crumbs
+            .iter()
+            .position(|crumb| matches!(crumb.target, Target::File(_)))
+            .unwrap_or(0);
+        Self { index, temporary }
+    }
+
+    pub fn selected(&self, count: usize) -> Option<usize> {
+        count.checked_sub(1).map(|last| self.index.min(last))
+    }
+
+    pub fn step(&mut self, count: usize, left: bool) {
+        if let Some(index) = self.selected(count) {
+            self.index = if left {
+                index.saturating_sub(1)
+            } else {
+                (index + 1).min(count - 1)
+            };
+        }
+    }
+}
+
 pub(crate) fn crumbs(
     root: &Path,
     canonical_root: Option<&Path>,
@@ -230,5 +260,33 @@ mod tests {
             Some(Path::new("src/nested"))
         );
         assert!(!trail.back());
+    }
+
+    #[test]
+    fn keyboard_traversal_starts_on_the_file_and_clamps_at_both_ends() {
+        let mut crumbs = crumbs(
+            Path::new("/project"),
+            None,
+            Some(Path::new("/project/src/a.ts")),
+        );
+        crumbs.push(Crumb {
+            label: "symbol".into(),
+            target: Target::Symbol {
+                node: 0,
+                version: 0,
+                generation: 0,
+            },
+        });
+        let mut focus = KeyboardFocus::start(&crumbs, true);
+        assert_eq!(focus.selected(crumbs.len()), Some(2));
+        focus.step(crumbs.len(), false);
+        focus.step(crumbs.len(), false);
+        assert_eq!(focus.selected(crumbs.len()), Some(3));
+        assert_eq!(focus.selected(1), Some(0));
+        for _ in 0..crumbs.len() {
+            focus.step(crumbs.len(), true);
+        }
+        assert_eq!(focus.selected(crumbs.len()), Some(0));
+        assert_eq!(focus.selected(0), None);
     }
 }
