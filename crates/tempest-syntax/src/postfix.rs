@@ -26,6 +26,9 @@ pub struct Candidate {
 pub struct Context {
     pub candidates: Vec<Candidate>,
     pub whole_statement: bool,
+    pub return_allowed: bool,
+    pub unbraced_body: bool,
+    pub would_capture_else: bool,
     pub await_allowed: bool,
     pub object_entry: bool,
 }
@@ -117,7 +120,7 @@ fn member_context(dot: Node<'_>, object_entry: bool) -> Option<Context> {
     let mut candidates = Vec::new();
     let mut node = member;
     let end = member.end_byte();
-    let mut whole_statement = false;
+    let mut statement = None;
     loop {
         let parent = node.parent()?;
         let expression = if node == member { object } else { node };
@@ -135,7 +138,7 @@ fn member_context(dot: Node<'_>, object_entry: bool) -> Option<Context> {
             },
         });
         if parent.kind() == "expression_statement" {
-            whole_statement = true;
+            statement = Some(parent);
         }
         if parent.end_byte() != end || !enclosing_expression(parent) {
             break;
@@ -145,10 +148,58 @@ fn member_context(dot: Node<'_>, object_entry: bool) -> Option<Context> {
 
     Some(Context {
         candidates,
-        whole_statement,
+        whole_statement: statement.is_some(),
+        return_allowed: statement.is_some_and(return_allowed),
+        unbraced_body: statement
+            .and_then(|node| node.parent())
+            .is_some_and(unbraced_body),
+        would_capture_else: statement.is_some_and(would_capture_else),
         await_allowed: await_allowed(member),
         object_entry,
     })
+}
+
+fn return_allowed(statement: Node<'_>) -> bool {
+    for parent in std::iter::successors(statement.parent(), Node::parent) {
+        if crate::scope::function(parent) {
+            return true;
+        }
+        if matches!(parent.kind(), "class_body" | "internal_module" | "module") {
+            break;
+        }
+    }
+    false
+}
+
+fn unbraced_body(parent: Node<'_>) -> bool {
+    matches!(
+        parent.kind(),
+        "if_statement"
+            | "else_clause"
+            | "for_statement"
+            | "for_in_statement"
+            | "while_statement"
+            | "do_statement"
+    )
+}
+
+fn would_capture_else(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "if_statement" if parent.child_by_field_name("consequence") == Some(node) => {
+                if parent.child_by_field_name("alternative").is_some() {
+                    return true;
+                }
+            }
+            "if_statement" | "else_clause" => {}
+            "for_statement" | "for_in_statement" | "while_statement" | "with_statement"
+            | "labeled_statement"
+                if parent.child_by_field_name("body") == Some(node) => {}
+            _ => break,
+        }
+        node = parent;
+    }
+    false
 }
 
 fn enclosing_expression(node: Node<'_>) -> bool {

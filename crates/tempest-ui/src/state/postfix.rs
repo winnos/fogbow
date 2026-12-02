@@ -11,6 +11,9 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rule {
     Statement,
+    Return,
+    Declaration,
+    Conditional,
     Expression,
     Await,
     Constructor,
@@ -29,7 +32,10 @@ pub struct Template {
 
 impl Template {
     pub fn statement(&self) -> bool {
-        self.rule == Rule::Statement
+        matches!(
+            self.rule,
+            Rule::Statement | Rule::Return | Rule::Declaration | Rule::Conditional
+        )
     }
 
     pub fn applicable<'a>(
@@ -45,8 +51,15 @@ impl Template {
                 (!self.ts_only || typescript)
                     && (!context.object_entry || self.rule == Rule::Spread)
                     && match self.rule {
-                        Rule::Statement => {
-                            context.whole_statement && *index + 1 == context.candidates.len()
+                        Rule::Statement | Rule::Return | Rule::Declaration | Rule::Conditional => {
+                            context.whole_statement
+                                && *index + 1 == context.candidates.len()
+                                && match self.rule {
+                                    Rule::Return => context.return_allowed,
+                                    Rule::Declaration => !context.unbraced_body,
+                                    Rule::Conditional => !context.would_capture_else,
+                                    _ => true,
+                                }
                         }
                         Rule::Expression => true,
                         Rule::Await => context.await_allowed,
@@ -82,7 +95,7 @@ pub const TEMPLATES: &[Template] = &[
         "Wrap in an if statement",
         "ready.if → if (ready) { … }",
         "if ($EXPR$) {\n\t$0\n}",
-        Statement
+        Conditional
     ),
     template!(
         "not",
@@ -111,21 +124,21 @@ pub const TEMPLATES: &[Template] = &[
         "Declare a constant",
         "result.const → const value = result;",
         "const ${1:value} = $EXPR$;$0",
-        Statement
+        Declaration
     ),
     template!(
         "let",
         "Declare a block-scoped variable",
         "result.let → let value = result;",
         "let ${1:value} = $EXPR$;$0",
-        Statement
+        Declaration
     ),
     template!(
         "return",
         "Return the expression",
         "result.return → return result;",
         "return $EXPR$;$0",
-        Statement
+        Return
     ),
     template!(
         "log",
@@ -162,7 +175,7 @@ pub const TEMPLATES: &[Template] = &[
         "Check for a non-null value",
         "user.notnull → if (user !== null) { … }",
         "if ($EXPR$ !== null) {\n\t$0\n}",
-        Statement,
+        Conditional,
         grouped
     ),
     template!(
@@ -170,7 +183,7 @@ pub const TEMPLATES: &[Template] = &[
         "Check for null",
         "user.null → if (user === null) { … }",
         "if ($EXPR$ === null) {\n\t$0\n}",
-        Statement,
+        Conditional,
         grouped
     ),
     template!(
@@ -178,7 +191,7 @@ pub const TEMPLATES: &[Template] = &[
         "Check for undefined",
         "user.undefined → if (user === undefined) { … }",
         "if ($EXPR$ === undefined) {\n\t$0\n}",
-        Statement,
+        Conditional,
         grouped
     ),
     template!(
@@ -186,7 +199,7 @@ pub const TEMPLATES: &[Template] = &[
         "Wrap in a negated if statement",
         "ready.else → if (!ready) { … }",
         "if (!$EXPR$) {\n\t$0\n}",
-        Statement,
+        Conditional,
         grouped
     ),
     template!(
@@ -209,7 +222,7 @@ pub const TEMPLATES: &[Template] = &[
         "Declare a function-scoped variable",
         "result.var → var value = result;",
         "var ${1:value} = $EXPR$;$0",
-        Statement
+        Declaration
     ),
     template!(
         "arg",
@@ -404,6 +417,88 @@ mod tests {
             },
         ))
         .text
+    }
+
+    #[test]
+    fn postfix_excludes_return_outside_functions() {
+        assert!(
+            TEMPLATES
+                .iter()
+                .find(|item| item.key == "return")
+                .unwrap()
+                .applicable(&at("export {}; value.return;"), true)
+                .next()
+                .is_none()
+        );
+        assert!(
+            TEMPLATES
+                .iter()
+                .find(|item| item.key == "return")
+                .unwrap()
+                .applicable(&at("function f() { value.return; }"), true)
+                .next()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn postfix_excludes_declarations_in_unbraced_bodies() {
+        for source in [
+            "if (ready) value.const;",
+            "if (ready) ok(); else value.let;",
+            "for (;;) value.var;",
+            "while (ready) value.const;",
+            "do value.const; while (ready);",
+            "for (const item of items) value.let;",
+        ] {
+            for template in TEMPLATES
+                .iter()
+                .filter(|item| matches!(item.key, "const" | "let" | "var"))
+            {
+                assert!(
+                    template.applicable(&at(source), true).next().is_none(),
+                    "{source} .{}",
+                    template.key
+                );
+            }
+        }
+        assert!(
+            TEMPLATES
+                .iter()
+                .find(|item| item.key == "const")
+                .unwrap()
+                .applicable(&at("if (ready) { value.const; }"), true)
+                .next()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn postfix_excludes_conditionals_that_would_capture_an_else() {
+        for source in [
+            "if (ready) value.if; else recover();",
+            "if (ready) while (working) value.if; else recover();",
+        ] {
+            for template in TEMPLATES
+                .iter()
+                .filter(|item| matches!(item.key, "if" | "notnull" | "else"))
+            {
+                assert!(
+                    template.applicable(&at(source), true).next().is_none(),
+                    "{source} .{}",
+                    template.key
+                );
+            }
+        }
+        assert!(
+            TEMPLATES
+                .iter()
+                .find(|item| item.key == "if")
+                .unwrap()
+                .applicable(&at("if (ready) value.if;"), true)
+                .next()
+                .is_some()
+        );
     }
 
     #[test]
