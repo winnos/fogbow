@@ -491,6 +491,7 @@ pub struct FieldExpression {
     pub occurrences: Vec<FieldOccurrence>,
     pub hover: Option<Name>,
     pub local: bool,
+    pub constructor_shadows: bool,
     pub requires_current_method: bool,
 }
 
@@ -532,13 +533,30 @@ pub fn field_expression(
         return None;
     }
     let range = expression.byte_range();
-    let local = crate::scope::free_identifiers(tree, buffer, range.clone())
-        .iter()
-        .any(|id| {
-            matches!(
-                id.binding,
-                crate::scope::Binding::Local | crate::scope::Binding::Parameter
-            ) || (id.name == "arguments" && id.binding == crate::scope::Binding::Global)
+    let references = crate::scope::value_references(tree, buffer, class.range.clone(), true);
+    let free = external_bindings(&references, &range).collect::<Vec<_>>();
+    let local = free.iter().any(|id| {
+        matches!(
+            id.binding,
+            crate::scope::Binding::Local | crate::scope::Binding::Parameter
+        ) || (id.name == "arguments" && id.binding == crate::scope::Binding::Global)
+    });
+    let constructor_shadows = !local
+        && !free.is_empty()
+        && class.constructor().is_some_and(|constructor| {
+            let Some(body) = &constructor.body else {
+                return false;
+            };
+            let Some(method) = root
+                .named_descendant_for_byte_range(body.start, body.end)
+                .and_then(|block| block.parent())
+            else {
+                return false;
+            };
+            let names = crate::scope::function_parameter_bindings(method, buffer);
+            let locals = crate::scope::function_body_bindings(method, buffer);
+            free.iter()
+                .any(|id| names.contains(&id.name) || locals.contains(&id.name))
         });
     let static_context = class.members[member].modifiers.is_static;
     let key = expression_tokens(expression, buffer);
@@ -559,7 +577,10 @@ pub fn field_expression(
             let valid = candidate.kind() == expression.kind()
                 && value_expression(candidate)
                 && expression_member(&class, candidate) == Some(index)
-                && expression_tokens(candidate, buffer) == key;
+                && expression_tokens(candidate, buffer) == key
+                && external_bindings(&references, &candidate.byte_range())
+                    .map(|id| (&id.name, &id.declaration))
+                    .eq(free.iter().map(|id| (&id.name, &id.declaration)));
             if valid {
                 occurrences.push(FieldOccurrence {
                     range: candidate.byte_range(),
@@ -596,7 +617,22 @@ pub fn field_expression(
         occurrences,
         hover,
         local,
+        constructor_shadows,
         requires_current_method: requires_method(expression),
+    })
+}
+
+fn external_bindings<'a>(
+    references: &'a [crate::scope::FreeIdentifier],
+    range: &Range<usize>,
+) -> impl Iterator<Item = &'a crate::scope::FreeIdentifier> {
+    let start = references.partition_point(|id| id.range.start < range.start);
+    let end = start + references[start..].partition_point(|id| id.range.end <= range.end);
+    let range = range.clone();
+    references[start..end].iter().filter(move |id| {
+        id.declaration
+            .as_ref()
+            .is_none_or(|name| !within(&range, name))
     })
 }
 

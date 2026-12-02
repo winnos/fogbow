@@ -243,6 +243,8 @@ pub fn rules(context: &Context, occurrences: Occurrences, has_type: bool) -> Ava
         && class.extends.first().is_some_and(|base| base.computed))
     {
         Some("Constructor cannot be generated")
+    } else if context.field.constructor_shadows {
+        Some("Constructor shadows a name used by the expression")
     } else {
         field
     };
@@ -541,6 +543,38 @@ mod tests {
             name
         );
         buffer.serialize()
+    }
+
+    #[test]
+    fn all_occurrences_exclude_shadowed_reads() {
+        let source = "const amount = 1; class A { a() { return amount; } b() { const amount = 2; return amount; } c() { return amount; } }";
+        let context = setup(source, "amount;", false);
+        assert_eq!(context.field.occurrences.len(), 2);
+        let text = apply(
+            &context,
+            Options {
+                occurrences: Occurrences::All(2),
+                ..context.options()
+            },
+            None,
+        );
+        assert!(text.contains("b() { const amount = 2; return amount; }"));
+        assert_eq!(text.matches("return this.amount;").count(), 2);
+    }
+
+    #[test]
+    fn constructor_is_disabled_when_it_shadows_an_expression_binding() {
+        for constructor in [
+            "constructor(amount) {}",
+            "constructor() { const amount = 2; }",
+        ] {
+            let source =
+                format!("const amount = 1; class A {{ {constructor} a() {{ return amount; }} }}");
+            let context = setup(&source, "amount;", false);
+            let availability = rules(&context, Occurrences::This, false);
+            assert!(availability.init(Init::Constructor).is_some());
+            assert!(availability.init(Init::Field).is_none());
+        }
     }
 
     #[test]

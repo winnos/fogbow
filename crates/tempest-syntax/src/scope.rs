@@ -266,6 +266,18 @@ fn bindings<'tree>(node: Node<'tree>, record: &mut impl FnMut(Node<'tree>)) {
     }
 }
 
+pub(crate) fn function_parameter_bindings(function: Node<'_>, buffer: &Buffer) -> Vec<String> {
+    let mut names = Vec::new();
+    declare(function, &mut |name, _, binding| {
+        if binding == Binding::Parameter
+            && let Ok(text) = buffer.slice(name.byte_range())
+        {
+            names.push(text.to_string());
+        }
+    });
+    names
+}
+
 pub(crate) fn function_body_bindings(function: Node<'_>, buffer: &Buffer) -> Vec<String> {
     let Some(body) = function.child_by_field_name("body") else {
         return Vec::new();
