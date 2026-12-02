@@ -1503,6 +1503,38 @@ fn delete_restores_the_trashed_file_and_replays_as_one_history_entry() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn delete_undo_restores_permissions_when_the_trash_item_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new();
+    let path = project.write("private.ts", b"export const unused = 1;\n");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut docs = Documents::default();
+    let mut plan = project.resolve(Vec::new());
+    plan.push_delete(&path, &Sources::default()).unwrap();
+    let entry = Application::apply(plan, &mut docs, NOW).unwrap();
+    let trashed = entry.resources[0]
+        .deleted
+        .as_ref()
+        .unwrap()
+        .trashed
+        .as_ref()
+        .unwrap();
+    fs::remove_file(trashed).unwrap();
+    let mut history = WorkspaceHistory::default();
+    history.record(entry);
+    history
+        .replay(&mut docs, Direction::Undo, false, NOW)
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"export const unused = 1;\n");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
 fn delete_refuses_dirty_tabs_both_when_planning_and_when_applying() {
     let project = Project::new();
     let path = project.write("dirty.ts", b"before");

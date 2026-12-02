@@ -36,7 +36,7 @@ pub struct EditPlan {
     pub(super) tree_copy: Option<TreeCopy>,
     pub(super) resource_confirmations: Vec<Conflict>,
     pub(super) restore_bytes: HashMap<PathBuf, Arc<[u8]>>,
-    pub(super) deletions: HashMap<PathBuf, (Stamp, Arc<[u8]>)>,
+    pub(super) deletions: HashMap<PathBuf, Deletion>,
 }
 
 #[derive(Clone, Debug)]
@@ -1330,6 +1330,13 @@ pub(crate) struct DeleteBaseline {
     stamp: Stamp,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct Deletion {
+    pub stamp: Stamp,
+    pub bytes: Arc<[u8]>,
+    pub permissions: fs::Permissions,
+}
+
 impl DeleteBaseline {
     pub(crate) fn capture(root: &Path, path: &Path) -> Result<Self, Conflict> {
         let reject = |reason: io::Error| Conflict::blocking(path, reason);
@@ -1390,12 +1397,19 @@ impl EditPlan {
                 "File operations have overlapping paths",
             ));
         }
-        let remaining = self.deletions.values().fold(MAX_BYTES, |left, (_, bytes)| {
-            left.saturating_sub(bytes.len())
+        let remaining = self.deletions.values().fold(MAX_BYTES, |left, deletion| {
+            left.saturating_sub(deletion.bytes.len())
         });
         let bytes = read_bytes(&target, remaining as u64).map_err(reject)?;
         existing_at(&target, &stamp).map_err(reject)?;
-        self.deletions.insert(target.clone(), (stamp, bytes.into()));
+        self.deletions.insert(
+            target.clone(),
+            Deletion {
+                stamp,
+                bytes: bytes.into(),
+                permissions: metadata.permissions(),
+            },
+        );
         self.ops.push(FsOp::Delete { path: target });
         Ok(())
     }

@@ -91,6 +91,7 @@ pub(super) struct ResourceRecord {
 pub(super) struct DeletedItem {
     pub bytes: Arc<[u8]>,
     pub trashed: Option<PathBuf>,
+    pub permissions: fs::Permissions,
 }
 
 impl DeletedItem {
@@ -525,7 +526,7 @@ impl Entry {
                     FsOp::Create { .. } => {
                         let bytes = resource.created.as_ref().unwrap();
                         resource.stamp =
-                            Some(write_new(&self.root, path, bytes).map_err(unmodified)?);
+                            Some(write_new(&self.root, path, bytes, None).map_err(unmodified)?);
                     }
                     FsOp::Delete { .. } => {
                         let deleted = resource.deleted.as_mut().unwrap();
@@ -539,8 +540,13 @@ impl Entry {
                                 file_ops::exclusive_rename(trashed, path).map_err(unmodified)?;
                             } else {
                                 resource.stamp = Some(
-                                    write_new(&self.root, path, &deleted.bytes)
-                                        .map_err(unmodified)?,
+                                    write_new(
+                                        &self.root,
+                                        path,
+                                        &deleted.bytes,
+                                        Some(&deleted.permissions),
+                                    )
+                                    .map_err(unmodified)?,
                                 );
                             }
                             deleted.trashed = None;

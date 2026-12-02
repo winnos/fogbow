@@ -160,7 +160,12 @@ pub(super) fn write_bytes(
     result
 }
 
-pub(super) fn write_new(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
+pub(super) fn write_new(
+    root: &Path,
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<&fs::Permissions>,
+) -> io::Result<Stamp> {
     check_destination(root, path)?;
     let stage = create_stage(path.parent().unwrap())?;
     let staged = stage.join("file");
@@ -170,6 +175,9 @@ pub(super) fn write_new(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<St
             .create_new(true)
             .open(&staged)?;
         file.write_all(bytes)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions.clone())?;
+        }
         file.sync_all()?;
         let stamp = Stamp::at(&staged)?;
         check_destination(root, path)?;
@@ -505,12 +513,12 @@ impl Application {
                         }
                     }
                     FsOp::Delete { .. } => {
-                        let (stamp, bytes) = plan
+                        let deletion = plan
                             .deletions
                             .get(path)
                             .ok_or_else(|| io::Error::other("Missing delete baseline"))?;
                         check_delete_tabs(documents, path)?;
-                        check_deleted_file(path, stamp, bytes)?;
+                        check_deleted_file(path, &deletion.stamp, &deletion.bytes)?;
                     }
                 }
                 Ok(())
@@ -757,7 +765,7 @@ impl Application {
                         buffer.serialize().into_bytes().into()
                     };
                     let receipt = before_write(path, &bytes);
-                    let stamp = write_new(&self.plan.root, path, &bytes)
+                    let stamp = write_new(&self.plan.root, path, &bytes, None)
                         .map_err(|err| ApplyError::at(path, err))?;
                     if let Some(receipt) = receipt {
                         receipt();
@@ -765,9 +773,9 @@ impl Application {
                     (stamp, Some(bytes))
                 }
                 FsOp::Delete { path } => {
-                    let (stamp, bytes) = &self.plan.deletions[path];
+                    let deletion = &self.plan.deletions[path];
                     let receipt = before_delete(path);
-                    check_deleted_file(path, stamp, bytes)
+                    check_deleted_file(path, &deletion.stamp, &deletion.bytes)
                         .map_err(|err| ApplyError::at(path, err))?;
                     let trashed = crate::trash::move_to_trash(path)
                         .map_err(|err| ApplyError::at(path, err))?;
@@ -775,10 +783,11 @@ impl Application {
                         receipt();
                     }
                     deleted = Some(DeletedItem {
-                        bytes: bytes.clone(),
+                        bytes: deletion.bytes.clone(),
+                        permissions: deletion.permissions.clone(),
                         trashed,
                     });
-                    (stamp.clone(), None)
+                    (deletion.stamp.clone(), None)
                 }
             };
             self.entry.resources.push(ResourceRecord {
