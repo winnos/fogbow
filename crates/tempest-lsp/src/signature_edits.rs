@@ -128,3 +128,81 @@ pub async fn implementations(
         .map(FileSpan::location)
         .collect()
 }
+
+pub async fn rename(
+    connection: Connection,
+    path: &Path,
+    position: Position,
+    new_name: &str,
+) -> Result<Option<crate::workspace_edit::WorkspaceEdit>, Error> {
+    use crate::workspace_edit::{Operation, TextEdit, WorkspaceEdit};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RenameInfo {
+        can_rename: bool,
+        localized_error_message: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RenameSpan {
+        start: TsPosition,
+        end: TsPosition,
+        prefix_text: Option<String>,
+        suffix_text: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct SpanGroup {
+        file: PathBuf,
+        locs: Vec<RenameSpan>,
+    }
+
+    #[derive(Deserialize)]
+    struct Rename {
+        info: RenameInfo,
+        #[serde(default)]
+        locs: Vec<SpanGroup>,
+    }
+
+    let body = request(connection, "rename", path, position).await?;
+    let rename: Rename = serde_json::from_value(body)
+        .map_err(|error| Error::Protocol(format!("Invalid TypeScript rename: {error}")))?;
+    if !rename.info.can_rename {
+        return Err(Error::Protocol(
+            rename
+                .info
+                .localized_error_message
+                .unwrap_or_else(|| "TypeScript refused to rename the symbol.".to_owned()),
+        ));
+    }
+    let mut operations = Vec::new();
+    for group in rename.locs {
+        let uri = path_to_uri(group.file)?;
+        let mut edits = Vec::new();
+        for span in group.locs {
+            edits.push(TextEdit {
+                range: Range {
+                    start: span.start.zero_based()?,
+                    end: span.end.zero_based()?,
+                },
+                new_text: format!(
+                    "{}{new_name}{}",
+                    span.prefix_text.unwrap_or_default(),
+                    span.suffix_text.unwrap_or_default()
+                ),
+                annotation: None,
+            });
+        }
+        operations.push(Operation::Edit {
+            uri,
+            version: None,
+            edits,
+        });
+    }
+    Ok((!operations.is_empty()).then_some(WorkspaceEdit {
+        operations,
+        ..WorkspaceEdit::default()
+    }))
+}

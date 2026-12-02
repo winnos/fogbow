@@ -1,8 +1,22 @@
 //! The Change Signature draft is independent of its input host.
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
-use tempest_syntax::call_sites::{Kind, Signature};
-use tempest_text::Buffer;
+use tempest_lsp::{
+    lifecycle::Encoding,
+    workspace_edit::{Operation, WorkspaceEdit},
+};
+use tempest_syntax::call_sites::{Arguments, Kind, Signature, Site, call_at};
+use tempest_text::{Buffer, Change};
+
+use crate::state::{
+    lsp::{DefinitionTarget, UsageTarget, workspace_edit_offsets},
+    refactor::{Conflict, EditPlan, PlanError, Sources, resolve_byte_files_with},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
@@ -37,6 +51,7 @@ pub struct Param {
 pub struct Form {
     pub name: String,
     pub return_type: String,
+    pub original_return_type: String,
     pub rows: Vec<Param>,
     pub focus: Cell,
     pub typescript: bool,
@@ -53,6 +68,7 @@ impl Form {
             .unwrap_or_default();
         Self {
             name: text(signature.name.clone()),
+            original_return_type: return_type.clone(),
             return_type,
             rows: signature
                 .parameters
@@ -180,12 +196,12 @@ impl Form {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.kind != Kind::Constructor && !identifier(&self.name) {
+        if self.kind != Kind::Constructor && !identifier(&self.name, self.kind == Kind::Method) {
             return Err("Enter a valid function name.");
         }
         let mut names = HashSet::new();
         for row in &self.rows {
-            if !identifier(&row.name) {
+            if !identifier(&row.name, false) {
                 return Err("Enter a valid name for every parameter.");
             }
             if !names.insert(&row.name) {
@@ -221,9 +237,15 @@ impl Form {
             .collect::<Vec<_>>()
             .join(", ");
         let mut line = format!("{}({parameters})", self.name);
-        if self.editable(Cell::ReturnType) && !self.return_type.trim().is_empty() {
+        let annotation = self.return_type.trim();
+        let annotation = if annotation.is_empty() {
+            &self.original_return_type
+        } else {
+            annotation
+        };
+        if self.editable(Cell::ReturnType) && !annotation.is_empty() {
             line.push_str(": ");
-            line.push_str(self.return_type.trim());
+            line.push_str(annotation);
         }
         line
     }
@@ -247,28 +269,18 @@ impl Param {
     }
 }
 
-fn identifier(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|ch| ch == '_' || ch == '$' || ch.is_alphabetic())
-        && chars.all(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric())
+fn identifier(text: &str, property: bool) -> bool {
+    static IDENTIFIER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\A[\p{ID_Start}$_][\p{ID_Continue}$\u{200C}\u{200D}]*\z")
+            .expect("ECMAScript identifier pattern")
+    });
+    const RESERVED: &str = "await break case catch class const continue debugger default delete do else
+        enum export extends false finally for function if implements import in instanceof interface let
+        new null package private protected public return static super switch this throw true try typeof
+        var void while with yield arguments eval";
+    IDENTIFIER.is_match(text)
+        && (property || !RESERVED.split_ascii_whitespace().any(|word| word == text))
 }
-
-use std::{
-    collections::BTreeMap,
-    ops::Range,
-    path::{Path, PathBuf},
-};
-
-use tempest_lsp::lifecycle::Encoding;
-use tempest_syntax::call_sites::{Arguments, Site, call_at};
-use tempest_text::Change;
-
-use crate::state::{
-    lsp::{DefinitionTarget, UsageTarget, workspace_edit_offsets},
-    refactor::{Conflict, EditPlan, PlanError, Sources, resolve_byte_files_with},
-};
 
 pub const CAPPED: &str = "Too many references to safely change this signature.";
 pub const PROJECT_SOURCE: &str = "Change Signature requires a declaration in project source.";
@@ -293,6 +305,24 @@ pub fn plan(
     rewrite: Rewrite<'_>,
     references: Vec<UsageTarget>,
     implementations: Vec<DefinitionTarget>,
+    sources: &Sources,
+    root: &Path,
+) -> Result<EditPlan, String> {
+    plan_with_renames(
+        rewrite,
+        references,
+        implementations,
+        Vec::new(),
+        sources,
+        root,
+    )
+}
+
+pub fn plan_with_renames(
+    rewrite: Rewrite<'_>,
+    references: Vec<UsageTarget>,
+    implementations: Vec<DefinitionTarget>,
+    renames: Vec<Rename>,
     sources: &Sources,
     root: &Path,
 ) -> Result<EditPlan, String> {
@@ -338,6 +368,10 @@ pub fn plan(
             });
         }
     }
+    let renames = group_renames(renames, sources, &root, rewrite.path, &mut conflicts)?;
+    for path in renames.keys() {
+        files.entry(path.clone()).or_default();
+    }
     let paths: Vec<_> = files
         .keys()
         .map(|path| {
@@ -359,6 +393,7 @@ pub fn plan(
             return Ok(Vec::new());
         };
         let mut sites = Vec::new();
+        let mut unsafe_sites = Vec::new();
         let references = files
             .get(path)
             .ok_or_else(|| PlanError::Stale(path.to_owned()))?;
@@ -379,6 +414,7 @@ pub fn plan(
                 Site::Ignore => {}
                 Site::Unsafe(reason) => {
                     conflicts.push(site_conflict(path, before, range.start, reason));
+                    unsafe_sites.push(range);
                 }
             }
         }
@@ -402,11 +438,18 @@ pub fn plan(
                     range.start,
                     "An overriding or implementing method needs a manual signature update.",
                 ));
+                unsafe_sites.push(range);
             }
         }
         sites.sort_by_key(|site| (site.range.len(), site.range.start));
         sites.dedup_by(|left, right| left.range == right.range);
-        let mut changes = Vec::new();
+        let mut changes = rename_changes(
+            path,
+            before,
+            !sources.is_open(path),
+            renames.get(path),
+            &unsafe_sites,
+        )?;
         for arguments in sites {
             let prior = changes_in(&changes, &arguments.range);
             if let Some(change) = rewrite_arguments(
@@ -420,19 +463,33 @@ pub fn plan(
             }
         }
         if declaration {
+            if let Some(change) = jsdoc_changes(rewrite.signature, rewrite.form, before, &changes) {
+                replace_nested(&mut changes, change);
+            }
             for change in declaration_changes(rewrite.signature, rewrite.form, before, &changes) {
                 replace_nested(&mut changes, change);
             }
         }
         Ok(changes)
     })
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| describe_plan_error(error, &root))?;
     for conflict in conflicts {
         if !plan.conflicts.contains(&conflict) {
             plan.conflicts.push(conflict);
         }
     }
     Ok(plan)
+}
+
+fn describe_plan_error(error: PlanError, root: &Path) -> String {
+    let relative = |path: PathBuf| path.strip_prefix(root).unwrap_or(&path).to_owned();
+    match error {
+        PlanError::Stale(path) => PlanError::Stale(relative(path)),
+        PlanError::InvalidRange(path) => PlanError::InvalidRange(relative(path)),
+        PlanError::Overlap(path) => PlanError::Overlap(relative(path)),
+        other => other,
+    }
+    .to_string()
 }
 
 fn source_range(
@@ -634,6 +691,18 @@ fn declaration_changes(
                     parameter.range.start..parameter.binding.start,
                     nested,
                 );
+                let mut row = row.clone();
+                let original = &original.rows[index];
+                if row.ty == original.ty
+                    && let Some(annotation) = &parameter.annotation
+                {
+                    row.ty = fragment(source, annotation.clone(), nested);
+                }
+                if row.default == original.default
+                    && let Some(initializer) = &parameter.initializer
+                {
+                    row.default = fragment(source, initializer.clone(), nested);
+                }
                 text.push_str(&row.declaration(form.typescript));
                 text
             })
@@ -701,7 +770,7 @@ pub(crate) fn definition_source(
             Ok(Vec::new())
         },
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| describe_plan_error(error, root))?;
     if let Some(conflict) = plan.conflicts.first() {
         return Err(conflict.reason.clone());
     }
@@ -800,6 +869,291 @@ mod tests {
         assert_eq!(
             rewrite_declaration(&signature, &form, &source)[0].text(),
             "(x, tax = 0)"
+        );
+    }
+}
+
+/// Rename answers share the original snapshots with the argument edits.
+pub struct Rename {
+    pub edit: WorkspaceEdit,
+    pub encoding: Encoding,
+}
+
+struct RenameGroup {
+    edits: Vec<tempest_lsp::workspace_edit::TextEdit>,
+    encoding: Encoding,
+}
+
+fn group_renames(
+    renames: Vec<Rename>,
+    sources: &Sources,
+    root: &Path,
+    declaration: &Path,
+    conflicts: &mut Vec<Conflict>,
+) -> Result<BTreeMap<PathBuf, Vec<RenameGroup>>, String> {
+    let mut result = BTreeMap::<PathBuf, Vec<_>>::new();
+    for rename in renames {
+        for operation in rename.edit.operations {
+            let Operation::Edit {
+                uri,
+                version,
+                edits,
+            } = operation
+            else {
+                return Err("TypeScript returned a resource operation for a rename.".into());
+            };
+            let key = tempest_lsp::sync::uri_to_key(&uri).map_err(|error| error.to_string())?;
+            let path = key.path();
+            if !project_script(path, root) {
+                conflicts.push(Conflict {
+                    blocking: false,
+                    path: declaration.to_owned(),
+                    reason: "A rename outside project source needs a manual update.".into(),
+                });
+                continue;
+            }
+            sources
+                .check_protocol_version(path, version)
+                .map_err(|error| describe_plan_error(error, root))?;
+            result
+                .entry(path.to_owned())
+                .or_default()
+                .push(RenameGroup {
+                    edits,
+                    encoding: rename.encoding,
+                });
+        }
+    }
+    Ok(result)
+}
+
+fn rename_changes(
+    path: &Path,
+    before: &Buffer,
+    disk: bool,
+    groups: Option<&Vec<RenameGroup>>,
+    unsafe_sites: &[Range<usize>],
+) -> Result<Vec<Change>, PlanError> {
+    let mut changes = Vec::new();
+    for group in groups.into_iter().flatten() {
+        for edit in &group.edits {
+            let range = source_range(before, group.encoding, edit.range, disk)
+                .ok_or_else(|| PlanError::InvalidRange(path.to_owned()))?;
+            if !unsafe_sites.iter().any(|site| {
+                if site.is_empty() {
+                    range.contains(&site.start)
+                } else {
+                    site.start < range.end && range.start < site.end
+                }
+            }) {
+                changes.push(Change::new(range, &edit.new_text));
+            }
+        }
+    }
+    changes.sort_by_key(|change| (change.range.start, change.range.end));
+    changes.dedup();
+    if changes.windows(2).any(|pair| {
+        pair[0].range.end > pair[1].range.start
+            || (pair[0].range.start == pair[1].range.start && pair[0].range.is_empty())
+    }) {
+        return Err(PlanError::Overlap(path.to_owned()));
+    }
+    Ok(changes)
+}
+
+/// Preserve the existing comment, reorder the documented parameters and keep
+/// their descriptions with the original parameter each row represents.
+pub fn jsdoc(signature: &Signature, form: &Form, source: &Buffer) -> Option<Change> {
+    jsdoc_changes(signature, form, source, &[])
+}
+
+fn jsdoc_changes(
+    signature: &Signature,
+    form: &Form,
+    source: &Buffer,
+    nested: &[Change],
+) -> Option<Change> {
+    let doc = signature.jsdoc.as_ref()?;
+    let original = Form::from_signature(signature, source, form.typescript);
+    if original.rows.len() == form.rows.len()
+        && form.rows.iter().enumerate().all(|(index, row)| {
+            row.origin == Some(index) && row.same_declaration(&original.rows[index])
+        })
+    {
+        return None;
+    }
+
+    let line = source.byte_to_line(doc.range.start);
+    let indent = source_text(source, source.line_to_byte(line)..doc.range.start);
+    let indent = indent
+        .chars()
+        .take_while(|ch| matches!(ch, ' ' | '\t'))
+        .collect::<String>();
+    let default_prefix = format!("{indent} * ");
+    let mut groups = Vec::with_capacity(original.rows.len());
+    for row in &original.rows {
+        groups.push(
+            doc.params
+                .iter()
+                .filter(|tag| {
+                    tag.binding == row.name
+                        || tag
+                            .binding
+                            .strip_prefix(&row.name)
+                            .is_some_and(|tail| tail.starts_with('.'))
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    let mut removed = groups
+        .iter()
+        .flat_map(|group| group.iter().map(|tag| tag.row.clone()))
+        .collect::<Vec<_>>();
+    removed.sort_by_key(|range| range.start);
+
+    let mut rows = String::new();
+    for row in &form.rows {
+        if let Some(index) = row.origin {
+            for tag in &groups[index] {
+                let mut tag_edits = nested
+                    .iter()
+                    .filter(|change| !contains(&tag.name, &change.range))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if row.name != original.rows[index].name {
+                    let suffix = tag
+                        .binding
+                        .strip_prefix(&original.rows[index].name)
+                        .unwrap();
+                    tag_edits.push(Change::new(
+                        tag.name.clone(),
+                        format!("{}{suffix}", row.name),
+                    ));
+                }
+                if let Some(ty) = &tag.ty
+                    && row.ty != original.rows[index].ty
+                    && !row.ty.trim().is_empty()
+                {
+                    tag_edits.retain(|change| !contains(ty, &change.range));
+                    tag_edits.push(Change::new(ty.clone(), row.ty.trim()));
+                }
+                let mut text = fragment(source, tag.row.clone(), &tag_edits);
+                if tag.row.start == tag.tag_start {
+                    text = format!("{default_prefix}{}", text.trim());
+                }
+                rows.push_str(text.trim_end_matches(['\r', '\n']));
+                rows.push('\n');
+            }
+        } else {
+            rows.push_str(&default_prefix);
+            rows.push_str("@param ");
+            if !row.ty.trim().is_empty() {
+                rows.push('{');
+                rows.push_str(row.ty.trim());
+                rows.push_str("} ");
+            }
+            rows.push_str(&row.name);
+            rows.push('\n');
+        }
+    }
+
+    let tail = doc.range.end - 2;
+    let footer_line = source.line_to_byte(source.byte_to_line(tail));
+    let footer_has_line =
+        footer_line > doc.range.start && source_text(source, footer_line..tail).trim().is_empty();
+    let insertion = removed
+        .first()
+        .map_or(if footer_has_line { footer_line } else { tail }, |row| {
+            row.start
+        });
+    let mut replacement = fragment(source, doc.range.start..insertion, nested);
+    if !rows.is_empty() {
+        if !replacement.ends_with('\n') {
+            while replacement.ends_with([' ', '\t']) {
+                replacement.pop();
+            }
+            replacement.push('\n');
+        }
+        replacement.push_str(&rows);
+    }
+    let mut previous = insertion;
+    for row in removed {
+        replacement.push_str(&fragment(source, previous..row.start, nested));
+        previous = row.end;
+    }
+    if !rows.is_empty() && !footer_has_line && source_text(source, previous..tail).trim().is_empty()
+    {
+        replacement.push_str(&indent);
+        replacement.push_str(" */");
+    } else {
+        replacement.push_str(&fragment(source, previous..doc.range.end, nested));
+    }
+    (replacement != source_text(source, doc.range.clone()))
+        .then(|| Change::new(doc.range.clone(), replacement))
+}
+
+#[cfg(test)]
+mod jsdoc_tests {
+    use super::*;
+    use tempest_syntax::call_sites::signature_at;
+
+    #[test]
+    fn jsdoc_updates_parameter_rows_without_losing_multiline_and_other_tags() {
+        let source = Buffer::new(
+            r#"/**
+ * Calculate.
+ * @param {number} price - Unit price.
+ *   Before discounts.
+ * @param {number} tax - Tax.
+ * @returns {number} The total.
+ */
+function total(price: number, tax: number) { return price; }
+"#,
+        );
+        let tree = super::super::move_symbol::parse(Path::new("pricing.ts"), &source).unwrap();
+        let signature = signature_at(
+            &tree,
+            &source,
+            source.serialize().find("total(price").unwrap(),
+        )
+        .unwrap();
+        let mut form = Form::from_signature(&signature, &source, true);
+        form.rows.remove(1);
+        form.rows[0].name = "retail".into();
+        form.rows[0].ty = "Price".into();
+        form.rows.insert(
+            0,
+            Param {
+                name: "currency".into(),
+                ty: "string".into(),
+                default: "\"USD\"".into(),
+                ..Param::default()
+            },
+        );
+        let change = jsdoc(&signature, &form, &source).unwrap();
+        assert_eq!(
+            change.text(),
+            r#"/**
+ * Calculate.
+ * @param {string} currency
+ * @param {Price} retail - Unit price.
+ *   Before discounts.
+ * @returns {number} The total.
+ */"#
+        );
+    }
+
+    #[test]
+    fn jsdoc_rewrites_an_inline_tag_and_preserves_the_comment_delimiters() {
+        let source = Buffer::new("/** @param price - Price. */\nfunction total(price) {}");
+        let tree = super::super::move_symbol::parse(Path::new("pricing.js"), &source).unwrap();
+        let signature =
+            signature_at(&tree, &source, source.serialize().find("total").unwrap()).unwrap();
+        let mut form = Form::from_signature(&signature, &source, false);
+        form.rows[0].name = "retail".into();
+        assert_eq!(
+            jsdoc(&signature, &form, &source).unwrap().text(),
+            "/**\n * @param retail - Price.\n */"
         );
     }
 }

@@ -255,6 +255,8 @@ pub struct JsDoc {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JsDocParam {
     pub row: Range<usize>,
+    pub tag_start: usize,
+    pub ty: Option<Range<usize>>,
     pub name: Range<usize>,
     /// The parameter name, without JSDoc's optional or default syntax.
     pub binding: String,
@@ -268,10 +270,12 @@ fn read_jsdoc(node: Node<'_>, buffer: &Buffer) -> JsDoc {
     let range = node.byte_range();
     let comment = text(buffer, range.clone());
     let mut start = range.start;
-    let mut params = Vec::new();
-    for line in comment.split_inclusive('\n') {
-        let row = start..start + line.len();
-        start = row.end;
+    let mut params: Vec<JsDocParam> = Vec::new();
+    let mut continuation = false;
+    for raw in comment.split_inclusive('\n') {
+        let line_start = start;
+        start += raw.len();
+        let line = raw.strip_suffix("*/").unwrap_or(raw);
         let content = line
             .trim_start()
             .trim_start_matches("/**")
@@ -281,9 +285,26 @@ fn read_jsdoc(node: Node<'_>, buffer: &Buffer) -> JsDoc {
             .strip_prefix("@param")
             .filter(|value| value.starts_with(char::is_whitespace))
         else {
+            if continuation
+                && !content.trim_start().starts_with('@')
+                && raw == line
+                && let Some(last) = params.last_mut()
+            {
+                last.row.end = start;
+            } else {
+                continuation = false;
+            }
             continue;
         };
+        let tag_start = line_start + line.len() - content.len();
+        let row_start = if line_start == range.start {
+            tag_start
+        } else {
+            line_start
+        };
+        let row = row_start..line_start + line.len();
         let mut name = value.trim_start();
+        let mut ty = None;
         if let Some(mut rest) = name.strip_prefix('{') {
             let mut depth = 1;
             while let Some(at) = rest.find(['{', '}']) {
@@ -296,6 +317,9 @@ fn read_jsdoc(node: Node<'_>, buffer: &Buffer) -> JsDoc {
             if depth > 0 {
                 continue;
             }
+            let from = line.len() - name.len() + line_start + 1;
+            let to = line.len() - rest.len() + line_start - 1;
+            ty = Some(from..to);
             name = rest.trim_start();
         }
         name = name.strip_prefix('[').unwrap_or(name);
@@ -304,12 +328,15 @@ fn read_jsdoc(node: Node<'_>, buffer: &Buffer) -> JsDoc {
             .next()
             .unwrap_or_default();
         if !binding.is_empty() {
-            let offset = line.len() - name.len() + row.start;
+            let offset = line.len() - name.len() + line_start;
             params.push(JsDocParam {
                 row,
+                tag_start,
+                ty,
                 name: offset..offset + binding.len(),
                 binding: binding.into(),
             });
+            continuation = true;
         }
     }
     JsDoc { range, params }

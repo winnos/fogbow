@@ -16,6 +16,7 @@ fn form_switches_between_two_native_input_cells(cx: &mut TestAppContext) {
             Form {
                 name: String::new(),
                 return_type: "number".into(),
+                original_return_type: "number".into(),
                 focus: Cell::Name,
                 rows: Vec::new(),
                 typescript: true,

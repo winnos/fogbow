@@ -13,7 +13,7 @@ use crate::{
     refactor::Origin,
     state::{
         change_signature::{
-            self, CAPPED, Cell, Column, Form, PROJECT_SOURCE, Rewrite, definition_source,
+            self, CAPPED, Cell, Column, Form, PROJECT_SOURCE, Rename, Rewrite, definition_source,
             project_script, source_position,
         },
         dialog::Dialog,
@@ -315,12 +315,6 @@ impl Foundation {
             return;
         };
         let form = session.form.clone();
-        if form.name
-            != Form::from_signature(&declaration.signature, &declaration.before, form.typescript)
-                .name
-        {
-            return;
-        }
         let Some(root) = self.canonical_file_operation_root.clone() else {
             return;
         };
@@ -378,7 +372,7 @@ impl Foundation {
                         }
                     } else {
                         Query::SignatureSource {
-                            target: remote,
+                            target: remote.clone(),
                             operation: SignatureQuery::Implementations,
                         }
                     },
@@ -386,6 +380,40 @@ impl Foundation {
             } else {
                 None
             };
+        let original =
+            Form::from_signature(&declaration.signature, &declaration.before, form.typescript);
+        let mut names_to_change = Vec::new();
+        if form.name != original.name {
+            names_to_change.push((declaration.signature.name.start, form.name.clone()));
+        }
+        for row in &form.rows {
+            if let Some(index) = row.origin
+                && row.name != original.rows[index].name
+                && let Some(name) = &declaration.signature.parameters[index].name
+            {
+                names_to_change.push((name.range.start, row.name.clone()));
+            }
+        }
+        let requests = names_to_change
+            .into_iter()
+            .map(|(byte, new_name)| {
+                if same {
+                    Query::Rename { byte, new_name }
+                } else {
+                    let mut target = remote.clone();
+                    target.position = source_position(
+                        &declaration.before,
+                        encoding,
+                        byte,
+                        declaration.version.is_none(),
+                    );
+                    Query::SignatureSource {
+                        target,
+                        operation: SignatureQuery::Rename { new_name },
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
         let versions = self.refactor_sources().versions();
         self.close_popup(window, cx);
         let generation = self.popup_generation;
@@ -407,12 +435,49 @@ impl Foundation {
                 Ok((references, implementations))
             }
             .await;
+            let renames: Result<Vec<_>, String> = async {
+                if replies.is_err() {
+                    return Ok(Vec::new());
+                }
+                let requests = owner
+                    .update_in(cx, |view, _, _| {
+                        if !view.signature_entry_is_live(&target, generation) {
+                            return Err(
+                                "The declaration changed while checking references.".to_owned()
+                            );
+                        }
+                        requests
+                            .into_iter()
+                            .map(|query| {
+                                view.intentions_request(&target, query)
+                                    .ok_or_else(|| "TypeScript rename is unavailable.".to_owned())
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .map_err(|error| error.to_string())??;
+                let mut renames = Vec::new();
+                for reply in requests {
+                    match signature_answer(reply).await? {
+                        Answer::WorkspaceEdit {
+                            edit: Some(edit),
+                            encoding,
+                        } if !edit.operations.is_empty() => {
+                            renames.push(Rename { edit, encoding });
+                        }
+                        _ => return Err("TypeScript did not return rename edits.".to_owned()),
+                    }
+                }
+                Ok(renames)
+            }
+            .await;
             let worker = owner
                 .update_in(cx, |view, _, cx| {
                     if !view.signature_entry_is_live(&target, generation) {
                         return None;
                     }
-                    let (references, implementations) = match replies {
+                    let ((references, implementations), renames) = match replies
+                        .and_then(|replies| renames.map(|renames| (replies, renames)))
+                    {
                         Ok(replies) => replies,
                         Err(error) => {
                             view.change_signature_notice(error, cx);
@@ -421,7 +486,7 @@ impl Foundation {
                     };
                     let sources = view.refactor_sources().at_request(&versions, None);
                     Some(cx.background_spawn(async move {
-                        change_signature::plan(
+                        change_signature::plan_with_renames(
                             Rewrite {
                                 path: &declaration.path,
                                 version: declaration.version,
@@ -431,6 +496,7 @@ impl Foundation {
                             },
                             references,
                             implementations,
+                            renames,
                             &sources,
                             &root,
                         )

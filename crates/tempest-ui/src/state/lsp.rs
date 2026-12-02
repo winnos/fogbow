@@ -477,6 +477,7 @@ pub enum Query {
 pub enum SignatureQuery {
     References,
     Implementations,
+    Rename { new_name: String },
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -1736,6 +1737,13 @@ async fn request_at_version(
                         })
                         .collect(),
                 ),
+                SignatureQuery::Rename { new_name } => Answer::WorkspaceEdit {
+                    edit: tempest_lsp::signature_edits::rename(
+                        connection, path, position, &new_name,
+                    )
+                    .await?,
+                    encoding: Encoding::Utf16,
+                },
             }
         }
     })

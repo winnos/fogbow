@@ -816,3 +816,172 @@ fn change_signature_finds_all_references_from_an_unopened_declaration() {
         },
     );
 }
+
+#[test]
+fn change_signature_rename_merges_calls_imports_parameter_uses_and_jsdoc_without_overlap() {
+    use tempest_syntax::call_sites::signature_at;
+    use tempest_ui::state::change_signature::{Form, Rename, Rewrite, plan_with_renames};
+
+    const SOURCE: &str = r#"/**
+ * Calculate a line item.
+ * @param price - Unit price.
+ * @param quantity - Number of units.
+ */
+export function total(price: number, quantity: number): number {
+    return quantity > 1 ? total(price, total(price, 1)) : price;
+}
+"#;
+    with_typescript_named_project(
+        "pricing.ts",
+        SOURCE,
+        &[("pricing-callers.ts", PRICING_CALLERS)],
+        false,
+        async |client, mut documents| {
+            let path = client.key.path();
+            let callers = client.root.join("pricing-callers.ts");
+            let before = documents.active().unwrap().buffer.as_ref().unwrap();
+            let syntax = SyntaxState::new(language_for_path(path).unwrap(), before).unwrap();
+            let signature =
+                signature_at(&syntax.snapshot(), before, SOURCE.find("total").unwrap()).unwrap();
+            let mut form = Form::from_signature(&signature, before, true);
+            form.rows.swap(0, 1);
+            form.rows[1].name = "unitPrice".into();
+            form.name = "quote".into();
+            let Answer::References {
+                targets,
+                capped: false,
+                ..
+            } = client
+                .request(Query::References {
+                    byte: signature.symbol.start,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("Expected a complete references answer");
+            };
+            let mut renames = Vec::new();
+            for (byte, new_name) in [
+                (signature.name.start, &form.name),
+                (
+                    signature.parameters[0].name.as_ref().unwrap().range.start,
+                    &form.rows[1].name,
+                ),
+            ] {
+                let Answer::WorkspaceEdit {
+                    edit: Some(edit),
+                    encoding,
+                } = client
+                    .request(Query::Rename {
+                        byte,
+                        new_name: new_name.clone(),
+                    })
+                    .await
+                    .unwrap()
+                else {
+                    panic!("Expected TypeScript rename edits");
+                };
+                renames.push(Rename { edit, encoding });
+            }
+            let plan = plan_with_renames(
+                Rewrite {
+                    path,
+                    version: Some(client.version),
+                    before,
+                    signature: &signature,
+                    form: &form,
+                },
+                targets,
+                Vec::new(),
+                renames,
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+            assert_eq!(plan.files.len(), 2);
+            assert!(plan.conflicts.iter().all(|conflict| !conflict.blocking));
+            for file in &plan.files {
+                assert!(
+                    file.changes
+                        .windows(2)
+                        .all(|edits| edits[0].range.end <= edits[1].range.start)
+                );
+            }
+            let mut history = WorkspaceHistory::default();
+            history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+            let source = fs::read_to_string(path).unwrap();
+            assert!(
+                source.contains("function quote(quantity: number, unitPrice: number)"),
+                "{source}"
+            );
+            assert!(
+                source.contains(
+                    "return quantity > 1 ? quote(quote(1, unitPrice), unitPrice) : unitPrice;"
+                ),
+                "{source}"
+            );
+            assert!(
+                source.contains(
+                    "@param quantity - Number of units.\n * @param unitPrice - Unit price."
+                ),
+                "{source}"
+            );
+            let updated = fs::read_to_string(&callers).unwrap();
+            assert!(updated.contains("import { quote }"), "{updated}");
+            assert!(updated.contains("quote(3, 12)"), "{updated}");
+            assert!(updated.contains("total(...tuple)"), "{updated}");
+            assert!(updated.contains("total.call(null, 10, 2)"), "{updated}");
+            assert!(
+                history
+                    .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(fs::read(path).unwrap(), SOURCE.as_bytes());
+            assert_eq!(fs::read(&callers).unwrap(), PRICING_CALLERS.as_bytes());
+        },
+    );
+}
+
+#[test]
+fn change_signature_rename_reaches_an_unopened_declaration() {
+    use tempest_lsp::workspace_edit::Operation;
+    use tempest_ui::state::lsp::SignatureQuery;
+
+    with_typescript_named_project(
+        "pricing-callers.ts",
+        PRICING_CALLERS,
+        &[("pricing.ts", PRICING)],
+        false,
+        async |client, documents| {
+            let byte = PRICING_CALLERS.find("total(12").unwrap();
+            let Answer::Definitions(definitions) =
+                client.request(Query::Definitions { byte }).await.unwrap()
+            else {
+                panic!("Expected a definition for the call");
+            };
+            let [definition] = definitions.as_slice() else {
+                panic!("Expected one definition");
+            };
+            let Answer::WorkspaceEdit {
+                edit: Some(edit), ..
+            } = client
+                .request(Query::SignatureSource {
+                    target: definition.target.clone(),
+                    operation: SignatureQuery::Rename {
+                        new_name: "quote".into(),
+                    },
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("Expected a workspace rename for the unopened declaration");
+            };
+            assert_eq!(documents.tabs.len(), 1);
+            assert!(edit.operations.iter().any(|operation| matches!(operation,
+                Operation::Edit { uri, edits, .. } if uri.ends_with("/pricing.ts")
+                    && edits.iter().any(|text| text.new_text == "quote")
+            )));
+        },
+    );
+}

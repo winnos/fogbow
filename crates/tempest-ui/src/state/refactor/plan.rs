@@ -1294,3 +1294,13 @@ impl Sources {
         self.open.contains_key(path)
     }
 }
+
+impl Sources {
+    pub(crate) fn check_protocol_version(
+        &self,
+        path: &Path,
+        version: Option<i32>,
+    ) -> Result<(), PlanError> {
+        check_version(self, path, version)
+    }
+}
