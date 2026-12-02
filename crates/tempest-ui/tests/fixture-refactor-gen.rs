@@ -1128,7 +1128,7 @@ fn safe_delete_symbol_removes_an_unused_exported_function_and_undo_restores_it()
         let byte = source.find("obsolete").unwrap();
         let removal = removable_at(&syntax.snapshot(), before, byte).unwrap();
         let answer = client.request(Query::References { byte }).await;
-        let usages = symbol_usages(
+        let mut usages = symbol_usages(
             answer,
             client.key,
             before,
@@ -1136,6 +1136,16 @@ fn safe_delete_symbol_removes_an_unused_exported_function_and_undo_restores_it()
             client.root,
             &HashMap::from([(client.key.clone(), before.snapshot())]),
         );
+        assert!(removal.exported);
+        let configured = client
+            .request(Query::TypeScriptProjectConfigured)
+            .await
+            .unwrap();
+        assert!(matches!(
+            configured,
+            Answer::TypeScriptProjectConfigured(true)
+        ));
+        usages.require_configured_project(true);
         assert_eq!(usages.check, UsageCheck::None);
         let sources = Sources::capture(&documents, |_| None);
         let plan = symbol_plan(
@@ -1157,6 +1167,61 @@ fn safe_delete_symbol_removes_an_unused_exported_function_and_undo_restores_it()
             .unwrap();
         assert_eq!(fs::read_to_string(client.key.path()).unwrap(), source);
     });
+}
+
+#[test]
+fn safe_delete_symbol_reports_incomplete_references_for_an_inferred_js_project() {
+    use tempest_syntax::removal::removable_at;
+    use tempest_ui::state::safe_delete::{UsageCheck, symbol_usages};
+
+    let source = "export function format() {}\n";
+    let fixture = pinned_typescript::Fixture::new(false);
+    let root = fixture.0.path().canonicalize().unwrap();
+    let path = root.join("util.js");
+    fs::write(&path, source).unwrap();
+    fs::write(
+        root.join("view.js"),
+        "import { format } from './util.js'; format();",
+    )
+    .unwrap();
+    with_started_typescript(
+        fixture,
+        &root,
+        &path,
+        "javascript",
+        async |client, documents| {
+            let doc = documents.active().unwrap();
+            let before = doc.buffer.as_ref().unwrap();
+            let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), before).unwrap();
+            let byte = source.find("format").unwrap();
+            let removal = removable_at(&syntax.snapshot(), before, byte).unwrap();
+            let answer = client.request(Query::References { byte }).await;
+            let mut usages = symbol_usages(
+                answer,
+                client.key,
+                before,
+                &removal,
+                client.root,
+                &HashMap::new(),
+            );
+            assert!(removal.exported);
+            assert_eq!(usages.check, UsageCheck::None);
+            let configured = client
+                .request(Query::TypeScriptProjectConfigured)
+                .await
+                .unwrap();
+            assert!(matches!(
+                configured,
+                Answer::TypeScriptProjectConfigured(false)
+            ));
+            usages.require_configured_project(false);
+            assert_eq!(
+                usages.check,
+                UsageCheck::Unknown("TypeScript does not see the whole project".into())
+            );
+            assert_eq!(fs::read_to_string(client.key.path()).unwrap(), source);
+        },
+    );
 }
 
 #[test]

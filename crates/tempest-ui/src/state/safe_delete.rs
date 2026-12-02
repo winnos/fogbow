@@ -31,6 +31,14 @@ pub struct SymbolUsages {
     pub files: Vec<UsageFile>,
 }
 
+impl SymbolUsages {
+    pub fn require_configured_project(&mut self, configured: bool) {
+        if self.check == UsageCheck::None && !configured {
+            self.check = UsageCheck::Unknown("TypeScript does not see the whole project".into());
+        }
+    }
+}
+
 pub fn symbol_usages(
     answer: Result<Answer, String>,
     key: &DocumentKey,

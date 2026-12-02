@@ -472,6 +472,7 @@ pub enum Query {
         target: DefinitionTarget,
         operation: SignatureQuery,
     },
+    TypeScriptProjectConfigured,
 }
 
 pub enum SignatureQuery {
@@ -577,6 +578,7 @@ pub enum Answer {
     },
     InlayHints(Vec<InlayHint>),
     Definitions(Vec<Definition>),
+    TypeScriptProjectConfigured(bool),
 }
 pub enum Event {
     State {
@@ -1559,6 +1561,9 @@ async fn request_at_version(
                 answered,
             }
         }
+        Query::TypeScriptProjectConfigured => Answer::TypeScriptProjectConfigured(
+            tempest_lsp::references::configured_typescript_project(connection, uri).await?,
+        ),
         Query::CodeActions {
             range,
             only,

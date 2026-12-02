@@ -60,6 +60,42 @@ fn bounded_unique<'a>(locations: impl Iterator<Item = &'a Location>) -> Vec<Refe
         .collect()
 }
 
+/// Ask tsserver which project actually contains an open document.
+pub async fn configured_typescript_project(
+    connection: Connection,
+    uri: String,
+) -> Result<bool, Error> {
+    const COMMAND: &str = "typescript.tsserverRequest";
+    if !connection
+        .capabilities
+        .execute_commands
+        .iter()
+        .any(|command| command == COMMAND)
+    {
+        return Err(Error::Unsupported);
+    }
+    let response = connection
+        .router
+        .request(
+            "workspace/executeCommand",
+            json!({"command": COMMAND, "arguments": ["projectInfo", {
+                "file": uri,
+                "needFileNameList": false,
+            }]}),
+        )
+        .await?;
+    if response["type"] != "response" || response["success"] != true {
+        return Err(Error::Protocol(
+            "Invalid TypeScript project info response".into(),
+        ));
+    }
+    let name = response["body"]["configFileName"]
+        .as_str()
+        .ok_or_else(|| Error::Protocol("TypeScript did not identify the project".into()))?;
+    let path = std::path::Path::new(name);
+    Ok(path.is_absolute() && path.extension().is_some_and(|ext| ext == "json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

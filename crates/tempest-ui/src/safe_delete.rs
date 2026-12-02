@@ -163,6 +163,31 @@ impl Foundation {
                 (subject, removal, usages, root)
             });
             let (subject, removal, mut usages, root) = worker.await;
+            if usages.check == UsageCheck::None && removal.exported {
+                let request = owner
+                    .update(cx, |view, _| {
+                        let target = target.as_ref()?;
+                        if !view.safe_delete_symbol_is_current(&subject, &root)
+                            || !view.action_document_is_live(target)
+                        {
+                            return None;
+                        }
+                        view.intentions_request(target, Query::TypeScriptProjectConfigured)
+                    })
+                    .ok()
+                    .flatten();
+                let configured = if let Some(request) = request {
+                    matches!(
+                        request.await,
+                        Ok(Ok(crate::state::lsp::Answer::TypeScriptProjectConfigured(
+                            true
+                        )))
+                    )
+                } else {
+                    false
+                };
+                usages.require_configured_project(configured);
+            }
             let _ = owner.update(cx, |view, cx| {
                 if !view.safe_delete_symbol_is_current(&subject, &root) {
                     return;

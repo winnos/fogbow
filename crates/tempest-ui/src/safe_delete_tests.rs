@@ -84,6 +84,47 @@ fn removes_an_unused_symbol_in_one_editor_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn symbol_in_an_inferred_javascript_project_requires_confirmation(cx: &mut TestAppContext) {
+    let inferred_references = r#"
+    if method == 'textDocument/references':
+        send(dict(id=message['id'], result=[]))
+"#;
+    let source = "export function format() {}\n";
+    with_server_capabilities(
+        cx,
+        inferred_references,
+        "referencesProvider=True",
+        |work, _| {
+            let path = work.write("util.js", source);
+            work.write("view.js", "import { format } from './util.js'; format();");
+            let id = work.open(&path);
+            work.until("the server did not attach the declaration", |work| {
+                work.read(|view, _| {
+                    view.language_server_ready() && view.lsp_attached.contains_key(&id)
+                })
+            });
+            work.update(|view, _, cx| {
+                view.select_at(source.find("format").unwrap(), false, false, cx)
+            });
+            work.keys("cmd-delete");
+            work.until("Safe Delete did not finish", |work| {
+                work.text(id) != source || work.read(|view, _| view.dialog.is_some())
+            });
+            assert_eq!(work.text(id), source);
+            work.read(|view, _| {
+                let dialog = view.dialog.as_ref().unwrap();
+                assert!(matches!(dialog.kind, Kind::SafeDelete { .. }));
+                assert!(
+                    dialog
+                        .body
+                        .contains("TypeScript does not see the whole project")
+                );
+            });
+        },
+    );
+}
+
+#[gpui::test]
 fn detects_usages_and_runs_delete_anyway(cx: &mut TestAppContext) {
     run_symbol_test(cx, USED, &[0, 1], |work, id| {
         wait_for_usage_dialog(work);

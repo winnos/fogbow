@@ -11,6 +11,7 @@ pub struct Removal {
     pub name: Range<usize>,
     pub declaration: Range<usize>,
     pub exports: Vec<Range<usize>>,
+    pub exported: bool,
     pub parameter: bool,
 }
 
@@ -206,6 +207,8 @@ fn build(
     } else {
         Vec::new()
     };
+    let exported = declaration.parent() == Some(root)
+        && (declaration.kind() == "export_statement" || !exports.is_empty());
     let declaration = if parameter {
         declaration.byte_range()
     } else {
@@ -222,6 +225,7 @@ fn build(
         name: name.byte_range(),
         declaration,
         exports,
+        exported,
         parameter,
     }
 }
