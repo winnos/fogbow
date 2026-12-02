@@ -934,6 +934,19 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn respond_window_dialog(
+        &mut self,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.respond_safe_delete_dialog(choice, window, cx)
+            && !self.respond_clone_open(choice, window, cx)
+        {
+            self.respond_workbench_dialog(choice, cx);
+        }
+    }
+
     pub(crate) fn respond_workbench_dialog(&mut self, choice: Choice, cx: &mut Context<Self>) {
         self.clear_replaced_trash_prompt();
         if let Some(pending) = self.pending_trash.take() {

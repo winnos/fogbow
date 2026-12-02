@@ -289,6 +289,7 @@ macro_rules! action_table {
             OverrideMethods, "OverrideMethods", "Override Methods…", None, key("o", CTRL), 6, Some(generate), true;
             IntroduceField, "IntroduceField", "Introduce Field…", None, key("f", CTRL | ALT), 6, Some(script_refactor), false;
             ChangeSignature, "ChangeSignature", "Change Signature…", None, key("f6", CMD), 6, Some(script_refactor), false;
+            SafeDelete, "SafeDelete", "Safe Delete…", None, key("delete", CMD), 6, Some(safe_delete), false;
         }
     };
 }

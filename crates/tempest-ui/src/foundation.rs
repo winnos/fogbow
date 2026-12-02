@@ -2787,9 +2787,13 @@ impl Render for Foundation {
                         key,
                         event.keystroke.modifiers.platform,
                         event.keystroke.modifiers.shift,
-                    ) && !this.respond_clone_open(choice, window, cx)
-                    {
-                        this.respond_workbench_dialog(choice, cx);
+                    ) {
+                        this.respond_window_dialog(choice, window, cx);
+                    } else if matches!(
+                        this.dialog.as_ref().map(|d| d.kind),
+                        Some(crate::state::dialog::Kind::SafeDelete { .. })
+                    ) {
+                        cx.notify();
                     }
                     cx.stop_propagation();
                     return;
@@ -3091,9 +3095,7 @@ impl Render for Foundation {
                     a,
                     move |choice, window, cx| {
                         weak.update(cx, |this, cx| {
-                            if !this.respond_clone_open(choice, window, cx) {
-                                this.respond_workbench_dialog(choice, cx);
-                            }
+                            this.respond_window_dialog(choice, window, cx);
                         })
                         .ok();
                     },

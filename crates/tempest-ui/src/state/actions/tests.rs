@@ -247,6 +247,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         TypeScriptServerMenu,
         IntroduceField,
         ChangeSignature,
+        SafeDelete,
     ]
     .into_iter()
     .collect();
@@ -1226,6 +1227,7 @@ fn enabled_rule_table() {
                 .chain([SurroundWith, Generate])
                 .chain([ImplementMembers])
                 .chain([OverrideMethods])
+                .chain([SafeDelete])
                 .collect(),
         ),
     ];
@@ -1382,6 +1384,7 @@ fn enabled_rule_table() {
             OverrideMethods,
             IntroduceField,
             ChangeSignature,
+            SafeDelete,
         ]))
         .copied()
         .collect()
@@ -1753,6 +1756,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         OverrideMethods,
         IntroduceField,
         ChangeSignature,
+        SafeDelete,
     ]
     .into_iter()
     .collect();
@@ -2295,6 +2299,26 @@ fn change_signature_is_available_on_scripts_and_uses_command_f6() {
     let mut context = ActionContext {
         can_code_action: true,
         server_ready: true,
+        ..ready()
+    };
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.symbol_rename_active = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn safe_delete_uses_command_forward_delete_and_allows_an_unavailable_server() {
+    let spec = ActionId::SafeDelete.spec();
+    assert_eq!(spec.shortcut, key("delete", CMD));
+    assert_eq!(ActionId::DeleteRight.spec().shortcut, key("delete", 0));
+    assert_eq!(
+        ActionId::DeleteToLineStart.spec().shortcut,
+        key("backspace", CMD)
+    );
+    let mut context = ActionContext {
+        server_ready: false,
         ..ready()
     };
     assert!(!spec.enabled(&context, true));

@@ -340,6 +340,7 @@ impl Foundation {
         {
             popup.list.local.push(ActionId::IntroduceField);
             popup.list.local.push(ActionId::ChangeSignature);
+            popup.list.local.push(ActionId::SafeDelete);
         }
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)

@@ -1,6 +1,6 @@
 //! The single in-window modal shell.
 use crate::{
-    state::dialog::{Choice, Dialog},
+    state::dialog::{Choice, Dialog, Kind},
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 use gpui::{prelude::*, *};
@@ -157,6 +157,50 @@ pub fn render(
                             )),
                     )
                 })
+                .when(
+                    matches!(dialog.kind, Kind::SafeDelete { checkbox: true, .. }),
+                    |el| {
+                        let checked = matches!(
+                            dialog.kind,
+                            Kind::SafeDelete {
+                                text_occurrences: true,
+                                ..
+                            }
+                        );
+                        let checkbox_focused = dialog.focused == dialog.buttons.len();
+                        el.child(
+                            div()
+                                .id("safe-delete-text-occurrences")
+                                .debug_selector(|| "safe-delete-text-occurrences".into())
+                                .h(length(s.metric.button_height))
+                                .px(length(s.space.step_2))
+                                .flex()
+                                .items_center()
+                                .gap(length(s.space.step_2))
+                                .rounded(length(s.radius.sm))
+                                .border(length(s.border.focus))
+                                .border_color(color(if checkbox_focused {
+                                    c.focus_ring
+                                } else {
+                                    c.surface_overlay
+                                }))
+                                .child(crate::commit_panel::checkbox(
+                                    "safe-delete-checkbox",
+                                    if checked {
+                                        crate::commit_panel::Check::On
+                                    } else {
+                                        crate::commit_panel::Check::Off
+                                    },
+                                    true,
+                                    a,
+                                ))
+                                .child("Search in comments and strings")
+                                .on_click(move |_, window, cx| {
+                                    choose(Choice::ToggleTextOccurrences, window, cx)
+                                }),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .mt(length(s.space.step_2))

@@ -814,3 +814,7 @@ fn generate(c: &ActionContext) -> bool {
 fn script_refactor(c: &ActionContext) -> bool {
     refactor_this(c) && c.script_document
 }
+
+fn safe_delete(c: &ActionContext) -> bool {
+    text_command(c) && c.script_document && !c.symbol_rename_active
+}

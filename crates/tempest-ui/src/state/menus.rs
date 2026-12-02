@@ -219,6 +219,7 @@ pub const MENUS: &[Menu] = &[
             A(MoveSymbol),
             A(IntroduceField),
             A(ChangeSignature),
+            A(SafeDelete),
         ],
     },
     Menu {
@@ -394,6 +395,7 @@ mod tests {
                 MoveSymbol,
                 IntroduceField,
                 ChangeSignature,
+                SafeDelete,
                 RunSelected,
                 Stop,
                 Rerun,
@@ -463,6 +465,7 @@ mod tests {
                 .chain(Family::ALL.map(Family::id))
                 .chain([IntroduceField])
                 .chain([ChangeSignature])
+                .chain([SafeDelete])
                 .collect::<Vec<_>>()
         );
 
@@ -489,6 +492,7 @@ mod tests {
                 ConvertExport,
                 IntroduceField,
                 ChangeSignature,
+                SafeDelete,
             ],
         );
     }

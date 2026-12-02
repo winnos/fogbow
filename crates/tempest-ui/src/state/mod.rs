@@ -209,3 +209,5 @@ pub mod override_members;
 pub mod introduce_field;
 
 pub mod change_signature;
+
+pub mod safe_delete;

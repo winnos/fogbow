@@ -985,3 +985,84 @@ fn change_signature_rename_reaches_an_unopened_declaration() {
         },
     );
 }
+
+#[test]
+fn safe_delete_symbol_removes_an_unused_exported_function_and_undo_restores_it() {
+    use tempest_syntax::removal::removable_at;
+    use tempest_ui::state::safe_delete::{UsageCheck, symbol_plan, symbol_usages};
+
+    let source =
+        "function obsolete() { return 1; }\nexport { obsolete };\nexport const keep = 1;\n";
+    with_typescript(source, async |client, mut documents| {
+        let doc = documents.active().unwrap();
+        let before = doc.buffer.as_ref().unwrap();
+        let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), before).unwrap();
+        let byte = source.find("obsolete").unwrap();
+        let removal = removable_at(&syntax.snapshot(), before, byte).unwrap();
+        let answer = client.request(Query::References { byte }).await;
+        let usages = symbol_usages(
+            answer,
+            client.key,
+            before,
+            &removal,
+            client.root,
+            &HashMap::from([(client.key.clone(), before.snapshot())]),
+        );
+        assert_eq!(usages.check, UsageCheck::None);
+        let sources = Sources::capture(&documents, |_| None);
+        let plan = symbol_plan(
+            client.key,
+            Some(client.version),
+            &removal,
+            &sources,
+            client.root,
+        )
+        .unwrap();
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        assert_eq!(
+            fs::read_to_string(client.key.path()).unwrap(),
+            "export const keep = 1;\n"
+        );
+        history
+            .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+            .unwrap();
+        assert_eq!(fs::read_to_string(client.key.path()).unwrap(), source);
+    });
+}
+
+#[test]
+fn safe_delete_symbol_counts_the_import_and_call_in_an_unopened_script() {
+    use tempest_syntax::removal::removable_at;
+    use tempest_ui::state::safe_delete::{UsageCheck, symbol_usages};
+
+    let source = "export function inUse() { return 1; }\n";
+    let caller = (
+        "use-account.ts",
+        "import { inUse } from './account';\nexport const keep = inUse();\n",
+    );
+    with_typescript_project(source, &[caller], false, async |client, documents| {
+        let doc = documents.active().unwrap();
+        let before = doc.buffer.as_ref().unwrap();
+        let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), before).unwrap();
+        let byte = source.find("inUse").unwrap();
+        let removal = removable_at(&syntax.snapshot(), before, byte).unwrap();
+        let answer = client.request(Query::References { byte }).await;
+        let fixture_links = tempfile::tempdir().unwrap();
+        let alias = fixture_links.path().join("project");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(client.root, &alias).unwrap();
+        let root = if cfg!(unix) { &alias } else { client.root };
+        let usages = symbol_usages(
+            answer,
+            client.key,
+            before,
+            &removal,
+            root,
+            &HashMap::from([(client.key.clone(), before.snapshot())]),
+        );
+        assert_eq!(usages.check, UsageCheck::Found(2));
+        assert_eq!(usages.files.len(), 1);
+        assert_eq!(&*usages.files[0].label, caller.0);
+    });
+}

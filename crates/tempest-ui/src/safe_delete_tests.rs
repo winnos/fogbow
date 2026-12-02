@@ -1,0 +1,204 @@
+use std::fs;
+
+use gpui::TestAppContext;
+use serde_json::json;
+
+use crate::{
+    refactor_test_support::{Workbench, with_server_capabilities},
+    state::{
+        dialog::{Choice, Dialog, Kind},
+        find_results::{Source, Status},
+    },
+};
+
+const DECLARATION: &str = "function retired() {}\n";
+const USED: &str =
+    "function retired() {}\nretired();\n// retired once\nconst caption = 'retired';\n";
+const REFERENCES: &str = r#"
+    if method == 'textDocument/references':
+        with open(log + '.safe-delete') as refs:
+            send(dict(id=message['id'], result=json.load(refs)))
+"#;
+
+fn run_symbol_test(
+    cx: &mut TestAppContext,
+    source: &str,
+    lines: &[usize],
+    test: impl FnOnce(&mut Workbench, u64),
+) {
+    with_server_capabilities(
+        cx,
+        REFERENCES,
+        "referencesProvider=True, codeActionProvider=True",
+        |work, fixture| {
+            let path = work.write("retirement.ts", source);
+            let id = work.open(&path);
+            let refs: Vec<_> = lines
+                .iter()
+                .map(|&line| {
+                    let character = if line == 0 { 9 } else { 0 };
+                    json!({
+                        "uri": crate::refactor_test_support::uri(&path),
+                        "range": {
+                            "start": {"line": line, "character": character},
+                            "end": {"line": line, "character": character + "retired".len()},
+                        }
+                    })
+                })
+                .collect();
+            fs::write(
+                fixture.log.with_extension("jsonl.safe-delete"),
+                json!(refs).to_string(),
+            )
+            .unwrap();
+            work.until(
+                "references server did not acknowledge the document",
+                |work| {
+                    work.read(|view, _| {
+                        view.language_server_ready()
+                            && view.lsp_attached.contains_key(&id)
+                            && view
+                                .lsp_versions
+                                .values()
+                                .any(|&(local, _)| local == view.documents.get(id).unwrap().version)
+                    })
+                },
+            );
+            work.update(|view, _, cx| view.select_at(9, false, false, cx));
+            work.keys("cmd-delete");
+            test(work, id);
+        },
+    );
+}
+
+#[gpui::test]
+fn removes_an_unused_symbol_in_one_editor_undo(cx: &mut TestAppContext) {
+    run_symbol_test(cx, DECLARATION, &[0], |work, id| {
+        work.until("unused declaration was not deleted", |work| {
+            work.text(id).is_empty()
+        });
+        work.read(|view, _| assert!(view.dialog.is_none()));
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), DECLARATION);
+    });
+}
+
+#[gpui::test]
+fn detects_usages_and_runs_delete_anyway(cx: &mut TestAppContext) {
+    run_symbol_test(cx, USED, &[0, 1], |work, id| {
+        wait_for_usage_dialog(work);
+        work.read(|view, _| {
+            let dialog = view.dialog.as_ref().unwrap();
+            assert_eq!(dialog.title, "Usages detected");
+            assert_eq!(dialog.body, "1 usage in 1 file.");
+            assert_eq!(dialog.buttons[dialog.focused].choice, Choice::Cancel);
+        });
+        assert_eq!(work.text(id), USED);
+        work.keys("tab tab enter");
+        work.until("Delete Anyway did not remove the declaration", |work| {
+            work.text(id).starts_with("retired();")
+        });
+        work.keys("cmd-z");
+        assert_eq!(work.text(id), USED);
+    });
+}
+
+#[gpui::test]
+fn the_checkbox_adds_text_occurrences_and_view_usages_hands_off_the_same_count(
+    cx: &mut TestAppContext,
+) {
+    run_symbol_test(cx, USED, &[0, 1], |work, id| {
+        wait_for_usage_dialog(work);
+        work.keys("space");
+        work.until("text usage search did not finish", |work| {
+            work.read(|view, _| {
+                view.dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.body.contains("Text occurrences: 2"))
+            })
+        });
+        work.keys("shift-tab");
+        work.read(|view, _| {
+            let dialog = view.dialog.as_ref().unwrap();
+            assert_eq!(dialog.buttons[dialog.focused].choice, Choice::ViewUsages);
+        });
+        work.keys("enter");
+        work.until("View Usages did not populate Find", |work| {
+            work.visual
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(32));
+            work.read(|view, _| {
+                let Some(tab) = view.find_window.window.active() else {
+                    return false;
+                };
+                matches!(tab.source, Source::Usages(_))
+                    && matches!(&tab.run.status, Status::Done(summary) if summary.matches == 3)
+            })
+        });
+        assert_eq!(work.text(id), USED);
+    });
+}
+
+#[gpui::test]
+fn server_not_ready_is_unknown_and_escape_cancels(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = work.write("not-ready.ts", DECLARATION);
+    let id = work.open(&path);
+    work.update(|view, _, cx| view.select_at(9, false, false, cx));
+    work.keys("cmd-delete");
+    wait_for_usage_dialog(&mut work);
+    work.read(|view, _| {
+        let dialog = view.dialog.as_ref().unwrap();
+        assert!(
+            dialog.body.starts_with("Usages could not be checked:"),
+            "{}",
+            dialog.body
+        );
+        assert_eq!(
+            dialog
+                .buttons
+                .iter()
+                .map(|button| button.choice)
+                .collect::<Vec<_>>(),
+            [Choice::DeleteAnyway, Choice::Cancel]
+        );
+    });
+    work.keys("escape");
+    work.read(|view, _| assert!(view.dialog.is_none()));
+    assert_eq!(work.text(id), DECLARATION);
+}
+
+fn wait_for_usage_dialog(work: &mut Workbench) {
+    work.until("Safe Delete dialog did not open", |work| {
+        work.read(|view, _| {
+            view.dialog
+                .as_ref()
+                .is_some_and(|dialog| matches!(dialog.kind, Kind::SafeDelete { .. }))
+        })
+    });
+}
+
+#[test]
+fn dialog_keys_cancel_act_on_focused_button_and_toggle_the_checkbox() {
+    let mut dialog = Dialog::usages_detected("a.ts".into(), String::new(), true);
+    assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
+    assert_eq!(dialog.key("enter", false, false), Some(Choice::Cancel));
+    assert_eq!(
+        dialog.key("space", false, false),
+        Some(Choice::ToggleTextOccurrences)
+    );
+    assert_eq!(dialog.key("tab", false, false), None);
+    assert_eq!(dialog.focused, dialog.buttons.len());
+    assert_eq!(
+        dialog.key("enter", false, false),
+        Some(Choice::ToggleTextOccurrences)
+    );
+    dialog.key("tab", false, false);
+    assert_eq!(
+        dialog.key("enter", false, false),
+        Some(Choice::DeleteAnyway)
+    );
+    dialog.key("tab", false, false);
+    assert_eq!(dialog.key("enter", false, false), Some(Choice::ViewUsages));
+}

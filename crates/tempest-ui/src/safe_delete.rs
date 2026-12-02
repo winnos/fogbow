@@ -1,0 +1,439 @@
+//! Safe Delete commands and the shared modal's response.
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use gpui::{Context, Task, Window};
+use tempest_project::DocumentKey;
+use tempest_syntax::removal::{Removal, removable_at};
+use tempest_text::Buffer;
+
+use crate::{
+    find_usages::{UsageDelivery, grouped_usages},
+    find_window::Focus,
+    foundation::Foundation,
+    refactor::Origin,
+    state::{
+        dialog::{Choice, Dialog, Kind},
+        documents::DocumentId,
+        find_results::{GroupKind, Source},
+        find_usages::{Scope, UsageFile, UsageQuery},
+        intention_bulb::Target,
+        lsp::Query,
+        safe_delete::{
+            SymbolUsages, UsageCheck, symbol_plan, symbol_text_occurrences, symbol_usages,
+        },
+    },
+};
+
+const TITLE: &str = "Safe Delete";
+const SERVER_UNAVAILABLE: &str = "the language server is not ready";
+
+struct Symbol {
+    id: DocumentId,
+    version: u64,
+    key: DocumentKey,
+    before: Buffer,
+    byte: usize,
+}
+
+impl Symbol {
+    fn is_current(&self, view: &Foundation) -> bool {
+        view.documents
+            .get(self.id)
+            .is_some_and(|doc| doc.version == self.version && doc.key() == Some(&self.key))
+    }
+}
+
+pub(crate) struct Session {
+    subject: Symbol,
+    removal: Removal,
+    root: PathBuf,
+    query: UsageQuery,
+    usages: SymbolUsages,
+    text: Vec<UsageFile>,
+    text_error: Option<String>,
+    text_task: Option<Task<()>>,
+    cancel_text: Arc<AtomicBool>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.cancel_text.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Foundation {
+    pub(crate) fn open_safe_delete_symbol(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.file_operation {
+            return;
+        }
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        self.sync_language_server(cx);
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let (Some(before), Some(key), Some(selection)) = (
+            doc.buffer.as_ref(),
+            doc.key(),
+            doc.selections.selections.first(),
+        ) else {
+            return;
+        };
+        if doc.read_only_reason.is_some()
+            || !crate::state::change_signature::project_script(key.path(), &root)
+        {
+            self.safe_delete_notice("Select a writable project declaration.", cx);
+            return;
+        }
+        let subject = Symbol {
+            id: doc.id,
+            version: doc.version,
+            key: key.clone(),
+            before: before.snapshot(),
+            byte: selection.head,
+        };
+        let tree = doc.syntax.tree(doc.version).cloned();
+        self.refactor_gen.safe_delete_request = Some(cx.spawn(async move |owner, cx| {
+            let worker = cx.background_executor().spawn(async move {
+                let tree = tree.or_else(|| crate::state::move_symbol::parse(subject.key.path(), &subject.before));
+                let removal = tree.ok_or_else(|| "Syntax is unavailable.".to_owned())
+                    .and_then(|tree| removable_at(&tree, &subject.before, subject.byte).map_err(|reason| reason.to_string()));
+                (subject, removal)
+            });
+            let (subject, removal) = worker.await;
+            let request = owner.update(cx, |view, cx| {
+                if !view.safe_delete_symbol_is_current(&subject, &root) { return None }
+                let removal = match removal {
+                    Ok(removal) => removal,
+                    Err(reason) => {
+                        view.safe_delete_notice(reason, cx);
+                        return None;
+                    }
+                };
+                if removal.parameter {
+                    view.safe_delete_notice("Select a function, class, variable, type, interface, enum or class member.", cx);
+                    return None;
+                }
+                Some((view.safe_delete_references(&subject, removal.name.start), removal, view.safe_delete_overlays()))
+            }).ok().flatten();
+            let Some((request, removal, overlays)) = request else { return };
+            let (target, answer) = if let Some((target, reply)) = request {
+                let answer = match reply.await {
+                    Ok(answer) => answer.map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                (Some(target), answer)
+            } else {
+                (None, Err(SERVER_UNAVAILABLE.into()))
+            };
+            let worker = cx.background_executor().spawn(async move {
+                let usages = symbol_usages(answer, &subject.key, &subject.before, &removal, &root, &overlays);
+                (subject, removal, usages, root)
+            });
+            let (subject, removal, mut usages, root) = worker.await;
+            let _ = owner.update(cx, |view, cx| {
+                if !view.safe_delete_symbol_is_current(&subject, &root) { return }
+                if target.is_some_and(|target| !view.action_document_is_live(&target)) {
+                    usages.check = UsageCheck::Unknown("the language server changed during the check".into());
+                    usages.files.clear();
+                }
+                view.finish_symbol_safe_delete(subject, removal, usages, root, cx);
+            });
+        }));
+    }
+
+    fn safe_delete_symbol_is_current(&self, subject: &Symbol, root: &std::path::Path) -> bool {
+        self.dialog.is_none()
+            && !self.file_operation
+            && self.documents.active == Some(subject.id)
+            && self.canonical_file_operation_root.as_deref() == Some(root)
+            && subject.is_current(self)
+    }
+
+    fn safe_delete_references(
+        &self,
+        subject: &Symbol,
+        byte: usize,
+    ) -> Option<(
+        Target,
+        tokio::sync::oneshot::Receiver<Result<crate::state::lsp::Answer, tempest_lsp::rpc::Error>>,
+    )> {
+        let connection = self.lsp_status.connection.as_ref()?;
+        let doc = self.documents.get(subject.id)?;
+        if !connection.capabilities.references
+            || self.lsp_attached.get(&doc.id) != Some(&subject.key)
+            || !doc.mode.language_features_enabled()
+        {
+            return None;
+        }
+        let target = Target {
+            epoch: self.lsp_epoch,
+            generation: connection.generation,
+            document: doc.id,
+            version: subject.version,
+            key: subject.key.clone(),
+            selection: *doc.selections.selections.first()?,
+        };
+        let reply = self.intentions_request(&target, Query::References { byte })?;
+        Some((target, reply))
+    }
+
+    pub(crate) fn safe_delete_notice(&mut self, reason: impl Into<String>, cx: &mut Context<Self>) {
+        self.replace_dialog(Some(Dialog::notice(TITLE.into(), reason.into())));
+        cx.notify();
+    }
+
+    fn safe_delete_overlays(&self) -> HashMap<DocumentKey, Buffer> {
+        self.documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.view.is_none() && doc.valid_utf8)
+            .filter_map(|doc| Some((doc.key()?.clone(), doc.buffer.as_ref()?.snapshot())))
+            .collect()
+    }
+
+    fn finish_symbol_safe_delete(
+        &mut self,
+        subject: Symbol,
+        removal: Removal,
+        usages: SymbolUsages,
+        root: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let symbol = subject
+            .before
+            .slice(removal.name.clone())
+            .unwrap()
+            .to_string();
+        let query = UsageQuery {
+            origin: subject.key.clone(),
+            byte: removal.name.start,
+            symbol,
+            scope: Scope::AllPlaces,
+        };
+        let session = Session {
+            subject,
+            removal,
+            root,
+            query,
+            usages,
+            text: Vec::new(),
+            text_error: None,
+            cancel_text: Arc::new(AtomicBool::new(false)),
+            text_task: None,
+        };
+        if session.usages.check == UsageCheck::None {
+            self.apply_symbol_safe_delete(&session, cx);
+        } else {
+            let confirm = matches!(session.usages.check, UsageCheck::Found(_));
+            let path = session
+                .subject
+                .key
+                .path()
+                .strip_prefix(&session.root)
+                .unwrap_or(session.subject.key.path())
+                .display()
+                .to_string();
+            let body = symbol_message(&session, false);
+            self.refactor_gen.safe_delete = Some(session);
+            self.replace_dialog(Some(Dialog::usages_detected(path, body, confirm)));
+            self.tooltips.hide_on_input();
+            cx.notify();
+        }
+    }
+
+    fn apply_symbol_safe_delete(&mut self, session: &Session, cx: &mut Context<Self>) {
+        if !session.subject.is_current(self)
+            || self.canonical_file_operation_root.as_deref() != Some(&session.root)
+        {
+            self.safe_delete_notice("The declaration changed. Run Safe Delete again.", cx);
+            return;
+        }
+        let result = symbol_plan(
+            &session.subject.key,
+            Some(session.subject.version),
+            &session.removal,
+            &self.refactor_sources(),
+            &session.root,
+        );
+        match result {
+            Ok(plan) => self.start_refactor(plan, Origin::new(TITLE), cx),
+            Err(error) => self.safe_delete_notice(error.to_string(), cx),
+        }
+    }
+
+    pub(crate) fn respond_safe_delete_dialog(
+        &mut self,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(kind @ Kind::SafeDelete { .. }) = self.dialog.as_ref().map(|dialog| dialog.kind)
+        else {
+            return false;
+        };
+        let Some(mut session) = self.refactor_gen.safe_delete.take() else {
+            self.replace_dialog(None);
+            cx.notify();
+            return true;
+        };
+        match choice {
+            Choice::ToggleTextOccurrences => {
+                self.refactor_gen.safe_delete = Some(session);
+                self.toggle_safe_delete_text(cx);
+                return true;
+            }
+            Choice::DeleteAnyway => {
+                self.replace_dialog(None);
+                self.apply_symbol_safe_delete(&session, cx);
+            }
+            Choice::ViewUsages if matches!(session.usages.check, UsageCheck::Found(_)) => {
+                self.replace_dialog(None);
+                self.begin_find_session(
+                    Source::Usages(session.query.clone()),
+                    Focus::Tree,
+                    window,
+                    cx,
+                );
+                let (id, inbox, _) = self.attach_usage_drain(cx);
+                let usages = std::mem::take(&mut session.usages.files);
+                let text = std::mem::take(&mut session.text);
+                let task = cx.background_executor().spawn(async move {
+                    let (mut groups, mut summary) =
+                        grouped_usages(&usages, Scope::AllPlaces, false);
+                    let (text, text_summary) = grouped_usages(&text, Scope::Project, false);
+                    groups.extend(
+                        text.into_iter()
+                            .map(|(_, file)| (GroupKind::TextOccurrences, file)),
+                    );
+                    summary.matches += text_summary.matches;
+                    inbox.lock().unwrap().usages = Some(UsageDelivery {
+                        request: None,
+                        result: Ok((groups, summary)),
+                        timing: None,
+                    });
+                });
+                self.find_window.set_usage_task(id, task);
+            }
+            _ => self.replace_dialog(None),
+        }
+        let _ = kind;
+        cx.notify();
+        true
+    }
+
+    fn toggle_safe_delete_text(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        let Kind::SafeDelete {
+            text_occurrences,
+            checkbox: true,
+        } = &mut dialog.kind
+        else {
+            return;
+        };
+        let Some(session) = self.refactor_gen.safe_delete.as_mut() else {
+            return;
+        };
+        *text_occurrences = !*text_occurrences;
+        session.cancel_text.store(true, Ordering::Relaxed);
+        session.text_task = None;
+        session.text.clear();
+        session.text_error = None;
+        let selected = *text_occurrences;
+        if selected {
+            let root = session.root.clone();
+            let symbol = session.query.symbol.clone();
+            let token = Arc::new(AtomicBool::new(false));
+            session.cancel_text = token.clone();
+            let overlays = self.safe_delete_overlays();
+            let background_token = token.clone();
+            let worker = cx.background_executor().spawn(async move {
+                symbol_text_occurrences(&root, &symbol, &overlays, &background_token)
+            });
+            let task = cx.spawn(async move |owner, cx| {
+                let result = worker.await;
+                let _ = owner.update(cx, |view, cx| {
+                    let Some(session) = view
+                        .refactor_gen
+                        .safe_delete
+                        .as_mut()
+                        .filter(|session| Arc::ptr_eq(&session.cancel_text, &token))
+                    else {
+                        return;
+                    };
+                    let Some(dialog) = view.dialog.as_mut() else {
+                        return;
+                    };
+                    match result {
+                        Ok(text) => session.text = text,
+                        Err(reason) => session.text_error = Some(reason),
+                    }
+                    session.text_task.take();
+                    dialog.body = symbol_message(session, false);
+                    cx.notify();
+                });
+            });
+            let session = self.refactor_gen.safe_delete.as_mut().unwrap();
+            session.text_task = Some(task);
+        }
+        let session = self.refactor_gen.safe_delete.as_ref().unwrap();
+        self.dialog.as_mut().unwrap().body = symbol_message(session, selected);
+        cx.notify();
+    }
+}
+
+fn symbol_message(session: &Session, searching_text: bool) -> String {
+    match &session.usages.check {
+        UsageCheck::Unknown(reason) => format!("Usages could not be checked: {reason}"),
+        UsageCheck::Found(code) => {
+            let count = code
+                + session
+                    .text
+                    .iter()
+                    .map(|file| file.usages.len())
+                    .sum::<usize>();
+            let files = session
+                .usages
+                .files
+                .iter()
+                .chain(&session.text)
+                .map(|file| &file.path)
+                .collect::<HashSet<_>>()
+                .len();
+            let mut body = usage_count(count, files);
+            if searching_text {
+                body.push_str("\n\nSearching comments and strings…");
+            } else if let Some(reason) = &session.text_error {
+                body.push_str(&format!(
+                    "\n\nText occurrences could not be checked: {reason}"
+                ));
+            } else if !session.text.is_empty() {
+                body.push_str(&format!("\n\nText occurrences: {}", count - code));
+            }
+            body
+        }
+        UsageCheck::None => String::new(),
+    }
+}
+
+fn usage_count(count: usize, files: usize) -> String {
+    let usages = if count == 1 { "usage" } else { "usages" };
+    let paths = if files == 1 { "file" } else { "files" };
+    format!("{count} {usages} in {files} {paths}.")
+}
+
+#[cfg(test)]
+#[path = "safe_delete_tests.rs"]
+mod safe_delete_tests;
