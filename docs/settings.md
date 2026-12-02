@@ -86,6 +86,8 @@ use their defaults. For example:
 | `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
 | `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
+| `editor.postfix.enabled` | `true` | Boolean. Offer postfix templates in JavaScript and TypeScript completion. |
+| `editor.postfix.disabled` | `""` | String. Separate disabled template keys with semicolons, for example `"if;log"`. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -529,6 +531,17 @@ expanded when recent projects are available.
 | `Annotate` | Annotate with Git Blame | Unbound | Built |
 | `Pull` | Pull | Unbound | Built |
 | `VcsOperations` | VCS Operations… | `ctrl-v` | Built |
+| `SurroundWith` | Surround With… | `alt-cmd-t` | Built |
+| `PostfixTemplateSettings` | Postfix Templates… | Unbound | Built |
+| `Generate` | Generate… | Unbound | Built |
+| `ImplementMembers` | Implement Members… | `ctrl-i` | Built |
+| `OverrideMethods` | Override Methods… | `ctrl-o` | Built |
+| `IntroduceField` | Introduce Field… | `ctrl-alt-f` | Built |
+| `ChangeSignature` | Change Signature… | `cmd-f6` | Built |
+| `SafeDelete` | Safe Delete… | `cmd-delete` | Built |
+| `ExtractComponent` | Extract Component… | Unbound | Built |
+| `ConvertToFunctionComponent` | Convert to Function Component | Unbound | Built |
+| `ConvertToClassComponent` | Convert to Class Component | Unbound | Built |
 
 <!-- /actions -->
 
@@ -967,3 +980,7 @@ values and their sources. The read-only page is also available under
 **Editor → Code Style** in the Settings dialog. See the
 [Code Style page](format-and-lint.md#code-style-page) for project defaults and
 configuration changes.
+
+### Postfix Templates
+
+Open **Postfix Templates…** from the command palette or choose **Completion → Postfix Templates** in Settings. Use the global checkbox to turn postfix completion on or off. Each template has a checkbox for its key and an expansion example. Use Up and Down to move between rows and Space to toggle the highlighted checkbox. Settings save to `settings.json` as you change them.

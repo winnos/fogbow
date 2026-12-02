@@ -34,6 +34,13 @@ def scene_project(scene, directory):
             executable.write_text(script)
             executable.chmod(0o755)
         return project
+    if scene in ('extract-component-dialog', 'extract-component-telex',
+                 'react-convert-preview', 'react-convert-refused'):
+        project = shutil.copytree(ROOT / 'fixtures' / 'react-sample', directory / 'react-sample',
+                                  symlinks=True)
+        (project / 'node_modules').symlink_to(ROOT / 'fixtures' / 'ts-sample' / 'node_modules',
+                                             target_is_directory=True)
+        return project
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 

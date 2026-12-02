@@ -47,6 +47,7 @@ impl Foundation {
             pane: group,
             primary: false,
             marked_more: Vec::new(),
+            postfix_expression: None,
         })
     }
 

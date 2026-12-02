@@ -22,6 +22,9 @@ pub enum Choice {
     ReplayRefactor,
     ReplayRefactorOthers,
     DropStash,
+    DeleteAnyway,
+    ViewUsages,
+    ToggleTextOccurrences,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -34,6 +37,10 @@ pub enum Kind {
     Standard,
     TrashPrompt,
     TrashBusy,
+    SafeDelete {
+        text_occurrences: bool,
+        checkbox: bool,
+    },
 }
 #[derive(Debug, Clone)]
 pub struct Dialog {
@@ -254,6 +261,23 @@ impl Dialog {
     pub fn key(&mut self, key: &str, command: bool, shift: bool) -> Option<Choice> {
         if self.busy {
             return None;
+        }
+        if let Kind::SafeDelete { checkbox, .. } = self.kind {
+            return match key {
+                "escape" => Some(Choice::Cancel),
+                "enter" | "space" if self.focused < self.buttons.len() => {
+                    Some(self.buttons[self.focused].choice)
+                }
+                "enter" | "space" if checkbox && self.focused == self.buttons.len() => {
+                    Some(Choice::ToggleTextOccurrences)
+                }
+                "tab" => {
+                    let count = self.buttons.len() + usize::from(checkbox);
+                    self.focused = (self.focused + if shift { count - 1 } else { 1 }) % count;
+                    None
+                }
+                _ => None,
+            };
         }
         match key {
             "escape" => Some(if self.is_trust() {
@@ -553,5 +577,35 @@ mod tests {
         assert_eq!(button.choice, Choice::Ok);
         assert_eq!(button.title, "OK");
         assert!(button.primary);
+    }
+}
+
+impl Dialog {
+    pub(crate) fn usages_detected(path: String, body: String, symbol_usages: bool) -> Self {
+        let mut dialog = Self::notice("Usages detected".into(), body);
+        dialog.kind = Kind::SafeDelete {
+            text_occurrences: false,
+            checkbox: symbol_usages,
+        };
+        dialog.path = Some(path);
+        dialog.buttons = vec![Button {
+            choice: Choice::DeleteAnyway,
+            title: "Delete Anyway",
+            primary: false,
+        }];
+        if symbol_usages {
+            dialog.buttons.push(Button {
+                choice: Choice::ViewUsages,
+                title: "View Usages",
+                primary: false,
+            });
+        }
+        dialog.focused = dialog.buttons.len();
+        dialog.buttons.push(Button {
+            choice: Choice::Cancel,
+            title: "Cancel",
+            primary: true,
+        });
+        dialog
     }
 }

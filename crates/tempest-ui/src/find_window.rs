@@ -2135,6 +2135,7 @@ impl Foundation {
                     GroupKind::Write => ("Write", Some(("W", c.usage_write))),
                     GroupKind::Import => ("Import", Some(("I", c.usage_import))),
                     GroupKind::Other => (GroupKind::OTHER_LABEL, None),
+                    GroupKind::TextOccurrences => ("Text occurrences", None),
                 };
                 el.child(chevron(index, expanded, a, cx))
                     .when_some(badge, |el, (letter, ink)| {

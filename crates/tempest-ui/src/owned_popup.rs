@@ -4,7 +4,11 @@ use gpui::{prelude::*, *};
 use crate::{
     foundation::Foundation,
     popup::{QueryPaint, Session, paint_query_with_ellipsis},
-    state::{documents::DocumentId, measurement::Target, popup::Popup},
+    state::{
+        documents::DocumentId,
+        measurement::Target,
+        popup::{Mode, Popup},
+    },
     theme_adapter::ThemeAdapter,
 };
 
@@ -19,6 +23,13 @@ pub(crate) enum Owned {
         tree_focused: bool,
         items: Vec<crate::state::vcs_operations::Item>,
     },
+    SurroundWith,
+    PostfixExpression,
+    Generate,
+    GenerateMembers,
+    IntroduceField,
+    ChangeSignature,
+    ExtractComponent,
 }
 
 impl Foundation {
@@ -36,7 +47,7 @@ impl Foundation {
         self.close_completion();
         // The editor's Escape handler runs before the popup's key handler.
         self.end_snippet(cx);
-        self.begin_popup(true, window, cx);
+        self.begin_popup(state.mode != Mode::ListOnly, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(Session {
             state,
@@ -75,6 +86,12 @@ impl Foundation {
             if let Some(Owned::VcsOperations { .. }) = self.owned_popup() {
                 self.sync_vcs_operations();
             }
+            if self.owned_popup() == Some(&Owned::ChangeSignature) {
+                self.sync_change_signature();
+            }
+            if self.owned_popup() == Some(&Owned::ExtractComponent) {
+                self.sync_extract_component();
+            }
             return true;
         }
         match self.owned_popup() {
@@ -86,6 +103,13 @@ impl Foundation {
             Some(Owned::VcsOperations { .. }) => {
                 self.vcs_operations_key(&event.keystroke, window, cx)
             }
+            Some(Owned::SurroundWith) => self.surround_with_key(event, window, cx),
+            Some(Owned::PostfixExpression) => self.postfix_expression_key(event, window, cx),
+            Some(Owned::Generate) => self.generate_key(key, window, cx),
+            Some(Owned::GenerateMembers) => self.generate_members_key(event, window, cx),
+            Some(Owned::IntroduceField) => self.introduce_field_key(event, window, cx),
+            Some(Owned::ChangeSignature) => self.change_signature_key(event, window, cx),
+            Some(Owned::ExtractComponent) => self.extract_component_key(event, window, cx),
             None => false,
         }
     }
@@ -97,6 +121,12 @@ impl Foundation {
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
             Some(Owned::LogFilter(_)) => self.sync_log_filter(cx),
             Some(Owned::VcsOperations { .. }) => self.sync_vcs_operations(),
+            Some(Owned::SurroundWith) => self.sync_surround_with(),
+            Some(Owned::PostfixExpression) => {}
+            Some(Owned::GenerateMembers) => {}
+            Some(Owned::IntroduceField) => {}
+            Some(Owned::ChangeSignature) => self.sync_change_signature(),
+            Some(Owned::ExtractComponent) => self.sync_extract_component(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -118,6 +148,13 @@ impl Foundation {
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
             Owned::LogFilter(field) => Some(self.render_log_filter(*field, a, window, cx)),
             Owned::VcsOperations { .. } => Some(self.render_vcs_operations(a, window, cx)),
+            Owned::SurroundWith => self.render_surround_with(a, window, cx),
+            Owned::PostfixExpression => self.render_postfix_expression(a, window, cx),
+            Owned::Generate => self.render_generate(a, window, cx),
+            Owned::GenerateMembers => self.render_generate_members(a, window, cx),
+            Owned::IntroduceField => self.render_introduce_field(a, window, cx),
+            Owned::ChangeSignature => self.render_change_signature(a, window, cx),
+            Owned::ExtractComponent => self.render_extract_component(a, window, cx),
         }
     }
 
@@ -164,5 +201,24 @@ impl Foundation {
         )
         .absolute()
         .size_full()
+    }
+    pub(crate) fn load_owned_form_line(
+        &mut self,
+        text: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::line_input::LineInput;
+        use tempest_text::{Buffer, SelectionSet};
+
+        self.line_input = text.map(|text| LineInput {
+            buffer: Buffer::new(text),
+            selections: SelectionSet::caret(text.len()),
+            ..LineInput::default()
+        });
+        self.popup.as_ref().unwrap().query_scroll.set(0.);
+        self.input.line_bounds = None;
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
     }
 }

@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
+    io,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -18,6 +19,107 @@ const MAX_CONFIG_FILES: usize = 16;
 pub(crate) struct Options {
     paths: Option<Rc<Paths>>,
     base_url: Option<BaseUrl>,
+    compiler: CompilerOptions,
+    coverage: Coverage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompilerOptions {
+    pub no_implicit_override: Option<bool>,
+    pub jsx: Option<String>,
+    pub jsx_factory: Option<String>,
+    pub jsx_fragment_factory: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct Coverage {
+    files: Option<Rc<Patterns>>,
+    include: Option<Rc<Patterns>>,
+    exclude: Option<Rc<Patterns>>,
+}
+
+struct Patterns {
+    directory: PathBuf,
+    entries: Vec<String>,
+}
+
+impl Coverage {
+    fn includes(&self, file: &Path, config: &Path) -> bool {
+        if self.files.as_ref().is_some_and(|files| {
+            files.entries.iter().any(|entry| {
+                files
+                    .directory
+                    .join(entry.replace('\\', "/"))
+                    .canonicalize()
+                    .as_deref()
+                    .ok()
+                    == Some(file)
+            })
+        }) {
+            return true;
+        }
+        let excluded = self.exclude.as_ref().map_or_else(
+            || {
+                file.components().any(|part| {
+                    matches!(
+                        part.as_os_str().to_str(),
+                        Some("node_modules" | "bower_components" | "jspm_packages")
+                    )
+                })
+            },
+            |patterns| patterns.matches(file, true),
+        );
+        !excluded
+            && self.include.as_ref().map_or_else(
+                || {
+                    self.files.is_none()
+                        && config
+                            .parent()
+                            .is_some_and(|directory| file.starts_with(directory))
+                },
+                |patterns| patterns.matches(file, false),
+            )
+    }
+}
+
+impl Patterns {
+    fn matches(&self, file: &Path, exclude: bool) -> bool {
+        self.entries.iter().any(|entry| {
+            let entry = entry.replace('\\', "/");
+            let mut path = PathBuf::new();
+            for component in self.directory.join(&entry).components() {
+                if component == std::path::Component::ParentDir {
+                    path.pop();
+                } else {
+                    path.push(component);
+                }
+            }
+            let Some(path) = path.to_str() else {
+                return false;
+            };
+            let mut pattern = String::new();
+            for character in path.chars() {
+                if matches!(character, '[' | ']' | '{' | '}') {
+                    pattern.push('\\');
+                }
+                pattern.push(character);
+            }
+            let directory = entry
+                .rsplit('/')
+                .find(|part| !part.is_empty())
+                .is_some_and(|part| !part.contains(['.', '*', '?']));
+            glob_matches(&pattern, file)
+                || ((directory || exclude)
+                    && glob_matches(&format!("{}/**", pattern.trim_end_matches('/')), file))
+        })
+    }
+}
+
+fn glob_matches(pattern: &str, file: &Path) -> bool {
+    globset::GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .is_ok_and(|glob| glob.compile_matcher().is_match(file))
 }
 
 struct Paths {
@@ -39,6 +141,22 @@ impl Options {
         if other.base_url.is_some() {
             self.base_url = other.base_url;
         }
+        self.compiler.no_implicit_override = other
+            .compiler
+            .no_implicit_override
+            .or(self.compiler.no_implicit_override);
+        self.compiler.jsx = other.compiler.jsx.or(self.compiler.jsx.take());
+        self.compiler.jsx_factory = other
+            .compiler
+            .jsx_factory
+            .or(self.compiler.jsx_factory.take());
+        self.compiler.jsx_fragment_factory = other
+            .compiler
+            .jsx_fragment_factory
+            .or(self.compiler.jsx_fragment_factory.take());
+        self.coverage.files = other.coverage.files.or(self.coverage.files.take());
+        self.coverage.include = other.coverage.include.or(self.coverage.include.take());
+        self.coverage.exclude = other.coverage.exclude.or(self.coverage.exclude.take());
     }
 
     fn has_resolution_rules(&self) -> bool {
@@ -104,27 +222,154 @@ impl Options {
 }
 
 pub(crate) fn discover(root: &Path, directory: &Path) -> Result<Options, ResolveError> {
+    let Some((config, follow_references)) = nearest_config(root, directory)? else {
+        return Ok(Options::default());
+    };
+    Loader {
+        root,
+        loaded: HashMap::new(),
+        compiler_file: None,
+    }
+    .load(config, follow_references)
+}
+
+fn nearest_config(root: &Path, directory: &Path) -> Result<Option<(PathBuf, bool)>, ResolveError> {
     for directory in directory
         .ancestors()
         .take_while(|dir| dir.starts_with(root))
     {
         for name in ["tsconfig.json", "jsconfig.json"] {
             if let Some(config) = config_file(root, &directory.join(name))? {
-                return Loader {
-                    root,
-                    loaded: HashMap::new(),
-                }
-                .load(config, name == "tsconfig.json");
+                return Ok(Some((config, name == "tsconfig.json")));
             }
         }
     }
-    Ok(Options::default())
+    Ok(None)
+}
+
+/// Literal search terms from effective TypeScript path rules that can resolve to a target.
+/// The boolean indicates a catch-all alias with no literal text to search for.
+pub fn path_alias_search_terms(
+    root: &Path,
+    target: &Path,
+    script_extensions: &[&str],
+) -> io::Result<(BTreeSet<String>, bool)> {
+    let files = tempest_project::index_files(root)?;
+    let directories: HashSet<_> = files
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| script_extensions.contains(&ext))
+        })
+        .filter_map(|path| path.parent())
+        .collect();
+    let configs: HashSet<_> = directories
+        .into_iter()
+        .filter_map(|directory| nearest_config(root, &root.join(directory)).ok().flatten())
+        .collect();
+    let mut spellings = vec![target.to_owned(), target.with_extension("")];
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    for (extension, runtime) in [
+        (".d.ts", "js"),
+        (".d.mts", "mjs"),
+        (".d.cts", "cjs"),
+        (".ts", "js"),
+        (".tsx", "jsx"),
+        (".mts", "mjs"),
+        (".cts", "cjs"),
+    ] {
+        if let Some(stem) = file_name.strip_suffix(extension) {
+            spellings.push(target.with_file_name(stem));
+            spellings.push(target.with_file_name(format!("{stem}.{runtime}")));
+            break;
+        }
+    }
+    if file_name.starts_with("index.")
+        && let Some(parent) = target.parent()
+    {
+        spellings.push(parent.to_owned());
+    }
+
+    let mut terms = BTreeSet::new();
+    let mut catch_all = false;
+    for (config, references) in configs {
+        let mut loader = Loader {
+            root,
+            loaded: HashMap::new(),
+            compiler_file: None,
+        };
+        let Ok(options) = loader.load(config, references) else {
+            continue;
+        };
+        let Some(paths) = &options.paths else {
+            continue;
+        };
+        let Some(directory) = options
+            .base_url
+            .as_ref()
+            .map(|base| base.directory.as_path())
+            .or_else(|| paths.config.parent())
+        else {
+            continue;
+        };
+        let resolves_to_target = |specifier: &str| {
+            options
+                .resolve_paths(specifier)
+                .is_some_and(|result| result.path == target)
+        };
+        for (key, mappings) in &paths.entries {
+            let Some((prefix, suffix)) = key.split_once('*') else {
+                if resolves_to_target(key) {
+                    terms.insert(key.clone());
+                }
+                continue;
+            };
+            if suffix.contains('*') {
+                continue;
+            }
+            for mapping in mappings {
+                if let Some((before, after)) = mapping.split_once('*') {
+                    let (parent, leaf) = before.rsplit_once('/').unwrap_or(("", before));
+                    let Ok(parent) = directory.join(parent).canonicalize() else {
+                        continue;
+                    };
+                    for spelling in &spellings {
+                        let capture = spelling
+                            .strip_prefix(&parent)
+                            .ok()
+                            .and_then(Path::to_str)
+                            .and_then(|path| path.strip_prefix(leaf)?.strip_suffix(after));
+                        if let Some(capture) = capture {
+                            let specifier = format!("{prefix}{capture}{suffix}");
+                            if !specifier.is_empty() && resolves_to_target(&specifier) {
+                                terms.insert(specifier);
+                            }
+                        }
+                    }
+                } else if probe(&directory.join(mapping)).as_deref() == Some(target) {
+                    if let Some(literal) =
+                        [prefix, suffix].into_iter().find(|text| !text.is_empty())
+                    {
+                        terms.insert(literal.to_owned());
+                    } else {
+                        catch_all = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok((terms, catch_all))
 }
 
 struct Loader<'a> {
     root: &'a Path,
     // An unfinished entry marks a cycle on the current extends chain.
     loaded: HashMap<PathBuf, Option<Options>>,
+    compiler_file: Option<&'a Path>,
 }
 
 impl Loader<'_> {
@@ -194,10 +439,49 @@ impl Loader<'_> {
                 config: config.to_owned(),
                 directory: directory.join(base.value.as_ref()),
             });
-            options.overlay(Options { paths, base_url });
+            let boolean = |name| {
+                compiler.get(name).and_then(|entry| match &entry.value {
+                    Value::BooleanLit(value) => Some(value.value),
+                    _ => None,
+                })
+            };
+            let text = |name| {
+                compiler
+                    .get_string(name)
+                    .map(|entry| entry.value.to_string())
+            };
+            options.overlay(Options {
+                paths,
+                base_url,
+                compiler: CompilerOptions {
+                    no_implicit_override: boolean("noImplicitOverride"),
+                    jsx: text("jsx"),
+                    jsx_factory: text("jsxFactory"),
+                    jsx_fragment_factory: text("jsxFragmentFactory"),
+                },
+                coverage: Coverage::default(),
+            });
+        }
+        if self.compiler_file.is_some() {
+            let patterns = |name| {
+                object.get_array(name).map(|array| {
+                    Rc::new(Patterns {
+                        directory: directory.to_owned(),
+                        entries: array
+                            .elements
+                            .iter()
+                            .filter_map(string)
+                            .map(str::to_owned)
+                            .collect(),
+                    })
+                })
+            };
+            options.coverage.files = patterns("files").or(options.coverage.files);
+            options.coverage.include = patterns("include").or(options.coverage.include);
+            options.coverage.exclude = patterns("exclude").or(options.coverage.exclude);
         }
         if follow_references
-            && !options.has_resolution_rules()
+            && (self.compiler_file.is_some() || !options.has_resolution_rules())
             && let Some(references) = object.get_array("references")
         {
             for reference in &references.elements {
@@ -213,10 +497,21 @@ impl Loader<'_> {
                         Some(file) => Some(file),
                         None => config_file(self.root, &path.join("tsconfig.json"))?,
                     };
-                    if let Some(referenced) = referenced {
-                        let candidate = self.load(referenced, false)?;
-                        if candidate.has_resolution_rules() {
-                            return Ok(candidate);
+                    if let Some(referenced) = referenced.filter(|referenced| referenced != config) {
+                        let candidate = match self.load(referenced.clone(), false) {
+                            Ok(candidate) => candidate,
+                            Err(_) if self.compiler_file.is_some() => continue,
+                            Err(error) => return Err(error),
+                        };
+                        if let Some(file) = self.compiler_file {
+                            if candidate.coverage.includes(file, &referenced) {
+                                options.compiler = candidate.compiler;
+                                break;
+                            }
+                        } else if candidate.has_resolution_rules() {
+                            options.paths = candidate.paths;
+                            options.base_url = candidate.base_url;
+                            break;
                         }
                     }
                 }
@@ -285,6 +580,29 @@ impl Loader<'_> {
         }
         config_file(self.root, &package.join("tsconfig.json"))
     }
+}
+
+/// Read flags from the nearest trusted configuration or the solution reference for this file.
+pub fn compiler_options(root: &Path, file: &Path, trusted: bool) -> CompilerOptions {
+    if !trusted {
+        return CompilerOptions::default();
+    }
+    let (Ok(root), Ok(file)) = (root.canonicalize(), file.canonicalize()) else {
+        return CompilerOptions::default();
+    };
+    file.parent()
+        .and_then(|directory| nearest_config(&root, directory).ok().flatten())
+        .and_then(|(config, follow_references)| {
+            Loader {
+                root: &root,
+                loaded: HashMap::new(),
+                compiler_file: Some(&file),
+            }
+            .load(config, follow_references)
+            .ok()
+        })
+        .map(|options| options.compiler)
+        .unwrap_or_default()
 }
 
 fn string<'a>(value: &'a Value<'_>) -> Option<&'a str> {

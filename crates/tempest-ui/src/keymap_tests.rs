@@ -420,3 +420,58 @@ fn watcher_setup_failure_remains_visible_in_the_status_bar(cx: &mut TestAppConte
         assert!(view.settings_error.is_some());
     });
 }
+
+#[gpui::test]
+fn cmd_n_generates_in_the_editor_and_creates_a_file_in_other_regions(cx: &mut TestAppContext) {
+    use crate::{
+        refactor_test_support::Workbench,
+        state::{dock::ToolWindowId, focus::FocusRegion, scenes::Step},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let file = work.write("account.ts", "class Account { private _name = ''; }\n");
+    work.open(&file);
+    work.until("project tree did not open", |work| {
+        work.read(|view, _| view.project.is_some())
+    });
+
+    for (region, terminal) in [
+        (FocusRegion::Tree, false),
+        (FocusRegion::Dock, false),
+        (FocusRegion::Dock, true),
+        (FocusRegion::Find, false),
+    ] {
+        work.update(|view, window, cx| view.focus_editor(window, cx));
+        match (region, terminal) {
+            (FocusRegion::Tree, _) => work.update(|view, window, cx| {
+                view.focus_region(region, window, cx);
+            }),
+            (FocusRegion::Dock, false) => work.update(|view, window, cx| {
+                view.show_tool_window(ToolWindowId::Run, window, cx);
+            }),
+            (FocusRegion::Dock, true) => work.update(|view, window, cx| {
+                assert!(view.arrange_run_scene(Step::DockTerminal, window, cx));
+            }),
+            (FocusRegion::Find, _) => work.keys("cmd-f"),
+            _ => unreachable!(),
+        }
+        work.settle();
+        work.read(|view, _| {
+            assert!(view.focus.owns(region), "{region:?}");
+            assert_eq!(view.terminal_focused(), terminal);
+        });
+        work.keys("cmd-n");
+        work.read(|view, _| {
+            assert!(view.tree_edit.is_some(), "New File from {region:?}");
+            assert!(view.owned_popup().is_none());
+        });
+        work.keys("escape");
+    }
+
+    work.update(|view, window, cx| view.focus_editor(window, cx));
+    work.settle();
+    work.keys("cmd-n");
+    assert!(work.bounds("generate-popup").is_some());
+    work.read(|view, _| assert!(view.tree_edit.is_none()));
+}

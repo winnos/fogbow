@@ -588,6 +588,12 @@ impl Foundation {
         if self.close_targets.take().is_some() {
             self.pending_project = None;
         }
+        if !dialog.as_ref().is_some_and(|dialog| {
+            matches!(dialog.kind, crate::state::dialog::Kind::SafeDelete { .. })
+        }) {
+            self.refactor_gen.safe_delete = None;
+            self.refactor_gen.safe_delete_file = None;
+        }
         self.dialog = dialog;
     }
     fn document_path(&self, id: DocumentId) -> String {

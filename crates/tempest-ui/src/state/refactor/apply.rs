@@ -1,7 +1,7 @@
 use super::{
     history::{
-        Direction, Entry, FileRecord, OpenRecord, ReplayMode, ReplayReport, ResourceRecord,
-        WorkspaceHistory,
+        DeletedItem, Direction, Entry, FileRecord, OpenRecord, ReplayMode, ReplayReport,
+        ResourceRecord, WorkspaceHistory,
     },
     plan::{
         Conflict, EditPlan, FilePlan, FsOp, Target, TreeCopy, apply_to_buffer, checked_path,
@@ -160,7 +160,12 @@ pub(super) fn write_bytes(
     result
 }
 
-pub(super) fn write_new(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<Stamp> {
+pub(super) fn write_new(
+    root: &Path,
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<&fs::Permissions>,
+) -> io::Result<Stamp> {
     check_destination(root, path)?;
     let stage = create_stage(path.parent().unwrap())?;
     let staged = stage.join("file");
@@ -170,6 +175,9 @@ pub(super) fn write_new(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<St
             .create_new(true)
             .open(&staged)?;
         file.write_all(bytes)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions.clone())?;
+        }
         file.sync_all()?;
         let stamp = Stamp::at(&staged)?;
         check_destination(root, path)?;
@@ -470,36 +478,47 @@ impl Application {
             }
         }
         for op in &plan.ops {
-            let (path, to) = op.paths();
+            let (path, _) = op.paths();
             let check = (|| -> io::Result<()> {
-                if let Some(to) = to {
-                    check_merge_paths(documents, to)?;
-                    check_rename_destination(&plan.root, path, to)?;
-                    let stamp = plan
-                        .rename_stamps
-                        .get(path)
-                        .ok_or_else(|| io::Error::other("Missing rename baseline"))?;
-                    existing_at(path, stamp)?;
-                    check_open_paths(documents, path)?;
-                } else {
-                    check_merge_paths(documents, path)?;
-                    if plan.restore_bytes.contains_key(path) {
-                        check_restore_destination(&plan.root, path)?;
-                        if documents
-                            .tabs
-                            .iter()
-                            .any(|doc| doc.view.is_none() && doc.matches_file_path(path))
-                        {
-                            return Err(io::Error::other("The restore destination is open"));
-                        }
-                    } else {
-                        check_destination(&plan.root, path)?;
+                match op {
+                    FsOp::Rename { to, .. } => {
+                        check_merge_paths(documents, to)?;
+                        check_rename_destination(&plan.root, path, to)?;
+                        let stamp = plan
+                            .rename_stamps
+                            .get(path)
+                            .ok_or_else(|| io::Error::other("Missing rename baseline"))?;
+                        existing_at(path, stamp)?;
+                        check_open_paths(documents, path)?;
                     }
-                    if let Some(copy) = &plan.tree_copy {
-                        existing_at(&copy.from, &copy.stamp)?;
-                        if !copy_tabs(documents, path).is_empty() {
-                            return Err(io::Error::other("The copy destination is open"));
+                    FsOp::Create { .. } => {
+                        check_merge_paths(documents, path)?;
+                        if plan.restore_bytes.contains_key(path) {
+                            check_restore_destination(&plan.root, path)?;
+                            if documents
+                                .tabs
+                                .iter()
+                                .any(|doc| doc.view.is_none() && doc.matches_file_path(path))
+                            {
+                                return Err(io::Error::other("The restore destination is open"));
+                            }
+                        } else {
+                            check_destination(&plan.root, path)?;
                         }
+                        if let Some(copy) = &plan.tree_copy {
+                            existing_at(&copy.from, &copy.stamp)?;
+                            if !copy_tabs(documents, path).is_empty() {
+                                return Err(io::Error::other("The copy destination is open"));
+                            }
+                        }
+                    }
+                    FsOp::Delete { .. } => {
+                        let deletion = plan
+                            .deletions
+                            .get(path)
+                            .ok_or_else(|| io::Error::other("Missing delete baseline"))?;
+                        check_delete_tabs(documents, path)?;
+                        check_deleted_file(path, &deletion.stamp, &deletion.bytes)?;
                     }
                 }
                 Ok(())
@@ -691,13 +710,14 @@ impl Application {
     }
 
     pub fn apply_ops(&mut self) -> Result<(), ApplyError> {
-        self.apply_ops_with(|_, _| None::<fn()>, |_, _| None::<fn()>)
+        self.apply_ops_with(|_, _| None::<fn()>, |_, _| None::<fn()>, |_| None::<fn()>)
     }
 
-    pub(crate) fn apply_ops_with<Write: FnOnce(), Rename: FnOnce()>(
+    pub(crate) fn apply_ops_with<Write: FnOnce(), Rename: FnOnce(), Delete: FnOnce()>(
         &mut self,
         before_write: impl Fn(&Path, &[u8]) -> Option<Write>,
         before_rename: impl Fn(&Path, &Path) -> Option<Rename>,
+        before_delete: impl Fn(&Path) -> Option<Delete>,
     ) -> Result<(), ApplyError> {
         for op in &self.plan.ops {
             let (path, _) = op.paths();
@@ -710,9 +730,11 @@ impl Application {
                     stamp: None,
                     created: None,
                     copied: Some(copied),
+                    deleted: None,
                 });
                 continue;
             }
+            let mut deleted = None;
             let (stamp, created) = match op {
                 FsOp::Rename { from, to } => {
                     let current = self.rename_baseline(from).verify()?;
@@ -743,12 +765,29 @@ impl Application {
                         buffer.serialize().into_bytes().into()
                     };
                     let receipt = before_write(path, &bytes);
-                    let stamp = write_new(&self.plan.root, path, &bytes)
+                    let stamp = write_new(&self.plan.root, path, &bytes, None)
                         .map_err(|err| ApplyError::at(path, err))?;
                     if let Some(receipt) = receipt {
                         receipt();
                     }
                     (stamp, Some(bytes))
+                }
+                FsOp::Delete { path } => {
+                    let deletion = &self.plan.deletions[path];
+                    let receipt = before_delete(path);
+                    check_deleted_file(path, &deletion.stamp, &deletion.bytes)
+                        .map_err(|err| ApplyError::at(path, err))?;
+                    let trashed = crate::trash::move_to_trash(path)
+                        .map_err(|err| ApplyError::at(path, err))?;
+                    if let Some(receipt) = receipt {
+                        receipt();
+                    }
+                    deleted = Some(DeletedItem {
+                        bytes: deletion.bytes.clone(),
+                        permissions: deletion.permissions.clone(),
+                        trashed,
+                    });
+                    (deletion.stamp.clone(), None)
                 }
             };
             self.entry.resources.push(ResourceRecord {
@@ -756,6 +795,7 @@ impl Application {
                 stamp: Some(stamp),
                 created,
                 copied: None,
+                deleted,
             });
         }
         Ok(())
@@ -766,7 +806,13 @@ impl Application {
             documents,
             self.entry.resources.iter().map(|item| &item.op),
             Direction::Redo,
-        )
+        )?;
+        for resource in &self.entry.resources {
+            if let FsOp::Delete { path } = &resource.op {
+                close_deleted_tabs(documents, path);
+            }
+        }
+        Ok(())
     }
 
     pub fn finish(self) -> Entry {
@@ -800,6 +846,7 @@ impl Application {
             stamp: Some(rename.0),
             created: None,
             copied: None,
+            deleted: None,
         });
     }
 
@@ -1168,4 +1215,32 @@ pub(super) fn retarget<'a>(
         documents.breakpoints.rekey(old, new);
     }
     Ok(())
+}
+
+pub(super) fn check_delete_tabs(documents: &Documents, path: &Path) -> io::Result<()> {
+    check_merge_paths(documents, path)?;
+    if copy_tabs(documents, path).into_iter().any(|id| {
+        documents
+            .get(id)
+            .is_some_and(|doc| doc.dirty || doc.file.is_none())
+    }) {
+        return Err(io::Error::other(
+            "The file has unsaved changes or a pending file operation",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn close_deleted_tabs(documents: &mut Documents, path: &Path) {
+    for id in copy_tabs(documents, path) {
+        documents.close(id);
+    }
+}
+
+pub(super) fn check_deleted_file(path: &Path, stamp: &Stamp, bytes: &[u8]) -> io::Result<()> {
+    existing_at(path, stamp)?;
+    if read_bytes(path, bytes.len() as u64)? != bytes {
+        return Err(io::Error::other(SaveError::Conflict));
+    }
+    existing_at(path, stamp)
 }

@@ -17,6 +17,7 @@ pub(crate) enum SettingWrite {
     TypeScriptVersion,
     ServerMemory,
     InlineAuthor,
+    Postfix,
 }
 
 impl Foundation {
@@ -113,6 +114,8 @@ impl Foundation {
                             "Finish saving the settings tab before changing the TypeScript memory limit.",
                         SettingWrite::InlineAuthor =>
                             "Finish saving the settings tab before changing the inline author hint.",
+                        SettingWrite::Postfix =>
+                            "Finish saving the settings tab before changing postfix templates.",
                     }.into(),
                 ));
             }
@@ -154,6 +157,10 @@ impl Foundation {
                     SettingWrite::InlineAuthor => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Change the inline author hint again to use the current settings."
+                    }
+                    SettingWrite::Postfix => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle the template again to use the current settings."
                     }
                 }
                 .to_owned();

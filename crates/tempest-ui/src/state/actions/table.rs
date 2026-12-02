@@ -292,6 +292,18 @@ macro_rules! action_table {
 
             Pull, "Pull", "Pull", None, None, 4, Some(git_idle), true;
             VcsOperations, "VcsOperations", "VCS Operations…", None, key("v", CTRL), 4, Some(git_repo), true;
+
+            SurroundWith, "SurroundWith", "Surround With…", None, key("t", ALT | CMD), 6, Some(surround_with), true;
+            PostfixTemplateSettings, "PostfixTemplateSettings", "Postfix Templates…", None, None, 6, Some(always), true;
+            Generate, "Generate", "Generate…", None, None, 6, Some(generate), true;
+            ImplementMembers, "ImplementMembers", "Implement Members…", None, key("i", CTRL), 6, Some(generate), true;
+            OverrideMethods, "OverrideMethods", "Override Methods…", None, key("o", CTRL), 6, Some(generate), true;
+            IntroduceField, "IntroduceField", "Introduce Field…", None, key("f", CTRL | ALT), 6, Some(script_refactor), false;
+            ChangeSignature, "ChangeSignature", "Change Signature…", None, key("f6", CMD), 6, Some(script_refactor), false;
+            SafeDelete, "SafeDelete", "Safe Delete…", None, key("delete", CMD), 6, Some(safe_delete), false;
+            ExtractComponent, "ExtractComponent", "Extract Component…", None, None, 6, Some(script_refactor), false;
+            ConvertToFunctionComponent, "ConvertToFunctionComponent", "Convert to Function Component", None, None, 6, Some(script_refactor), false;
+            ConvertToClassComponent, "ConvertToClassComponent", "Convert to Class Component", None, None, 6, Some(script_refactor), false;
         }
     };
 }

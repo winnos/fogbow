@@ -300,6 +300,17 @@
     "git-log.dot-radius": 3,
     "git-log.lane-cap": 12,
     "gutter.annotate-author-chars": 12,
-    "gutter.annotate-pad": 8
+    "gutter.annotate-pad": 8,
+    "refactor-gen.popup.width": 280,
+    "refactor-gen.popup.mnemonic.width": 24,
+    "settings-postfix.key.width": 100,
+    "refactor-gen.checklist.width": 320,
+    "change-signature.width": 648,
+    "change-signature.row.height": 28,
+    "change-signature.column.name.width": 138,
+    "change-signature.column.type.width": 138,
+    "change-signature.column.default.width": 148,
+    "extract-component.width": 500,
+    "extract-component.label.width": 100
   }
 }

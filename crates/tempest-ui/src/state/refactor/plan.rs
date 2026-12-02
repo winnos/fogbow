@@ -36,6 +36,7 @@ pub struct EditPlan {
     pub(super) tree_copy: Option<TreeCopy>,
     pub(super) resource_confirmations: Vec<Conflict>,
     pub(super) restore_bytes: HashMap<PathBuf, Arc<[u8]>>,
+    pub(super) deletions: HashMap<PathBuf, Deletion>,
 }
 
 #[derive(Clone, Debug)]
@@ -88,12 +89,14 @@ pub enum Target {
 pub enum FsOp {
     Rename { from: PathBuf, to: PathBuf },
     Create { path: PathBuf },
+    Delete { path: PathBuf },
 }
 impl FsOp {
     pub(super) fn paths(&self) -> (&Path, Option<&Path>) {
         match self {
             Self::Rename { from, to } => (from, Some(to)),
             Self::Create { path } => (path, None),
+            Self::Delete { path } => (path, None),
         }
     }
 }
@@ -268,6 +271,10 @@ impl Sources {
             .collect();
         self
     }
+
+    pub(crate) fn stale_paths(&self) -> impl Iterator<Item = &Path> {
+        self.stale.iter().map(PathBuf::as_path)
+    }
 }
 
 impl EditPlan {
@@ -312,6 +319,7 @@ impl EditPlan {
             tree_copy: None,
             resource_confirmations: Vec::new(),
             restore_bytes: HashMap::new(),
+            deletions: HashMap::new(),
         })
     }
 
@@ -391,7 +399,16 @@ impl EditPlan {
     }
 
     fn push_op_checked(&mut self, op: FsOp, restore: bool) -> Result<(), Conflict> {
-        let (from, to) = op.paths();
+        let (from, to) = match &op {
+            FsOp::Rename { from, to } => (from.as_path(), Some(to.as_path())),
+            FsOp::Create { path } => (path.as_path(), None),
+            FsOp::Delete { path } => {
+                return Err(Conflict::blocking(
+                    path,
+                    "Use the checked file deletion planner",
+                ));
+            }
+        };
         let canonical = |path: &Path| {
             checked_path(&self.root, path).map_err(|reason| Conflict::blocking(path, reason))
         };
@@ -680,6 +697,7 @@ pub fn resolve_with_source(
                             }
                         }
                         FsOp::Create { path } => created |= *path == original,
+                        FsOp::Delete { .. } => unreachable!("LSP deletes are blocked"),
                     }
                 }
                 if blocked.contains(&original) {
@@ -781,8 +799,10 @@ pub fn resolve_with_source(
         if let Some(id) = resource_annotation
             && let Some(op) = plan.ops.get(previous_ops)
         {
-            let (from, to) = op.paths();
-            let path = to.unwrap_or(from);
+            let path = match op {
+                FsOp::Rename { to, .. } => to,
+                FsOp::Create { path } | FsOp::Delete { path } => path,
+            };
             match edit.annotations.get(id) {
                 Some(annotation) if annotation.needs_confirmation => {
                     let confirmation = Conflict {
@@ -813,8 +833,11 @@ pub fn resolve_with_source(
 }
 
 fn plan_resource(plan: &mut EditPlan, op: FsOp, ignore_exists: bool) {
-    let (from, to) = op.paths();
-    let destination = to.unwrap_or(from);
+    let destination = match &op {
+        FsOp::Rename { to, .. } => to,
+        FsOp::Create { path } => path,
+        FsOp::Delete { .. } => unreachable!("LSP deletes are blocked"),
+    };
     if ignore_exists
         && checked_path(&plan.root, destination)
             .is_ok_and(|path| fs::symlink_metadata(path).is_ok())
@@ -1179,6 +1202,229 @@ impl EditPlan {
             tree_copy: None,
             resource_confirmations: Vec::new(),
             restore_bytes: HashMap::new(),
+            deletions: HashMap::new(),
         }
+    }
+}
+
+/// Read each target once and compute edits against the buffer the coordinator
+/// stamps. All edits returned for a file use coordinates in that same buffer.
+pub fn resolve_byte_files_with(
+    paths: impl IntoIterator<Item = (PathBuf, Option<u64>)>,
+    creates: Vec<(PathBuf, String)>,
+    sources: &Sources,
+    root: &Path,
+    mut changes_for: impl FnMut(&Path, &Buffer) -> Result<Vec<Change>, PlanError>,
+) -> Result<EditPlan, PlanError> {
+    let mut plan = EditPlan::empty("Refactor", EditSource::Inline, root)?;
+    let mut seen = HashSet::new();
+    let (mut count, mut bytes) = (creates.len(), 0usize);
+    for (path, version) in paths {
+        let checked = match checked_path(&plan.root, &path) {
+            Ok(path) => path,
+            Err(error) => {
+                plan.conflicts.push(Conflict::blocking(&path, error));
+                continue;
+            }
+        };
+        check_version(sources, &checked, None)?;
+        if version.is_some_and(|version| {
+            sources
+                .open
+                .get(&checked)
+                .is_none_or(|open| open.version != version)
+        }) {
+            return Err(PlanError::Stale(checked));
+        }
+        if !seen.insert(checked.clone()) {
+            continue;
+        }
+        let file = match load(&checked, false, sources, MAX_BYTES - bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                plan.conflicts.push(Conflict::blocking(&checked, error));
+                continue;
+            }
+        };
+        bytes = bytes.saturating_add(file.snapshot_bytes());
+        check_budget(count, bytes)?;
+        let changes = changes_for(&checked, &file.before)?;
+        push_byte_file(&mut plan, file, changes, &mut count, &mut bytes)?;
+    }
+    for (path, content) in creates {
+        let operation = FsOp::Create { path };
+        if let Err(conflict) = plan.push_op(operation) {
+            plan.conflicts.push(conflict);
+            continue;
+        }
+        let (path, _) = plan.ops.last().unwrap().paths();
+        if seen.contains(path) {
+            plan.conflicts
+                .push(Conflict::blocking(path, "File is also an edit target"));
+            plan.ops.pop();
+            continue;
+        }
+        let file = match load(path, true, sources, MAX_BYTES - bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                plan.conflicts.push(Conflict::blocking(path, error));
+                plan.ops.pop();
+                continue;
+            }
+        };
+        let changes = if content.is_empty() {
+            Vec::new()
+        } else {
+            vec![Change::new(0..0, content)]
+        };
+        push_byte_file(&mut plan, file, changes, &mut count, &mut bytes)?;
+    }
+    Ok(plan)
+}
+
+fn push_byte_file(
+    plan: &mut EditPlan,
+    file: FilePlan,
+    changes: Vec<Change>,
+    count: &mut usize,
+    bytes: &mut usize,
+) -> Result<(), PlanError> {
+    *count = count.saturating_add(changes.len());
+    for change in &changes {
+        *bytes = bytes.saturating_add(change.text().len());
+    }
+    check_budget(*count, *bytes)?;
+    if changes.iter().any(|change| {
+        change.range.start > change.range.end
+            || !grapheme_boundary(&file.before, change.range.start)
+            || !grapheme_boundary(&file.before, change.range.end)
+    }) {
+        return Err(PlanError::InvalidRange(file.key.path().to_owned()));
+    }
+    let mut composer = Composition::new(file);
+    composer.add(changes.into_iter().map(|change| (change, None)).collect())?;
+    if !composer.file.changes.is_empty() {
+        plan.files.push(composer.file);
+    }
+    Ok(())
+}
+
+impl Sources {
+    pub(crate) fn open_version(&self, path: &Path) -> Option<u64> {
+        self.open.get(path).map(|source| source.version)
+    }
+
+    pub(crate) fn is_open(&self, path: &Path) -> bool {
+        self.open.contains_key(path)
+    }
+}
+
+impl Sources {
+    pub(crate) fn check_protocol_version(
+        &self,
+        path: &Path,
+        version: Option<i32>,
+    ) -> Result<(), PlanError> {
+        check_version(self, path, version)
+    }
+}
+
+pub(crate) struct DeleteBaseline {
+    path: PathBuf,
+    stamp: Stamp,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Deletion {
+    pub stamp: Stamp,
+    pub bytes: Arc<[u8]>,
+    pub permissions: fs::Permissions,
+}
+
+impl DeleteBaseline {
+    pub(crate) fn capture(root: &Path, path: &Path) -> Result<Self, Conflict> {
+        let reject = |reason: io::Error| Conflict::blocking(path, reason);
+        let target =
+            crate::state::file_ops::checked_project_item(Some(root), path).map_err(reject)?;
+        let stamp = Stamp::at(&target).map_err(reject)?;
+        Ok(Self {
+            path: target,
+            stamp,
+        })
+    }
+}
+
+impl EditPlan {
+    /// Plan a Tempest-initiated file deletion against the current disk and tab snapshots.
+    pub fn push_delete(&mut self, path: &Path, sources: &Sources) -> Result<(), Conflict> {
+        self.push_delete_from(DeleteBaseline::capture(&self.root, path)?, sources)
+    }
+
+    pub(crate) fn push_delete_from(
+        &mut self,
+        baseline: DeleteBaseline,
+        sources: &Sources,
+    ) -> Result<(), Conflict> {
+        let DeleteBaseline {
+            path: target,
+            stamp,
+        } = baseline;
+        let path = target.as_path();
+        let reject = |reason: io::Error| Conflict::blocking(path, reason);
+        if !path.starts_with(&self.root) {
+            return Err(Conflict::blocking(
+                path,
+                "The item is outside the project folder",
+            ));
+        }
+        existing_at(path, &stamp).map_err(reject)?;
+        let metadata = fs::symlink_metadata(&target).map_err(reject)?;
+        if !metadata.is_file() {
+            return Err(Conflict::blocking(
+                path,
+                "Expected a regular file to delete",
+            ));
+        }
+        if sources.open.get(&target).is_some_and(|open| !open.clean)
+            || sources.merging.contains(&target)
+        {
+            return Err(Conflict::blocking(path, "The file has unsaved changes"));
+        }
+        if self.files.iter().any(|file| file.key.path() == target)
+            || self.ops.iter().any(|op| {
+                let (from, to) = op.paths();
+                related(from, &target) || to.is_some_and(|to| related(to, &target))
+            })
+        {
+            return Err(Conflict::blocking(
+                path,
+                "File operations have overlapping paths",
+            ));
+        }
+        let remaining = self.deletions.values().fold(MAX_BYTES, |left, deletion| {
+            left.saturating_sub(deletion.bytes.len())
+        });
+        let bytes = read_bytes(&target, remaining as u64).map_err(reject)?;
+        existing_at(&target, &stamp).map_err(reject)?;
+        self.deletions.insert(
+            target.clone(),
+            Deletion {
+                stamp,
+                bytes: bytes.into(),
+                permissions: metadata.permissions(),
+            },
+        );
+        self.ops.push(FsOp::Delete { path: target });
+        Ok(())
+    }
+}
+
+impl Sources {
+    pub(crate) fn open_buffer(&self, path: &Path, version: u64) -> Option<&Buffer> {
+        self.open
+            .get(path)
+            .filter(|source| source.version == version)?
+            .buffer
+            .as_ref()
     }
 }

@@ -69,6 +69,18 @@ impl Foundation {
                     }
                 }))
             })
+            .when(
+                ActionId::PostfixTemplateSettings
+                    .spec()
+                    .enabled(context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::PostfixTemplateSettings, window, cx| {
+                            this.open_settings_dialog(Page::PostfixTemplates, window, cx);
+                        },
+                    ))
+                },
+            )
     }
 
     pub fn open_settings_dialog(
@@ -131,6 +143,11 @@ impl Foundation {
             return false;
         }
         let key = &event.keystroke;
+        if self.settings_dialog.as_ref().unwrap().page == Page::PostfixTemplates
+            && self.settings_postfix_key(key, cx)
+        {
+            return true;
+        }
         let input = self.text_target();
         let marked = input.is_some_and(|input| input.composition().is_some());
         match key.key.as_str() {
@@ -193,6 +210,7 @@ impl Foundation {
             Page::TypeScriptServer => self.typescript_server_page(a, cx),
             Page::CodeStyle => self.code_style_page(a),
             Page::VersionControl => self.version_control_page(a, cx),
+            Page::PostfixTemplates => self.settings_postfix_page(a, cx),
         };
         Some(
             div()
@@ -247,7 +265,13 @@ impl Foundation {
                                             a,
                                             cx,
                                         ))
-                                        .child(settings_group(dialog, Page::VersionControl, a, cx)),
+                                        .child(settings_group(dialog, Page::VersionControl, a, cx))
+                                        .child(settings_group(
+                                            dialog,
+                                            Page::PostfixTemplates,
+                                            a,
+                                            cx,
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -685,7 +709,7 @@ fn style_columns(
         )
 }
 
-fn page_heading(title: &'static str, a: &ThemeAdapter) -> Div {
+pub(crate) fn page_heading(title: &'static str, a: &ThemeAdapter) -> Div {
     div()
         .flex_shrink_0()
         .text_size(length(a.scales.typography.ui_lg.size))
@@ -717,6 +741,12 @@ fn settings_group(
             "settings-version-control-group",
             "Version Control",
             "settings-version-control",
+        ),
+        Page::PostfixTemplates => (
+            "Completion",
+            "settings-completion-group",
+            "Postfix Templates",
+            "settings-postfix-templates",
         ),
     };
     let s = &a.scales;

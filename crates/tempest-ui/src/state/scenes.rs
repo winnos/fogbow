@@ -90,6 +90,7 @@ pub enum Step {
     Assist(AssistScene),
     UntrackedStatusNote,
     Analysis(AnalysisScene),
+    RefactorGen(super::refactor_gen_scenes::RefactorGenScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3407,6 +3408,218 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::VcsOperationsFiltered)],
+    },
+    Scene {
+        name: "surround-popup-ts",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SurroundPopupTs),
+        ],
+    },
+    Scene {
+        name: "surround-popup-tsx",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SurroundPopupTsx),
+        ],
+    },
+    Scene {
+        name: "surround-jsx-linked",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SurroundJsxLinked),
+        ],
+    },
+    Scene {
+        name: "postfix-popup",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::PostfixPopup),
+        ],
+    },
+    Scene {
+        name: "postfix-chooser",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::PostfixChooser),
+        ],
+    },
+    Scene {
+        name: "settings-postfix",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SettingsPostfix),
+        ],
+    },
+    Scene {
+        name: "perf-postfix",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "generate-popup",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::GeneratePopup),
+        ],
+    },
+    Scene {
+        name: "generate-checklist",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::GenerateChecklist),
+        ],
+    },
+    Scene {
+        name: "generate-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::GenerateEmpty),
+        ],
+    },
+    Scene {
+        name: "introduce-field-options",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::IntroduceFieldOptions),
+        ],
+    },
+    Scene {
+        name: "introduce-field-rename",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::IntroduceFieldRename),
+        ],
+    },
+    Scene {
+        name: "change-signature-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ChangeSignatureDialog),
+        ],
+    },
+    Scene {
+        name: "change-signature-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ChangeSignatureTelex),
+        ],
+    },
+    Scene {
+        name: "change-signature-preview",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ChangeSignaturePreview),
+        ],
+    },
+    Scene {
+        name: "safe-delete-symbol-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SafeDeleteSymbol),
+        ],
+    },
+    Scene {
+        name: "safe-delete-file-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SafeDeleteFile),
+        ],
+    },
+    Scene {
+        name: "perf-safe-delete",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "extract-component-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ExtractComponentDialog),
+        ],
+    },
+    Scene {
+        name: "extract-component-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ExtractComponentTelex),
+        ],
+    },
+    Scene {
+        name: "react-convert-preview",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ReactConvertPreview),
+        ],
+    },
+    Scene {
+        name: "react-convert-refused",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ReactConvertRefused),
+        ],
     },
 ];
 

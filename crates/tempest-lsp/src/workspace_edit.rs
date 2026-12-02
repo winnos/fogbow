@@ -304,3 +304,10 @@ mod tests {
         }
     }
 }
+
+/// Encode an absolute path for a create operation, before the destination exists.
+pub fn new_file_uri(path: &std::path::Path) -> Result<String, Error> {
+    url::Url::from_file_path(path)
+        .map(String::from)
+        .map_err(|_| Error::Protocol("file path is not absolute".into()))
+}

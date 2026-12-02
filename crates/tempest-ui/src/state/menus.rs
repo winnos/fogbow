@@ -146,6 +146,8 @@ pub const MENUS: &[Menu] = &[
             A(FixAllEslintProblems),
             A(ReformatCode),
             A(OptimizeImports),
+            A(SurroundWith),
+            A(Generate),
         ],
     },
     Menu {
@@ -215,6 +217,12 @@ pub const MENUS: &[Menu] = &[
             A(ConvertExport),
             A(ConvertParametersToObject),
             A(MoveSymbol),
+            A(IntroduceField),
+            A(ChangeSignature),
+            A(SafeDelete),
+            A(ExtractComponent),
+            A(ConvertToFunctionComponent),
+            A(ConvertToClassComponent),
         ],
     },
     Menu {
@@ -343,6 +351,8 @@ mod tests {
                 FixAllEslintProblems,
                 ReformatCode,
                 OptimizeImports,
+                SurroundWith,
+                Generate,
                 Project,
                 Structure,
                 Git,
@@ -386,6 +396,12 @@ mod tests {
                 ConvertExport,
                 ConvertParametersToObject,
                 MoveSymbol,
+                IntroduceField,
+                ChangeSignature,
+                SafeDelete,
+                ExtractComponent,
+                ConvertToFunctionComponent,
+                ConvertToClassComponent,
                 RunSelected,
                 Stop,
                 Rerun,
@@ -453,6 +469,12 @@ mod tests {
             [RefactorThis, RenameSymbol]
                 .into_iter()
                 .chain(Family::ALL.map(Family::id))
+                .chain([IntroduceField])
+                .chain([ChangeSignature])
+                .chain([SafeDelete])
+                .chain([ExtractComponent])
+                .chain([ConvertToFunctionComponent])
+                .chain([ConvertToClassComponent])
                 .collect::<Vec<_>>()
         );
 
@@ -463,6 +485,7 @@ mod tests {
             server_ready: true,
             can_code_action: true,
             can_rename_symbol: true,
+            script_document: true,
             ..Default::default()
         };
         assert!(ids.iter().all(|id| id.spec().enabled(&context, true)));
@@ -471,7 +494,18 @@ mod tests {
             ids.into_iter()
                 .filter(|id| id.spec().enabled(&context, true))
                 .collect::<Vec<_>>(),
-            [RefactorThis, RenameSymbol, ExtractFunction, ConvertExport],
+            [
+                RefactorThis,
+                RenameSymbol,
+                ExtractFunction,
+                ConvertExport,
+                IntroduceField,
+                ChangeSignature,
+                SafeDelete,
+                ExtractComponent,
+                ConvertToFunctionComponent,
+                ConvertToClassComponent,
+            ],
         );
     }
 
