@@ -372,6 +372,7 @@ impl Foundation {
         self.close_color_picker(false, window, cx);
         self.focus_editor(window, cx);
         self.web_lsp.seeded_features = true;
+        self.sync_completion(window, cx);
         self.close_completion();
         let start = self.documents.active().unwrap().selections.selections[0].head;
         self.edit(

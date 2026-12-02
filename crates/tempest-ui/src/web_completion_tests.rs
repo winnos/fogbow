@@ -278,3 +278,28 @@ fn typing_a_css_property_prefix_starts_automatic_completion(cx: &mut TestAppCont
         },
     );
 }
+
+#[gpui::test]
+fn the_perf_tailwind_list_survives_the_switch_to_seeded_features(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut work = Workbench::new(&root, cx);
+    work.update(|_, window, _| window.activate_window());
+    let path = work.write("large.css", ".item-0 { color: #369; }\n");
+    work.open(&path);
+    frame(&mut work);
+    work.read(|view, _| assert!(!view.web_lsp.seeded_features));
+    work.update(|view, window, cx| view.prepare_perf_tailwind_completion(window, cx));
+    until_frame(
+        &mut work,
+        "the seeded Tailwind list was never shown",
+        |work| {
+            work.read(|view, _| {
+                view.completion_state().is_some_and(|state| {
+                    state.visible && state.item_count == crate::web_perf::TAILWIND_ROWS
+                })
+            })
+        },
+    );
+}

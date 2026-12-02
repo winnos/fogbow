@@ -307,13 +307,13 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
                         .await;
                 }
-                cx.update(|window, cx| {
+                cx.update(|window, _| {
                     begin_scroll(
                         window,
                         view.clone(),
                         Some(horizontal),
                         scene == "perf-busy",
-                        cx,
+                        SCROLL_DURATION,
                     )
                 })
                 .ok();
@@ -536,8 +536,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
                         .await;
                 }
-                cx.update(|window, cx| begin_scroll(window, view.clone(), None, false, cx))
-                    .ok();
+                cx.update(|window, _| {
+                    begin_scroll(window, view.clone(), None, false, SCROLL_DURATION)
+                })
+                .ok();
                 cx.background_executor()
                     .timer(Duration::from_millis(10_100))
                     .await;
@@ -773,17 +775,27 @@ mod diagnostic_tests {
     }
 }
 
+const SCROLL_DURATION: Duration = Duration::from_secs(10);
+
 fn begin_scroll(
     window: &mut Window,
     view: Entity<Foundation>,
     editor: Option<bool>,
     request_definition: bool,
-    _cx: &mut App,
+    duration: Duration,
 ) {
     let start = Instant::now();
     let at = measurement::at(start);
-    measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
-    scroll_frame(window, view, start, editor, request_definition, None);
+    measurement::record(|m| m.scroll_window = Some((at, at + duration.as_secs_f64() * 1_000.)));
+    scroll_frame(
+        window,
+        view,
+        start,
+        editor,
+        request_definition,
+        duration,
+        None,
+    );
 }
 fn scroll_frame(
     window: &mut Window,
@@ -791,17 +803,19 @@ fn scroll_frame(
     start: Instant,
     editor: Option<bool>,
     request_definition: bool,
+    duration: Duration,
     fold_origin: Option<f32>,
 ) {
     window.on_next_frame(move |window, cx| {
         require_foreground(window);
-        let elapsed = start.elapsed().as_secs_f32();
-        if elapsed >= 10. {
+        let elapsed = start.elapsed();
+        if elapsed >= duration {
             if request_definition {
                 fail("ready connection for pending definition");
             }
             return;
         }
+        let elapsed = elapsed.as_secs_f32();
         let requested = request_definition
             && view.update(cx, |view, cx| {
                 if !view.language_server_ready() {
@@ -840,6 +854,7 @@ fn scroll_frame(
                 start,
                 editor,
                 request_definition && !requested,
+                duration,
                 fold_origin,
             );
         }
@@ -977,6 +992,7 @@ async fn run_fold(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) 
             start,
             Some(false),
             false,
+            SCROLL_DURATION,
             Some(scroll),
         );
     })
@@ -5157,17 +5173,24 @@ fn run_web<'a>(
             "a highlighted perf/large.css frame (run fixtures/web-sample/prepare.sh first)",
         )
         .await;
+        // Debug builds can submit 300 frames before 300 distinct swatch
+        // viewports have moved. Keep the release scroll window at ten seconds.
+        let scroll_duration = if cfg!(debug_assertions) {
+            Duration::from_secs(15)
+        } else {
+            SCROLL_DURATION
+        };
         cx.update(|window, cx| {
             view.read(cx)
                 .start_perf_swatch_scroll()
                 .unwrap_or_else(|| fail("web swatch scroll measurement"));
-            begin_scroll(window, view.clone(), Some(false), false, cx);
+            begin_scroll(window, view.clone(), Some(false), false, scroll_duration);
         })
         .expect("web scroll window");
         language_wait(
             view,
             cx,
-            Instant::now() + Duration::from_secs(11),
+            Instant::now() + scroll_duration + Duration::from_secs(1),
             |_| {
                 tempest_ui::web_perf::css_scroll_complete()
                     && tempest_ui::web_perf::swatch_scroll_complete()

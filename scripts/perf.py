@@ -606,7 +606,9 @@ def process_limit(scenario, snippet=False):
     if scenario == 'perf-git-log':
         return 120
     if scenario == 'perf-web':
-        return 80
+        # Allow the full serial web workload on debug builds. The driver
+        # still enforces each phase's submission deadline.
+        return 180
     return 180 if scenario == 'perf-completion' else 45
 
 
