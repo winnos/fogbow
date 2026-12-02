@@ -56,7 +56,7 @@ fn discovery_requires_the_local_executable_and_a_root_or_declared_package_config
     assert!(!inputs.has_configuration());
     fs::write(
         &css,
-        format!("{}@import \"tailwindcss\";", " ".repeat(8192)),
+        format!("{}@import \"tailwindcss\";", " ".repeat(256 * 1024)),
     )
     .unwrap();
     inputs.update(root, &[change("site.css", ChangeKind::Changed)]);
@@ -542,4 +542,42 @@ fn primary_before_secondary_timeout(
             .advance_clock(Duration::from_millis(10));
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn fix_b6_nested_configs_follow_ancestor_package_manifests() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join("apps/web")).unwrap();
+    fs::write(root.join("apps/web/tailwind.config.js"), "").unwrap();
+    let mut inputs = Inputs::scan(root);
+    assert!(!inputs.has_configuration());
+    fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"tailwindcss":"3"}}"#,
+    )
+    .unwrap();
+    assert!(
+        Inputs::scan(root).has_configuration(),
+        "root dependency was ignored"
+    );
+    inputs.update(root, &[change("package.json", ChangeKind::Changed)]);
+    assert!(
+        inputs.has_configuration(),
+        "adding an ancestor manifest did not refresh detection"
+    );
+    fs::remove_file(root.join("package.json")).unwrap();
+    inputs.update(root, &[change("package.json", ChangeKind::Removed)]);
+    assert!(!inputs.has_configuration());
+}
+
+#[test]
+fn fix_b6_v4_import_after_eight_kib_is_detected() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("theme.css"),
+        format!("/* {} */\n@import \"tailwindcss\";", " ".repeat(9000)),
+    )
+    .unwrap();
+    assert!(Inputs::scan(temp.path()).has_configuration());
 }

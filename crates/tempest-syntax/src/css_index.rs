@@ -28,12 +28,26 @@ pub struct Name {
 pub struct Occurrence {
     pub name: Name,
     pub range: Range<usize>,
+    pub namespace: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImportKind {
+    Use(Option<String>),
+    Forward,
+    Import,
+}
+
+#[derive(Debug)]
+pub struct Import {
+    pub specifier: String,
+    pub kind: ImportKind,
 }
 
 #[derive(Debug, Default)]
 pub struct Stylesheet {
     pub definitions: Vec<Occurrence>,
-    pub imports: Vec<String>,
+    pub imports: Vec<Import>,
 }
 
 pub fn is_stylesheet(path: &Path) -> bool {
@@ -102,29 +116,57 @@ pub fn stylesheet_cancellable(
                 // Older Sass grammars recover an alias or `as *` inside the
                 // statement by wrapping its path in a binary expression.
                 if let Some(path) = preorder(node).find(|child| child.kind() == "string_value") {
-                    sheet.imports.push(import_text(path, source));
+                    let specifier = import_text(path, source);
+                    let kind = if node.kind() == "use_statement" {
+                        ImportKind::Use(sass_namespace(
+                            &specifier,
+                            &source[path.end_byte()..node.end_byte()],
+                        ))
+                    } else {
+                        ImportKind::Forward
+                    };
+                    sheet.imports.push(Import { specifier, kind });
                 }
             }
             "import_statement" => {
-                sheet
-                    .imports
-                    .extend(preorder(node).filter_map(|value| match value.kind() {
-                        "string_value" => Some(import_text(value, source)),
-                        "call_expression"
-                            if child(value, "function_name").is_some_and(|name| {
-                                source[name.byte_range()].eq_ignore_ascii_case("url")
-                            }) =>
-                        {
-                            let arg = child(value, "arguments")?.named_child(0)?;
-                            (arg.kind() == "plain_value").then(|| import_text(arg, source))
-                        }
-                        _ => None,
-                    }));
+                sheet.imports.extend(
+                    preorder(node)
+                        .filter_map(|value| match value.kind() {
+                            "string_value" => Some(import_text(value, source)),
+                            "call_expression"
+                                if child(value, "function_name").is_some_and(|name| {
+                                    source[name.byte_range()].eq_ignore_ascii_case("url")
+                                }) =>
+                            {
+                                let arg = child(value, "arguments")?.named_child(0)?;
+                                (arg.kind() == "plain_value").then(|| import_text(arg, source))
+                            }
+                            _ => None,
+                        })
+                        .map(|specifier| Import {
+                            specifier,
+                            kind: ImportKind::Import,
+                        }),
+                );
             }
             _ => (),
         }
     }
     Some(sheet)
+}
+
+fn sass_namespace(specifier: &str, suffix: &str) -> Option<String> {
+    let mut suffix = suffix.trim_end_matches(';').split_whitespace();
+    let default = || {
+        let stem = Path::new(specifier).file_stem()?.to_str()?;
+        Some(stem.strip_prefix('_').unwrap_or(stem))
+    };
+    let namespace = if suffix.next() == Some("as") {
+        suffix.next()?
+    } else {
+        default()?
+    };
+    valid_sass_identifier(namespace).then(|| namespace.to_owned())
 }
 
 fn import_text(node: Node<'_>, source: &str) -> String {
@@ -356,8 +398,10 @@ fn class_token(source: &str, value: Range<usize>, byte: usize) -> Option<Range<u
 
 fn occurrence(kind: Kind, range: Range<usize>, source: &str) -> Occurrence {
     let mut text = &source[range.clone()];
+    let mut namespace = None;
     if matches!(kind, Kind::ScssVariable | Kind::ScssMixin) {
-        if let Some((_, name)) = text.rsplit_once('.') {
+        if let Some((prefix, name)) = text.rsplit_once('.') {
+            namespace = Some(prefix.to_owned());
             text = name;
         }
     } else if kind == Kind::LessMixin {
@@ -372,6 +416,7 @@ fn occurrence(kind: Kind, range: Range<usize>, source: &str) -> Occurrence {
             text: text.to_owned(),
         },
         range,
+        namespace,
     }
 }
 

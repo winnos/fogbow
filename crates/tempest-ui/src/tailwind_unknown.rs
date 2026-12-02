@@ -9,6 +9,7 @@ use crate::{
         tailwind_unknown::{self as unknown, Lint, SERVER},
     },
     theme_adapter::ThemeAdapter,
+    web_definition::{StylesheetIndexInputs, stylesheet_worker},
 };
 use futures::{StreamExt, future::Either, stream};
 use gpui::{BackgroundExecutor, Context, Task};
@@ -26,7 +27,8 @@ use tempest_lsp::{
 use tempest_project::DocumentKey;
 use tempest_text::Buffer;
 
-const MAX_TOKENS: usize = 500;
+const HOVER_BATCH: usize = 500;
+const ORACLE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_IN_FLIGHT: usize = 4;
 const MAX_CACHED_TOKENS: usize = 4096;
 
@@ -61,7 +63,7 @@ struct Checked {
 struct Work {
     buffer: Buffer,
     visible: Range<usize>,
-    index: Option<Arc<Index>>,
+    index_inputs: StylesheetIndexInputs,
     dark_markers: Vec<String>,
     cache: Arc<HashMap<String, bool>>,
 }
@@ -69,6 +71,7 @@ struct Work {
 #[derive(Default)]
 struct Outcome {
     project_pending: bool,
+    index: Option<Arc<Index>>,
     learned: HashMap<String, bool>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -183,6 +186,9 @@ impl Foundation {
                 false
             }
         });
+        let Some(root) = self.canonical_file_operation_root.as_deref() else {
+            return;
+        };
         let next = self
             .documents
             .active()
@@ -207,7 +213,7 @@ impl Foundation {
                 let work = Work {
                     visible: top..buffer.line_to_byte(end_line),
                     buffer,
-                    index: self.stylesheet_index().and(self.css_definitions.clone()),
+                    index_inputs: self.stylesheet_index_inputs(root),
                     dark_markers: self.web_lsp.tailwind.dark_markers().cloned().collect(),
                     cache: cached
                         .filter(|entry| entry.snapshot.same_document_and_server(&snapshot))
@@ -232,18 +238,7 @@ impl Foundation {
             let key = current.key.clone();
             let worker = executor.clone();
             let outcome = executor
-                .spawn(async move {
-                    let timeout = worker.timer(Duration::from_secs(8));
-                    match futures::future::select(
-                        Box::pin(work.check(&key, connection, &worker)),
-                        timeout,
-                    )
-                    .await
-                    {
-                        Either::Left((outcome, _)) => outcome,
-                        Either::Right(_) => Outcome::default(),
-                    }
-                })
+                .spawn(async move { work.check(&key, connection, &worker).await })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.finish_tailwind_unknown(current, outcome, cx)
@@ -268,6 +263,9 @@ impl Foundation {
                 .and_then(|doc| self.tailwind_unknown_snapshot(doc))
                 .is_some_and(|(current, _)| current == snapshot)
         {
+            if let Some(index) = outcome.index {
+                self.css_definitions = Some(index);
+            }
             let mut tokens = self
                 .web_lsp
                 .unknown_classes
@@ -281,7 +279,7 @@ impl Foundation {
                 if cache.len() + outcome.learned.len() > MAX_CACHED_TOKENS {
                     cache.clear();
                 }
-                cache.extend(outcome.learned);
+                cache.extend(outcome.learned.into_iter().take(MAX_CACHED_TOKENS));
             }
             let doc = self.documents.get_mut(id).unwrap();
             if !doc
@@ -341,22 +339,23 @@ impl Work {
         let Ok(uri) = key_to_uri(key) else {
             return outcome;
         };
-        match project_ready(&connection, &uri, worker).await {
-            Some(true) => {}
-            Some(false) => return outcome,
-            None => {
+        let project = futures::future::select(
+            Box::pin(project_ready(&connection, &uri, worker)),
+            worker.timer(ORACLE_TIMEOUT),
+        )
+        .await;
+        match project {
+            Either::Left((Some(true), _)) => {}
+            Either::Left((Some(false), _)) | Either::Right(_) => return outcome,
+            Either::Left((None, _)) => {
+                // Without a mapped project even known utilities can return null.
                 outcome.project_pending = true;
                 return outcome;
             }
         }
         let source = self.buffer.to_string();
         let mut prioritized = ranges.clone();
-        prioritized.sort_by_key(|range| {
-            (
-                &source[range.clone()] != "flex",
-                !self.visible.contains(&range.start),
-            )
-        });
+        prioritized.sort_by_key(|range| !self.visible.contains(&range.start));
         let mut unique = HashMap::new();
         let mut tokens = Vec::new();
         let exempt = |token: &str| {
@@ -369,9 +368,8 @@ impl Work {
                 && let Entry::Vacant(entry) = unique.entry(token)
             {
                 entry.insert(range.start);
-                tokens.push(token);
-                if tokens.len() == MAX_TOKENS {
-                    break;
+                if !self.cache.contains_key(token) {
+                    tokens.push(token);
                 }
             }
         }
@@ -384,27 +382,25 @@ impl Work {
                 }),
             )
         };
-        // Prefer the standard canary when the document has it. An unmapped
-        // document can return null for every hover, including flex.
-        if unique.contains_key("flex") && self.cache.get("flex") != Some(&true) {
-            if hover("flex").await.ok().and_then(hover_result) != Some(true) {
-                return outcome;
-            }
-            outcome.learned.insert("flex".into(), true);
-        }
-        let uncached = (0..tokens.len()).filter(|&index| {
-            let token = tokens[index];
-            token != "flex" && !self.cache.contains_key(token)
-        });
-        let mut replies = stream::iter(uncached)
-            .map(|index| {
-                let reply = hover(tokens[index]);
-                async move { (index, reply.await.ok().and_then(hover_result)) }
-            })
-            .buffer_unordered(MAX_IN_FLIGHT);
-        while let Some((index, known)) = replies.next().await {
-            if let Some(known) = known {
-                outcome.learned.insert(tokens[index].to_owned(), known);
+        for start in (0..tokens.len()).step_by(HOVER_BATCH) {
+            let end = (start + HOVER_BATCH).min(tokens.len());
+            let mut replies = stream::iter(start..end)
+                .map(|index| {
+                    let reply = hover(tokens[index]);
+                    async move { (index, reply.await.ok().and_then(hover_result)) }
+                })
+                .buffer_unordered(MAX_IN_FLIGHT);
+            let collect = async {
+                while let Some((index, known)) = replies.next().await {
+                    if let Some(known) = known {
+                        outcome.learned.insert(tokens[index].to_owned(), known);
+                    }
+                }
+            };
+            if let Either::Right(_) =
+                futures::future::select(Box::pin(collect), worker.timer(ORACLE_TIMEOUT)).await
+            {
+                break;
             }
         }
         let lookup = |token: &str| {
@@ -414,23 +410,36 @@ impl Work {
                 .or_else(|| self.cache.get(token))
                 .copied()
         };
-        // Prefixed projects may have no bare flex token. Their own utility
-        // hover must still succeed before treating any null result as unknown.
-        if tokens.iter().any(|token| lookup(token) == Some(true)) {
-            outcome.diagnostics = ranges
-                .into_iter()
-                .filter_map(|range| {
-                    let token = &source[range.clone()];
-                    (unique.contains_key(token)
-                        && lookup(token) == Some(false)
-                        && !unknown::defined(self.index.as_deref(), token))
-                    .then(|| unknown::diagnostic(token, range))
-                })
-                .collect();
-        } else {
-            // A project reload or unsupported document can return null for
-            // every token. Do not let that poison future snapshots.
-            outcome.learned.clear();
+        let unknown_ranges: Vec<_> = ranges
+            .into_iter()
+            .filter(|range| {
+                let token = &source[range.clone()];
+                unique.contains_key(token) && lookup(token) == Some(false)
+            })
+            .collect();
+        if unknown_ranges.is_empty() {
+            return outcome;
+        }
+        // A missing index cannot distinguish a typo from a project-defined class.
+        let index = stylesheet_worker(move |send| self.index_inputs.build(|| send.is_closed()));
+        let index = match index {
+            Ok(index) => index.await.ok(),
+            Err(error) => Some(Err(error)),
+        };
+        match index {
+            Some(Ok(Some(index))) => {
+                outcome.diagnostics = unknown_ranges
+                    .into_iter()
+                    .filter_map(|range| {
+                        let token = &source[range.clone()];
+                        (!unknown::defined(Some(&index), token))
+                            .then(|| unknown::diagnostic(token, range))
+                    })
+                    .collect();
+                outcome.index = Some(index);
+            }
+            Some(Err(error)) => eprintln!("tempest-stylesheet-index: {error}"),
+            _ => {}
         }
         outcome
     }

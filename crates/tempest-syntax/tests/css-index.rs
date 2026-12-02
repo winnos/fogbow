@@ -119,7 +119,11 @@ fn imports_support_sass_partials_indexes_and_css_urls() {
         ("theme.less", "@import \"colors\";", &["colors"][..]),
     ] {
         assert_eq!(
-            stylesheet(Path::new(path), source).imports,
+            stylesheet(Path::new(path), source)
+                .imports
+                .into_iter()
+                .map(|import| import.specifier)
+                .collect::<Vec<_>>(),
             imports,
             "{path}"
         );

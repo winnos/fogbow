@@ -57,7 +57,11 @@ impl Foundation {
             || event.keystroke.modifiers != Modifiers::default()
             || !self.editor_focused()
             || self.composition().is_none()
-            || self.documents.active().and_then(emmet_syntax).is_none()
+            || self
+                .documents
+                .active()
+                .and_then(emmet_syntax)
+                .is_none_or(|syntax| !expansion_enabled(&self.settings, syntax, false))
         {
             return false;
         }
@@ -131,8 +135,7 @@ fn plan_expansion(
     let [selection] = doc.selections.selections.as_slice() else {
         return None;
     };
-    if !settings.emmet_enabled
-        || !explicit && syntax == Syntax::Jsx && !settings.emmet_jsx
+    if !expansion_enabled(settings, syntax, explicit)
         || !doc.valid_utf8
         || doc.read_only_reason.is_some()
         || !selection.is_empty()
@@ -254,6 +257,10 @@ fn expansion_transaction(
         snippet,
         version: doc.version,
     })
+}
+
+fn expansion_enabled(settings: &Settings, syntax: Syntax, explicit: bool) -> bool {
+    settings.emmet_enabled && (explicit || syntax != Syntax::Jsx || settings.emmet_jsx)
 }
 
 fn emmet_syntax(doc: &Document) -> Option<Syntax> {

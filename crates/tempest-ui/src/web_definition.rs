@@ -6,8 +6,14 @@ use crate::{
 };
 use futures::future::{Either, select};
 use gpui::{AppContext, Context};
-use std::{io, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tempest_syntax::css_index;
+use tempest_text::Buffer;
 
 pub(crate) const LOCAL_DEFINITION_GENERATION: u64 = u64::MAX;
 
@@ -29,13 +35,48 @@ pub(crate) fn stylesheet_worker<T: Send + 'static>(
     Ok(receive)
 }
 
+pub(crate) struct StylesheetIndexInputs {
+    root: PathBuf,
+    dirty: HashMap<PathBuf, Buffer>,
+    previous: Option<Arc<Index>>,
+}
+
+impl StylesheetIndexInputs {
+    pub(crate) fn build(self, cancelled: impl Fn() -> bool) -> io::Result<Option<Arc<Index>>> {
+        Index::build(&self.root, self.dirty, self.previous.as_deref(), cancelled)
+            .map(|index| index.map(Arc::new))
+    }
+}
+
 impl Foundation {
-    /// Read the last built index without requesting a scan. W9 only uses this
-    /// path, so opening a document never starts stylesheet indexing.
+    /// Read the last built index for this project.
     pub fn stylesheet_index(&self) -> Option<&Index> {
         self.css_definitions
             .as_deref()
             .filter(|index| self.canonical_file_operation_root.as_deref() == Some(index.root()))
+    }
+
+    pub(crate) fn stylesheet_index_inputs(&self, root: &Path) -> StylesheetIndexInputs {
+        let dirty = self
+            .documents
+            .tabs
+            .iter()
+            .filter_map(|doc| {
+                if !doc.dirty || !doc.valid_utf8 || !css_index::is_stylesheet(&doc.path) {
+                    return None;
+                }
+                let key = doc.key()?;
+                Some((
+                    key.path().strip_prefix(root).ok()?.to_owned(),
+                    doc.buffer.as_ref()?.snapshot(),
+                ))
+            })
+            .collect();
+        StylesheetIndexInputs {
+            root: root.to_owned(),
+            dirty,
+            previous: self.css_definitions.clone(),
+        }
     }
 
     pub(crate) fn local_definition_available(&self) -> bool {
@@ -84,6 +125,7 @@ impl Foundation {
         let origin = origin.path().to_owned();
         let byte = doc.selections.selections[0].head;
         let fallback = !tempest_syntax::web_symbols::supports(&origin);
+        let server_fallback = fallback || css_index::is_stylesheet(&origin);
         let mut quick_reference = None;
         if fallback && let Some(tree) = doc.syntax.tree(doc.version) {
             quick_reference = css_index::jsx_class_at(tree, buffer, byte);
@@ -92,35 +134,17 @@ impl Foundation {
             }
         }
         let buffer = buffer.snapshot();
-        let dirty = self
-            .documents
-            .tabs
-            .iter()
-            .filter_map(|doc| {
-                if !doc.dirty || !doc.valid_utf8 || !css_index::is_stylesheet(&doc.path) {
-                    return None;
-                }
-                let key = doc.key()?;
-                Some((
-                    key.path().strip_prefix(&root).ok()?.to_owned(),
-                    doc.buffer.as_ref()?.snapshot(),
-                ))
-            })
-            .collect();
-        let previous = self.css_definitions.clone();
-        let worker_root = root.clone();
+        let inputs = self.stylesheet_index_inputs(&root);
         let incoming = match stylesheet_worker(move |send| {
             let Some(reference) = quick_reference
                 .or_else(|| css_index::reference_at(&origin, &buffer.to_string(), byte))
             else {
                 return Ok(None);
             };
-            let index = Index::build(&worker_root, dirty, previous.as_deref(), || {
-                send.is_closed()
-            })?;
+            let index = inputs.build(|| send.is_closed())?;
             Ok(index.map(|index| {
                 let targets = index.targets(&origin, &reference);
-                (Arc::new(index), targets)
+                (index, targets)
             }))
         }) {
             Ok(incoming) => incoming,
@@ -165,7 +189,7 @@ impl Foundation {
                     _ => Vec::new(),
                 };
                 match targets.len() {
-                    0 if fallback => {
+                    0 if server_fallback => {
                         this.go_to_server_definition(cx);
                     }
                     0 => (),

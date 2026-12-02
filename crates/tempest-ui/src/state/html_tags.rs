@@ -33,7 +33,6 @@ impl Document {
         if !self.mode.language_features_enabled()
             || !self.valid_utf8
             || self.read_only_reason.is_some()
-            || self.path.extension()? != "html"
             || self.snippet.is_some()
             || self
                 .views
@@ -44,7 +43,7 @@ impl Document {
         {
             return None;
         }
-        tempest_syntax::language_for_path(&self.path)
+        tempest_syntax::language_for_path(&self.path).filter(|language| language.id == "html")
     }
 
     pub(crate) fn html_tag_typed(&self, text: &str, tx: Transaction) -> Option<Transaction> {

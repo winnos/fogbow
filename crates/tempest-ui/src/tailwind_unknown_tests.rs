@@ -239,7 +239,7 @@ fn static_hints_follow_the_debounce_cache_watchers_restart_and_gates(cx: &mut Te
 }
 
 #[gpui::test]
-fn old_projects_and_failed_canaries_never_publish_a_hint_flood(cx: &mut TestAppContext) {
+fn old_and_unmapped_projects_never_publish_a_hint_flood(cx: &mut TestAppContext) {
     with_web_servers(cx, install, |work, _| {
         let text = r#"<div className="flex bg-gren-500 grow" />"#;
         for name in ["legacy.tsx", "unmapped.tsx"] {
@@ -247,23 +247,29 @@ fn old_projects_and_failed_canaries_never_publish_a_hint_flood(cx: &mut TestAppC
             drive(work, id);
             assert!(hints(work, id).is_empty());
         }
-        assert_eq!(hover_tokens(work, "unmapped.tsx", text), ["flex"]);
+        assert!(hover_tokens(work, "unmapped.tsx", text).is_empty());
         assert!(hover_tokens(work, "legacy.tsx", text).is_empty());
     });
 }
 
 #[gpui::test]
-fn oracle_bounds_requests_per_document(cx: &mut TestAppContext) {
+fn fix_b5_tailwind_checks_tokens_past_the_first_batch(cx: &mut TestAppContext) {
     with_web_servers(cx, install, |work, _| {
         let classes = (0..520)
             .map(|index| format!("made-up-{index}"))
             .collect::<Vec<_>>()
             .join(" ");
-        let text = format!(r#"<div className="flex {classes}" />"#);
+        let text = format!(r#"<div className="flex {classes} bg-typo-bottom" />"#);
         let id = work.open(&work.write("large.tsx", &text));
         drive(work, id);
-        assert_eq!(messages(&work.root, HOVER).len(), 500);
-        assert_eq!(hints(work, id).len(), 499);
+        let observed = hints(work, id);
+        assert!(
+            observed.iter().any(|(token, _)| token == "bg-typo-bottom"),
+            "bottom typo was missing after {} hover requests",
+            messages(&work.root, HOVER).len()
+        );
+        assert_eq!(observed.len(), 521);
+        assert_eq!(messages(&work.root, HOVER).len(), 522);
     });
 }
 
@@ -419,7 +425,6 @@ fn pinned_tailwind_v3_and_v4_publish_the_hint_only_on_the_misspelling(cx: &mut T
 // `custom.scss` defines `.project-card`. No Go to Definition has run, so the
 // stylesheet index has never been built when the first hint pass publishes.
 #[gpui::test]
-#[ignore = "bug: unknown-class hints consult the stylesheet index only after Go to Definition built it (tailwind_unknown.rs:210), so a class defined in a project stylesheet is hinted until then"]
 fn a_project_stylesheet_class_is_not_hinted_before_go_to_definition(cx: &mut TestAppContext) {
     with_web_servers(cx, install, |work, _| {
         let text = r#"export const Card = <div className="flex project-card bg-gren-500" />;"#;
@@ -434,6 +439,18 @@ fn a_project_stylesheet_class_is_not_hinted_before_go_to_definition(cx: &mut Tes
         assert_eq!(
             hints(work, id),
             [("bg-gren-500".into(), "Unknown class `bg-gren-500`".into())]
+        );
+    });
+}
+
+#[gpui::test]
+fn fix_b3_a_mapped_html_document_with_only_unknown_classes_gets_hints(cx: &mut TestAppContext) {
+    with_web_servers(cx, install, |work, _| {
+        let id = work.open(&work.write("index.html", r#"<div class="bg-redd-500"></div>"#));
+        drive(work, id);
+        assert_eq!(
+            hints(work, id),
+            [("bg-redd-500".into(), "Unknown class `bg-redd-500`".into())]
         );
     });
 }

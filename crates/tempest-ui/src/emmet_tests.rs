@@ -303,3 +303,44 @@ fn web_languages_checkboxes_persist_independent_emmet_settings(cx: &mut TestAppC
     let settings = crate::state::settings::load(&Default::default(), Some(&saved)).unwrap();
     assert!(!settings.emmet_enabled && !settings.emmet_jsx);
 }
+
+fn assert_emmet_disabled_composing_tab(
+    cx: &mut TestAppContext,
+    file: &str,
+    text: &str,
+    configure: impl FnOnce(&mut Foundation),
+) {
+    let composing_tab = |owner: &Entity<Foundation>, visual: &mut VisualTestContext| {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.replace_and_mark_text_in_range(None, "div", None, window, cx);
+            });
+        });
+        owner.read_with(visual, |view, _| assert!(view.composition().is_some()));
+        visual.simulate_keystrokes("tab");
+        owner.read_with(visual, |view, _| assert!(view.composition().is_none()));
+        state(owner, visual)
+    };
+    let (_plain_root, plain, mut plain_visual) = setup(cx, "a.txt", text);
+    let prior = composing_tab(&plain, &mut plain_visual);
+    assert_editor(&plain, &plain_visual, &text.replacen('|', "\t|", 1));
+
+    let (_root, owner, mut visual) = setup(cx, file, text);
+    owner.update(&mut visual, |view, _| configure(view));
+    assert_eq!(composing_tab(&owner, &mut visual), prior);
+}
+
+#[gpui::test]
+fn fix_b8_emmet_disabled_does_not_intercept_marked_tab(cx: &mut TestAppContext) {
+    assert_emmet_disabled_composing_tab(cx, "a.html", "<p>|</p>", |view| {
+        view.settings.emmet_enabled = false;
+    });
+}
+
+#[gpui::test]
+fn fix_b8_jsx_emmet_disabled_does_not_intercept_marked_tab(cx: &mut TestAppContext) {
+    assert_emmet_disabled_composing_tab(cx, "a.tsx", "const x = <p>|</p>;", |view| {
+        view.settings.emmet_enabled = true;
+        view.settings.emmet_jsx = false;
+    });
+}

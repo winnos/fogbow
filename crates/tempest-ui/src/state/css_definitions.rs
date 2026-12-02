@@ -10,7 +10,7 @@ use std::{
 };
 use tempest_lsp::{lifecycle::Encoding, sync::Position};
 use tempest_project::DocumentKey;
-use tempest_syntax::css_index::{self, Kind, Name, Occurrence};
+use tempest_syntax::css_index::{self, Import, ImportKind, Kind, Name, Occurrence};
 use tempest_text::Buffer;
 
 const BUILD_DIRECTORIES: &[&str] = &[
@@ -27,7 +27,7 @@ struct Span {
 struct File {
     key: DocumentKey,
     stamp: Option<(SystemTime, u64)>,
-    imports: Vec<String>,
+    imports: Vec<Import>,
     definitions: HashMap<Name, Vec<Span>>,
 }
 
@@ -124,9 +124,11 @@ impl Index {
         let origin = origin.strip_prefix(&self.root).ok();
         let mut targets = Vec::new();
         if let Some(origin) = origin {
-            self.targets_in(origin, reference, true, &mut targets);
-            if !targets.is_empty() {
-                return targets;
+            if reference.namespace.is_none() {
+                self.targets_in(origin, reference, true, &mut targets);
+                if !targets.is_empty() {
+                    return targets;
+                }
             }
             let mut seen = HashSet::from([origin]);
             let mut pending = VecDeque::from([origin]);
@@ -135,7 +137,17 @@ impl Index {
                     continue;
                 };
                 for import in &file.imports {
-                    let candidates = css_index::import_candidates(path, import);
+                    if let Some(namespace) = &reference.namespace {
+                        let matches = if path == origin {
+                            matches!(&import.kind, ImportKind::Use(Some(alias)) if alias == namespace)
+                        } else {
+                            !matches!(import.kind, ImportKind::Use(_))
+                        };
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    let candidates = css_index::import_candidates(path, &import.specifier);
                     if let Some(imported) = candidates.iter().find_map(|candidate| {
                         self.files
                             .get_key_value(candidate)
@@ -151,7 +163,9 @@ impl Index {
                 return targets;
             }
         }
-        if let Some(paths) = self.names.get(&reference.name) {
+        if reference.namespace.is_none()
+            && let Some(paths) = self.names.get(&reference.name)
+        {
             let mut paths: Vec<_> = paths.iter().collect();
             paths.sort_unstable();
             for path in paths {

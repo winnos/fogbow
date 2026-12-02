@@ -266,3 +266,84 @@ fn indexing_runs_on_a_dedicated_utility_thread() {
     .unwrap();
     worker.blocking_recv().unwrap();
 }
+
+#[test]
+fn fix_b1_scss_namespaces_take_precedence_over_same_file_and_project_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let declarations = "$accent: red; @mixin ring { color: red; }";
+    let source = format!(
+        "@use 'palette' as p; @use 'defaults'; {declarations} \
+         .card {{ color: p.$accent; @include defaults.ring(); color: missing.$accent; }}"
+    );
+    for (file, text) in [
+        ("main.scss", source.as_str()),
+        ("_palette.scss", declarations),
+        ("_defaults.scss", declarations),
+        ("unrelated.scss", declarations),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let index = Index::build(&root, Default::default(), None, || false)
+        .unwrap()
+        .unwrap();
+    let main = Path::new("main.scss");
+    for (usage, expected) in [
+        ("p.$accent", Some("_palette.scss")),
+        ("defaults.ring", Some("_defaults.scss")),
+        ("missing.$accent", None),
+    ] {
+        let start = source.find(usage).unwrap();
+        for byte in [start, start + usage.len() - 1] {
+            let reference = reference_at(main, &source, byte).expect(usage);
+            let targets = index.targets(&root.join(main), &reference);
+            let paths: Vec<_> = targets
+                .iter()
+                .map(|target| {
+                    target
+                        .key
+                        .path()
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(
+                paths,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{usage} at {byte}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn fix_b1_unresolved_stylesheet_reference_falls_back_to_css_server(cx: &mut TestAppContext) {
+    crate::web_completion_tests::with_web_servers(
+        cx,
+        |_| {},
+        |work, _| {
+            work.write(
+                "server-target.css",
+                "/* definition known only to the server */",
+            );
+            let source = ".card { color: var(--external); }";
+            crate::web_completion_tests::open(work, "origin.css", source);
+            place(work, source, "--external");
+            work.keys("f12");
+            crate::web_completion_tests::until_frame(
+                work,
+                "CSS server definition target",
+                |work| {
+                    work.read(|view, _| {
+                        view.documents.active().is_some_and(|doc| {
+                            doc.path.ends_with("server-target.css")
+                                && doc.selections.selections[0].head == 3
+                        })
+                    })
+                },
+            );
+        },
+    );
+}

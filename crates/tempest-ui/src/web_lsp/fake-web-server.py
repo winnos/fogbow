@@ -2,6 +2,7 @@
 """Record stdio LSP traffic and publish diagnostics for each open snapshot."""
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -43,6 +44,7 @@ while header := sys.stdin.buffer.readline():
             "completionProvider": {"resolveProvider": True,
                                    "triggerCharacters": list(" -:/![](") if tailwind else [":", "<", "/"]},
             "hoverProvider": True,
+            "definitionProvider": not tailwind,
             "documentFormattingProvider": can_format,
             "documentRangeFormattingProvider": can_format,
         }})
@@ -93,10 +95,16 @@ while header := sys.stdin.buffer.readline():
         texts.pop(uri, None)
     elif method == "@/tailwindCSS/getProject" and tailwind:
         result = None
-        if oracle:
+        if oracle and not message["params"]["uri"].endswith("unmapped.tsx"):
             result = {"version": "2.2.19" if message["params"]["uri"].endswith("legacy.tsx")
                       else "3.4.19"}
         send(id=message["id"], result=result)
+    elif method == "textDocument/definition" and not tailwind:
+        position = {"line": 0, "character": 3}
+        send(id=message["id"], result={
+            "uri": Path("server-target.css").resolve().as_uri(),
+            "range": {"start": position, "end": position},
+        })
     elif method in ("textDocument/completion", "textDocument/hover",
                     "textDocument/formatting", "textDocument/rangeFormatting"):
         if tailwind and method in ("textDocument/completion", "textDocument/hover") and os.path.exists("stall-tailwind"):
@@ -139,7 +147,7 @@ while header := sys.stdin.buffer.readline():
                 class_name = re.match(r"""[^\s"'<>]+""", text[start:]).group()
                 with open(vocabulary_path) as file:
                     known = class_name in json.load(file)
-                if uri.endswith("unmapped.tsx") or not known:
+                if not known:
                     result = None
                 else:
                     result = {"contents": {"kind": "markdown", "value":

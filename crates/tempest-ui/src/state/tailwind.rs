@@ -8,7 +8,7 @@ use std::{
 use tempest_project::{ChangeKind, ProjectChange};
 
 pub(crate) const SERVER: &str = "node_modules/.bin/tailwindcss-language-server";
-const CSS_PREFIX_BYTES: u64 = 8192;
+const INPUT_BYTES: u64 = 256 * 1024;
 const CONFIGS: [&str; 6] = [
     "tailwind.config.js",
     "tailwind.config.cjs",
@@ -20,9 +20,8 @@ const CONFIGS: [&str; 6] = [
 
 #[derive(Clone, Default)]
 pub(crate) struct Inputs {
-    configs: HashSet<std::path::PathBuf>,
+    configs: HashMap<std::path::PathBuf, Option<Vec<String>>>,
     stylesheets: HashSet<std::path::PathBuf>,
-    dark_markers: HashMap<std::path::PathBuf, Vec<String>>,
 }
 
 pub(crate) fn language(path: &Path) -> Option<&'static str> {
@@ -85,7 +84,7 @@ fn imports_tailwind(path: &Path) -> bool {
         return false;
     };
     let mut bytes = Vec::new();
-    file.take(CSS_PREFIX_BYTES).read_to_end(&mut bytes).is_ok()
+    file.take(INPUT_BYTES).read_to_end(&mut bytes).is_ok()
         && has_import(&String::from_utf8_lossy(&bytes))
 }
 
@@ -147,10 +146,8 @@ impl Inputs {
         for change in changes {
             let path = &change.path;
             if change.kind == ChangeKind::Removed {
-                self.configs.retain(|config| !config.starts_with(path));
+                self.configs.retain(|config, _| !config.starts_with(path));
                 self.stylesheets.retain(|css| !css.starts_with(path));
-                self.dark_markers
-                    .retain(|config, _| !config.starts_with(path));
             } else if config(path) || css(path) {
                 self.refresh_file(root, path);
             }
@@ -159,16 +156,25 @@ impl Inputs {
             }
         }
         for directory in packages {
+            let descendants: Vec<_> = self
+                .configs
+                .keys()
+                .filter(|path| path.starts_with(directory) && path.parent() != Some(directory))
+                .cloned()
+                .collect();
             self.refresh_configs(root, directory);
+            for path in descendants {
+                self.refresh_file(root, &path);
+            }
         }
     }
 
     pub(crate) fn has_configuration(&self) -> bool {
-        !self.configs.is_empty() || !self.stylesheets.is_empty()
+        self.configs.values().any(Option::is_some) || !self.stylesheets.is_empty()
     }
 
     pub(crate) fn dark_markers(&self) -> impl Iterator<Item = &String> {
-        self.dark_markers.values().flatten()
+        self.configs.values().filter_map(Option::as_ref).flatten()
     }
 
     fn refresh_configs(&mut self, root: &Path, directory: &Path) {
@@ -181,21 +187,26 @@ impl Inputs {
         let absolute = root.join(path);
         if config(path) {
             let directory = path.parent().unwrap();
-            self.configs.remove(path);
-            self.dark_markers.remove(path);
-            if absolute.is_file()
-                && (directory.as_os_str().is_empty() || declares_tailwind(&root.join(directory)))
-            {
-                self.configs.insert(path.to_owned());
-                if let Ok(source) = tempest_project::read_bounded(&absolute, 256 * 1024)
-                    && let Ok(source) = std::str::from_utf8(&source)
-                {
-                    let markers = tempest_syntax::class_tokens::dark_mode_markers(path, source);
-                    if !markers.is_empty() {
-                        self.dark_markers.insert(path.to_owned(), markers);
-                    }
-                }
+            if !absolute.is_file() {
+                self.configs.remove(path);
+                return;
             }
+            let eligible = directory.as_os_str().is_empty()
+                || directory
+                    .ancestors()
+                    .any(|ancestor| declares_tailwind(&root.join(ancestor)));
+            let markers = eligible.then(|| {
+                tempest_project::read_bounded(&absolute, INPUT_BYTES)
+                    .ok()
+                    .and_then(|source| {
+                        Some(tempest_syntax::class_tokens::dark_mode_markers(
+                            path,
+                            std::str::from_utf8(&source).ok()?,
+                        ))
+                    })
+                    .unwrap_or_default()
+            });
+            self.configs.insert(path.to_owned(), markers);
         } else if css(path) {
             self.stylesheets.remove(path);
             if absolute.is_file() && imports_tailwind(&absolute) {

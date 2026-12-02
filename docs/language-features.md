@@ -518,9 +518,11 @@ F12 finds stylesheet definitions for classes, custom properties, SCSS
 variables, mixins and placeholders, and Less variables and mixins. Class
 tokens in HTML `class` and static JSX `className` values also resolve. Tempest
 searches the current file first, then local `@use`, `@import` and `@forward`
-targets, then the project. It recognises Sass partials and directory index
-files. When a search tier has multiple targets, the chooser lists their
-project-relative paths. JSX without a stylesheet target falls through to
+targets, then the project. A qualified SCSS reference searches the module
+named by its `@use` namespace. Tempest recognises Sass partials and directory
+index files. When a search tier has multiple targets, the chooser lists
+their project-relative paths. A stylesheet with no local result can use
+the CSS language server. JSX without a stylesheet target falls through to
 TypeScript navigation.
 
 F12 builds or refreshes the index on a cancellable utility worker. Open dirty
@@ -549,16 +551,17 @@ The editor shows a small square before supported colour literals in CSS, SCSS
 and Less declaration values. It recognizes 3-, 4-, 6- and 8-digit hex,
 `rgb()`, `rgba()`, `hsl()`, `hsla()`, CSS colour names and `transparent`.
 The functions accept comma or space syntax. HSL hue can be a bare number or
-use `deg`. A checkerboard shows through translucent colours.
+use `deg`, `turn`, `rad` or `grad`. A checkerboard shows through translucent
+colours.
 
 In TypeScript and JavaScript a swatch requires a whole string or a static
 template literal containing one hex, RGB or HSL colour. A name such as `"red"`,
 a string such as `"1px solid #fff"`, and templates with substitutions display
 as ordinary text.
 
-Swatches remain available with inlay hints off and in Power Save Mode. The
-editor hides them in soft-wrap mode and on lines above the long-line byte
-limit.
+Swatches remain available with inlay hints off and in Power Save Mode.
+Colour swatches are not shown while Soft Wrap is on. They are also hidden
+on lines above the long-line byte limit.
 
 ### Colour picker
 
@@ -569,8 +572,9 @@ adjust the focused control or move the caret in the field.
 
 Edits keep hex width and case, RGB or HSL syntax, and channel units where the
 chosen colour fits. Short hex expands for values that need more digits, and
-the notation gains an alpha channel when needed. A CSS name keeps its exact
-spelling when its colour matches. Other selections replace it with hex.
+the notation gains an alpha channel when needed. A named colour keeps its
+spelling if the colour stays the same. A different colour uses a CSS name
+on an exact match and hex otherwise.
 String edits preserve the surrounding quotes.
 
 Press Enter or click outside to keep the changes. Press Escape to restore the
@@ -579,10 +583,10 @@ original text. One Undo restores the literal after a committed session.
 ### Tailwind CSS
 
 Install `@tailwindcss/language-server` in the project and trust the folder.
-Tempest detects a v3 `tailwind.config.*` in the root or in a package that
-declares `tailwindcss`. It also detects a v4 `@import "tailwindcss"` near the
-start of an indexed CSS file. Changes to these inputs are checked again on
-resume when Power Save Mode is on.
+Tempest detects a v3 `tailwind.config.*` in the root or beneath a directory
+whose `package.json` declares `tailwindcss`. It also detects a v4
+`@import "tailwindcss"` within the first 256 KiB of an indexed CSS file.
+Changes to these inputs are checked again on resume when Power Save Mode is on.
 
 Tailwind suggestions appear before the primary language server's suggestions
 in HTML, CSS-family and JavaScript or TypeScript files, including JSX and TSX.
@@ -595,11 +599,10 @@ state and restart the web language servers.
 
 In a trusted Tailwind 3 or later project, a dotted Hint underline marks
 unknown classes in static, quoted HTML and JSX attributes. The check waits
-for typing to pause and for the server to resolve a utility in the open
-file. Dynamic expressions and generated class strings are skipped. Classes
-found in the existing stylesheet index are accepted. Classes defined only
-in library or CDN stylesheets can still be flagged. Use Go to Definition in
-a project stylesheet to build or refresh its index.
+for typing to pause and for the server to map the open file to a Tailwind
+project. Dynamic expressions and generated class strings are skipped.
+Tempest checks project stylesheets for class definitions before showing
+hints. Classes defined only in library or CDN stylesheets can still be flagged.
 
 Power Save Mode pauses these hints. Toggle **Show hints for unknown Tailwind
 classes** under **Languages → Web Languages**, or set
@@ -614,10 +617,10 @@ server supports `cssConflict`, `invalidApply`, `invalidScreen`,
 
 ### HTML tag assists
 
-In an `.html` file, type `>` to finish an opening tag and insert its matching
-close with the caret between the tags. Void elements such as `br`, `img` and
-`input`, self-closing tags, and tags that already have a matching close stay
-as typed. Type `</` in HTML content to complete the nearest open tag.
+In an `.html` or `.htm` file, type `>` to finish an opening tag and insert
+its matching close with the caret between the tags. Void elements such as
+`br`, `img` and `input`, self-closing tags, and tags that already have a
+matching close stay as typed. Type `</` in HTML content to complete the nearest open tag.
 
 Edit either name of a matching tag pair to update its partner live. Both
 names are highlighted while the mirror is active. Move the caret out of the

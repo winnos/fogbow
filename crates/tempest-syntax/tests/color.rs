@@ -43,7 +43,7 @@ fn refuses_invalid_dynamic_and_unsupported_colors() {
         "rgb(NaN 0 0)",
         "rgb(0 0 0 / 1 / 2)",
         "rgb(0deg, 0deg, 0deg)",
-        "hsl(120turn 100% 50%)",
+        "hsl(120tur 100% 50%)",
         "hsl(120 1 50%)",
         "hsl(120 10% 50% / 2deg)",
         "hsl(120 100% 50%) text",
@@ -99,10 +99,9 @@ fn writes_the_original_notation_and_upgrades_when_needed() {
             "HSLA(240.0DEG, 100.0%, 50.0%, 50%)",
         ),
         ("ReD", "#ff0000", "ReD"),
-        ("red", "#0000ff", "#0000ff"),
         ("red", "#ff000080", "#ff000080"),
         ("transparent", "#0000ff80", "#0000ff80"),
-        ("transparent", "#0000ff", "#0000ffff"),
+        ("transparent", "#112233", "#112233ff"),
     ] {
         let chosen = parse(replacement).unwrap();
         assert_eq!(
@@ -206,4 +205,56 @@ const ordinary = ["red", "transparent", "1px solid #fff", `#a${x}bc`, "#66\x39"]
             "{extension}",
         );
     }
+}
+
+#[test]
+fn fix_b2_hsl_angle_units_parse_and_round_trip() {
+    for (literal, expected, replacement) in [
+        (
+            "hsl(0.50turn 100% 50%)",
+            [0, 255, 255, 255],
+            "hsl(0.00turn 100% 50%)",
+        ),
+        (
+            "hsl(-200grad 100% 50%)",
+            [0, 255, 255, 255],
+            "hsl(0grad 100% 50%)",
+        ),
+        (
+            "HSL(3.14159265RAD 100% 50%)",
+            [0, 255, 255, 255],
+            "HSL(0.00000000RAD 100% 50%)",
+        ),
+    ] {
+        assert_eq!(
+            parse(literal).map(Rgba::to_bytes),
+            Some(expected),
+            "{literal}"
+        );
+        assert_eq!(
+            write(literal, parse("red").unwrap()).as_deref(),
+            Some(replacement)
+        );
+    }
+}
+
+#[test]
+fn fix_b2_named_color_edits_keep_exact_names() {
+    assert_eq!(
+        write("red", parse("blue").unwrap()).as_deref(),
+        Some("blue")
+    );
+    assert_eq!(
+        write("blue", parse("transparent").unwrap()).as_deref(),
+        Some("transparent")
+    );
+    assert_eq!(
+        write("blue", parse("#112233").unwrap()).as_deref(),
+        Some("#112233")
+    );
+    let near_blue = Rgba {
+        red: 0.0001,
+        ..parse("blue").unwrap()
+    };
+    assert_eq!(write("red", near_blue).as_deref(), Some("#0000ff"));
 }
