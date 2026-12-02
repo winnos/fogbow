@@ -501,6 +501,7 @@ pub struct FieldOccurrence {
     pub member: usize,
     pub jsx_child: bool,
     pub statement: Option<(Range<usize>, Range<usize>)>,
+    pub statement_scoped_read: bool,
 }
 
 pub fn field_expression(
@@ -582,13 +583,22 @@ pub fn field_expression(
                     .map(|id| (&id.name, &id.declaration))
                     .eq(free.iter().map(|id| (&id.name, &id.declaration)));
             if valid {
+                let statement = containing_statement(candidate, part);
+                let statement_scoped_read = statement.as_ref().is_some_and(|(statement, _)| {
+                    free.iter().any(|id| {
+                        id.declaration
+                            .as_ref()
+                            .is_some_and(|name| within(statement, name))
+                    })
+                });
                 occurrences.push(FieldOccurrence {
                     range: candidate.byte_range(),
                     member: index,
                     jsx_child: candidate
                         .parent()
                         .is_some_and(|parent| parent.kind() == "jsx_element"),
-                    statement: containing_statement(candidate, part),
+                    statement,
+                    statement_scoped_read,
                 });
             } else if cursor.goto_first_child() {
                 continue;

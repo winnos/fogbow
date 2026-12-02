@@ -252,6 +252,11 @@ pub fn rules(context: &Context, occurrences: Occurrences, has_type: bool) -> Ava
         Some("Static context")
     } else if class.members[context.field.member].kind == MemberKind::Field {
         Some("Used in a field initializer")
+    } else if context
+        .occurrences(occurrences)
+        .any(|item| item.statement_scoped_read)
+    {
+        Some("Uses a binding declared inside its statement")
     } else if method_statement(context, occurrences, context.field.member).is_none() {
         Some("Requires one method and block")
     } else if context.typescript && (!has_type || context.field.hover.is_none()) {
@@ -575,6 +580,17 @@ mod tests {
             assert!(availability.init(Init::Constructor).is_some());
             assert!(availability.init(Init::Field).is_none());
         }
+    }
+
+    #[test]
+    fn current_method_cannot_move_a_read_before_its_loop_binding() {
+        let source = "class A { walk() { for (let i=0; i < 2; i++) tick(); } }";
+        let context = setup(&source, "i ", false);
+        let reason = rules(&context, Occurrences::This, false).init(Init::Method);
+        assert!(
+            reason.is_some(),
+            "Current method would insert the read before the loop"
+        );
     }
 
     #[test]
