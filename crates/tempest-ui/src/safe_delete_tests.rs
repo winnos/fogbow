@@ -202,7 +202,7 @@ fn the_checkbox_adds_text_occurrences_and_view_usages_hands_off_the_same_count(
 ) {
     run_symbol_test(cx, USED, &[0, 1], |work, id| {
         wait_for_usage_dialog(work);
-        work.keys("space");
+        work.keys("tab space");
         work.until("text usage search did not finish", |work| {
             work.read(|view, _| {
                 view.dialog
@@ -210,7 +210,7 @@ fn the_checkbox_adds_text_occurrences_and_view_usages_hands_off_the_same_count(
                     .is_some_and(|dialog| dialog.body.contains("Text occurrences: 2"))
             })
         });
-        work.keys("shift-tab");
+        work.keys("shift-tab shift-tab");
         work.read(|view, _| {
             let dialog = view.dialog.as_ref().unwrap();
             assert_eq!(dialog.buttons[dialog.focused].choice, Choice::ViewUsages);
@@ -277,14 +277,15 @@ fn dialog_keys_cancel_act_on_focused_button_and_toggle_the_checkbox() {
     let mut dialog = Dialog::usages_detected("a.ts".into(), String::new(), true);
     assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
     assert_eq!(dialog.key("enter", false, false), Some(Choice::Cancel));
-    assert_eq!(
-        dialog.key("space", false, false),
-        Some(Choice::ToggleTextOccurrences)
-    );
+    assert_eq!(dialog.key("space", false, false), Some(Choice::Cancel));
     assert_eq!(dialog.key("tab", false, false), None);
     assert_eq!(dialog.focused, dialog.buttons.len());
     assert_eq!(
         dialog.key("enter", false, false),
+        Some(Choice::ToggleTextOccurrences)
+    );
+    assert_eq!(
+        dialog.key("space", false, false),
         Some(Choice::ToggleTextOccurrences)
     );
     dialog.key("tab", false, false);
@@ -292,8 +293,13 @@ fn dialog_keys_cancel_act_on_focused_button_and_toggle_the_checkbox() {
         dialog.key("enter", false, false),
         Some(Choice::DeleteAnyway)
     );
+    assert_eq!(
+        dialog.key("space", false, false),
+        Some(Choice::DeleteAnyway)
+    );
     dialog.key("tab", false, false);
     assert_eq!(dialog.key("enter", false, false), Some(Choice::ViewUsages));
+    assert_eq!(dialog.key("space", false, false), Some(Choice::ViewUsages));
 }
 
 #[cfg(target_os = "macos")]

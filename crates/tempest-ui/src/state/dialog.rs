@@ -265,11 +265,12 @@ impl Dialog {
         if let Kind::SafeDelete { checkbox, .. } = self.kind {
             return match key {
                 "escape" => Some(Choice::Cancel),
-                "enter" if self.focused < self.buttons.len() => {
+                "enter" | "space" if self.focused < self.buttons.len() => {
                     Some(self.buttons[self.focused].choice)
                 }
-                "enter" | "space" if checkbox => Some(Choice::ToggleTextOccurrences),
-                "space" => Some(self.buttons[self.focused].choice),
+                "enter" | "space" if checkbox && self.focused == self.buttons.len() => {
+                    Some(Choice::ToggleTextOccurrences)
+                }
                 "tab" => {
                     let count = self.buttons.len() + usize::from(checkbox);
                     self.focused = (self.focused + if shift { count - 1 } else { 1 }) % count;
