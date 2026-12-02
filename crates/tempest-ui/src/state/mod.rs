@@ -205,3 +205,5 @@ pub(crate) mod web_lsp;
 pub mod css_definitions;
 
 pub(crate) mod color_swatches;
+
+pub(crate) mod color_picker;

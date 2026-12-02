@@ -17,6 +17,9 @@ pub enum WebScene {
     CssCompletionLive,
     ColorSwatchesCss,
     ColorSwatchesTs,
+    ColorPicker,
+    ColorPickerAlpha,
+    ColorPickerTelex,
 }
 
 impl WebScene {
@@ -37,6 +40,17 @@ impl WebScene {
             Self::HtmlCompletion => "index.html",
             Self::ColorSwatchesCss => "styles/palette.css",
             Self::ColorSwatchesTs => "src/palette.ts",
+            Self::ColorPicker | Self::ColorPickerAlpha | Self::ColorPickerTelex => {
+                "styles/palette.css"
+            }
+        }
+    }
+
+    pub(crate) fn picker_property(self) -> Option<&'static str> {
+        match self {
+            Self::ColorPicker | Self::ColorPickerTelex => Some("--full:"),
+            Self::ColorPickerAlpha => Some("--rgba:"),
+            _ => None,
         }
     }
 }

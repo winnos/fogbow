@@ -856,6 +856,7 @@ WEB_INFORMATIONAL_ROWS = {
     'web_stylesheet_index_cold_build_ms': None,
     'web_swatch_scroll_frame_p95': 10,
     'web_swatch_keystroke_p95': 10,
+    'web_picker_drag_frame_p95': None,
 }
 
 def fold_readings(record):
@@ -1323,6 +1324,14 @@ def web_readings(record):
     readings['web_structure_scroll_frame_p95'] = sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1]
     readings['web_stylesheet_index_cold_build_ms'] = web['cold_index_build_ms']
     readings.update(inline_readings(web.get('swatches'), 'web_swatch', 'perf-web', swatches=True))
+    drag = web.get('picker_drag_frames')
+    if not isinstance(drag, list) or len(drag) < 300:
+        raise RuntimeError('perf-web requires at least 300 submitted picker drag frames')
+    if not all(isinstance(frame, dict) and search_timing(frame.get('ms'))
+               and type(frame.get('edits')) is int and frame['edits'] == 1 for frame in drag):
+        raise RuntimeError('perf-web requires valid drag timings and one picker edit per frame')
+    timings = sorted(frame['ms'] for frame in drag)
+    readings['web_picker_drag_frame_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
     return readings
 
 

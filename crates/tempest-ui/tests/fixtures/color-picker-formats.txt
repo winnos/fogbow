@@ -1,0 +1,10 @@
+#ABC | #ddeeff | #DEF
+#ABCD | #ddffee88 | #DFE8
+#3b82f6 | #abcdef | #abcdef
+#11223380 | #abcdef80 | #abcdef80
+RGB(0, 0, 0) | #0000ff | RGB(0, 0, 255)
+rgba(0, 0, 0, 0.25) | #ff0000 | rgba(255, 0, 0, 1.00)
+hsl(0 100% 50%) | #00ff00 | hsl(120 100% 50%)
+HSLA(10.0DEG, 0.0%, 0.0%, 10%) | #0000ff80 | HSLA(240.0DEG, 100.0%, 50.0%, 50%)
+ReD | #ff0000 | ReD
+ReD | blue | #0000ff

@@ -141,6 +141,8 @@ tokens!(Colors {
     editor_swatch_border: Color => "editor.swatch.border",
     editor_swatch_checker_light: Color => "editor.swatch.checker-light",
     editor_swatch_checker_dark: Color => "editor.swatch.checker-dark",
+    color_picker_light: Color => "color-picker.light",
+    color_picker_dark: Color => "color-picker.dark",
 });
 
 tokens!(Syntax {
@@ -426,6 +428,11 @@ tokens!(Metric {
     settings_dialog_page_list_width: f32 => "settings-dialog.page-list.width",
     color_swatch_size: f32 => "color-swatch.size",
     color_swatch_gap: f32 => "color-swatch.gap",
+    color_picker_width: f32 => "color-picker.width",
+    color_picker_square: f32 => "color-picker.square",
+    color_picker_strip: f32 => "color-picker.strip",
+    color_picker_thumb: f32 => "color-picker.thumb",
+    color_picker_thumb_ring: f32 => "color-picker.thumb-ring",
 });
 
 tokens!(UiFont {
@@ -506,7 +513,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 90] {
+    pub fn entries(&self) -> [(&'static str, Color); 92] {
         [
             (
                 "editor.snippet-placeholder",
@@ -637,6 +644,8 @@ impl Colors {
                 "editor.swatch.checker-dark",
                 self.editor_swatch_checker_dark,
             ),
+            ("color-picker.light", self.color_picker_light),
+            ("color-picker.dark", self.color_picker_dark),
         ]
     }
 }
@@ -652,7 +661,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                90,
+                92,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

@@ -258,6 +258,7 @@ pub struct Foundation {
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
+    pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
     pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
 }
@@ -498,6 +499,7 @@ impl Foundation {
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
             settings_dialog: None,
+            color_picker: None,
             web_lsp: Default::default(),
             css_definitions: None,
         };
@@ -1394,9 +1396,16 @@ impl Foundation {
         if self.intentions_input_focused() {
             return self.intentions.as_ref().map(|popup| &popup.input);
         }
+        if self.color_picker_focused() {
+            return self
+                .color_picker
+                .as_ref()
+                .map(|picker| &picker.session.input);
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        let color_picker_focused = self.color_picker_focused();
         if self.settings_dialog.is_some() {
             let dialog = self.settings_dialog.as_mut()?;
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
@@ -1451,6 +1460,12 @@ impl Foundation {
                 .welcome
                 .as_mut()
                 .map(|welcome| &mut welcome.state.query);
+        }
+        if color_picker_focused {
+            return self
+                .color_picker
+                .as_mut()
+                .map(|picker| &mut picker.session.input);
         }
         crate::state::find::line_target_mut(
             &mut self.line_input,
@@ -1535,6 +1550,7 @@ impl Foundation {
     }
     pub(crate) fn editor_focused(&self) -> bool {
         self.line_input.is_none()
+            && !self.color_picker_active()
             && !self.rename.dialog_open()
             && self.move_dialog.is_none()
             && self.intentions.is_none()
@@ -1926,6 +1942,7 @@ impl Foundation {
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_color_picker();
         self.sync_analysis(cx);
         self.sync_syntax_errors();
         self.show_pending_git_trust(cx);
@@ -2686,6 +2703,9 @@ impl Render for Foundation {
                     popup.query_dragging = false;
                 }
             }))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.dismiss_color_picker_at(event.position, window, cx);
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button != Some(MouseButton::Left)
                     && let Some(popup) = &mut this.popup
@@ -2766,6 +2786,10 @@ impl Render for Foundation {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.drain_pending_accept(cx);
+                if this.color_picker_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let hover_was_shown =
                     this.diagnostic_hover_visible() || this.signature.showing.is_some();
                 this.tooltips.hide_on_input();
@@ -3084,6 +3108,7 @@ impl Render for Foundation {
             .children(hover_panel)
             .children(self.render_type_info(a, window, cx))
             .children(self.render_quick_definition(a, window, cx))
+            .children(self.render_color_picker(a, cx))
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))

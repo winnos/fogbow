@@ -3194,6 +3194,9 @@ mod tests {
             "web-html-highlight",
             "web-color-swatches-css",
             "web-color-swatches-ts",
+            "web-color-picker",
+            "web-color-picker-alpha",
+            "web-color-picker-telex",
         ] {
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             let [Step::ShowShell, Step::MainTree, Step::Web(kind)] = *scene.steps else {

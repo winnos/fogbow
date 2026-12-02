@@ -559,3 +559,19 @@ as ordinary text.
 Swatches remain available with inlay hints off and in Power Save Mode. The
 editor hides them in soft-wrap mode and on lines above the long-line byte
 limit.
+
+### Colour picker
+
+Click a swatch to open its saturation and value square, hue and opacity
+sliders, and literal field. Drag the controls or type a valid colour to update
+the literal live. Tab moves focus between controls and the field. Arrow keys
+adjust the focused control or move the caret in the field.
+
+Edits keep hex width and case, RGB or HSL syntax, and channel units where the
+chosen colour fits. Short hex expands for values that need more digits, and
+the notation gains an alpha channel when needed. A CSS name keeps its exact
+spelling when its colour matches. Other selections replace it with hex.
+String edits preserve the surrounding quotes.
+
+Press Enter or click outside to keep the changes. Press Escape to restore the
+original text. One Undo restores the literal after a committed session.

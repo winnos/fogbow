@@ -1771,3 +1771,9 @@ the candidate window follows the active field.
 | `web-color-swatches-css` | Squall Light | Inline squares precede all ten palette values. Translucent colours and `transparent` show the checkerboard. | pending-manager |
 | `web-color-swatches-ts` | Squall Dark | The hex, rgba and hsl strings have inline squares. The name and the string containing a phrase are plain text. | pending-manager |
 | `web-color-swatches-ts` | Squall Light | The hex, rgba and hsl strings have inline squares. The name and the string containing a phrase are plain text. | pending-manager |
+| `web-color-picker` | Squall Dark | The picker sits beside the hex swatch. The saturation and value square, hue strip, opacity strip and hex field are visible. | pending-manager |
+| `web-color-picker` | Squall Light | The picker sits beside the hex swatch. The saturation and value square, hue strip, opacity strip and hex field are visible. | pending-manager |
+| `web-color-picker-alpha` | Squall Dark | The picker sits beside the rgba swatch. The opacity track shows the checkerboard through its translucent end. | pending-manager |
+| `web-color-picker-alpha` | Squall Light | The picker sits beside the rgba swatch. The opacity track shows the checkerboard through its translucent end. | pending-manager |
+| `web-color-picker-telex` | Squall Dark | The picker field shows underlined marked text. The editor still shows its original hex literal. | pending-manager |
+| `web-color-picker-telex` | Squall Light | The picker field shows underlined marked text. The editor still shows its original hex literal. | pending-manager |

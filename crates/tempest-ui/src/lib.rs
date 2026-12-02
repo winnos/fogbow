@@ -494,3 +494,7 @@ mod web_reformat_tests;
 mod color_swatches;
 #[cfg(test)]
 mod color_swatches_tests;
+
+mod color_picker;
+#[cfg(test)]
+mod color_picker_tests;

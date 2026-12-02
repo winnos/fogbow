@@ -366,7 +366,6 @@ pub(super) fn hit_test(
 
 /// Hit-test in text-row coordinates, after resolving the row and subtracting the
 /// editor's text origin. The returned bounds use the same coordinate space.
-#[allow(dead_code, reason = "called by the colour picker in W7")]
 pub(super) fn swatch_at(
     v: &Viewport,
     buffer: &Buffer,

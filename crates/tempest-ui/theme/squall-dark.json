@@ -130,7 +130,9 @@
     "status.memory-warning": "#F0A35E",
     "editor.swatch.border": "#727D94",
     "editor.swatch.checker-light": "#858DA1",
-    "editor.swatch.checker-dark": "#3D4556"
+    "editor.swatch.checker-dark": "#3D4556",
+    "color-picker.light": "#FFFFFF",
+    "color-picker.dark": "#000000"
   },
   "syntax": {
     "keyword": {

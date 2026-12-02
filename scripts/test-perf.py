@@ -2745,6 +2745,7 @@ class WebTests(unittest.TestCase):
                     'keystrokes': [{'ms': ms, 'visible_hints': 4, 'shaped_labels': 0}
                                    for ms in range(1, 101)],
                 },
+                'picker_drag_frames': [{'ms': ms, 'edits': 1} for ms in range(1, 301)],
             },
         }
 
@@ -2765,6 +2766,7 @@ class WebTests(unittest.TestCase):
             'web_stylesheet_index_cold_build_ms': 43,
             'web_swatch_scroll_frame_p95': 285,
             'web_swatch_keystroke_p95': 95,
+            'web_picker_drag_frame_p95': 285,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
@@ -2823,6 +2825,19 @@ class WebTests(unittest.TestCase):
                 samples[-1].update(visible_hints=4, shaped_labels=1)
                 with self.assertRaisesRegex(RuntimeError, 'invalid sample'):
                     perf.web_readings(record)
+
+    def test_requires_submitted_drag_timings_and_one_edit_per_frame(self):
+        record = self.record()
+        frames = record['web']['picker_drag_frames']
+        frames.pop()
+        with self.assertRaisesRegex(RuntimeError, 'at least 300 submitted picker drag frames'):
+            perf.web_readings(record)
+        frames.append({'ms': 1, 'edits': 2})
+        with self.assertRaisesRegex(RuntimeError, 'one picker edit per frame'):
+            perf.web_readings(record)
+        frames[-1].update(ms=float('nan'), edits=1)
+        with self.assertRaisesRegex(RuntimeError, 'valid drag timings'):
+            perf.web_readings(record)
 
 
 if __name__ == '__main__':

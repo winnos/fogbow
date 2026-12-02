@@ -3449,6 +3449,36 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::ColorSwatchesTs),
         ],
     },
+    Scene {
+        name: "web-color-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorPicker),
+        ],
+    },
+    Scene {
+        name: "web-color-picker-alpha",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorPickerAlpha),
+        ],
+    },
+    Scene {
+        name: "web-color-picker-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorPickerTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

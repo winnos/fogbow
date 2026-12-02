@@ -5079,6 +5079,7 @@ fn run_web<'a>(
             .await
             .unwrap_or_else(|reason| fail(reason));
         measure_web_swatch_keys(view, cx).await;
+        measure_web_picker_drag(view, cx).await;
         cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
     })
 }
@@ -5124,6 +5125,71 @@ async fn measure_web_swatch_keys(view: &Entity<Foundation>, cx: &mut gpui::Async
         .await;
     }
     web_perf::finish_perf_swatches().unwrap_or_else(|reason| fail(reason));
+}
+
+async fn measure_web_picker_drag(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use gpui::{MouseMoveEvent, MouseUpEvent, point};
+    use tempest_ui::web_perf::{PICKER_DRAG_SAMPLES, picker_drag_frames_submitted};
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.prepare_perf_picker_drag(window, cx))
+            .unwrap_or_else(|| fail("a visible CSS swatch for the picker drag"));
+    })
+    .expect("web picker window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(2),
+        |view| view.perf_picker_hue_bounds().is_some(),
+        "a painted hue slider",
+    )
+    .await;
+    for index in 0..PICKER_DRAG_SAMPLES {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            let track = view
+                .read(cx)
+                .perf_picker_hue_bounds()
+                .unwrap_or_else(|| fail("a painted hue slider"));
+            let ratio = if index.is_multiple_of(2) { 0.75 } else { 0.25 };
+            let position = point(track.left() + track.size.width * ratio, track.center().y);
+            let event = if index == 0 {
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            } else {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                })
+            };
+            window.dispatch_event(event, cx);
+            if index + 1 == PICKER_DRAG_SAMPLES {
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+        })
+        .expect("web picker drag window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| picker_drag_frames_submitted() > index,
+            "a submitted hue drag frame",
+        )
+        .await;
+    }
 }
 
 #[test]

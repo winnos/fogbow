@@ -304,3 +304,59 @@ pub fn finish_perf_swatches() -> Result<(), &'static str> {
     })
     .ok_or("swatch measurements disabled")?
 }
+
+pub const PICKER_DRAG_SAMPLES: usize = 300;
+
+impl Foundation {
+    pub fn prepare_perf_picker_drag(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let viewport = doc.viewport.borrow();
+        let row = viewport.visible.start + 1;
+        let range = viewport
+            .inlays
+            .swatches(buffer.line_to_byte(row)..=buffer.line_to_byte(row + 1).saturating_sub(1))
+            .first()?
+            .range
+            .clone();
+        drop(viewport);
+        self.open_color_picker_for_swatch(range, window, cx)
+            .then_some(())
+    }
+
+    pub fn perf_picker_hue_bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let bounds = self.color_picker.as_ref()?.hue_bounds.get();
+        (bounds.size.width.as_f32() > 0.).then_some(bounds)
+    }
+}
+
+pub fn picker_drag_frames_submitted() -> usize {
+    measurement::record(|m| m.web.as_ref().map_or(0, |web| web.picker_drag_frames.len()))
+        .unwrap_or_default()
+}
+
+pub(crate) fn record_picker_drag_edit(version: u64) {
+    measurement::record(|m| {
+        if let Some(web) = &mut m.web {
+            let edits = web.picker_drag_pending.map_or(1, |(_, edits, _)| edits + 1);
+            web.picker_drag_pending = Some((version, edits, None));
+        }
+    });
+}
+
+pub(crate) fn record_picker_drag_paint(version: u64) {
+    measurement::record(|m| {
+        if let Some((edit, _, paint)) = m
+            .web
+            .as_mut()
+            .and_then(|web| web.picker_drag_pending.as_mut())
+            && *edit == version
+        {
+            *paint = Some(measurement::now());
+        }
+    });
+}

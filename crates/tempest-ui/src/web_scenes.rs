@@ -42,6 +42,7 @@ impl Foundation {
             self.hold_scene_caret(cx);
         } else if self.web_document_ready(scene.file()) {
             self.arrange_web_server_scene(scene, window, cx);
+            self.arrange_web_color_picker(scene, window, cx);
         }
     }
 
@@ -92,6 +93,9 @@ impl Foundation {
                 WebScene::CssCompletionLive => self.json_completion_ready("display", false),
                 WebScene::ColorSwatchesCss => self.web_swatch_scene_ready(10),
                 WebScene::ColorSwatchesTs => self.web_swatch_scene_ready(3),
+                WebScene::ColorPicker | WebScene::ColorPickerAlpha | WebScene::ColorPickerTelex => {
+                    self.color_picker_painted() && self.web_picker_matches(scene)
+                }
                 _ => true,
             }
     }
@@ -110,6 +114,75 @@ impl Foundation {
         self.canonical_file_operation_root
             .as_ref()
             .map(|root| root.join(file))
+    }
+}
+
+impl Foundation {
+    fn web_picker_matches(&self, scene: WebScene) -> bool {
+        self.color_picker.as_ref().is_some_and(|picker| {
+            self.documents
+                .active()
+                .and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
+                    buffer.line(buffer.byte_to_line(picker.session.range.start))
+                })
+                .is_some_and(|line| {
+                    scene
+                        .picker_property()
+                        .is_some_and(|property| line.to_string().trim_start().starts_with(property))
+                })
+                && picker.session.input.composition().is_some()
+                    == (scene == WebScene::ColorPickerTelex)
+        })
+    }
+
+    fn arrange_web_color_picker(
+        &mut self,
+        scene: WebScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::color_picker::Control;
+        use gpui::EntityInputHandler;
+        use tempest_text::Selection;
+
+        let Some(property) = scene.picker_property() else {
+            return;
+        };
+        if self.web_picker_matches(scene) || !self.swatches_settled() {
+            return;
+        }
+        self.close_color_picker(true, window, cx);
+        let range = self.documents.active().and_then(|doc| {
+            let buffer = doc.buffer.as_ref()?;
+            let viewport = doc.viewport.borrow();
+            viewport
+                .inlays
+                .swatches(0..=usize::MAX)
+                .iter()
+                .find_map(|literal| {
+                    let range = literal.range.clone();
+                    let line = buffer.line(buffer.byte_to_line(range.start))?;
+                    line.to_string()
+                        .trim_start()
+                        .starts_with(property)
+                        .then_some(range)
+                })
+        });
+        if let Some(range) = range
+            && self.open_color_picker_for_swatch(range, window, cx)
+        {
+            let picker = self.color_picker.as_mut().unwrap();
+            picker.session.control = Control::Literal;
+            if scene == WebScene::ColorPickerTelex {
+                picker.session.input.selections.selections[0] = Selection {
+                    anchor: 0,
+                    head: picker.session.range.len(),
+                };
+                self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            }
+            self.hold_scene_caret(cx);
+        }
     }
 }
 

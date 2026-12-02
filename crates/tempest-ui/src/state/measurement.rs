@@ -4717,10 +4717,29 @@ pub struct WebReadings {
     last_structure_offset: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swatches: Option<InlayReadings>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub picker_drag_frames: Vec<PickerDragFrame>,
+    #[serde(skip)]
+    pub picker_drag_pending: Option<(u64, usize, Option<f64>)>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PickerDragFrame {
+    ms: f64,
+    edits: usize,
 }
 
 impl WebReadings {
     fn submitted(&mut self, started: f64, submitted: f64) {
+        if let Some((_, edits, Some(painted))) = self.picker_drag_pending
+            && (started..=submitted).contains(&painted)
+        {
+            self.picker_drag_frames.push(PickerDragFrame {
+                ms: submitted - started,
+                edits,
+            });
+            self.picker_drag_pending = None;
+        }
         if let Some(swatches) = &mut self.swatches {
             swatches.submitted(started, submitted);
         }

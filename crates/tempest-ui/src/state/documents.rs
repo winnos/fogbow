@@ -39,6 +39,7 @@ pub enum DocumentEdit<'a> {
     ColumnJoined(&'a Transaction, &'a mut Option<UndoGroupToken>),
     ColumnPadding(&'a Transaction, &'a mut Option<UndoGroupToken>),
     CancelColumnPadding(UndoGroupToken),
+    CancelJoined(UndoGroupToken),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -223,7 +224,10 @@ impl Document {
         let mut edit = edit.into();
         let replay = matches!(
             edit,
-            DocumentEdit::Undo | DocumentEdit::Redo | DocumentEdit::CancelColumnPadding(_)
+            DocumentEdit::Undo
+                | DocumentEdit::Redo
+                | DocumentEdit::CancelColumnPadding(_)
+                | DocumentEdit::CancelJoined(_)
         );
         let merge = self.merge();
         if merge.is_some_and(|merge| merge.exiting) {
@@ -295,6 +299,10 @@ impl Document {
                     vec![record]
                 }),
             DocumentEdit::CancelColumnPadding(token) => {
+                self.history
+                    .cancel_joined(token, buffer, &mut self.selections)
+            }
+            DocumentEdit::CancelJoined(token) => {
                 self.history
                     .cancel_joined(token, buffer, &mut self.selections)
             }

@@ -1779,3 +1779,10 @@ version with visible swatches.
 If either result exceeds its matching approved editor target of 10 ms,
 propose a dedicated swatch target. The approved targets remain in
 `scripts/perf-targets.txt`.
+
+The final phase drags the hue control for 300 submitted frames. Each sampled
+frame paints the updated picker after one live document edit.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_picker_drag_frame_p95` | Draw start to submission during live hue dragging, nearest-rank p95 | Informational |
