@@ -3389,6 +3389,36 @@ pub const SCENES: &[Scene] = &[
             Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::IntroduceFieldRename),
         ],
     },
+    Scene {
+        name: "change-signature-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ChangeSignatureDialog),
+        ],
+    },
+    Scene {
+        name: "change-signature-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ChangeSignatureTelex),
+        ],
+    },
+    Scene {
+        name: "change-signature-preview",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ChangeSignaturePreview),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

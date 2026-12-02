@@ -37,6 +37,7 @@ tooltips show the effective bindings.
 | `ImplementMembers` | ⌃I | Choose interface and abstract members to implement |
 | `OverrideMethods` | ⌃O | Choose inherited methods to override |
 | `IntroduceField` | ⌃⌥F | Introduce a class field from an expression |
+| `ChangeSignature` | ⌘F6 | Change a signature and update its callers |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -581,3 +582,37 @@ or exits linked editing. One ⌘Z restores the file after the edit and rename.
 
 The introduced name starts with a unique suggestion. An existing class
 member's name is refused inline while renaming the introduced field.
+
+## Change Signature
+
+Place the caret on a function, method, const arrow function, constructor or
+direct call in a JavaScript, JSX, TypeScript or TSX project. Press ⌘F6 or
+choose **Change Signature…** from the Refactor menu or **More Refactorings**
+in **Refactor This…**.
+
+Edit the name, then add, remove or reorder parameter rows. Use Tab and ⇧Tab
+to move between cells and ⌥↑ or ⌥↓ to move the focused row. TypeScript adds
+type fields and allows changes to the return type. Leave the return type
+empty to keep the existing annotation or inference. Constructor names and
+return types are fixed.
+
+A new parameter needs a default or a value to pass at call sites. Calls
+omit a trailing default and use `undefined` to keep an earlier default
+when a later argument is supplied. The dialog warns when a required
+parameter follows an optional parameter or default. It shows the proposed
+signature below the table. Enter opens the preview and Escape closes the
+dialog. With Gõ Nhanh or Telex active, Enter, Escape and Tab act on the
+composition first.
+
+**Refactor Preview** shows edits to the declaration, its existing JSDoc
+`@param` rows and its callers, including unopened files. Spread arguments,
+`.call` / `.apply` / `.bind`, callable values, dynamic access, tagged templates,
+JSX uses, related overriding or implementing methods and implicit subclass
+constructors appear as conflicts. These sites keep their original text.
+Choose **Do Refactor** and review the conflict confirmation if shown. One
+workspace Undo restores the files together.
+
+The command needs a ready TypeScript server and a declaration in project
+source. It refuses library declarations, overloads, rest parameters and
+destructured or explicit `this` parameters. A truncated reference list
+also stops the refactoring.

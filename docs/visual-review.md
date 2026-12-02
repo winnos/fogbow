@@ -1774,3 +1774,14 @@ the candidate window follows the active field.
 | `introduce-field-options` | Squall Light | The caret-anchored list shows the option groups and a disabled Constructor row on the selected field initializer. | pending-manager |
 | `introduce-field-rename` | Squall Dark | The declaration and both uses select the linked field name. | pending-manager |
 | `introduce-field-rename` | Squall Light | The declaration and both uses select the linked field name. | pending-manager |
+
+## Change Signature
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `change-signature-dialog` | Squall Dark | The centered form shows parameter columns, the required-parameter warning and the proposed signature. | pending-manager |
+| `change-signature-dialog` | Squall Light | The centered form shows parameter columns, the required-parameter warning and the proposed signature. | pending-manager |
+| `change-signature-telex` | Squall Dark | The focused parameter name cell paints the native marked text underline. | pending-manager |
+| `change-signature-telex` | Squall Light | The focused parameter name cell paints the native marked text underline. | pending-manager |
+| `change-signature-preview` | Squall Dark | Refactor Preview shows project-relative paths for both files and warning rows for the spread and `.call` sites. | pending-manager |
+| `change-signature-preview` | Squall Light | Refactor Preview shows project-relative paths for both files and warning rows for the spread and `.call` sites. | pending-manager |

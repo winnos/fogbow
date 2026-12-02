@@ -11,4 +11,7 @@ pub enum RefactorGenScene {
     GenerateEmpty,
     IntroduceFieldOptions,
     IntroduceFieldRename,
+    ChangeSignatureDialog,
+    ChangeSignatureTelex,
+    ChangeSignaturePreview,
 }

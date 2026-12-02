@@ -530,6 +530,7 @@ expanded when recent projects are available.
 | `ImplementMembers` | Implement Members… | `ctrl-i` | Built |
 | `OverrideMethods` | Override Methods… | `ctrl-o` | Built |
 | `IntroduceField` | Introduce Field… | `ctrl-alt-f` | Built |
+| `ChangeSignature` | Change Signature… | `cmd-f6` | Built |
 
 <!-- /actions -->
 

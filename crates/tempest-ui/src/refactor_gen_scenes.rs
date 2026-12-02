@@ -109,6 +109,15 @@ impl Foundation {
             self.hold_scene_caret(cx);
             return;
         }
+        if matches!(
+            scene,
+            RefactorGenScene::ChangeSignatureDialog
+                | RefactorGenScene::ChangeSignatureTelex
+                | RefactorGenScene::ChangeSignaturePreview
+        ) {
+            self.arrange_change_signature_scene(scene, window, cx);
+            return;
+        }
         let selected = match scene {
             RefactorGenScene::SurroundPopupTs => "console.log(\"Reading:\", celsius)",
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
@@ -123,6 +132,9 @@ impl Foundation {
             RefactorGenScene::IntroduceFieldOptions | RefactorGenScene::IntroduceFieldRename => {
                 unreachable!()
             }
+            RefactorGenScene::ChangeSignatureDialog
+            | RefactorGenScene::ChangeSignatureTelex
+            | RefactorGenScene::ChangeSignaturePreview => unreachable!(),
         };
         let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
         let start = buffer
@@ -181,6 +193,19 @@ impl Foundation {
                 RefactorGenScene::IntroduceFieldRename => {
                     self.symbol_rename_scene_ready(RefactorScene::RenameInPlace)
                 }
+                RefactorGenScene::ChangeSignatureDialog
+                | RefactorGenScene::ChangeSignatureTelex => {
+                    self.owned_popup() == Some(&Owned::ChangeSignature)
+                        && self.input.line_bounds.is_some()
+                        && (scene != RefactorGenScene::ChangeSignatureTelex
+                            || self.input_composition().is_some())
+                }
+                RefactorGenScene::ChangeSignaturePreview => {
+                    self.refactor.preview.is_some()
+                        && self
+                            .dock
+                            .showing(crate::state::dock::ToolWindowId::RefactorPreview)
+                }
             }
     }
 
@@ -198,6 +223,9 @@ impl Foundation {
             RefactorGenScene::IntroduceFieldOptions | RefactorGenScene::IntroduceFieldRename => {
                 "introduce-field.ts"
             }
+            RefactorGenScene::ChangeSignatureDialog
+            | RefactorGenScene::ChangeSignatureTelex
+            | RefactorGenScene::ChangeSignaturePreview => "pricing.ts",
         };
         Some(
             self.canonical_file_operation_root
@@ -311,6 +339,101 @@ impl Foundation {
     }
 }
 
+impl Foundation {
+    fn arrange_change_signature_scene(
+        &mut self,
+        scene: RefactorGenScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::{
+            refactor::Origin,
+            state::{
+                change_signature::{self, Cell, Column, Form, Param, Rewrite},
+                lsp::UsageTarget,
+            },
+        };
+        use gpui::EntityInputHandler;
+        use tempest_lsp::{lifecycle::Encoding, sync::Range};
+        use tempest_project::DocumentKey;
+        use tempest_syntax::call_sites::signature_at;
+        use tempest_text::Buffer;
+
+        let doc = self.documents.active().unwrap();
+        let version = doc.version;
+        let path = doc.key().unwrap().path().to_owned();
+        let before = doc.buffer.as_ref().unwrap().snapshot();
+        let byte = before.serialize().find("function total").unwrap() + "function ".len();
+        let signature = signature_at(doc.syntax.tree(version).unwrap(), &before, byte).unwrap();
+        let mut form = Form::from_signature(&signature, &before, true);
+        self.focus_editor(window, cx);
+        self.select_at(byte, false, false, cx);
+        if scene == RefactorGenScene::ChangeSignaturePreview {
+            let Some(root) = self.canonical_file_operation_root.clone() else {
+                return;
+            };
+            let key = DocumentKey::new(root.join("src/refactor-gen/pricing-callers.ts")).unwrap();
+            let callers =
+                include_str!("../../../fixtures/ts-sample/src/refactor-gen/pricing-callers.ts");
+            let source = Buffer::new(callers);
+            let encoding = Encoding::Utf16;
+            let targets = callers
+                .match_indices("total")
+                .map(|(byte, text)| UsageTarget {
+                    key: key.clone(),
+                    range: Range {
+                        start: encoding.position(&source, byte),
+                        end: encoding.position(&source, byte + text.len()),
+                    },
+                    encoding,
+                })
+                .collect();
+            form.rows.swap(0, 1);
+            form.rows.push(Param {
+                name: "tax".into(),
+                ty: "number".into(),
+                call_value: "0".into(),
+                ..Param::default()
+            });
+            let sources = self.refactor_sources();
+            let worker = cx.background_executor().spawn(async move {
+                change_signature::plan(
+                    Rewrite {
+                        path: &path,
+                        version: Some(version),
+                        before: &before,
+                        signature: &signature,
+                        form: &form,
+                    },
+                    targets,
+                    Vec::new(),
+                    &sources,
+                    &root,
+                )
+                .expect("Change Signature preview fixture")
+            });
+            cx.spawn(async move |owner, cx| {
+                let plan = worker.await;
+                let _ = owner.update(cx, |view, cx| {
+                    let mut origin = Origin::new("Change Signature");
+                    origin.preview = true;
+                    view.start_refactor(plan, origin, cx);
+                });
+            })
+            .detach();
+        } else {
+            form.rows[0].default = "1".into();
+            form.focus = Cell::Param(0, Column::Name);
+            self.show_change_signature(None, form, window, cx);
+            if scene == RefactorGenScene::ChangeSignatureTelex {
+                self.replace_and_mark_text_in_range(None, "giá", None, window, cx);
+            }
+        }
+        self.document_scene_ready = true;
+        self.hold_scene_caret(cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +461,8 @@ mod tests {
             "src/refactor-gen/account.ts",
             "src/refactor-gen/account.test.ts",
             "src/refactor-gen/introduce-field.ts",
+            "src/refactor-gen/pricing.ts",
+            "src/refactor-gen/pricing-callers.ts",
         ] {
             let path = root.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -425,6 +550,20 @@ mod tests {
                                     .unwrap().to_string() == "roundedPrice"
                             }));
                         }
+                        RefactorGenScene::ChangeSignatureDialog | RefactorGenScene::ChangeSignatureTelex => {
+                            let form = &view.refactor_gen.signature.as_ref().unwrap().form;
+                            assert!(form.warning().is_some());
+                            assert!(form.preview_line().contains("price: number = 1"));
+                            if kind == RefactorGenScene::ChangeSignatureTelex {
+                                assert!(view.line_input.as_ref().unwrap().text().contains("giá"));
+                            }
+                        }
+                        RefactorGenScene::ChangeSignaturePreview => {
+                            use crate::state::refactor::Row;
+                            let model = view.refactor.preview.as_ref().unwrap().test_model();
+                            assert_eq!(model.plan().files.len(), 2);
+                            assert_eq!(model.rows().iter().filter(|row| matches!(row, Row::Conflict(_))).count(), 2);
+                        }
                         _ => {}
                     }
                 });
@@ -442,6 +581,9 @@ mod tests {
                     RefactorGenScene::GenerateChecklist => Some("generate-checklist"),
                     RefactorGenScene::IntroduceFieldOptions => Some("introduce-field-options"),
                     RefactorGenScene::IntroduceFieldRename => None,
+                    RefactorGenScene::ChangeSignatureDialog
+                    | RefactorGenScene::ChangeSignatureTelex => Some("change-signature-dialog"),
+                    RefactorGenScene::ChangeSignaturePreview => Some("refactor-preview"),
                 } {
                     assert!(
                         work.bounds(selector).is_some(),
@@ -451,6 +593,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 11);
+        assert_eq!(count, 14);
     }
 }
