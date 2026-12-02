@@ -1935,6 +1935,8 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power_save: Option<PowerSaveReadings>,
     pub postfix: Option<PostfixReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_delete: Option<SafeDeleteReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2352,6 +2354,9 @@ impl Measurement {
             self.snippet_submitted(draw_start, submitted);
         } else {
             self.completion_submitted(draw_start, submitted);
+        }
+        if let Some(safe_delete) = &mut self.safe_delete {
+            safe_delete.submit(draw_start, submitted);
         }
         self.pending_keys.retain_mut(|key| {
             if key
@@ -4752,4 +4757,59 @@ fn power_save_samples_require_the_edited_revision_in_a_submitted_frame() {
     assert_eq!(run.off_keystrokes, [6.]);
     assert_eq!(run.start_on(8.), None);
     assert_eq!(run.finish(), None);
+}
+
+#[derive(Debug, Serialize)]
+pub struct SafeDeleteReadings {
+    pub complete: bool,
+    pub usages: usize,
+    pub dialog_ready_ms: Option<f64>,
+    pub scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    started: f64,
+    #[serde(skip)]
+    modal_painted: Option<f64>,
+    #[serde(skip)]
+    scroll_requested: Option<f64>,
+}
+
+impl SafeDeleteReadings {
+    pub const USAGES: usize = 5_000;
+    pub const SCROLL_SAMPLES: usize = 32;
+
+    pub fn begin(started: f64) -> Self {
+        Self {
+            complete: false,
+            usages: 0,
+            dialog_ready_ms: None,
+            scroll_ms: Vec::with_capacity(Self::SCROLL_SAMPLES),
+            started,
+            modal_painted: None,
+            scroll_requested: None,
+        }
+    }
+
+    pub(crate) fn paint_modal(&mut self, now: f64) {
+        if self.dialog_ready_ms.is_none() {
+            self.modal_painted = Some(now);
+        }
+    }
+
+    pub(crate) fn request_scroll(&mut self, now: f64) {
+        self.scroll_requested = Some(now);
+    }
+
+    fn submit(&mut self, draw_start: f64, presented: f64) {
+        if self
+            .modal_painted
+            .is_some_and(|painted| (draw_start..=presented).contains(&painted))
+        {
+            self.dialog_ready_ms = Some(presented - self.started);
+            self.modal_painted = None;
+        }
+        if self.scroll_requested.is_some_and(|time| time <= draw_start) {
+            self.scroll_ms.push(presented - draw_start);
+            self.scroll_requested = None;
+        }
+    }
 }

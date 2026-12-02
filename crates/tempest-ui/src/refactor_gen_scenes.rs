@@ -118,6 +118,13 @@ impl Foundation {
             self.arrange_change_signature_scene(scene, window, cx);
             return;
         }
+        if matches!(
+            scene,
+            RefactorGenScene::SafeDeleteSymbol | RefactorGenScene::SafeDeleteFile
+        ) {
+            self.arrange_safe_delete_scene(scene == RefactorGenScene::SafeDeleteFile, window, cx);
+            return;
+        }
         let selected = match scene {
             RefactorGenScene::SurroundPopupTs => "console.log(\"Reading:\", celsius)",
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
@@ -135,6 +142,7 @@ impl Foundation {
             RefactorGenScene::ChangeSignatureDialog
             | RefactorGenScene::ChangeSignatureTelex
             | RefactorGenScene::ChangeSignaturePreview => unreachable!(),
+            RefactorGenScene::SafeDeleteSymbol | RefactorGenScene::SafeDeleteFile => unreachable!(),
         };
         let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
         let start = buffer
@@ -206,6 +214,11 @@ impl Foundation {
                             .dock
                             .showing(crate::state::dock::ToolWindowId::RefactorPreview)
                 }
+                RefactorGenScene::SafeDeleteSymbol | RefactorGenScene::SafeDeleteFile => {
+                    self.dialog.as_ref().is_some_and(|dialog| {
+                        matches!(dialog.kind, crate::state::dialog::Kind::SafeDelete { .. })
+                    })
+                }
             }
     }
 
@@ -226,6 +239,9 @@ impl Foundation {
             RefactorGenScene::ChangeSignatureDialog
             | RefactorGenScene::ChangeSignatureTelex
             | RefactorGenScene::ChangeSignaturePreview => "pricing.ts",
+            RefactorGenScene::SafeDeleteSymbol | RefactorGenScene::SafeDeleteFile => {
+                "legacy-report.ts"
+            }
         };
         Some(
             self.canonical_file_operation_root
@@ -463,6 +479,8 @@ mod tests {
             "src/refactor-gen/introduce-field.ts",
             "src/refactor-gen/pricing.ts",
             "src/refactor-gen/pricing-callers.ts",
+            "src/refactor-gen/legacy-report.ts",
+            "src/refactor-gen/legacy-report-user.ts",
         ] {
             let path = root.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -584,6 +602,8 @@ mod tests {
                     RefactorGenScene::ChangeSignatureDialog
                     | RefactorGenScene::ChangeSignatureTelex => Some("change-signature-dialog"),
                     RefactorGenScene::ChangeSignaturePreview => Some("refactor-preview"),
+                    RefactorGenScene::SafeDeleteSymbol => Some("safe-delete-text-occurrences"),
+                    RefactorGenScene::SafeDeleteFile => Some("safe-delete-importers"),
                 } {
                     assert!(
                         work.bounds(selector).is_some(),
@@ -593,6 +613,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 14);
+        assert_eq!(count, 16);
     }
 }

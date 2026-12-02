@@ -3616,6 +3616,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         "perf-power-save" => Some(run_power_save),
         "perf-postfix" => Some(run_postfix),
+        "perf-safe-delete" => Some(run_safe_delete),
         _ => None,
     }
 }
@@ -5112,5 +5113,85 @@ fn run_postfix<'a>(
         }
         measurement::record(|m| m.postfix.as_mut().unwrap().complete = true);
         gpui::AsyncApp::update(cx, |cx| cx.quit());
+    })
+}
+
+fn run_safe_delete<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::{
+        measurement::SafeDeleteReadings, refactor_gen_scenes::RefactorGenScene,
+    };
+
+    Box::pin(async move {
+        let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.prepare_refactor_gen_scene_driver(
+                    Some(RefactorGenScene::SafeDeleteSymbol),
+                    cx,
+                );
+                view.open_document(root.join("src/refactor-gen/legacy-report.ts"), cx);
+            })
+        })
+        .expect("open Safe Delete fixture");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |view| view.documents_ready() && view.active_syntax_ready(),
+            "Safe Delete fixture syntax",
+        )
+        .await;
+        debug_perf_frame(
+            view,
+            cx,
+            deadline,
+            |view, window, cx| view.start_perf_safe_delete(window, cx),
+            || {
+                measurement::record(|m| {
+                    m.safe_delete
+                        .as_ref()
+                        .is_some_and(|run| run.dialog_ready_ms.is_some())
+                })
+                .unwrap_or(false)
+            },
+            "the submitted Safe Delete dialog",
+        )
+        .await;
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.perf_safe_delete_view_usages(window, cx))
+        })
+        .expect("view the Safe Delete usages");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            Foundation::perf_safe_delete_find_ready,
+            "5,000 classified Safe Delete results",
+        )
+        .await;
+        for index in 0..SafeDeleteReadings::SCROLL_SAMPLES {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, _, cx| view.perf_safe_delete_scroll((index + 1) * 137, cx),
+                || {
+                    measurement::record(|m| m.safe_delete.as_ref().unwrap().scroll_ms.len() > index)
+                        .unwrap_or(false)
+                },
+                "a submitted Safe Delete Find tree scroll frame",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            measurement::collect(cx);
+            measurement::record(|m| m.safe_delete.as_mut().unwrap().complete = true);
+            cx.quit();
+        })
+        .expect("Safe Delete perf shutdown");
     })
 }

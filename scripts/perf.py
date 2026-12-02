@@ -853,6 +853,11 @@ POSTFIX_INFORMATIONAL_ROWS = dict.fromkeys((
     'postfix_prepare_p50', 'postfix_prepare_p95',
 ))
 
+SAFE_DELETE_INFORMATIONAL_ROWS = dict.fromkeys((
+    'safe_delete_dialog_ready_ms', 'safe_delete_scroll_frame_p95',
+))
+
+
 def fold_readings(record):
     if record is None:
         return dict.fromkeys(FOLD_INFORMATIONAL_ROWS)
@@ -1306,6 +1311,26 @@ def postfix_readings(record):
     return values
 
 
+def safe_delete_readings(record):
+    if record is None:
+        return dict.fromkeys(SAFE_DELETE_INFORMATIONAL_ROWS)
+    workload = record.get('safe_delete') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-safe-delete requires a completed workload record')
+    if workload.get('usages') != 5000:
+        raise RuntimeError('perf-safe-delete requires 5,000 classified usages')
+    ready = workload.get('dialog_ready_ms')
+    frames = workload.get('scroll_ms')
+    if not search_timing(ready):
+        raise RuntimeError('perf-safe-delete requires a submitted dialog timing')
+    if not isinstance(frames, list) or len(frames) != 32 or not all(map(search_timing, frames)):
+        raise RuntimeError('perf-safe-delete requires exactly 32 valid submitted scroll timings')
+    return {
+        'safe_delete_dialog_ready_ms': ready,
+        'safe_delete_scroll_frame_p95': sorted(frames)[30],
+    }
+
+
 def test_tree_readings(record):
     if record is None:
         return dict.fromkeys(TEST_TREE_INFORMATIONAL_ROWS)
@@ -1726,7 +1751,8 @@ def compare(limits, values, snippet=None):
                             *EDITOR_VIEW_INFORMATIONAL_ROWS.items(),
                             *HISTORY_INFORMATIONAL_ROWS.items(),
                             *EDIT_ASSIST_INFORMATIONAL_ROWS.items(),
-                            *POWER_SAVE_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items()]:
+                            *POWER_SAVE_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items(),
+                            *SAFE_DELETE_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1751,7 +1777,8 @@ def compare(limits, values, snippet=None):
               or name in HISTORY_INFORMATIONAL_ROWS
               or name in EDIT_ASSIST_INFORMATIONAL_ROWS
               or name in POWER_SAVE_INFORMATIONAL_ROWS
-              or name in POSTFIX_INFORMATIONAL_ROWS) and name in values:
+              or name in POSTFIX_INFORMATIONAL_ROWS
+              or name in SAFE_DELETE_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1815,7 +1842,7 @@ def arguments():
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
-                                      'perf-large-untracked', 'perf-power-save', 'perf-postfix'}:
+                                      'perf-large-untracked', 'perf-power-save', 'perf-postfix', 'perf-safe-delete'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1976,6 +2003,7 @@ def run_set(destination, scenarios, identity, window, options):
     large_untracked = None
     power_save = None
     postfix = None
+    safe_delete = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -2006,6 +2034,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
                 projects = [('stress', fixture / 'stress')]
+            if scenario == 'perf-safe-delete':
+                projects = [('sample', fixture)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2043,6 +2073,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-large-untracked': large_untracked = result
                 elif scenario == 'perf-power-save': power_save = result
                 elif scenario == 'perf-postfix': postfix = result
+                elif scenario == 'perf-safe-delete': safe_delete = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2072,6 +2103,7 @@ def run_set(destination, scenarios, identity, window, options):
         values.update(large_untracked_readings(large_untracked))
     values.update(power_save_readings(power_save))
     values.update(postfix_readings(postfix))
+    values.update(safe_delete_readings(safe_delete))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

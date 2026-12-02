@@ -3419,6 +3419,32 @@ pub const SCENES: &[Scene] = &[
             Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::ChangeSignaturePreview),
         ],
     },
+    Scene {
+        name: "safe-delete-symbol-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SafeDeleteSymbol),
+        ],
+    },
+    Scene {
+        name: "safe-delete-file-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RefactorGen(super::refactor_gen_scenes::RefactorGenScene::SafeDeleteFile),
+        ],
+    },
+    Scene {
+        name: "perf-safe-delete",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

@@ -793,3 +793,202 @@ impl Foundation {
         )
     }
 }
+
+impl Foundation {
+    pub(crate) fn arrange_safe_delete_scene(
+        &mut self,
+        file: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::focus::FocusRegion;
+
+        let root = self
+            .canonical_file_operation_root
+            .clone()
+            .expect("scene root");
+        if file {
+            let path = self
+                .documents
+                .active()
+                .unwrap()
+                .key()
+                .unwrap()
+                .path()
+                .to_owned();
+            let selected = self
+                .selected_move_source(cx)
+                .and_then(|path| path.canonicalize().ok());
+            if selected.as_deref() != Some(path.as_path()) {
+                let relative = path.strip_prefix(&root).unwrap();
+                let shown = self.project_root.as_ref().unwrap().join(relative);
+                let id = self.documents.active.unwrap();
+                let owner = cx.entity().downgrade();
+                self.project.as_ref().unwrap().update(cx, |tree, cx| {
+                    tree.reveal(shown, owner, id, cx);
+                });
+                self.focus_region(FocusRegion::Tree, window, cx);
+                return;
+            }
+            self.focus_region(FocusRegion::Tree, window, cx);
+            let targets = fixture_usage_targets(&root, false);
+            let importer = root.join("src/refactor-gen/legacy-report-user.ts");
+            let before = targets.1.values().next().unwrap();
+            let tree = crate::state::move_symbol::parse(&importer, before).unwrap();
+            let imports = tempest_syntax::module_refs::specifiers(&tree, before)
+                .into_iter()
+                .map(|(range, specifier)| crate::state::safe_delete::Importer {
+                    path: importer.strip_prefix(&root).unwrap().to_owned(),
+                    line: before.byte_to_line(range.start) + 1,
+                    specifier,
+                })
+                .collect::<Vec<_>>();
+            let mut plan = crate::state::refactor::EditPlan::empty(
+                TITLE,
+                tempest_lsp::code_action::EditSource::Inline,
+                &root,
+            )
+            .unwrap();
+            plan.push_delete(&path, &self.refactor_sources()).unwrap();
+            let check = UsageCheck::Found(imports.len());
+            self.finish_file_safe_delete(
+                FileSession {
+                    plan,
+                    root: root.clone(),
+                    importers: imports,
+                },
+                path.strip_prefix(root).unwrap().display().to_string(),
+                check,
+                cx,
+            );
+        } else {
+            self.seed_safe_delete_symbol(false, root, window, cx);
+        }
+        self.document_scene_ready = true;
+        self.hold_scene_caret(cx);
+    }
+
+    fn seed_safe_delete_symbol(
+        &mut self,
+        perf: bool,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.documents.active().unwrap();
+        let before = doc.buffer.as_ref().unwrap().snapshot();
+        let byte = before.to_string().find("legacyReport").unwrap();
+        let subject = Symbol {
+            id: doc.id,
+            version: doc.version,
+            key: doc.key().unwrap().clone(),
+            before,
+            byte,
+        };
+        let removal =
+            removable_at(doc.syntax.tree(doc.version).unwrap(), &subject.before, byte).unwrap();
+        self.focus_editor(window, cx);
+        self.select_at(byte, false, false, cx);
+        let work = move || {
+            let (targets, overlays) = fixture_usage_targets(&root, perf);
+            let answer = crate::state::lsp::Answer::References {
+                answered: std::time::Instant::now(),
+                targets,
+                capped: false,
+            };
+            let usages = symbol_usages(
+                Ok(answer),
+                &subject.key,
+                &subject.before,
+                &removal,
+                &root,
+                &overlays,
+            );
+            (subject, removal, usages, root)
+        };
+        if perf {
+            let worker = cx.background_executor().spawn(async move { work() });
+            cx.spawn(async move |owner, cx| {
+                let (subject, removal, usages, root) = worker.await;
+                let _ = owner.update(cx, |view, cx| {
+                    if let UsageCheck::Found(count) = usages.check {
+                        crate::measurement::record(|m| {
+                            m.safe_delete.as_mut().unwrap().usages = count
+                        });
+                    }
+                    view.finish_symbol_safe_delete(subject, removal, usages, root, cx);
+                });
+            })
+            .detach();
+        } else {
+            let (subject, removal, usages, root) = work();
+            self.finish_symbol_safe_delete(subject, removal, usages, root, cx);
+        }
+    }
+
+    pub fn start_perf_safe_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::state::measurement::SafeDeleteReadings;
+        let root = self
+            .canonical_file_operation_root
+            .clone()
+            .expect("Safe Delete perf root");
+        crate::measurement::record(|m| {
+            m.safe_delete = Some(SafeDeleteReadings::begin(crate::measurement::now()));
+        });
+        self.seed_safe_delete_symbol(true, root, window, cx);
+    }
+
+    pub fn perf_safe_delete_view_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        assert!(self.respond_safe_delete_dialog(Choice::ViewUsages, window, cx));
+    }
+
+    pub fn perf_safe_delete_find_ready(&self) -> bool {
+        let Some(tab) = self.find_window.window.active() else {
+            return false;
+        };
+        matches!(&tab.run.status, crate::state::find_results::Status::Done(summary)
+            if summary.matches == crate::state::measurement::SafeDeleteReadings::USAGES)
+    }
+
+    pub fn perf_safe_delete_scroll(&mut self, index: usize, cx: &mut Context<Self>) {
+        assert!(self.perf_safe_delete_find_ready());
+        let time = crate::measurement::now();
+        crate::measurement::record(|m| m.safe_delete.as_mut().unwrap().request_scroll(time));
+        self.find_window
+            .scroll
+            .scroll_to_item_strict(index, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+}
+
+fn fixture_usage_targets(
+    root: &std::path::Path,
+    perf: bool,
+) -> (
+    Vec<crate::state::lsp::UsageTarget>,
+    HashMap<DocumentKey, Buffer>,
+) {
+    use crate::state::{lsp::UsageTarget, measurement::SafeDeleteReadings};
+    use tempest_lsp::{lifecycle::Encoding, sync::Range};
+
+    let path = root.join("src/refactor-gen/legacy-report-user.ts");
+    let key = DocumentKey::new(&path).unwrap();
+    let source = if perf {
+        "legacyReport(\"Weekly totals\");\n".repeat(SafeDeleteReadings::USAGES)
+    } else {
+        std::fs::read_to_string(&path).expect("Safe Delete users fixture")
+    };
+    let buffer = Buffer::new(&source);
+    let targets = source
+        .match_indices("legacyReport")
+        .map(|(byte, name)| UsageTarget {
+            key: key.clone(),
+            encoding: Encoding::Utf16,
+            range: Range {
+                start: Encoding::Utf16.position(&buffer, byte),
+                end: Encoding::Utf16.position(&buffer, byte + name.len()),
+            },
+        })
+        .collect();
+    (targets, HashMap::from([(key, buffer)]))
+}

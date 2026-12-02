@@ -14,4 +14,6 @@ pub enum RefactorGenScene {
     ChangeSignatureDialog,
     ChangeSignatureTelex,
     ChangeSignaturePreview,
+    SafeDeleteSymbol,
+    SafeDeleteFile,
 }

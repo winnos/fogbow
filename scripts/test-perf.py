@@ -2780,6 +2780,41 @@ class PostfixTests(unittest.TestCase):
         ])
 
 
+class SafeDeleteTests(unittest.TestCase):
+    def record(self):
+        return {'safe_delete': {
+            'complete': True, 'usages': 5000,
+            'dialog_ready_ms': 110.25, 'scroll_ms': list(range(3, 35)),
+        }}
+
+    def test_safe_delete_is_opt_in_and_reports_both_rows(self):
+        from unittest.mock import patch
+        self.assertNotIn('perf-safe-delete', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-safe-delete']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-safe-delete'])
+        values = perf.safe_delete_readings(self.record())
+        self.assertEqual(values, {
+            'safe_delete_dialog_ready_ms': 110.25, 'safe_delete_scroll_frame_p95': 33,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('safe_delete_dialog_ready_ms | informational | 110.250 ms | informational', rows)
+
+    def test_safe_delete_rejects_incomplete_or_invalid_records(self):
+        for field, value in [
+            ('complete', False), ('usages', 4999), ('dialog_ready_ms', float('nan')),
+            ('scroll_ms', [1.0] * 31), ('scroll_ms', [-1.0] * 32),
+        ]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['safe_delete'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-safe-delete'):
+                    perf.safe_delete_readings(record)
+        self.assertEqual(perf.safe_delete_readings(None), {
+            'safe_delete_dialog_ready_ms': None, 'safe_delete_scroll_frame_p95': None,
+        })
+
+
 if __name__ == '__main__':
     import sys
 

@@ -203,6 +203,26 @@ pub fn render(
                     },
                 )
                 .children(content)
+                .when(
+                    matches!(dialog.kind, Kind::SafeDelete { .. }) && crate::measurement::enabled(),
+                    |el| {
+                        el.child(
+                            canvas(
+                                |_, _, _| (),
+                                |_, _, _, _| {
+                                    let at = crate::measurement::now();
+                                    crate::measurement::record(|m| {
+                                        if let Some(safe_delete) = &mut m.safe_delete {
+                                            safe_delete.paint_modal(at);
+                                        }
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .mt(length(s.space.step_2))
