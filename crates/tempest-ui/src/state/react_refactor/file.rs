@@ -112,7 +112,7 @@ impl Dependencies {
         match self.bindings.get(name) {
             Some(ModuleBinding::Private) => !separate,
             Some(_) => true,
-            None => false,
+            None => true,
         }
     }
 

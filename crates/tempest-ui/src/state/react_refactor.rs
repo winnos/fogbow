@@ -529,6 +529,35 @@ mod tests {
     }
 
     #[test]
+    fn extracted_prop_types_keep_globals_and_library_names() {
+        let (_, extraction) = prepared(
+            Path::new("view.tsx"),
+            "import type * as React from 'react'; \
+             function View(date: Date, onClick: (event: React.MouseEvent<HTMLButtonElement, MouseEvent>) => void) { \
+             return <button onClick={onClick}>{String(date)}</button>; }",
+            "<button onClick={onClick}>{String(date)}</button>",
+        );
+        let types = extraction
+            .props
+            .iter()
+            .map(|prop| {
+                let ty = match prop.name.as_str() {
+                    "date" => "Date",
+                    "onClick" => "(event: React.MouseEvent<HTMLButtonElement, MouseEvent>) => void",
+                    name => panic!("unexpected prop {name}"),
+                };
+                (prop.hover, ty.to_owned())
+            })
+            .collect::<HashMap<_, _>>();
+        assert_eq!(types.len(), 2);
+        for separate in [false, true] {
+            let (usable, warnings) = extraction.types_at_destination(&types, separate);
+            assert_eq!(usable, types, "{warnings:?}");
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
     fn hover_types_use_top_level_colons_and_reject_truncated_or_invalid_display() {
         let (_, extraction) = prepared(
             Path::new("view.tsx"),
