@@ -33,6 +33,7 @@ pub(crate) struct State {
     pub(crate) safe_delete_request: Option<Task<()>>,
     pub(crate) safe_delete_file: Option<crate::safe_delete::FileSession>,
     pub(crate) safe_delete_scan: Option<crate::safe_delete::FileScan>,
+    pub(crate) extract_component: Option<crate::react_refactor::Session>,
 }
 
 pub(crate) fn script_language(path: &Path) -> Option<&'static tempest_syntax::LanguageConfig> {
@@ -117,6 +118,16 @@ pub(crate) fn register(
             this.open_safe_delete(window, cx);
         }))
     })
+    .when(
+        ActionId::ExtractComponent.spec().enabled(context, true),
+        |el| {
+            el.on_action(
+                cx.listener(|this, _: &actions::ExtractComponent, window, cx| {
+                    this.open_extract_component(window, cx);
+                }),
+            )
+        },
+    )
 }
 
 pub(crate) struct List {

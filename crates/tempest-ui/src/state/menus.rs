@@ -220,6 +220,7 @@ pub const MENUS: &[Menu] = &[
             A(IntroduceField),
             A(ChangeSignature),
             A(SafeDelete),
+            A(ExtractComponent),
         ],
     },
     Menu {
@@ -396,6 +397,7 @@ mod tests {
                 IntroduceField,
                 ChangeSignature,
                 SafeDelete,
+                ExtractComponent,
                 RunSelected,
                 Stop,
                 Rerun,
@@ -466,6 +468,7 @@ mod tests {
                 .chain([IntroduceField])
                 .chain([ChangeSignature])
                 .chain([SafeDelete])
+                .chain([ExtractComponent])
                 .collect::<Vec<_>>()
         );
 
@@ -493,6 +496,7 @@ mod tests {
                 IntroduceField,
                 ChangeSignature,
                 SafeDelete,
+                ExtractComponent,
             ],
         );
     }

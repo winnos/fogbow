@@ -490,3 +490,7 @@ mod change_signature;
 mod change_signature_tests;
 
 mod safe_delete;
+
+mod react_refactor;
+#[cfg(test)]
+mod react_refactor_tests;

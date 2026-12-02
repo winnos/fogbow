@@ -83,7 +83,6 @@ fn with_typescript_named_project(
 ) {
     let fixture = pinned_typescript::Fixture::new(false);
     let root = fixture.0.path().canonicalize().unwrap();
-    let log = root.join("lsp.jsonl");
     fs::write(
         root.join("tsconfig.json"),
         serde_json::json!({
@@ -102,9 +101,20 @@ fn with_typescript_named_project(
     for (name, contents) in additional_files {
         fs::write(root.join(name), contents).unwrap();
     }
+    with_started_typescript(fixture, &root, &path, "typescript", exercise);
+}
+
+fn with_started_typescript(
+    fixture: pinned_typescript::Fixture,
+    root: &Path,
+    path: &Path,
+    language: &str,
+    exercise: impl AsyncFnOnce(&Client<'_>, Documents),
+) {
+    let log = root.join("lsp.jsonl");
     let mut documents = Documents::default();
-    let open = documents.request_open(path.clone(), None).unwrap();
-    documents.complete_open(open.id, Ok(open_file(&path).unwrap()));
+    let open = documents.request_open(path.to_owned(), None).unwrap();
+    documents.complete_open(open.id, Ok(open_file(path).unwrap()));
     let doc = documents.active().unwrap();
     let key = doc.key().unwrap().clone();
     let version = doc.version;
@@ -116,7 +126,7 @@ fn with_typescript_named_project(
         .unwrap()
         .block_on(async {
             let (session, mut events) = Session::start_with_tsdk(
-                root.clone(),
+                root.to_owned(),
                 true,
                 Environment {
                     log: Some(log.clone()),
@@ -126,7 +136,7 @@ fn with_typescript_named_project(
             );
             session.send(Command::Open {
                 key: key.clone(),
-                language: "typescript".into(),
+                language: language.into(),
                 buffer,
                 version,
             });
@@ -170,7 +180,7 @@ fn with_typescript_named_project(
                         key: &key,
                         version,
                         protocol: protocol.expect("diagnostics before document synchronization"),
-                        root: &root,
+                        root,
                         diagnostics,
                     },
                     documents,
@@ -1140,5 +1150,122 @@ fn safe_delete_parameter_removes_arguments_across_files_with_one_undo() {
             .unwrap();
         assert_eq!(fs::read_to_string(client.key.path()).unwrap(), source);
         assert_eq!(fs::read_to_string(caller_path).unwrap(), caller.1);
+    });
+}
+
+const PROFILE_CARD: &str = include_str!("../../../fixtures/react-sample/src/profile-card.tsx");
+const PROFILE_SECTION: &str =
+    "<section onClick={showScore}><Badge label={initials} /><span>{props.score}</span></section>";
+
+fn with_react_sample(exercise: impl AsyncFnOnce(&Client<'_>, Documents)) {
+    let fixture = pinned_typescript::Fixture::new(false);
+    let root = fixture.0.path().canonicalize().unwrap();
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/react-sample");
+    for directory in ["types", "src"] {
+        fs::create_dir(root.join(directory)).unwrap();
+        for entry in fs::read_dir(sample.join(directory)).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), root.join(directory).join(entry.file_name())).unwrap();
+        }
+    }
+    fs::copy(sample.join("tsconfig.json"), root.join("tsconfig.json")).unwrap();
+    with_started_typescript(
+        fixture,
+        &root,
+        &root.join("src/profile-card.tsx"),
+        "typescriptreact",
+        exercise,
+    );
+}
+
+async fn profile_extraction(
+    client: &Client<'_>,
+    documents: &Documents,
+) -> (
+    tempest_ui::state::react_refactor::Extraction,
+    HashMap<usize, String>,
+) {
+    use tempest_ui::state::react_refactor::Extraction;
+    let doc = documents.active().unwrap();
+    let buffer = doc.buffer.as_ref().unwrap();
+    let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), buffer).unwrap();
+    let start = PROFILE_CARD.find(PROFILE_SECTION).unwrap();
+    let extraction = Extraction::prepare(
+        &doc.path,
+        &syntax.snapshot(),
+        buffer,
+        start..start + PROFILE_SECTION.len(),
+    )
+    .unwrap();
+    let mut types = HashMap::new();
+    for prop in &extraction.props {
+        let Answer::Hover(Some(hover)) = client
+            .request(Query::Hover { byte: prop.hover })
+            .await
+            .unwrap()
+        else {
+            panic!("the pinned TypeScript server did not hover {}", prop.name);
+        };
+        let annotation = extraction
+            .infer_type(prop, &hover)
+            .unwrap_or_else(|| panic!("cannot parse {hover:?}"));
+        types.insert(prop.hover, annotation);
+    }
+    (extraction, types)
+}
+
+#[test]
+fn extract_component_infers_real_tsx_props_and_undoes_in_one_step() {
+    use tempest_ui::state::react_refactor::Kind;
+    with_react_sample(async |client, mut documents| {
+        assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+        let (extraction, types) = profile_extraction(client, &documents).await;
+        let plan = extraction
+            .plan(
+                client.key.path(),
+                client.version,
+                "ScorePanel",
+                Kind::Functional,
+                &types,
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        assert_eq!(plan.files.len(), 1);
+        assert!(plan.ops.is_empty());
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        let text = documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize();
+        assert!(text.contains("function ScorePanel({ showScore, initials, score }: { showScore: () => void; initials: string; score: number; })"), "{text}");
+        assert!(
+            text.contains(
+                "<ScorePanel showScore={showScore} initials={initials} score={props.score} />"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("<section onClick={showScore}><Badge label={initials} /><span>{score}</span></section>"), "{text}");
+        assert!(
+            history
+                .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            PROFILE_CARD
+        );
     });
 }

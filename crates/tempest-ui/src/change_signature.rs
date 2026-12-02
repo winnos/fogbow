@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use gpui::{prelude::*, *};
 use tempest_project::DocumentKey;
 use tempest_syntax::call_sites::{Kind, Refusal, Signature, invocation_at, signature_at};
-use tempest_text::{Buffer, SelectionSet};
+use tempest_text::Buffer;
 use tokio::sync::oneshot;
 
 use crate::{
@@ -18,7 +18,6 @@ use crate::{
         },
         dialog::Dialog,
         intention_bulb::Target,
-        line_input::LineInput,
         lsp::{Answer, DefinitionTarget, Query, SignatureQuery},
         popup::Popup,
     },
@@ -219,16 +218,10 @@ impl Foundation {
 
     fn load_change_signature_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = &self.refactor_gen.signature.as_ref().unwrap().form;
-        let text = form.text(form.focus);
-        self.line_input = form.editable(form.focus).then(|| LineInput {
-            buffer: Buffer::new(text),
-            selections: SelectionSet::caret(text.len()),
-            ..LineInput::default()
-        });
-        self.popup.as_ref().unwrap().query_scroll.set(0.);
-        self.input.line_bounds = None;
-        self.reset_caret(cx);
-        window.notify_text_input_changed(&self.focus_handle);
+        let text = form
+            .editable(form.focus)
+            .then(|| form.text(form.focus).to_owned());
+        self.load_owned_form_line(text.as_deref(), window, cx);
     }
 
     pub(crate) fn sync_change_signature(&mut self) {

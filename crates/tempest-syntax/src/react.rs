@@ -104,6 +104,7 @@ pub struct Capture {
 pub struct Extraction {
     pub selection: JsxSelection,
     pub insert_before: usize,
+    pub enclosing: Range<usize>,
     pub captures: Vec<Capture>,
     pub dependencies: Vec<FreeIdentifier>,
 }
@@ -239,7 +240,8 @@ pub fn extraction(
     captures.sort_by_key(|capture| capture.expression.start);
     Ok(Extraction {
         selection,
-        insert_before: statement.start_byte(),
+        insert_before: insertion_before(statement, buffer),
+        enclosing: statement.byte_range(),
         captures,
         dependencies,
     })
@@ -545,6 +547,27 @@ fn module_statement(mut node: Node<'_>) -> Node<'_> {
         node = parent;
     }
     node
+}
+
+fn insertion_before(mut statement: Node<'_>, buffer: &Buffer) -> usize {
+    while let Some(comment) = statement
+        .prev_named_sibling()
+        .filter(|node| node.kind() == "comment")
+    {
+        let between = slice(buffer, comment.end_byte()..statement.start_byte());
+        if between.trim().is_empty() && between.bytes().filter(|byte| *byte == b'\n').count() <= 1 {
+            let line_start = buffer.line_to_byte(buffer.byte_to_line(comment.start_byte()));
+            if slice(buffer, line_start..comment.start_byte())
+                .trim()
+                .is_empty()
+            {
+                statement = comment;
+                continue;
+            }
+        }
+        break;
+    }
+    statement.start_byte()
 }
 
 fn declaration(mut node: Node<'_>) -> Node<'_> {

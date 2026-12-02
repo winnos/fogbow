@@ -211,3 +211,5 @@ pub mod introduce_field;
 pub mod change_signature;
 
 pub mod safe_delete;
+
+pub mod react_refactor;

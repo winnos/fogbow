@@ -303,6 +303,8 @@
     "change-signature.row.height": 28,
     "change-signature.column.name.width": 138,
     "change-signature.column.type.width": 138,
-    "change-signature.column.default.width": 148
+    "change-signature.column.default.width": 148,
+    "extract-component.width": 500,
+    "extract-component.label.width": 100
   }
 }

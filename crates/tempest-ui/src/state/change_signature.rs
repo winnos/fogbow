@@ -269,7 +269,7 @@ impl Param {
     }
 }
 
-fn identifier(text: &str, property: bool) -> bool {
+pub(crate) fn identifier(text: &str, property: bool) -> bool {
     static IDENTIFIER: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"\A[\p{ID_Start}$_][\p{ID_Continue}$\u{200C}\u{200D}]*\z")
             .expect("ECMAScript identifier pattern")

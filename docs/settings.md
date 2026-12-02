@@ -532,6 +532,7 @@ expanded when recent projects are available.
 | `IntroduceField` | Introduce Field… | `ctrl-alt-f` | Built |
 | `ChangeSignature` | Change Signature… | `cmd-f6` | Built |
 | `SafeDelete` | Safe Delete… | `cmd-delete` | Built |
+| `ExtractComponent` | Extract Component… | Unbound | Built |
 
 <!-- /actions -->
 

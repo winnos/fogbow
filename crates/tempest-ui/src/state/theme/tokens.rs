@@ -430,6 +430,8 @@ tokens!(Metric {
     change_signature_column_name_width: f32 => "change-signature.column.name.width",
     change_signature_column_type_width: f32 => "change-signature.column.type.width",
     change_signature_column_default_width: f32 => "change-signature.column.default.width",
+    extract_component_width: f32 => "extract-component.width",
+    extract_component_label_width: f32 => "extract-component.label.width",
 });
 
 tokens!(UiFont {

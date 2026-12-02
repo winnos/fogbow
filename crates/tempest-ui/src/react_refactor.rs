@@ -1,0 +1,471 @@
+//! Extract Component on the shared owned-popup form.
+use std::collections::HashMap;
+
+use gpui::{prelude::*, *};
+use tempest_text::Buffer;
+
+use crate::{
+    foundation::Foundation,
+    owned_popup::Owned,
+    refactor::Origin,
+    state::{
+        change_signature::project_script,
+        dialog::Dialog,
+        intention_bulb::Target,
+        lsp::{Answer, Query},
+        move_symbol::parse,
+        popup::Popup,
+        react_refactor::{Extraction, Kind, TITLE},
+    },
+    theme_adapter::{ThemeAdapter, color, length, shadow},
+};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Field {
+    #[default]
+    Name,
+    Kind,
+}
+
+pub(crate) struct Session {
+    target: Target,
+    pub(crate) extraction: Extraction,
+    pub(crate) name: String,
+    pub(crate) kind: Kind,
+    pub(crate) field: Field,
+}
+
+impl Foundation {
+    pub(crate) fn open_extract_component(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        self.sync_language_server(cx);
+        let Some(target) = self.intentions_target() else {
+            return;
+        };
+        if !self
+            .canonical_file_operation_root
+            .as_ref()
+            .is_some_and(|root| project_script(target.key.path(), root))
+        {
+            self.extract_component_notice(
+                "Extract Component requires a file in project source.",
+                cx,
+            );
+            return;
+        }
+        let doc = self.documents.get(target.document).unwrap();
+        if doc.selections.selections.len() != 1 {
+            self.extract_component_notice("Select one complete JSX fragment to extract.", cx);
+            return;
+        }
+        let Some(buffer) = doc.buffer.as_ref().map(Buffer::snapshot) else {
+            return;
+        };
+        let tree = doc.syntax.tree(target.version).cloned();
+        let path = target.key.path().to_owned();
+        let range = target.selection.range();
+        let generation = self.popup_generation;
+        let prepare = cx.background_spawn(async move {
+            let tree = tree
+                .or_else(|| parse(&path, &buffer))
+                .ok_or("The JSX syntax is unavailable.")?;
+            Extraction::prepare(&path, &tree, &buffer, range)
+        });
+        cx.spawn_in(window, async move |owner, cx| {
+            let result = prepare.await;
+            let _ = owner.update_in(cx, |view, window, cx| {
+                if !view.extract_component_target_is_live(&target, generation) {
+                    return;
+                }
+                match result {
+                    Ok(extraction) => {
+                        view.refactor_gen.extract_component = Some(Session {
+                            target,
+                            extraction,
+                            name: String::new(),
+                            kind: Kind::Functional,
+                            field: Field::Name,
+                        });
+                        view.open_owned_popup(
+                            Owned::ExtractComponent,
+                            Popup::input_only(),
+                            window,
+                            cx,
+                        );
+                        view.load_extract_component_field(window, cx);
+                    }
+                    Err(reason) => view.extract_component_notice(reason, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn extract_component_target_is_live(&self, target: &Target, generation: u64) -> bool {
+        self.popup_generation == generation && self.intentions_target().as_ref() == Some(target)
+    }
+
+    fn extract_component_notice(&mut self, reason: impl Into<String>, cx: &mut Context<Self>) {
+        self.replace_dialog(Some(Dialog::notice(TITLE.into(), reason.into())));
+        cx.notify();
+    }
+
+    pub(crate) fn sync_extract_component(&mut self) {
+        if let (Some(session), Some(input)) =
+            (&mut self.refactor_gen.extract_component, &self.line_input)
+            && session.field == Field::Name
+        {
+            session.name = input.buffer.serialize();
+        }
+    }
+
+    fn load_extract_component_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.refactor_gen.extract_component.as_ref().unwrap();
+        let text = (session.field == Field::Name).then(|| session.name.clone());
+        self.load_owned_form_line(text.as_deref(), window, cx);
+    }
+
+    fn focus_extract_component_field(
+        &mut self,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_composition();
+        self.sync_extract_component();
+        self.refactor_gen.extract_component.as_mut().unwrap().field = field;
+        self.load_extract_component_field(window, cx);
+    }
+
+    pub(crate) fn extract_component_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let session = self.refactor_gen.extract_component.as_ref().unwrap();
+        match event.keystroke.key.as_str() {
+            "tab" => {
+                let next = match session.field {
+                    Field::Name => Field::Kind,
+                    Field::Kind => Field::Name,
+                };
+                self.focus_extract_component_field(next, window, cx);
+            }
+            "left" | "right" | "space" if session.field == Field::Kind => {
+                self.choose_extract_component_kind(
+                    match session.kind {
+                        Kind::Functional => Kind::Class,
+                        Kind::Class => Kind::Functional,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            "escape" => self.cancel_extract_component(window, cx),
+            "enter" => self.accept_extract_component(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn choose_extract_component_kind(
+        &mut self,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_extract_component_field(Field::Kind, window, cx);
+        self.refactor_gen.extract_component.as_mut().unwrap().kind = kind;
+        cx.notify();
+    }
+
+    fn cancel_extract_component(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refactor_gen.extract_component = None;
+        self.close_popup(window, cx);
+    }
+
+    fn accept_extract_component(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition();
+        self.sync_extract_component();
+        let Some(session) = self.refactor_gen.extract_component.as_ref() else {
+            return;
+        };
+        if session.extraction.validate_name(&session.name).is_err() {
+            return;
+        }
+        if !self.extract_component_target_is_live(&session.target, self.popup_generation) {
+            self.cancel_extract_component(window, cx);
+            self.extract_component_notice("The source selection changed.", cx);
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let session = self.refactor_gen.extract_component.take().unwrap();
+        let requests = session
+            .extraction
+            .props
+            .iter()
+            .enumerate()
+            .filter_map(|(index, prop)| {
+                session
+                    .extraction
+                    .typescript()
+                    .then(|| {
+                        self.intentions_request(&session.target, Query::Hover { byte: prop.hover })
+                    })
+                    .flatten()
+                    .map(|request| (index, request))
+            })
+            .collect::<Vec<_>>();
+        let sources = self.refactor_sources();
+        self.close_popup(window, cx);
+        let generation = self.popup_generation;
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut types = HashMap::new();
+            for (index, request) in requests {
+                let prop = &session.extraction.props[index];
+                if let Ok(Ok(Answer::Hover(Some(answer)))) = request.await
+                    && let Some(annotation) = session.extraction.infer_type(prop, &answer)
+                {
+                    types.insert(prop.hover, annotation);
+                }
+            }
+            let target = session.target.clone();
+            let worker = executor.spawn(async move {
+                session.extraction.plan(
+                    session.target.key.path(),
+                    session.target.version,
+                    &session.name,
+                    session.kind,
+                    &types,
+                    &sources,
+                    &root,
+                )
+            });
+            let plan = worker.await;
+            let _ = owner.update_in(cx, |view, _, cx| {
+                if !view.extract_component_target_is_live(&target, generation) {
+                    return;
+                }
+                match plan {
+                    Ok(plan) => {
+                        let mut origin = Origin::new(TITLE);
+                        origin.preview = true;
+                        view.start_refactor(plan, origin, cx);
+                    }
+                    Err(reason) => view.extract_component_notice(reason, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn render_extract_component(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let session = self.refactor_gen.extract_component.as_ref()?;
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let ring = a.theme.shadow.popover.ring;
+        let margin = 2. * length(s.space.step_4);
+        let problem = session.extraction.validate_name(&session.name).err();
+        let row = || div().flex().items_center().gap(length(s.space.step_2));
+        let label = |text| {
+            div()
+                .w(length(s.metric.extract_component_label_width))
+                .text_color(color(c.text_muted))
+                .child(text)
+        };
+        let dismiss = cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.cancel_extract_component(window, cx);
+        });
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_center()
+                .on_mouse_down(MouseButton::Left, dismiss)
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.cancel_extract_component(window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .id("extract-component-dialog")
+                        .debug_selector(|| "extract-component-dialog".into())
+                        .w(length(s.metric.extract_component_width)
+                            .min(window.viewport_size().width - margin))
+                        .p(length(s.space.step_4))
+                        .flex()
+                        .flex_col()
+                        .gap(length(s.space.step_3))
+                        .bg(color(c.surface_raised))
+                        .rounded(length(s.radius.md))
+                        .border(length(ring.width))
+                        .border_color(color(ring.color))
+                        .shadow(shadow(a.theme.shadow.popover))
+                        .text_size(length(s.typography.ui_sm.size))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .text_size(length(s.typography.ui_md.size))
+                                .child(TITLE),
+                        )
+                        .child(
+                            row()
+                                .child(label("Name"))
+                                .child(self.extract_component_text(
+                                    Field::Name,
+                                    &session.name,
+                                    "Component name",
+                                    a,
+                                    cx,
+                                )),
+                        )
+                        .child(row().child(label("Kind")).children(
+                            [(Kind::Functional, "Functional"), (Kind::Class, "Class")].map(
+                                |(kind, text)| {
+                                    extract_button(text, session.kind == kind, true, a)
+                                        .when(
+                                            session.field == Field::Kind && session.kind == kind,
+                                            |el| el.border_color(color(c.focus_ring)),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.choose_extract_component_kind(kind, window, cx);
+                                        }))
+                                },
+                            ),
+                        ))
+                        .child(
+                            row()
+                                .justify_end()
+                                .when_some(problem.clone(), |el, problem| {
+                                    el.child(
+                                        div()
+                                            .id("extract-component-error")
+                                            .debug_selector(|| "extract-component-error".into())
+                                            .flex_1()
+                                            .text_color(color(c.diag_error))
+                                            .child(problem),
+                                    )
+                                })
+                                .child(extract_button("Cancel", false, true, a).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.cancel_extract_component(window, cx)
+                                    }),
+                                ))
+                                .child(
+                                    extract_button("OK", problem.is_none(), problem.is_none(), a)
+                                        .when(problem.is_none(), |el| {
+                                            el.on_click(cx.listener(|this, _, window, cx| {
+                                                this.accept_extract_component(window, cx)
+                                            }))
+                                        }),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn extract_component_text(
+        &self,
+        field: Field,
+        text: &str,
+        placeholder: &'static str,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let focused = self.refactor_gen.extract_component.as_ref().unwrap().field == field;
+        div()
+            .id(placeholder)
+            .debug_selector(move || format!("extract-component-{placeholder}"))
+            .flex_1()
+            .relative()
+            .h(length(s.metric.change_signature_row_height))
+            .overflow_hidden()
+            .border(length(s.border.hairline))
+            .border_color(color(if focused {
+                c.focus_ring
+            } else {
+                c.border_default
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if focused {
+                        this.query_pointer(
+                            event.position,
+                            event.modifiers.shift,
+                            event.click_count,
+                            window,
+                            cx,
+                        );
+                        this.popup.as_mut().unwrap().query_dragging = true;
+                    } else {
+                        this.focus_extract_component_field(field, window, cx);
+                    }
+                }),
+            )
+            .when(focused, |el| {
+                el.child(self.owned_popup_query(placeholder, false, cx))
+            })
+            .when(!focused, |el| {
+                el.flex()
+                    .items_center()
+                    .px(length(s.metric.menu_row_padding_x))
+                    .child(div().text_ellipsis().child(text.to_owned()))
+            })
+    }
+}
+
+fn extract_button(
+    label: &'static str,
+    selected: bool,
+    enabled: bool,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let s = &a.scales;
+    let c = &a.theme.color;
+    div()
+        .id(label)
+        .debug_selector(move || format!("extract-component-{label}"))
+        .h(length(s.metric.button_height))
+        .px(length(s.space.step_3))
+        .rounded(length(s.radius.sm))
+        .border(length(s.border.hairline))
+        .border_color(color(if selected {
+            c.accent_base
+        } else {
+            c.border_default
+        }))
+        .flex()
+        .items_center()
+        .when(selected, |el| el.bg(color(c.accent_base)))
+        .when(enabled, |el| el.cursor_pointer())
+        .text_color(color(if !enabled {
+            c.text_disabled
+        } else if selected {
+            c.text_on_accent
+        } else {
+            c.text_primary
+        }))
+        .child(label)
+}

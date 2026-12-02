@@ -342,6 +342,9 @@ impl Foundation {
             popup.list.local.push(ActionId::ChangeSignature);
             popup.list.local.push(ActionId::SafeDelete);
         }
+        if mode == Mode::Refactor && crate::state::react_refactor::jsx_path(target.key.path()) {
+            popup.list.local.push(ActionId::ExtractComponent);
+        }
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)
         {

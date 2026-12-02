@@ -247,6 +247,24 @@ fn bindings<'tree>(node: Node<'tree>, record: &mut impl FnMut(Node<'tree>)) {
     }
 }
 
+pub fn declared_names(tree: &TreeSnapshot, buffer: &Buffer, range: &Range<usize>) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut nodes = vec![tree.0.root_node()];
+    while let Some(node) = nodes.pop() {
+        declare(node, &mut |name, _, _| {
+            if contains(range, name)
+                && let Ok(text) = buffer.slice(name.byte_range())
+            {
+                names.push(text.to_string());
+            }
+        });
+        nodes.extend(node.named_children(&mut node.walk()).filter(|child| {
+            child.start_byte() < range.end && range.start < child.end_byte() && !child.is_extra()
+        }));
+    }
+    names
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReactReadKind {
     Props,
