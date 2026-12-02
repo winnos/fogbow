@@ -1,0 +1,10 @@
+{
+  "name": "tempest-svelte-sample",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "svelte-language-server": "0.18.8",
+    "svelte": "5.60.0",
+    "@sveltejs/kit": "3.4.1"
+  }
+}

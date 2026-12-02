@@ -11,6 +11,7 @@ pub enum Page {
     VersionControl,
     PostfixTemplates,
     WebLanguages,
+    Frameworks,
 }
 
 #[derive(Clone, Copy)]
@@ -19,6 +20,7 @@ pub(crate) enum Group {
     Languages,
     VersionControl,
     Completion,
+    Frameworks,
 }
 
 pub struct SettingsDialog {
@@ -36,6 +38,7 @@ pub struct SettingsDialog {
     pub(crate) postfix_selected: usize,
     pub(crate) postfix_error: Option<String>,
     pub(crate) tailwind_error: Option<String>,
+    frameworks_expanded: bool,
 }
 
 impl SettingsDialog {
@@ -65,6 +68,7 @@ impl SettingsDialog {
             postfix_selected: 0,
             postfix_error: None,
             tailwind_error: None,
+            frameworks_expanded: true,
         }
     }
 
@@ -98,6 +102,7 @@ impl SettingsDialog {
             Group::Languages => self.languages_expanded,
             Group::VersionControl => self.version_control_expanded,
             Group::Completion => self.completion_expanded,
+            Group::Frameworks => self.frameworks_expanded,
         }
     }
 
@@ -107,6 +112,7 @@ impl SettingsDialog {
             Group::Languages => &mut self.languages_expanded,
             Group::VersionControl => &mut self.version_control_expanded,
             Group::Completion => &mut self.completion_expanded,
+            Group::Frameworks => &mut self.frameworks_expanded,
         };
         *expanded = !*expanded;
     }

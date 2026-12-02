@@ -44,6 +44,10 @@ pub fn start(
     if web_scene.is_some() && !scene.name.ends_with("-live") {
         view.update(cx, |view, _| view.prepare_web_scene_driver());
     }
+    let frameworks_scene = frameworks_kind(scene);
+    if frameworks_scene.is_some() {
+        view.update(cx, |view, _| view.prepare_frameworks_scene_driver());
+    }
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -293,6 +297,7 @@ pub fn start(
         let mut analysis_ready_frame = None;
         let mut refactor_gen_ready_frame = None;
         let mut web_ready_frame = None;
+        let mut frameworks_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -368,6 +373,10 @@ pub fn start(
                     }
                     if web_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(scene.name.ends_with("-live"), cx);
+                        return false;
+                    }
+                    if frameworks_scene.is_some() && view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
                         return false;
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
@@ -891,6 +900,22 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && web_ready;
+            let frameworks_ready = frameworks_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| advance_frameworks_scene(kind, view, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    frameworks_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *frameworks_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && frameworks_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -1094,6 +1119,9 @@ fn arrange(
             Step::Analysis(_) => {}
             Step::RefactorGen(_) => {}
             Step::Web(kind) => view.arrange_tree(tempest_ui::tree::TreeScene::Web(kind.file()), cx),
+            Step::Frameworks(kind) => {
+                view.arrange_tree(tempest_ui::tree::TreeScene::Frameworks(kind.file()), cx);
+            }
         }
     }
 }
@@ -1504,6 +1532,28 @@ fn advance_web_scene(
     }
     view.arrange_web_scene(kind, window, cx);
     view.web_scene_ready(kind)
+}
+
+fn frameworks_kind(scene: &Scene) -> Option<tempest_ui::state::frameworks_scenes::FrameworksScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Frameworks(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_frameworks_scene(
+    kind: tempest_ui::state::frameworks_scenes::FrameworksScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.frameworks_scene_ready(kind) {
+        view.arrange_frameworks_scene(kind, window, cx);
+    }
+    view.frameworks_scene_ready(kind)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {

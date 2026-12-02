@@ -1968,3 +1968,8 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `web-emmet-css` | Squall Light | The `m10` abbreviation expanded to `margin: 10px;` inside the rule. | pending-manager |
 | `web-emmet-error` | Squall Dark | The notice shows the parse error for `div>>`. | pending-manager |
 | `web-emmet-error` | Squall Light | The notice shows the parse error for `div>>`. | pending-manager |
+
+## M6 frameworks and packages
+
+| Scene | Theme | Expected | State |
+|---|---|---|---|

@@ -92,6 +92,7 @@ pub enum Step {
     Analysis(AnalysisScene),
     RefactorGen(super::refactor_gen_scenes::RefactorGenScene),
     Web(super::web_scenes::WebScene),
+    Frameworks(super::frameworks_scenes::FrameworksScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3977,6 +3978,12 @@ pub const SCENES: &[Scene] = &[
             Step::MainTree,
             Step::Web(super::web_scenes::WebScene::EmmetError),
         ],
+    },
+    Scene {
+        name: "perf-frameworks",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
     },
 ];
 

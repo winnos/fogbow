@@ -880,3 +880,7 @@ Marked IME text appears at the caret. Enter commits it to both names and
 keeps the mirror active. Escape discards the marked text and ends the mirror.
 Tab commits the marked text and ends the mirror. A subsequent Tab follows the
 ordinary editor Tab order.
+
+## Frameworks
+
+Tempest uses locally installed framework servers in trusted projects. The Vue, Angular and Svelte sample projects under `fixtures/` can be opened offline. The [live fixture](../fixtures/frameworks-live/README.md) pins the servers used to verify their protocol contracts.

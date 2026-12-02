@@ -82,6 +82,16 @@ impl Foundation {
                 },
             )
             .map(|el| self.register_web_language_actions(el, context, cx))
+            .when(
+                ActionId::FrameworksSettings.spec().enabled(context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::FrameworksSettings, window, cx| {
+                            this.open_settings_dialog(Page::Frameworks, window, cx);
+                        },
+                    ))
+                },
+            )
     }
 
     pub fn open_settings_dialog(
@@ -213,6 +223,7 @@ impl Foundation {
             Page::VersionControl => self.version_control_page(a, cx),
             Page::PostfixTemplates => self.settings_postfix_page(a, cx),
             Page::WebLanguages => self.web_settings_page(a, cx),
+            Page::Frameworks => self.frameworks_settings_page(a, cx),
         };
         Some(
             div()
@@ -285,6 +296,13 @@ impl Foundation {
                                             dialog,
                                             Group::Completion,
                                             &[Page::PostfixTemplates],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Frameworks,
+                                            &[Page::Frameworks],
                                             a,
                                             cx,
                                         )),
@@ -748,6 +766,7 @@ fn settings_group(
         Group::Languages => ("Languages", "settings-languages-group"),
         Group::VersionControl => ("Version Control", "settings-version-control-group"),
         Group::Completion => ("Completion", "settings-completion-group"),
+        Group::Frameworks => ("Frameworks", "settings-frameworks-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
@@ -793,6 +812,7 @@ fn settings_group(
                     Page::VersionControl => ("Version Control", "settings-version-control"),
                     Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
                     Page::WebLanguages => ("Web Languages", "settings-web-languages"),
+                    Page::Frameworks => ("Frameworks", "settings-frameworks"),
                 };
                 div()
                     .id(page_id)

@@ -309,6 +309,7 @@ macro_rules! action_table {
             WebLanguageSettings, "WebLanguageSettings", "Web Languages Settings…", None, None, 3, Some(always), true;
             StylelintFixAll, "StylelintFixAll", "Fix All Stylelint Problems", None, None, 6, Some(stylelint_fix), true;
             ExpandEmmetAbbreviation, "ExpandEmmetAbbreviation", "Expand Emmet Abbreviation", None, None, 6, Some(expand_emmet), true;
+            FrameworksSettings, "FrameworksSettings", "Frameworks Settings…", None, None, 6, Some(always), true;
         }
     };
 }

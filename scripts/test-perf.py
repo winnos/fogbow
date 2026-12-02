@@ -3075,6 +3075,17 @@ class WebTests(unittest.TestCase):
             perf.web_readings(record)
 
 
+class FrameworksTests(unittest.TestCase):
+    def test_frameworks_scenario_is_opt_in(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-frameworks', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'frameworks', 'perf-frameworks']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-frameworks'])
+        self.assertEqual(perf.frameworks_readings(None), {})
+
+
 if __name__ == '__main__':
     import sys
 

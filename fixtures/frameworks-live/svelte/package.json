@@ -1,0 +1,9 @@
+{
+  "name": "tempest-frameworks-live-svelte",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "svelte-language-server": "0.18.8",
+    "svelte": "5.60.0"
+  }
+}

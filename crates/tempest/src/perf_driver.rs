@@ -20,6 +20,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
     }
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
+        if scene == "perf-frameworks" {
+            view.prepare_frameworks_perf();
+        }
         if scene == "perf-large-untracked" {
             view.open_perf_large_untracked(cx);
         }
@@ -3638,6 +3641,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-postfix" => Some(run_postfix),
         "perf-safe-delete" => Some(run_safe_delete),
         "perf-web" => Some(run_web),
+        "perf-frameworks" => Some(run_frameworks),
         _ => None,
     }
 }
@@ -5536,4 +5540,14 @@ fn the_in_memory_driver_routes_perf_web_to_its_workload() {
     assert_eq!(scene.steps, &[tempest_ui::state::scenes::Step::ShowShell]);
     let run = in_memory_workload(scene.name).expect("web perf driver");
     assert!(std::ptr::fn_addr_eq(run, run_web as InMemoryWorkload));
+}
+
+fn run_frameworks<'a>(
+    _view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        cx.update(|_, cx| cx.quit())
+            .expect("frameworks perf shutdown");
+    })
 }

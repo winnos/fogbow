@@ -242,4 +242,5 @@ pub mod tailwind_unknown;
 
 pub(crate) mod stylelint;
 
+pub mod frameworks_scenes;
 pub(crate) mod html_tags;

@@ -572,3 +572,11 @@ mod html_tags_tests;
 mod emmet;
 #[cfg(test)]
 mod emmet_tests;
+#[cfg(test)]
+#[path = "framework_lsp/fake_server_tests.rs"]
+mod fake_server_tests;
+mod frameworks_perf;
+mod frameworks_scenes;
+#[cfg(test)]
+mod frameworks_scenes_tests;
+mod frameworks_settings_page;

@@ -914,3 +914,57 @@ fn signal_quit_reaps_the_stylelint_worker_process_group() {
         "Stylelint process group {group} survived"
     );
 }
+
+#[test]
+fn frameworks_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    use tempest_ui::state::scenes::{self, Step};
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for name in scenes::names()
+        .into_iter()
+        .filter(|name| name.starts_with("fw-"))
+    {
+        let plan = scenes::find(name).unwrap();
+        let file = plan
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                Step::Frameworks(kind) => Some(kind.file()),
+                _ => None,
+            })
+            .unwrap();
+        let fixture = fixtures.join(match name {
+            name if name.starts_with("fw-vue-") => "vue-sample",
+            name if name.starts_with("fw-angular-") => "angular-sample",
+            name if name.starts_with("fw-svelte") => "svelte-sample",
+            name if name.starts_with("fw-alias-") || name.starts_with("fw-settings-frameworks") => {
+                "alias-sample"
+            }
+            name if name.starts_with("fw-npm-") => "npm-hints-sample",
+            name if name.starts_with("fw-watchers-") => "watchers-sample",
+            _ => panic!("unknown framework scene fixture: {name}"),
+        });
+        let mut scene = Scene::start_fixture(name, &fixture);
+        scene.wait_ready();
+        let captured = scene
+            ._temp
+            .path()
+            .join(fixture.file_name().unwrap())
+            .join(file);
+        let contents = fs::read(fixture.join(file)).unwrap();
+        assert_eq!(fs::read(&captured).unwrap(), contents, "{name} at ready");
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(fs::read(&captured).unwrap(), contents, "{name} after ready");
+        assert!(scene.child.try_wait().unwrap().is_none(), "{name} exited");
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+    }
+}

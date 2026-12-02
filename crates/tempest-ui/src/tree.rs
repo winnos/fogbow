@@ -40,6 +40,7 @@ pub enum TreeScene {
     LongName,
     ReactSource(&'static str),
     Web(&'static str),
+    Frameworks(&'static str),
 }
 #[derive(Default)]
 struct RowText {
@@ -825,6 +826,7 @@ impl ProjectTree {
                 self.state.select(key);
                 self.scene_ready = true;
             }
+            Some(TreeScene::Frameworks(file)) => self.arrange(TreeScene::Web(file), cx),
         }
     }
     fn file_icon(path: &Path, a: &ThemeAdapter) -> (&'static str, crate::state::theme::Color) {

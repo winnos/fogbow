@@ -1838,3 +1838,7 @@ expand `div.foo`, and fifty fall through to indentation.
 | Reading | Measurement | Status |
 |---|---|---|
 | `web_emmet_tab_p95` | Tab to the first submitted frame with the expected expansion or indentation, nearest-rank p95 | Informational |
+
+## Frameworks and packages
+
+Run `scripts/perf.sh <label> perf-frameworks` for the opt-in frameworks and packages workload. Its measurements are informational.

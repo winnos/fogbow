@@ -46,6 +46,20 @@ def scene_project(scene, directory):
         fixture = 'tailwind-v4' if scene.startswith('web-tailwind-') else 'web-sample'
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
                                symlinks=True, ignore=ignore)
+    if scene.startswith('fw-'):
+        fixtures = (
+            (('fw-vue-',), 'vue-sample'),
+            (('fw-angular-',), 'angular-sample'),
+            (('fw-svelte-', 'fw-sveltekit-'), 'svelte-sample'),
+            (('fw-alias-', 'fw-settings-frameworks'), 'alias-sample'),
+            (('fw-npm-',), 'npm-hints-sample'),
+            (('fw-watchers-',), 'watchers-sample'),
+        )
+        for prefixes, fixture in fixtures:
+            if scene.startswith(prefixes):
+                return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
+                                       symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+        raise ValueError(f'unknown framework scene fixture: {scene}')
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 

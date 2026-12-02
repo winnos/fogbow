@@ -609,6 +609,8 @@ def process_limit(scenario, snippet=False):
         # Allow the full serial web workload on debug builds. The driver
         # still enforces each phase's submission deadline.
         return 180
+    if scenario == 'perf-frameworks':
+        return 180
     return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
@@ -658,6 +660,9 @@ def language_process_overhead(stderr, process_ms):
 def run(scenario, fixture, log, identity, file=None, memory=None,
         *, display=None, window=None, fresh_since=None, diagnostic=None, snippet=False):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
+        if scenario == 'perf-frameworks':
+            fixture = Path(runtime, 'frameworks-project')
+            fixture.mkdir()
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                     'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
@@ -746,6 +751,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 large_untracked_readings(value)
             if scenario == 'perf-git-log':
                 git_log_readings(value)
+            if scenario == 'perf-frameworks':
+                frameworks_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -889,6 +896,13 @@ WEB_INFORMATIONAL_ROWS = {
     'web_tag_keystroke_p95': 10,
     'web_emmet_tab_p95': None,
 }
+
+FRAMEWORKS_INFORMATIONAL_ROWS = {}
+
+
+def frameworks_readings(record):
+    return FRAMEWORKS_INFORMATIONAL_ROWS.copy()
+
 
 def fold_readings(record):
     if record is None:
@@ -1974,7 +1988,7 @@ def arguments():
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
                                       'perf-large-untracked', 'perf-power-save', 'perf-git-log',
-                                      'perf-postfix', 'perf-safe-delete', 'perf-web'}:
+                                      'perf-postfix', 'perf-safe-delete', 'perf-web', 'perf-frameworks'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -2109,7 +2123,7 @@ def run_set(destination, scenarios, identity, window, options):
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
-        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web'} for scenario in scenarios)
+        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', 'perf-frameworks'} for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
             raise NotRun('fixture', f'large fixture is missing: {LARGE}')
@@ -2132,6 +2146,7 @@ def run_set(destination, scenarios, identity, window, options):
             raise RuntimeError('large fixture changed during scenario')
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
+    frameworks = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
     refactor = None
@@ -2190,6 +2205,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('sample', fixture)]
             if scenario == 'perf-web':
                 projects = [('css', web_fixture)]
+            if scenario == 'perf-frameworks':
+                projects = [('sfc', None)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2230,6 +2247,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-postfix': postfix = result
                 elif scenario == 'perf-safe-delete': safe_delete = result
                 elif scenario == 'perf-web': web = result
+                elif scenario == 'perf-frameworks': frameworks = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2263,6 +2281,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(postfix_readings(postfix))
     values.update(safe_delete_readings(safe_delete))
     values.update(web_readings(web))
+    values.update(frameworks_readings(frameworks))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
