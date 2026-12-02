@@ -106,6 +106,11 @@ fn scene_inventory_is_available_without_a_folder() {
     output
         .stdout
         .truncate(output.stdout.len() - nav_workbench_scenes.len());
+    let refactor_gen_scenes = b"surround-popup-ts\nsurround-popup-tsx\nsurround-jsx-linked\npostfix-popup\npostfix-chooser\nsettings-postfix\nperf-postfix\ngenerate-popup\ngenerate-checklist\ngenerate-empty\nintroduce-field-options\nintroduce-field-rename\nchange-signature-dialog\nchange-signature-telex\nchange-signature-preview\nsafe-delete-symbol-dialog\nsafe-delete-file-dialog\nperf-safe-delete\nextract-component-dialog\nextract-component-telex\nreact-convert-preview\nreact-convert-refused\n";
+    assert!(output.stdout.ends_with(refactor_gen_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - refactor_gen_scenes.len());
 
     let vcs_operations_scenes = b"git-vcs-operations\ngit-vcs-operations-filtered\n";
     assert!(output.stdout.ends_with(vcs_operations_scenes));

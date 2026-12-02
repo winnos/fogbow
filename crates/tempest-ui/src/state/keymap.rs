@@ -214,6 +214,8 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::ToggleFindInSelection, "l", ALT | CMD, "Find"),
     FIND_REPLACE_ALL,
     contextual_with(ActionId::OpenInOtherSplit, "enter", SHIFT, "ProjectTree"),
+    contextual(ActionId::Generate, "n", "Tempest"),
+    contextual_with(ActionId::SafeDelete, "delete", CMD, "ProjectTree"),
     contextual_with(ActionId::ToggleBookmark, "f3", 0, "ProjectTree"),
 ];
 

@@ -7,7 +7,7 @@ use tempest_ui::{
 };
 
 fn trust_folder_for_scene(scene: &str) -> bool {
-    matches!(scene, "perf-completion" | "perf-git-log")
+    matches!(scene, "perf-completion" | "perf-git-log" | "perf-postfix")
 }
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
@@ -1688,13 +1688,13 @@ mod tests {
     }
 
     #[test]
-    fn only_completion_and_git_log_trust_their_perf_folders() {
+    fn only_completion_git_log_and_postfix_trust_their_perf_folders() {
         let trusted: Vec<_> = tempest_ui::state::scenes::SCENES
             .iter()
             .map(|scene| scene.name)
             .filter(|scene| scene.starts_with("perf-") && trust_folder_for_scene(scene))
             .collect();
-        assert_eq!(trusted, ["perf-completion", "perf-git-log"]);
+        assert_eq!(trusted, ["perf-completion", "perf-git-log", "perf-postfix"]);
     }
 
     #[test]
@@ -3619,6 +3619,8 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-history" => Some(run_history),
         "perf-edit-assist" => Some(edit_assist::run_edit_assist),
         "perf-power-save" => Some(run_power_save),
+        "perf-postfix" => Some(run_postfix),
+        "perf-safe-delete" => Some(run_safe_delete),
         "perf-todo-tree" => Some(run_todo_tree),
         _ => None,
     }
@@ -5246,4 +5248,161 @@ fn scroll_git_log_frame(window: &mut Window, view: Entity<Foundation>, row: usiz
 fn git_log_failed(reason: &str) -> ! {
     eprintln!("tempest-perf-failed: perf-git-log {reason}");
     std::process::exit(1)
+}
+
+fn run_postfix<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::{POSTFIX_SAMPLES, PostfixReadings};
+
+    Box::pin(async move {
+        let deadline = Instant::now() + Duration::from_secs(165);
+        let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.open_document(root.join("src/compiler/checker.ts"), cx)
+            });
+        })
+        .expect("postfix fixture open");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |view| {
+                view.documents_ready()
+                    && view.language_server_settled()
+                    && view.language_server_progress_seen()
+            },
+            "postfix fixture and TypeScript readiness",
+        )
+        .await;
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.seed_perf_postfix(window, cx));
+        })
+        .expect("postfix fixture seed");
+        measurement::record(|m| m.postfix = Some(PostfixReadings::default()));
+
+        for sample in 0..POSTFIX_SAMPLES {
+            // Alternate which phase runs first to spread out server warmup.
+            for enabled in [sample % 2 != 0, sample % 2 == 0] {
+                let first_frames = measurement::record(|m| m.completion_show_ms.len()).unwrap();
+                let held = cx
+                    .update(|window, cx| {
+                        require_foreground(window);
+                        view.update(cx, |view, cx| view.request_perf_postfix(enabled, cx))
+                    })
+                    .expect("postfix completion window")
+                    .unwrap_or_else(|| fail("postfix completion request"));
+                language_wait(
+                    view,
+                    cx,
+                    deadline,
+                    |_| {
+                        measurement::record(|m| {
+                            let record = m.postfix.as_ref().unwrap();
+                            m.completion_show_ms.len() > first_frames
+                                && (!enabled || record.prepared.len() > sample)
+                        })
+                        .unwrap_or(false)
+                    },
+                    "postfix completion submission",
+                )
+                .await;
+                drop(held);
+                measurement::record(|m| {
+                    let elapsed = m.completion_show_ms[first_frames];
+                    let record = m.postfix.as_mut().unwrap();
+                    if enabled {
+                        record.on_reply_to_popup.push(elapsed);
+                    } else {
+                        record.off_reply_to_popup.push(elapsed);
+                    }
+                });
+            }
+        }
+        measurement::record(|m| m.postfix.as_mut().unwrap().complete = true);
+        gpui::AsyncApp::update(cx, |cx| cx.quit());
+    })
+}
+
+fn run_safe_delete<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::{
+        measurement::SafeDeleteReadings, refactor_gen_scenes::RefactorGenScene,
+    };
+
+    Box::pin(async move {
+        let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.prepare_refactor_gen_scene_driver(
+                    Some(RefactorGenScene::SafeDeleteSymbol),
+                    cx,
+                );
+                view.open_document(root.join("src/refactor-gen/legacy-report.ts"), cx);
+            })
+        })
+        .expect("open Safe Delete fixture");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |view| view.documents_ready() && view.active_syntax_ready(),
+            "Safe Delete fixture syntax",
+        )
+        .await;
+        debug_perf_frame(
+            view,
+            cx,
+            deadline,
+            |view, window, cx| view.start_perf_safe_delete(window, cx),
+            || {
+                measurement::record(|m| {
+                    m.safe_delete
+                        .as_ref()
+                        .is_some_and(|run| run.dialog_ready_ms.is_some())
+                })
+                .unwrap_or(false)
+            },
+            "the submitted Safe Delete dialog",
+        )
+        .await;
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.perf_safe_delete_view_usages(window, cx))
+        })
+        .expect("view the Safe Delete usages");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            Foundation::perf_safe_delete_find_ready,
+            "5,000 classified Safe Delete results",
+        )
+        .await;
+        for index in 0..SafeDeleteReadings::SCROLL_SAMPLES {
+            debug_perf_frame(
+                view,
+                cx,
+                deadline,
+                move |view, _, cx| view.perf_safe_delete_scroll((index + 1) * 137, cx),
+                || {
+                    measurement::record(|m| m.safe_delete.as_ref().unwrap().scroll_ms.len() > index)
+                        .unwrap_or(false)
+                },
+                "a submitted Safe Delete Find tree scroll frame",
+            )
+            .await;
+        }
+        cx.update(|_, cx| {
+            measurement::collect(cx);
+            measurement::record(|m| m.safe_delete.as_mut().unwrap().complete = true);
+            cx.quit();
+        })
+        .expect("Safe Delete perf shutdown");
+    })
 }

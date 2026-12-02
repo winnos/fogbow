@@ -71,6 +71,7 @@ impl Harness {
         });
         let window = cx.add_window(|window, cx| {
             let mut view = Foundation::new(window, cx);
+            view.settings.postfix_enabled = false;
             view.lsp_environment = fixture.environment.clone();
             view.open_project(fixture.root.clone(), cx);
             view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
@@ -4653,3 +4654,6 @@ fn complete_statement_waits_for_the_tree_when_typing_is_ahead_of_it(cx: &mut Tes
     assert_eq!(h.text(), "start();\nal");
     h.shutdown();
 }
+
+#[path = "postfix_tests.rs"]
+mod postfix_tests;

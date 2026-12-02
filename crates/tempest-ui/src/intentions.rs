@@ -139,7 +139,7 @@ impl Prepared {
         );
         for op in &plan.ops {
             match op {
-                FsOp::Create { path } => {
+                FsOp::Create { path } | FsOp::Delete { path } => {
                     paths.insert(path);
                 }
                 FsOp::Rename { from, to } => {
@@ -335,6 +335,18 @@ impl Foundation {
                 .canonical_file_operation_root
                 .as_ref()
                 .is_some_and(|root| target.key.path().starts_with(root));
+        if mode == Mode::Refactor
+            && crate::refactor_gen::script_language(target.key.path()).is_some()
+        {
+            popup.list.local.push(ActionId::IntroduceField);
+            popup.list.local.push(ActionId::ChangeSignature);
+            popup.list.local.push(ActionId::SafeDelete);
+        }
+        if mode == Mode::Refactor && crate::state::react_refactor::jsx_path(target.key.path()) {
+            popup.list.local.push(ActionId::ExtractComponent);
+            popup.list.local.push(ActionId::ConvertToFunctionComponent);
+            popup.list.local.push(ActionId::ConvertToClassComponent);
+        }
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)
         {
@@ -858,7 +870,13 @@ impl Foundation {
         let Some(entry) = popup.list.selected() else {
             return;
         };
-        if entry.choices.is_empty() && entry.eslint.is_none() {
+        if entry.section == Section::MoreRefactorings {
+            let action = entry.local;
+            self.close_intentions(cx);
+            self.popup_action = action;
+            return;
+        }
+        if entry.section == Section::Rename {
             let byte = popup.anchor;
             self.close_intentions(cx);
             self.begin_symbol_rename(byte, None, cx);

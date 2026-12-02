@@ -57,6 +57,7 @@ pub(crate) struct EditorElement {
     pane: crate::state::editor_groups::GroupId,
     primary: bool,
     marked_more: Vec<Range<usize>>,
+    postfix_expression: Option<Range<usize>>,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -564,6 +565,7 @@ impl Foundation {
             pane: self.documents.groups.focused(),
             primary: true,
             marked_more,
+            postfix_expression: self.postfix_expression_highlight(doc),
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -2316,6 +2318,20 @@ impl Element for EditorElement {
                         for run in &layout.runs {
                             let rows = &layout.rows[run.rows.clone()];
                             let bytes = run.bytes.clone();
+                            if let Some(highlight) = &self.postfix_expression {
+                                for (range, row) in find_row_ranges(
+                                    std::slice::from_ref(highlight),
+                                    rows,
+                                    &self.buffer,
+                                ) {
+                                    if let Some(rect) = bounds_for(range, row) {
+                                        window.paint_quad(fill(
+                                            rect,
+                                            color(c.editor_selection_secondary),
+                                        ));
+                                    }
+                                }
+                            }
                             let find = self.find.as_ref().map(|find| find.visible(bytes.clone()));
                             if let Some(find) = &find {
                                 for (range, row) in find_row_ranges(&find.scope, rows, &self.buffer)

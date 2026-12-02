@@ -2906,6 +2906,94 @@ class GitLogTests(unittest.TestCase):
             self.assertNotIn('perf-git-log', perf.SCENARIOS)
 
 
+class PostfixTests(unittest.TestCase):
+    def record(self):
+        return {"postfix": {
+            "complete": True,
+            "off_reply_to_popup": list(range(1, 21)),
+            "on_reply_to_popup": list(range(2, 22)),
+            "prepared": list(range(10, 30)),
+        }}
+
+    def test_opt_in(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn("perf-postfix", perf.SCENARIOS)
+        with patch.object(sys, "argv", ["perf.sh", "debug", "perf-postfix"]):
+            self.assertEqual(perf.arguments().scenarios, ["perf-postfix"])
+
+    def test_readings_compare_first_popup_and_merged_postfix(self):
+        values = perf.postfix_readings(self.record())
+        self.assertEqual(values, {
+            "postfix_off_reply_to_popup_p50": 10,
+            "postfix_off_reply_to_popup_p95": 19,
+            "postfix_on_reply_to_popup_p50": 11,
+            "postfix_on_reply_to_popup_p95": 20,
+            "postfix_prepare_p50": 19,
+            "postfix_prepare_p95": 28,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn("postfix_prepare_p95 | informational | 28.000 ms | informational", rows)
+
+    def test_incomplete_or_invalid_workload_is_rejected(self):
+        for field, value, error in [
+            ("complete", False, "completed workload"),
+            ("off_reply_to_popup", [1] * 19, "exactly 20"),
+            ("on_reply_to_popup", [1] * 21, "exactly 20"),
+            ("prepared", [1] * 19 + [float("nan")], "invalid timing"),
+        ]:
+            with self.subTest(field=field, error=error):
+                record = self.record()
+                record["postfix"][field] = value
+                with self.assertRaisesRegex(RuntimeError, error):
+                    perf.postfix_readings(record)
+
+    def test_omitted_workload_reports_unmeasured_rows(self):
+        rows, missed = perf.compare({}, perf.postfix_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith("postfix_")], [
+            f"{name} | informational | n/a | NOT MEASURED"
+            for name in perf.POSTFIX_INFORMATIONAL_ROWS
+        ])
+
+
+class SafeDeleteTests(unittest.TestCase):
+    def record(self):
+        return {'safe_delete': {
+            'complete': True, 'usages': 5000,
+            'dialog_ready_ms': 110.25, 'scroll_ms': list(range(3, 35)),
+        }}
+
+    def test_safe_delete_is_opt_in_and_reports_both_rows(self):
+        from unittest.mock import patch
+        self.assertNotIn('perf-safe-delete', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'debug', 'perf-safe-delete']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-safe-delete'])
+        values = perf.safe_delete_readings(self.record())
+        self.assertEqual(values, {
+            'safe_delete_dialog_ready_ms': 110.25, 'safe_delete_scroll_frame_p95': 33,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('safe_delete_dialog_ready_ms | informational | 110.250 ms | informational', rows)
+
+    def test_safe_delete_rejects_incomplete_or_invalid_records(self):
+        for field, value in [
+            ('complete', False), ('usages', 4999), ('dialog_ready_ms', float('nan')),
+            ('scroll_ms', [1.0] * 31), ('scroll_ms', [-1.0] * 32),
+        ]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['safe_delete'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-safe-delete'):
+                    perf.safe_delete_readings(record)
+        self.assertEqual(perf.safe_delete_readings(None), {
+            'safe_delete_dialog_ready_ms': None, 'safe_delete_scroll_frame_p95': None,
+        })
+
+
 if __name__ == '__main__':
     import sys
 

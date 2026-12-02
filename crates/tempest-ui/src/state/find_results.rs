@@ -624,6 +624,7 @@ pub enum GroupKind {
     Write,
     Import,
     Other,
+    TextOccurrences,
 }
 
 impl GroupKind {

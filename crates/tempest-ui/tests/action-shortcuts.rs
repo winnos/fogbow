@@ -174,3 +174,25 @@ fn highlighting_level_has_a_unique_default_shortcut(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[test]
+fn file_menu_keeps_new_file_as_cmd_n() {
+    use tempest_ui::state::{
+        keymap::Keymap,
+        menus::{MENUS, Row},
+    };
+
+    let file = MENUS.iter().find(|menu| menu.title == "File").unwrap();
+    assert!(
+        file.rows
+            .iter()
+            .any(|row| matches!(row, Row::Action(ActionId::NewFile)))
+    );
+    assert_eq!(
+        Keymap::default()
+            .effective_shortcut(ActionId::NewFile)
+            .unwrap()
+            .keystroke(),
+        "cmd-n"
+    );
+}

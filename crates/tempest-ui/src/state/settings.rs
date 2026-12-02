@@ -182,6 +182,8 @@ settings_schema! {
     code_style_type_only_imports: bool, "codeStyle.typeOnlyImports", Boolean, false, None, "Prefer type-only auto-imports when a type is requested.";
     code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
     git_annotate_inline_author: bool, "git.annotate.inlineAuthor", Boolean, false, None, "Show the author, date and subject of the caret line after its end.";
+    postfix_enabled: bool, "editor.postfix.enabled", Boolean, true, None, "Offer postfix templates in JavaScript and TypeScript completion.";
+    postfix_disabled: String, "editor.postfix.disabled", String, String::new(), None, "Postfix template keys to disable, separated by semicolons.";
     todo_patterns: Vec<TodoPattern>, "todo.patterns", TodoPatterns, Vec::new(), None, "Additional regular expressions to match in comments alongside TODO and FIXME.";
     navigation_bar_enabled: bool, "navigationBar.enabled", Boolean, false, None, "Show the Navigation Bar above the editor area.";
 }
@@ -435,6 +437,8 @@ mod tests {
             "codeStyle.typeOnlyImports",
             "codeStyle.importPathStyle",
             "git.annotate.inlineAuthor",
+            "editor.postfix.enabled",
+            "editor.postfix.disabled",
             "todo.patterns",
             "navigationBar.enabled",
         ];

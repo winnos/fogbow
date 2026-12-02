@@ -201,6 +201,8 @@ pub struct ActionContext {
     pub bookmark_target: bool,
     pub git_history_selection: bool,
     pub stash_dialog_text: bool,
+
+    pub script_document: bool,
     pub bookmarks_available: bool,
     pub bookmark_file_target: bool,
 }
@@ -816,6 +818,22 @@ fn git_history_target(c: &ActionContext) -> bool {
 
 fn git_history_selection(c: &ActionContext) -> bool {
     c.git_repo && c.git_history_selection
+}
+
+fn surround_with(c: &ActionContext) -> bool {
+    text_command(c) && c.script_document
+}
+
+fn generate(c: &ActionContext) -> bool {
+    text_command(c) && c.editor_region && c.script_document
+}
+
+fn script_refactor(c: &ActionContext) -> bool {
+    refactor_this(c) && c.script_document
+}
+
+fn safe_delete(c: &ActionContext) -> bool {
+    (text_command(c) && c.script_document && !c.symbol_rename_active) || c.tree_item_selected
 }
 
 fn bookmark_target(c: &ActionContext) -> bool {

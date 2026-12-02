@@ -41,3 +41,16 @@ pub(crate) fn probe(candidate: &Path) -> Option<PathBuf> {
     }
     None
 }
+
+pub(crate) fn probe_typescript(candidate: &Path) -> Option<PathBuf> {
+    let substitutions: &[&str] = match candidate.extension().and_then(|ext| ext.to_str()) {
+        Some("js" | "jsx") => &["ts", "tsx", "d.ts"],
+        Some("mjs") => &["mts", "d.mts"],
+        Some("cjs") => &["cts", "d.cts"],
+        _ => return probe(candidate),
+    };
+    substitutions
+        .iter()
+        .find_map(|extension| existing_file(&candidate.with_extension(extension)))
+        .or_else(|| probe(candidate))
+}

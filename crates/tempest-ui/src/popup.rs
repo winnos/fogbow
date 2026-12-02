@@ -581,6 +581,7 @@ impl Foundation {
         cx.notify();
     }
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_postfix_expression();
         self.popup_generation += 1;
         self.recent_locations = None;
         self.paste_history = None;

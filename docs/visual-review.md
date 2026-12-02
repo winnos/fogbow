@@ -1807,8 +1807,8 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 |---|---|---|---|
 | `git-inline-author` | Squall Dark | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
 | `git-inline-author` | Squall Light | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
-| `settings-version-control` | Squall Dark | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
-| `settings-version-control` | Squall Light | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
+| `settings-version-control` | Squall Dark | Version Control precedes Completion. Its page shows the inline author checkbox. | pending-manager |
+| `settings-version-control` | Squall Light | Version Control precedes Completion. Its page shows the inline author checkbox. | pending-manager |
 
 ### VCS Operations
 
@@ -1818,6 +1818,83 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `git-vcs-operations` | Squall Light | The popup shows nine numbered actions and the Commit shortcut. Rollback Hunk is dimmed. | pending-manager |
 | `git-vcs-operations-filtered` | Squall Dark | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |
 | `git-vcs-operations-filtered` | Squall Light | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |
+
+## Surround With
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `surround-popup-ts` | Squall Dark | The popup follows the caret beside the selected call. Fixed digits align in one column and the selected row fills the list width. | pending-manager |
+| `surround-popup-ts` | Squall Light | The popup follows the caret beside the selected call. Fixed digits align in one column and the selected row fills the list width. | pending-manager |
+| `surround-popup-tsx` | Squall Dark | The popup anchors beside the selected JSX child. **JSX element** shows digit 0 and the statement and expression wrappers appear disabled. | pending-manager |
+| `surround-popup-tsx` | Squall Light | The popup anchors beside the selected JSX child. **JSX element** shows digit 0 and the statement and expression wrappers appear disabled. | pending-manager |
+| `surround-jsx-linked` | Squall Dark | The nested JSX child is wrapped in `<div>…</div>`. Both tag names are selected. | pending-manager |
+| `surround-jsx-linked` | Squall Light | The nested JSX child is wrapped in `<div>…</div>`. Both tag names are selected. | pending-manager |
+
+## Postfix completion
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `postfix-popup` | Squall Dark | The completion popup shows `.for` selected and includes the server’s `forEach` suggestion beside the postfix templates. | pending-manager |
+| `postfix-popup` | Squall Light | The completion popup shows `.for` selected and includes the server’s `forEach` suggestion beside the postfix templates. | pending-manager |
+| `postfix-chooser` | Squall Dark | The caret-anchored list shows `forecast.today` above `base + forecast.today`. The selected expression is highlighted in the editor. | pending-manager |
+| `postfix-chooser` | Squall Light | The caret-anchored list shows `forecast.today` above `base + forecast.today`. The selected expression is highlighted in the editor. | pending-manager |
+| `settings-postfix` | Squall Dark | Completion follows Version Control and precedes TODO. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
+| `settings-postfix` | Squall Light | Completion follows Version Control and precedes TODO. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
+
+## Generate
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `generate-popup` | Squall Dark | The popup follows the class-body caret. Available commands stand out from the disabled rows and their reasons. | pending-manager |
+| `generate-popup` | Squall Light | The popup follows the class-body caret. Available commands stand out from the disabled rows and their reasons. | pending-manager |
+| `generate-checklist` | Squall Dark | The Constructor checklist shows both selected fields, a full-width highlight and Select all, Select none and OK. | pending-manager |
+| `generate-checklist` | Squall Light | The Constructor checklist shows both selected fields, a full-width highlight and Select all, Select none and OK. | pending-manager |
+| `generate-empty` | Squall Dark | The test file shows **Nothing to generate here** at the caret. | pending-manager |
+| `generate-empty` | Squall Light | The test file shows **Nothing to generate here** at the caret. | pending-manager |
+
+## Introduce Field
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `introduce-field-options` | Squall Dark | The caret-anchored list shows the option groups and a disabled Constructor row on the selected field initializer. | pending-manager |
+| `introduce-field-options` | Squall Light | The caret-anchored list shows the option groups and a disabled Constructor row on the selected field initializer. | pending-manager |
+| `introduce-field-rename` | Squall Dark | The declaration and both uses select the linked field name. | pending-manager |
+| `introduce-field-rename` | Squall Light | The declaration and both uses select the linked field name. | pending-manager |
+
+## Change Signature
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `change-signature-dialog` | Squall Dark | The centered form shows parameter columns, the required-parameter warning and the proposed signature. | pending-manager |
+| `change-signature-dialog` | Squall Light | The centered form shows parameter columns, the required-parameter warning and the proposed signature. | pending-manager |
+| `change-signature-telex` | Squall Dark | The focused parameter name cell paints the native marked text underline. | pending-manager |
+| `change-signature-telex` | Squall Light | The focused parameter name cell paints the native marked text underline. | pending-manager |
+| `change-signature-preview` | Squall Dark | Refactor Preview shows project-relative paths for both files and warning rows for the spread and `.call` sites. | pending-manager |
+| `change-signature-preview` | Squall Light | Refactor Preview shows project-relative paths for both files and warning rows for the spread and `.call` sites. | pending-manager |
+
+## Safe Delete
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `safe-delete-symbol-dialog` | Squall Dark | **Usages detected** shows two uses in one file, the comments and strings checkbox and the three decisions. Cancel has the focus ring. | pending-manager |
+| `safe-delete-symbol-dialog` | Squall Light | **Usages detected** shows two uses in one file, the comments and strings checkbox and the three decisions. Cancel has the focus ring. | pending-manager |
+| `safe-delete-file-dialog` | Squall Dark | The selected Project file and its importer use project-relative paths. The importer row shows the line and module specifier. | pending-manager |
+| `safe-delete-file-dialog` | Squall Light | The selected Project file and its importer use project-relative paths. The importer row shows the line and module specifier. | pending-manager |
+
+## React refactorings
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `extract-component-dialog` | Squall Dark | The centered form shows the selected JSX, a proposed name, the component kind and the project-relative destination. | pending-manager |
+| `extract-component-dialog` | Squall Light | The centered form shows the selected JSX, a proposed name, the component kind and the project-relative destination. | pending-manager |
+| `extract-component-telex` | Squall Dark | The name field shows the native Vietnamese mark and its underline. | pending-manager |
+| `extract-component-telex` | Squall Light | The name field shows the native Vietnamese mark and its underline. | pending-manager |
+| `react-convert-preview` | Squall Dark | Refactor Preview shows the relative counter path, the original class and the proposed function with its hook and handler. | pending-manager |
+| `react-convert-preview` | Squall Light | Refactor Preview shows the relative counter path, the original class and the proposed function with its hook and handler. | pending-manager |
+| `react-convert-refused` | Squall Dark | The notice names the unsupported componentDidUpdate lifecycle. The original timer class is still in the editor. | pending-manager |
+| `react-convert-refused` | Squall Light | The notice names the unsupported componentDidUpdate lifecycle. The original timer class is still in the editor. | pending-manager |
+
+## Navigation workbench
 
 ### Settings dialog size
 

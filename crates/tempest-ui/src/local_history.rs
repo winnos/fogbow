@@ -533,7 +533,7 @@ impl Foundation {
                     from.strip_prefix(root).ok()?.to_owned(),
                     to.strip_prefix(root).ok()?.to_owned(),
                 )),
-                FsOp::Create { .. } => None,
+                FsOp::Create { .. } | FsOp::Delete { .. } => None,
             })
             .collect();
         let kind = match origin.history {

@@ -20,6 +20,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 use tempest_lsp::{
     code_action::EditSource,
@@ -33,6 +34,7 @@ pub(crate) struct ExtractRename {
     target: Target,
     position: Position,
     changes: Vec<Change>,
+    field_members: Option<Arc<[String]>>,
 }
 
 impl ExtractRename {
@@ -47,7 +49,13 @@ impl ExtractRename {
             target,
             position,
             changes,
+            field_members: None,
         })
+    }
+
+    pub(crate) fn with_field_members(mut self, names: Vec<String>) -> Self {
+        self.field_members = Some(names.into());
+        self
     }
 
     fn applies_to(&self, plan: &EditPlan) -> bool {
@@ -102,7 +110,13 @@ impl ExtractRename {
         {
             view.focus.set(FocusRegion::Editor);
         }
-        view.begin_extract_rename(range.start, version, view.workspace_history.revision(), cx);
+        view.begin_extract_rename(
+            range.start,
+            version,
+            view.workspace_history.revision(),
+            self.field_members,
+            cx,
+        );
     }
 }
 
@@ -116,6 +130,8 @@ pub(crate) struct Origin {
     pub(crate) tree_rename: Option<crate::file_ops::TreeRename>,
     pub(crate) warn_copy_imports: bool,
     pub(crate) history: HistoryMark,
+    pub(crate) open_created: Option<(DocumentId, PathBuf)>,
+    pub(crate) atomic_preview: bool,
 }
 
 pub(crate) enum HistoryMark {
@@ -156,6 +172,8 @@ impl Origin {
             tree_rename: None,
             warn_copy_imports: false,
             history: HistoryMark::Refactor,
+            open_created: None,
+            atomic_preview: false,
         }
     }
 
@@ -671,6 +689,10 @@ impl Foundation {
                                             recorder.as_ref()?.expect_rename(from, to, false)?;
                                         Some(move || receipt.saved())
                                     },
+                                    |path| {
+                                        let receipt = recorder.as_ref()?.snapshot_trash(path)?;
+                                        Some(move || receipt.saved())
+                                    },
                                 )
                                 .map_err(|error| error.to_string());
                             (application, result)
@@ -717,6 +739,11 @@ impl Foundation {
                             && let Some(continuation) = origin.continuation.take()
                         {
                             continuation.begin(this, from_preview, cx);
+                        }
+                        if let Some((source, path)) = origin.open_created.take()
+                            && this.documents.active == Some(source)
+                        {
+                            this.open_document(path, cx);
                         }
                     }
                     Err(error) => {
@@ -1044,7 +1071,7 @@ fn conflict_text(conflicts: &[Conflict]) -> String {
 
 fn resource_paths(op: &FsOp) -> impl Iterator<Item = &PathBuf> {
     let paths = match op {
-        FsOp::Create { path } => [Some(path), None],
+        FsOp::Create { path } | FsOp::Delete { path } => [Some(path), None],
         FsOp::Rename { from, to } => [Some(from), Some(to)],
     };
     paths.into_iter().flatten()

@@ -170,6 +170,7 @@ pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
         a(MoveToTrash),
     ];
     if !folder {
+        rows.push(a(SafeDelete));
         rows.push(a(ToggleBookmark));
     }
     rows
@@ -187,6 +188,7 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(Paste, context, true),
         Row::action(PasteFromHistory, context, true),
         Row::action(FindUsages, context, true),
+        Row::action(SurroundWith, context, true),
         Row::action(ToggleBookmark, context, true),
         Row::action(ToggleBookmarkWithMnemonic, context, true),
     ]
@@ -421,54 +423,76 @@ mod tests {
             has_selection: true,
             server_ready: true,
             can_references: true,
+            script_document: true,
             ..Default::default()
         };
         for (context, enabled) in [
             (
                 ready,
-                [true, false, true, true, true, true, true, false, false],
+                [
+                    true, false, true, true, true, true, true, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     read_only: true,
                     ..ready
                 },
-                [true, false, false, true, false, false, true, false, false],
+                [
+                    true, false, false, true, false, false, true, false, false, false,
+                ],
             ),
             (
                 ActionContext {
                     has_selection: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, true, false, false],
+                [
+                    true, false, true, true, true, true, true, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     server_ready: false,
                     ..ready
                 },
-                [false, false, true, true, true, true, false, false, false],
+                [
+                    false, false, true, true, true, true, false, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     large_file: true,
                     ..ready
                 },
-                [false, false, true, true, true, true, false, false, false],
+                [
+                    false, false, true, true, true, true, false, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     can_references: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, false, false, false],
+                [
+                    true, false, true, true, true, true, false, true, false, false,
+                ],
+            ),
+            (
+                ActionContext {
+                    script_document: false,
+                    ..ready
+                },
+                [
+                    true, false, true, true, true, true, true, false, false, false,
+                ],
             ),
             (
                 ActionContext {
                     bookmark_target: true,
                     ..ready
                 },
-                [true, false, true, true, true, true, true, true, true],
+                [true, false, true, true, true, true, true, true, true, true],
             ),
         ] {
             let rows = editor_rows(&context);
@@ -482,6 +506,7 @@ mod tests {
                     Some(ActionId::Paste),
                     Some(ActionId::PasteFromHistory),
                     Some(ActionId::FindUsages),
+                    Some(ActionId::SurroundWith),
                     Some(ActionId::ToggleBookmark),
                     Some(ActionId::ToggleBookmarkWithMnemonic),
                 ]
@@ -534,12 +559,15 @@ mod tests {
             ActionId::MoveFile,
             ActionId::CopyFile,
             ActionId::MoveToTrash,
+            ActionId::SafeDelete,
             ActionId::Open,
         ] {
             m.key("down");
             let i = m.levels[0].highlighted.unwrap();
             assert_eq!(m.levels[0].rows[i].action, Some(expected));
         }
+        m.key("up");
+        assert_eq!(m.key("enter"), Effect::Run(ActionId::SafeDelete));
         m.key("up");
         assert_eq!(m.key("enter"), Effect::Run(ActionId::MoveToTrash));
     }
@@ -661,10 +689,14 @@ mod tests {
                     Some(ActionId::MoveToTrash)
                 ]
                 .into_iter()
+                .chain((!dir).then_some(Some(ActionId::SafeDelete)))
                 .chain((!dir).then_some(Some(ActionId::ToggleBookmark)))
                 .collect::<Vec<_>>()
             );
-            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 9);
+            assert_eq!(
+                rows.iter().filter(|r| r.enabled).count(),
+                9 + usize::from(!dir)
+            );
             assert_eq!(
                 rows[2].children.iter().map(Row::title).collect::<Vec<_>>(),
                 ["File…", "Folder…"]

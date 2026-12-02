@@ -245,6 +245,12 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         OpenInOtherSplit,
         MoveSymbol,
         TypeScriptServerMenu,
+        IntroduceField,
+        ChangeSignature,
+        SafeDelete,
+        ExtractComponent,
+        ConvertToFunctionComponent,
+        ConvertToClassComponent,
         JumpToBookmark0,
         JumpToBookmark1,
         JumpToBookmark2,
@@ -422,6 +428,7 @@ fn enabled_rule_table() {
         PasteFromHistory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        PostfixTemplateSettings,
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
@@ -471,6 +478,7 @@ fn enabled_rule_table() {
         RecentLocations,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        PostfixTemplateSettings,
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
@@ -1160,6 +1168,7 @@ fn enabled_rule_table() {
             live.iter()
                 .copied()
                 .chain([MoveFile, CopyFile, OpenInOtherSplit])
+                .chain([SafeDelete])
                 .collect(),
         ),
         (
@@ -1241,6 +1250,19 @@ fn enabled_rule_table() {
             live.iter()
                 .copied()
                 .chain([RestartServerWithMoreMemory])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                script_document: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([SurroundWith, Generate])
+                .chain([ImplementMembers])
+                .chain([OverrideMethods])
+                .chain([SafeDelete])
                 .collect(),
         ),
     ];
@@ -1399,6 +1421,16 @@ fn enabled_rule_table() {
             Annotate,
             Pull,
             VcsOperations,
+            SurroundWith,
+            Generate,
+            ImplementMembers,
+            OverrideMethods,
+            IntroduceField,
+            ChangeSignature,
+            SafeDelete,
+            ExtractComponent,
+            ConvertToFunctionComponent,
+            ConvertToClassComponent,
             ToggleBookmark,
             ToggleBookmarkWithMnemonic,
             ShowBookmarks,
@@ -1790,6 +1822,17 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Annotate,
         Pull,
         VcsOperations,
+        SurroundWith,
+        PostfixTemplateSettings,
+        Generate,
+        ImplementMembers,
+        OverrideMethods,
+        IntroduceField,
+        ChangeSignature,
+        SafeDelete,
+        ExtractComponent,
+        ConvertToFunctionComponent,
+        ConvertToClassComponent,
         ToggleBookmark,
         ToggleBookmarkWithMnemonic,
         ShowBookmarks,
@@ -2284,6 +2327,98 @@ fn a_more_memory_restart_is_unbound_and_requires_an_available_limit() {
     assert!(!spec.enabled(&context, true));
     context.dialog_open = false;
     context.server_restartable = false;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn surround_with_is_registered_for_writable_script_editors() {
+    let spec = ActionId::SurroundWith.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert_eq!(spec.shortcut, key("t", ALT | CMD));
+    let mut context = ready();
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.read_only = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn postfix_template_settings_is_an_unbound_palette_action() {
+    let spec = ActionId::PostfixTemplateSettings.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    assert!(spec.enabled(&ActionContext::default(), true));
+}
+
+#[test]
+fn generate_requires_a_writable_script_editor_without_a_popup() {
+    let spec = ActionId::Generate.spec();
+    let mut context = ActionContext {
+        script_document: true,
+        ..ready()
+    };
+    assert!(spec.enabled(&context, true));
+    context.editor_region = false;
+    assert!(!spec.enabled(&context, true));
+    context.editor_region = true;
+    context.popup_open = true;
+    assert!(!spec.enabled(&context, true));
+    context.popup_open = false;
+    context.read_only = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn introduce_field_uses_a_separate_shortcut_from_replace() {
+    let spec = ActionId::IntroduceField.spec();
+    assert_eq!(spec.shortcut, key("f", ALT | CTRL));
+    assert_eq!(ActionId::Replace.spec().shortcut, key("f", ALT | CMD));
+    let mut context = ActionContext {
+        can_code_action: true,
+        server_ready: true,
+        ..ready()
+    };
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.symbol_rename_active = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn change_signature_is_available_on_scripts_and_uses_command_f6() {
+    let spec = ActionId::ChangeSignature.spec();
+    assert_eq!(spec.shortcut, key("f6", CMD));
+    let mut context = ActionContext {
+        can_code_action: true,
+        server_ready: true,
+        ..ready()
+    };
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.symbol_rename_active = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn safe_delete_uses_command_forward_delete_and_allows_an_unavailable_server() {
+    let spec = ActionId::SafeDelete.spec();
+    assert_eq!(spec.shortcut, key("delete", CMD));
+    assert_eq!(ActionId::DeleteRight.spec().shortcut, key("delete", 0));
+    assert_eq!(
+        ActionId::DeleteToLineStart.spec().shortcut,
+        key("backspace", CMD)
+    );
+    let mut context = ActionContext {
+        server_ready: false,
+        ..ready()
+    };
+    assert!(!spec.enabled(&context, true));
+    context.script_document = true;
+    assert!(spec.enabled(&context, true));
+    context.symbol_rename_active = true;
     assert!(!spec.enabled(&context, true));
 }
 

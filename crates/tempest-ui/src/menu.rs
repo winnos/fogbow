@@ -517,6 +517,9 @@ impl Foundation {
             ActionId::MoveToTrash if target.is_some() => self.request_trash(path, cx),
             ActionId::MoveFile if target.is_some() => self.open_move_dialog(path, window, cx),
             ActionId::CopyFile if target.is_some() => self.open_copy_dialog(path, window, cx),
+            ActionId::SafeDelete if target.is_some_and(|target| !target.folder) => {
+                self.open_safe_delete_file(path, cx)
+            }
             _ => (),
         }
     }
