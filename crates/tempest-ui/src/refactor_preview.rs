@@ -573,6 +573,11 @@ fn preview_row(
                 c.text_primary,
                 None,
             ),
+            FsOp::Delete { path } => (
+                format!("Move {} to Trash", display_path(view, path)),
+                c.text_primary,
+                None,
+            ),
         },
         Row::Conflict(conflict) => {
             let conflict = model.conflict(conflict).unwrap();
@@ -699,6 +704,7 @@ impl RefactorPreview {
                 Some(Row::Conflict(conflict)) => model.conflict(conflict).map(|c| c.reason.clone()),
                 Some(Row::Operation(op)) => model.operation(op).map(|op| match op {
                     FsOp::Create { path } => format!("Create {}", display_path(view, path)),
+                    FsOp::Delete { path } => format!("Move {} to Trash", display_path(view, path)),
                     FsOp::Rename { from, to } => format!(
                         "Rename {} to {}",
                         display_path(view, from),

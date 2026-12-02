@@ -354,3 +354,21 @@ mod tests {
         );
     }
 }
+
+pub(crate) fn checked_project_item(root: Option<&Path>, path: &Path) -> io::Result<PathBuf> {
+    let root = root.ok_or_else(|| io::Error::other("Project folder is unavailable"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("The item has no parent folder"))?
+        .canonicalize()?;
+    if !parent.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The item's parent is outside the project folder",
+        ));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("The item has no name"))?;
+    Ok(parent.join(name))
+}

@@ -1,8 +1,9 @@
 use super::{
     apply::{
-        ApplyError, CopiedItem, SaveRequest, Stamp, check_destination, check_merge_paths,
-        check_open_paths, check_rename_destination, copy_tabs, existing_at, matches_bytes,
-        retarget, write_bytes, write_new,
+        ApplyError, CopiedItem, SaveRequest, Stamp, check_delete_tabs, check_deleted_file,
+        check_destination, check_merge_paths, check_open_paths, check_rename_destination,
+        close_deleted_tabs, copy_tabs, existing_at, matches_bytes, retarget, write_bytes,
+        write_new,
     },
     plan::{Conflict, FsOp},
 };
@@ -11,7 +12,7 @@ use crate::state::{
     file_ops,
 };
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -84,6 +85,28 @@ pub(super) struct ResourceRecord {
     pub stamp: Option<Stamp>,
     pub created: Option<Arc<[u8]>>,
     pub copied: Option<CopiedItem>,
+    pub deleted: Option<DeletedItem>,
+}
+
+pub(super) struct DeletedItem {
+    pub bytes: Arc<[u8]>,
+    pub trashed: Option<PathBuf>,
+}
+
+impl DeletedItem {
+    fn available_in_trash(&self, stamp: &Stamp) -> io::Result<Option<&Path>> {
+        let Some(path) = &self.trashed else {
+            return Ok(None);
+        };
+        match fs::symlink_metadata(path) {
+            Ok(_) => {
+                check_deleted_file(path, stamp, &self.bytes)?;
+                Ok(Some(path))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 pub struct Entry {
@@ -162,18 +185,17 @@ impl Entry {
         let mut file_steps = Vec::new();
         let mut grouped = vec![false; self.files.len()];
         for (index, resource) in self.resources.iter().enumerate() {
-            let (path, to) = resource.op.paths();
-            let current = if direction == Direction::Undo {
-                to.unwrap_or(path)
-            } else {
-                path
+            let current = match &resource.op {
+                FsOp::Rename { to, .. } if direction == Direction::Undo => to,
+                FsOp::Rename { from, .. } => from,
+                FsOp::Create { path } | FsOp::Delete { path } => path,
             };
             let first_error = checked.conflicts.len();
             if let Err(reason) = self.check_resource(index, documents, direction) {
                 checked.conflicts.push(Conflict::blocking(current, reason));
             }
             let mut dependent = Vec::new();
-            if to.is_some() {
+            if let FsOp::Rename { from: path, .. } = &resource.op {
                 for (file_index, file) in self.files.iter().enumerate() {
                     let Some(location) = file_ops::renamed_path(&file.path, path, current) else {
                         continue;
@@ -224,38 +246,55 @@ impl Entry {
         direction: Direction,
     ) -> io::Result<()> {
         let resource = &self.resources[index];
-        let (path, to) = resource.op.paths();
-        if let Some(copy) = &resource.copied {
-            return check_copied_item(copy, &self.root, path, documents, direction);
-        }
-        if let Some(to) = to {
-            let (from, to) = if direction == Direction::Undo {
-                (to, path)
-            } else {
-                (path, to)
-            };
-            check_rename_destination(&self.root, from, to)?;
-            existing_at(from, resource.stamp.as_ref().unwrap())?;
-            check_open_paths(documents, from)?;
-            check_merge_paths(documents, to)?;
-            for doc in documents.tabs.iter().filter(|doc| doc.view.is_none()) {
-                if doc.key().is_some_and(|key| key.path().starts_with(to)) {
-                    // An interrupted apply can have moved the file before
-                    // retargeting its open tab.
-                    let path_absent = doc.key().is_some_and(|key| !key.path().exists());
-                    if direction != Direction::Undo || !path_absent {
-                        return Err(io::Error::other("The rename destination is open"));
+        match &resource.op {
+            FsOp::Rename { from: path, to } => {
+                let (from, to) = if direction == Direction::Undo {
+                    (to, path)
+                } else {
+                    (path, to)
+                };
+                check_rename_destination(&self.root, from, to)?;
+                existing_at(from, resource.stamp.as_ref().unwrap())?;
+                check_open_paths(documents, from)?;
+                check_merge_paths(documents, to)?;
+                for doc in documents.tabs.iter().filter(|doc| doc.view.is_none()) {
+                    if doc.key().is_some_and(|key| key.path().starts_with(to)) {
+                        // An interrupted apply can have moved the file before
+                        // retargeting its open tab.
+                        let path_absent = doc.key().is_some_and(|key| !key.path().exists());
+                        if direction != Direction::Undo || !path_absent {
+                            return Err(io::Error::other("The rename destination is open"));
+                        }
                     }
                 }
+                Ok(())
             }
-            Ok(())
-        } else if direction == Direction::Redo {
-            check_merge_paths(documents, path)?;
-            check_destination(&self.root, path)
-        } else {
-            created_tab(documents, path, resource.created.as_ref().unwrap())?;
-            existing_at(path, resource.stamp.as_ref().unwrap())?;
-            matches_bytes(path, resource.created.as_ref().unwrap()).map(drop)
+            FsOp::Create { path } => {
+                if let Some(copy) = &resource.copied {
+                    return check_copied_item(copy, &self.root, path, documents, direction);
+                }
+                if direction == Direction::Redo {
+                    check_merge_paths(documents, path)?;
+                    check_destination(&self.root, path)
+                } else {
+                    let bytes = resource.created.as_ref().unwrap();
+                    created_tab(documents, path, bytes)?;
+                    existing_at(path, resource.stamp.as_ref().unwrap())?;
+                    matches_bytes(path, bytes).map(drop)
+                }
+            }
+            FsOp::Delete { path } => {
+                let deleted = resource.deleted.as_ref().unwrap();
+                let stamp = resource.stamp.as_ref().unwrap();
+                if direction == Direction::Undo {
+                    check_destination(&self.root, path)?;
+                    check_delete_tabs(documents, path)?;
+                    deleted.available_in_trash(stamp).map(drop)
+                } else {
+                    check_delete_tabs(documents, path)?;
+                    check_deleted_file(path, stamp, &deleted.bytes)
+                }
+            }
         }
     }
 
@@ -323,8 +362,8 @@ impl Entry {
                     kept_resources[index] = true;
                     self.refresh_rename(index, direction);
                     let resource = &self.resources[index];
-                    if direction == Direction::Redo
-                        && resource.created.is_some()
+                    if ((direction == Direction::Redo && resource.created.is_some())
+                        || (direction == Direction::Undo && resource.deleted.is_some()))
                         && let (Some(before), Some(after)) =
                             (&previous_resources[index], &resource.stamp)
                     {
@@ -333,6 +372,11 @@ impl Entry {
                             before: before.clone(),
                             after: after.clone(),
                         });
+                    }
+                    if direction == Direction::Redo
+                        && let FsOp::Delete { path } = &resource.op
+                    {
+                        close_deleted_tabs(documents, path);
                     }
                     if direction == Direction::Undo
                         && let FsOp::Create { path } = &self.resources[index].op
@@ -433,49 +477,79 @@ impl Entry {
             }
             Step::Resource(index) => {
                 let resource = &mut self.resources[*index];
-                let (path, to) = resource.op.paths();
+                let (path, _) = resource.op.paths();
                 let unmodified = |reason: io::Error| (ApplyError::at(path, reason), false);
                 if let Some(copy) = &mut resource.copied {
                     return replay_copied_item(copy, &self.root, path, documents, direction)
                         .map_err(unmodified);
                 }
-                if let Some(to) = to {
-                    let (from, to) = if direction == Direction::Undo {
-                        (to, path)
-                    } else {
-                        (path, to)
-                    };
-                    let current = Stamp::at(from).map_err(unmodified)?;
-                    let expected = self
-                        .files
-                        .iter()
-                        .find(|file| file.path == from || file.path == to)
-                        .and_then(|file| file.disk.as_ref())
-                        .unwrap_or(resource.stamp.as_ref().unwrap());
-                    if !expected.matches_after_child_writes(&current) {
-                        return Err(unmodified(io::Error::other("Renamed item changed on disk")));
+                match &resource.op {
+                    FsOp::Rename { to, .. } => {
+                        let (from, to) = if direction == Direction::Undo {
+                            (to.as_path(), path)
+                        } else {
+                            (path, to.as_path())
+                        };
+                        let current = Stamp::at(from).map_err(unmodified)?;
+                        let expected = self
+                            .files
+                            .iter()
+                            .find(|file| file.path == from || file.path == to)
+                            .and_then(|file| file.disk.as_ref())
+                            .unwrap_or(resource.stamp.as_ref().unwrap());
+                        if !expected.matches_after_child_writes(&current) {
+                            return Err(unmodified(io::Error::other(
+                                "Renamed item changed on disk",
+                            )));
+                        }
+                        check_rename_destination(&self.root, from, to)
+                            .and_then(|()| file_ops::exclusive_rename(from, to))
+                            .map_err(unmodified)?;
+                        resource.stamp = Some(current);
+                        retarget(documents, std::iter::once(&resource.op), direction)
+                            .map_err(|err| (err, true))?;
                     }
-                    check_rename_destination(&self.root, from, to)
-                        .and_then(|()| file_ops::exclusive_rename(from, to))
-                        .map_err(unmodified)?;
-                    resource.stamp = Some(current);
-                    retarget(documents, std::iter::once(&resource.op), direction)
-                        .map_err(|err| (err, true))?;
-                } else if direction == Direction::Undo {
-                    let bytes = resource.created.as_ref().unwrap();
-                    if let Some(id) = created_tab(documents, path, bytes).map_err(unmodified)? {
-                        documents.prepare_document(id);
+                    FsOp::Create { .. } if direction == Direction::Undo => {
+                        let bytes = resource.created.as_ref().unwrap();
+                        if let Some(id) = created_tab(documents, path, bytes).map_err(unmodified)? {
+                            documents.prepare_document(id);
+                        }
+                        created_tab(documents, path, bytes).map_err(unmodified)?;
+                        existing_at(path, resource.stamp.as_ref().unwrap()).map_err(unmodified)?;
+                        matches_bytes(path, bytes).map_err(unmodified)?;
+                        let _destination = crate::trash::move_to_trash(path).map_err(unmodified)?;
+                        #[cfg(test)]
+                        TRASHED.with(|path| path.replace(_destination));
+                        // Keep the last publication stamp to rebind dependent entries on redo.
                     }
-                    created_tab(documents, path, bytes).map_err(unmodified)?;
-                    existing_at(path, resource.stamp.as_ref().unwrap()).map_err(unmodified)?;
-                    matches_bytes(path, bytes).map_err(unmodified)?;
-                    let _destination = crate::trash::move_to_trash(path).map_err(unmodified)?;
-                    #[cfg(test)]
-                    TRASHED.with(|path| path.replace(_destination));
-                    // Keep the last publication stamp to rebind dependent entries on redo.
-                } else {
-                    let bytes = resource.created.as_ref().unwrap();
-                    resource.stamp = Some(write_new(&self.root, path, bytes).map_err(unmodified)?);
+                    FsOp::Create { .. } => {
+                        let bytes = resource.created.as_ref().unwrap();
+                        resource.stamp =
+                            Some(write_new(&self.root, path, bytes).map_err(unmodified)?);
+                    }
+                    FsOp::Delete { .. } => {
+                        let deleted = resource.deleted.as_mut().unwrap();
+                        let stamp = resource.stamp.as_ref().unwrap();
+                        check_delete_tabs(documents, path).map_err(unmodified)?;
+                        if direction == Direction::Undo {
+                            check_destination(&self.root, path).map_err(unmodified)?;
+                            if let Some(trashed) =
+                                deleted.available_in_trash(stamp).map_err(unmodified)?
+                            {
+                                file_ops::exclusive_rename(trashed, path).map_err(unmodified)?;
+                            } else {
+                                resource.stamp = Some(
+                                    write_new(&self.root, path, &deleted.bytes)
+                                        .map_err(unmodified)?,
+                                );
+                            }
+                            deleted.trashed = None;
+                        } else {
+                            check_deleted_file(path, stamp, &deleted.bytes).map_err(unmodified)?;
+                            deleted.trashed =
+                                crate::trash::move_to_trash(path).map_err(unmodified)?;
+                        }
+                    }
                 }
                 Ok(())
             }

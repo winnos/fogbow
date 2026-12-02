@@ -687,6 +687,10 @@ impl Foundation {
                                             recorder.as_ref()?.expect_rename(from, to, false)?;
                                         Some(move || receipt.saved())
                                     },
+                                    |path| {
+                                        let receipt = recorder.as_ref()?.snapshot_trash(path)?;
+                                        Some(move || receipt.saved())
+                                    },
                                 )
                                 .map_err(|error| error.to_string());
                             (application, result)
@@ -1065,7 +1069,7 @@ fn conflict_text(conflicts: &[Conflict]) -> String {
 
 fn resource_paths(op: &FsOp) -> impl Iterator<Item = &PathBuf> {
     let paths = match op {
-        FsOp::Create { path } => [Some(path), None],
+        FsOp::Create { path } | FsOp::Delete { path } => [Some(path), None],
         FsOp::Rename { from, to } => [Some(from), Some(to)],
     };
     paths.into_iter().flatten()

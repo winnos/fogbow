@@ -139,7 +139,7 @@ impl Prepared {
         );
         for op in &plan.ops {
             match op {
-                FsOp::Create { path } => {
+                FsOp::Create { path } | FsOp::Delete { path } => {
                     paths.insert(path);
                 }
                 FsOp::Rename { from, to } => {

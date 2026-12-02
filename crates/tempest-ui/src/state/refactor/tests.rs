@@ -1471,3 +1471,86 @@ fn byte_file_planner_refuses_overlapping_changes_in_one_snapshot() {
         PlanError::Overlap(path),
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn delete_restores_the_trashed_file_and_replays_as_one_history_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let path = project.write("delete.ts", b"export const unused = 1;\r\n");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let mut docs = Documents::default();
+    let id = open(&mut docs, &path);
+    let mut plan = project.resolve(Vec::new());
+    plan.push_delete(&path, &Sources::capture(&docs, |_| None))
+        .unwrap();
+    assert_eq!(plan.ops, [FsOp::Delete { path: path.clone() }]);
+    let mut history = record(plan, &mut docs);
+    assert!(!path.exists());
+    assert!(docs.get(id).is_none());
+    for direction in [Direction::Undo, Direction::Redo, Direction::Undo] {
+        history.replay(&mut docs, direction, false, NOW).unwrap();
+        if direction == Direction::Undo {
+            assert_eq!(fs::read(&path).unwrap(), b"export const unused = 1;\r\n");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+        } else {
+            assert!(!path.exists());
+        }
+    }
+}
+
+#[test]
+fn delete_refuses_dirty_tabs_both_when_planning_and_when_applying() {
+    let project = Project::new();
+    let path = project.write("dirty.ts", b"before");
+    let mut docs = Documents::default();
+    let id = open(&mut docs, &path);
+    let mut plan = project.resolve(Vec::new());
+    plan.push_delete(&path, &Sources::capture(&docs, |_| None))
+        .unwrap();
+    change_open(&mut docs, id, "unsaved");
+    let mut later = project.resolve(Vec::new());
+    assert!(
+        later
+            .push_delete(&path, &Sources::capture(&docs, |_| None))
+            .is_err()
+    );
+    assert!(Application::apply(plan, &mut docs, NOW).is_err());
+    assert_eq!(open_text(&docs, id), "unsaved");
+    assert_eq!(fs::read(path).unwrap(), b"before");
+}
+
+#[test]
+fn delete_rechecks_the_stamp_and_bytes_before_trashing() {
+    let project = Project::new();
+    let path = project.write("changed.ts", b"before");
+    let mut plan = project.resolve(Vec::new());
+    plan.push_delete(&path, &Sources::default()).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut app = Application::begin(plan, &mut Documents::default(), NOW).unwrap();
+    fs::write(&path, b"change").unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert!(app.apply_ops().is_err());
+    assert_eq!(fs::read(path).unwrap(), b"change");
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_refuses_symlinks_and_paths_outside_the_project() {
+    let project = Project::new();
+    let other = Project::new();
+    let location = other.write("other.ts", b"outside");
+    let link = project.root.join("alias.ts");
+    std::os::unix::fs::symlink(&location, &link).unwrap();
+    let mut plan = project.resolve(Vec::new());
+    for path in [&link, &location] {
+        assert!(plan.push_delete(path, &Sources::default()).is_err());
+    }
+    assert!(plan.ops.is_empty());
+}

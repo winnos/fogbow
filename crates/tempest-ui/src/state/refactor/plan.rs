@@ -36,6 +36,7 @@ pub struct EditPlan {
     pub(super) tree_copy: Option<TreeCopy>,
     pub(super) resource_confirmations: Vec<Conflict>,
     pub(super) restore_bytes: HashMap<PathBuf, Arc<[u8]>>,
+    pub(super) deletions: HashMap<PathBuf, (Stamp, Arc<[u8]>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -88,12 +89,14 @@ pub enum Target {
 pub enum FsOp {
     Rename { from: PathBuf, to: PathBuf },
     Create { path: PathBuf },
+    Delete { path: PathBuf },
 }
 impl FsOp {
     pub(super) fn paths(&self) -> (&Path, Option<&Path>) {
         match self {
             Self::Rename { from, to } => (from, Some(to)),
             Self::Create { path } => (path, None),
+            Self::Delete { path } => (path, None),
         }
     }
 }
@@ -312,6 +315,7 @@ impl EditPlan {
             tree_copy: None,
             resource_confirmations: Vec::new(),
             restore_bytes: HashMap::new(),
+            deletions: HashMap::new(),
         })
     }
 
@@ -391,7 +395,16 @@ impl EditPlan {
     }
 
     fn push_op_checked(&mut self, op: FsOp, restore: bool) -> Result<(), Conflict> {
-        let (from, to) = op.paths();
+        let (from, to) = match &op {
+            FsOp::Rename { from, to } => (from.as_path(), Some(to.as_path())),
+            FsOp::Create { path } => (path.as_path(), None),
+            FsOp::Delete { path } => {
+                return Err(Conflict::blocking(
+                    path,
+                    "Use the checked file deletion planner",
+                ));
+            }
+        };
         let canonical = |path: &Path| {
             checked_path(&self.root, path).map_err(|reason| Conflict::blocking(path, reason))
         };
@@ -680,6 +693,7 @@ pub fn resolve_with_source(
                             }
                         }
                         FsOp::Create { path } => created |= *path == original,
+                        FsOp::Delete { .. } => unreachable!("LSP deletes are blocked"),
                     }
                 }
                 if blocked.contains(&original) {
@@ -781,8 +795,10 @@ pub fn resolve_with_source(
         if let Some(id) = resource_annotation
             && let Some(op) = plan.ops.get(previous_ops)
         {
-            let (from, to) = op.paths();
-            let path = to.unwrap_or(from);
+            let path = match op {
+                FsOp::Rename { to, .. } => to,
+                FsOp::Create { path } | FsOp::Delete { path } => path,
+            };
             match edit.annotations.get(id) {
                 Some(annotation) if annotation.needs_confirmation => {
                     let confirmation = Conflict {
@@ -813,8 +829,11 @@ pub fn resolve_with_source(
 }
 
 fn plan_resource(plan: &mut EditPlan, op: FsOp, ignore_exists: bool) {
-    let (from, to) = op.paths();
-    let destination = to.unwrap_or(from);
+    let destination = match &op {
+        FsOp::Rename { to, .. } => to,
+        FsOp::Create { path } => path,
+        FsOp::Delete { .. } => unreachable!("LSP deletes are blocked"),
+    };
     if ignore_exists
         && checked_path(&plan.root, destination)
             .is_ok_and(|path| fs::symlink_metadata(path).is_ok())
@@ -1179,6 +1198,7 @@ impl EditPlan {
             tree_copy: None,
             resource_confirmations: Vec::new(),
             restore_bytes: HashMap::new(),
+            deletions: HashMap::new(),
         }
     }
 }
@@ -1302,5 +1322,46 @@ impl Sources {
         version: Option<i32>,
     ) -> Result<(), PlanError> {
         check_version(self, path, version)
+    }
+}
+
+impl EditPlan {
+    /// Plan a Tempest-initiated file deletion against the current disk and tab snapshots.
+    pub fn push_delete(&mut self, path: &Path, sources: &Sources) -> Result<(), Conflict> {
+        let reject = |reason: io::Error| Conflict::blocking(path, reason);
+        let target =
+            crate::state::file_ops::checked_project_item(Some(&self.root), path).map_err(reject)?;
+        let metadata = fs::symlink_metadata(&target).map_err(reject)?;
+        if !metadata.is_file() {
+            return Err(Conflict::blocking(
+                path,
+                "Expected a regular file to delete",
+            ));
+        }
+        if sources.open.get(&target).is_some_and(|open| !open.clean)
+            || sources.merging.contains(&target)
+        {
+            return Err(Conflict::blocking(path, "The file has unsaved changes"));
+        }
+        if self.files.iter().any(|file| file.key.path() == target)
+            || self.ops.iter().any(|op| {
+                let (from, to) = op.paths();
+                related(from, &target) || to.is_some_and(|to| related(to, &target))
+            })
+        {
+            return Err(Conflict::blocking(
+                path,
+                "File operations have overlapping paths",
+            ));
+        }
+        let stamp = Stamp::at(&target).map_err(reject)?;
+        let remaining = self.deletions.values().fold(MAX_BYTES, |left, (_, bytes)| {
+            left.saturating_sub(bytes.len())
+        });
+        let bytes = read_bytes(&target, remaining as u64).map_err(reject)?;
+        existing_at(&target, &stamp).map_err(reject)?;
+        self.deletions.insert(target.clone(), (stamp, bytes.into()));
+        self.ops.push(FsOp::Delete { path: target });
+        Ok(())
     }
 }
