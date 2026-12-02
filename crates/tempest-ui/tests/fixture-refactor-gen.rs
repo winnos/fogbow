@@ -1542,6 +1542,80 @@ async fn profile_extraction(
 }
 
 #[test]
+fn extract_component_warns_when_the_hover_type_cannot_move_with_the_prop() {
+    use tempest_ui::state::react_refactor::{Extraction, Kind, Options};
+
+    const SOURCE: &str = "import type * as Shapes from './shapes';\nexport type T = number;\n\
+        export function View<T>(value: T) { return <span>{String(value)}{42 as Shapes.Score}</span>; }\n";
+    const JSX: &str = "<span>{String(value)}{42 as Shapes.Score}</span>";
+    with_react_sample_project(
+        "profile-card.tsx",
+        Some(SOURCE),
+        &[("src/shapes.ts", "export type Score = number;\n")],
+        false,
+        async |client, documents| {
+            let doc = documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), buffer).unwrap();
+            let start = SOURCE.find(JSX).unwrap();
+            let extraction = Extraction::prepare(
+                &doc.path,
+                &syntax.snapshot(),
+                buffer,
+                start..start + JSX.len(),
+            )
+            .unwrap();
+            let prop = &extraction.props[0];
+            let Answer::Hover(Some(hover)) = client
+                .request(Query::Hover { byte: prop.hover })
+                .await
+                .unwrap()
+            else {
+                panic!("the pinned server did not hover the generic parameter");
+            };
+            let types = HashMap::from([(prop.hover, extraction.infer_type(prop, &hover).unwrap())]);
+            for destination in [None, Some("src/GenericPart.tsx")] {
+                let plan = extraction
+                    .plan(
+                        client.key.path(),
+                        client.version,
+                        Options {
+                            name: "GenericPart",
+                            kind: Kind::Functional,
+                            destination,
+                            types: &types,
+                        },
+                        &Sources::capture(&documents, |_| None),
+                        client.root,
+                    )
+                    .unwrap();
+                assert!(
+                    plan.conflicts.iter().any(|conflict| !conflict.blocking
+                        && conflict.reason.contains("value")
+                        && conflict.reason.contains("T")
+                        && conflict.reason.contains("any")),
+                    "{:?}",
+                    plan.conflicts
+                );
+                let changes = plan
+                    .files
+                    .iter()
+                    .flat_map(|file| &file.changes)
+                    .map(|change| change.text())
+                    .collect::<String>();
+                assert!(changes.contains("value: any"), "{changes}");
+                if destination.is_some() {
+                    assert!(
+                        changes.contains("import type * as Shapes from \"./shapes\";"),
+                        "{changes}"
+                    );
+                }
+            }
+        },
+    );
+}
+
+#[test]
 fn extract_component_infers_real_tsx_props_and_undoes_in_one_step() {
     use tempest_ui::state::react_refactor::{Kind, Options};
     with_react_sample(async |client, mut documents| {

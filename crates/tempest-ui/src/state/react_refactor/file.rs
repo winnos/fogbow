@@ -6,7 +6,7 @@ use std::{
 use tempest_syntax::{
     TreeSnapshot,
     react::{self, ModuleBinding},
-    scope::Binding,
+    scope::{Binding, free_type_identifiers},
     top_level::static_imports,
 };
 use tempest_text::Buffer;
@@ -19,6 +19,7 @@ use super::{Extraction, annotation_names};
 pub(super) struct Dependencies {
     bindings: HashMap<String, ModuleBinding>,
     used: Vec<String>,
+    local_type: Option<String>,
     relative_extension: Option<String>,
     selection_imports: Vec<(std::ops::Range<usize>, String)>,
 }
@@ -26,24 +27,27 @@ pub(super) struct Dependencies {
 impl Dependencies {
     pub(super) fn read(tree: &TreeSnapshot, before: &Buffer, syntax: &react::Extraction) -> Self {
         let bindings = react::module_bindings(tree, before);
-        let explicit_types =
-            tempest_syntax::class_shape::type_identifiers_at(tree, syntax.selection.range.clone())
-                .into_iter()
-                .filter(|range| {
-                    syntax
-                        .selection
-                        .key
-                        .as_ref()
-                        .is_none_or(|key| range.start < key.start || range.end > key.end)
+        let explicit_types = free_type_identifiers(tree, before, syntax.selection.range.clone())
+            .into_iter()
+            .filter(|reference| {
+                syntax.selection.key.as_ref().is_none_or(|key| {
+                    reference.range.start < key.start || reference.range.end > key.end
                 })
-                .filter_map(|range| before.slice(range).ok().map(|name| name.to_string()))
-                .filter(|name| bindings.contains_key(name));
+            })
+            .collect::<Vec<_>>();
+        let local_type = explicit_types
+            .iter()
+            .find(|reference| matches!(reference.binding, Binding::Local | Binding::Parameter))
+            .map(|reference| reference.name.clone());
         let used = syntax
             .dependencies
             .iter()
             .filter(|reference| reference.binding != Binding::Global)
             .map(|reference| reference.name.clone())
-            .chain(explicit_types)
+            .chain(explicit_types.into_iter().filter_map(|reference| {
+                matches!(reference.binding, Binding::Module | Binding::Import)
+                    .then_some(reference.name)
+            }))
             .collect();
         let relative_extension = static_imports(tree, before)
             .iter()
@@ -76,6 +80,7 @@ impl Dependencies {
         Self {
             bindings,
             used,
+            local_type,
             relative_extension,
             selection_imports,
         }
@@ -103,7 +108,18 @@ impl Dependencies {
             })
     }
 
+    pub(super) fn type_in_scope(&self, name: &str, separate: bool) -> bool {
+        match self.bindings.get(name) {
+            Some(ModuleBinding::Private) => !separate,
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     pub(super) fn reason(&self, types: &HashMap<usize, String>) -> Option<String> {
+        if let Some(name) = &self.local_type {
+            return Some(format!("The selection uses the local type {name}."));
+        }
         self.required(types)
             .find_map(|(name, binding)| match binding {
                 Some(ModuleBinding::Private) => {
@@ -200,7 +216,8 @@ impl Extraction {
     }
 
     pub fn separate_file_reason(&self, types: &HashMap<usize, String>) -> Option<String> {
-        self.dependencies.reason(types)
+        let (types, _) = self.types_at_destination(types, true);
+        self.dependencies.reason(&types)
     }
 
     pub fn separate_path(root: &Path, source: &Path, value: &str) -> Result<PathBuf, String> {

@@ -12,7 +12,7 @@ use super::{
     change_signature::identifier,
     generate::{hover_signatures, hover_type},
     lsp::HoverAnswer,
-    refactor::{EditPlan, Sources, resolve_byte_files_with},
+    refactor::{Conflict, EditPlan, Sources, resolve_byte_files_with},
 };
 
 mod file;
@@ -40,6 +40,7 @@ pub struct Prop {
     source_name: String,
     expression: String,
     rewrites: Vec<(Range<usize>, String)>,
+    local_types: Vec<String>,
 }
 
 pub struct Options<'a> {
@@ -167,6 +168,7 @@ impl Extraction {
                     source_name: first.name.clone(),
                     expression,
                     rewrites,
+                    local_types: scope::local_type_names_at(tree, before, first.hover.start),
                 }
             })
             .collect();
@@ -230,9 +232,11 @@ impl Extraction {
         let before = sources
             .open_buffer(path, version)
             .ok_or("The open source snapshot is unavailable.")?;
+        let (types, warnings) = self.types_at_destination(types, destination.is_some());
+        let types = &types;
         let destination = destination
             .map(|value| {
-                if let Some(reason) = self.separate_file_reason(types) {
+                if let Some(reason) = self.dependencies.reason(types) {
                     return Err(reason);
                 }
                 Self::separate_path(root, path, value)
@@ -280,7 +284,39 @@ impl Extraction {
         )
         .map_err(|error| error.to_string())?;
         plan.label = TITLE.into();
+        plan.conflicts
+            .extend(warnings.into_iter().map(|reason| Conflict {
+                blocking: false,
+                path: path.to_owned(),
+                reason,
+            }));
         Ok(plan)
+    }
+
+    fn types_at_destination(
+        &self,
+        types: &HashMap<usize, String>,
+        separate: bool,
+    ) -> (HashMap<usize, String>, Vec<String>) {
+        let mut usable = HashMap::new();
+        let mut warnings = Vec::new();
+        for prop in &self.props {
+            let Some(annotation) = types.get(&prop.hover) else {
+                continue;
+            };
+            let unavailable = annotation_names(annotation).into_iter().find(|name| {
+                prop.local_types.contains(name) || !self.dependencies.type_in_scope(name, separate)
+            });
+            if let Some(name) = unavailable {
+                warnings.push(format!(
+                    "Using any for prop {} because type name {name} is unavailable in the extracted component.",
+                    prop.name
+                ));
+            } else {
+                usable.insert(prop.hover, annotation.clone());
+            }
+        }
+        (usable, warnings)
     }
 
     fn react_parent(&self, name: &str) -> String {
@@ -440,9 +476,9 @@ fn annotation_names(annotation: &str) -> Vec<String> {
         return Vec::new();
     };
     let range = "type Parsed = ".len()..source.len_bytes() - 1;
-    tempest_syntax::class_shape::type_identifiers_at(&syntax.snapshot(), range)
+    scope::free_type_identifiers(&syntax.snapshot(), &source, range)
         .into_iter()
-        .filter_map(|range| source.slice(range).ok().map(|text| text.to_string()))
+        .map(|reference| reference.name)
         .collect()
 }
 

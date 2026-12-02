@@ -830,7 +830,7 @@ pub fn signature_type_references(tree: &TreeSnapshot, range: Range<usize>) -> Ve
     references
 }
 
-fn is_type_reference(node: Node<'_>) -> bool {
+pub(crate) fn is_type_reference(node: Node<'_>) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };

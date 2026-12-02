@@ -25,6 +25,8 @@ struct Declaration<'tree> {
     name: Node<'tree>,
     scope: Node<'tree>,
     binding: Binding,
+    value_name: bool,
+    type_name: bool,
 }
 
 pub fn free_identifiers(
@@ -41,6 +43,34 @@ pub(crate) fn value_references<'tree>(
     range: Range<usize>,
     include_internal_bindings: bool,
 ) -> Vec<FreeIdentifier> {
+    references(tree, buffer, range, include_internal_bindings, false)
+}
+
+/// References in type annotations, including qualifier roots and `typeof` queries.
+pub fn free_type_identifiers(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    range: Range<usize>,
+) -> Vec<FreeIdentifier> {
+    type_references(tree, buffer, range, false)
+}
+
+pub(crate) fn type_references(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    range: Range<usize>,
+    include_internal_bindings: bool,
+) -> Vec<FreeIdentifier> {
+    references(tree, buffer, range, include_internal_bindings, true)
+}
+
+fn references<'tree>(
+    tree: &'tree TreeSnapshot,
+    buffer: &Buffer,
+    range: Range<usize>,
+    include_internal_bindings: bool,
+    types: bool,
+) -> Vec<FreeIdentifier> {
     let root = tree.0.root_node();
     if range.is_empty() || range.end > root.end_byte() {
         return Vec::new();
@@ -50,15 +80,19 @@ pub(crate) fn value_references<'tree>(
     let mut nodes = vec![root];
     while let Some(node) = nodes.pop() {
         if contains(&range, node)
-            && matches!(node.kind(), "identifier" | "shorthand_property_identifier")
+            && if types {
+                crate::class_shape::is_type_reference(node)
+            } else {
+                matches!(node.kind(), "identifier" | "shorthand_property_identifier")
+            }
             && let Ok(name) = buffer.slice(node.byte_range())
         {
             let name = name.to_string();
-            if is_reference(node, &name) {
+            if types || is_reference(node, &name) {
                 references.push((name, node));
             }
         }
-        let mut record = |name: Node<'tree>, scope: Node<'tree>, binding| {
+        let mut record = |name: Node<'tree>, scope: Node<'tree>, binding, value_name, type_name| {
             if let Ok(text) = buffer.slice(name.byte_range()) {
                 declarations
                     .entry(text.to_string())
@@ -67,10 +101,32 @@ pub(crate) fn value_references<'tree>(
                         name,
                         scope,
                         binding,
+                        value_name,
+                        type_name,
                     });
             }
         };
-        declare(node, &mut record);
+        let declares_type = matches!(
+            node.kind(),
+            "class" | "class_declaration" | "abstract_class_declaration" | "enum_declaration"
+        );
+        declare(node, &mut |name, scope, binding| {
+            record(
+                name,
+                scope,
+                binding,
+                true,
+                declares_type || binding == Binding::Import,
+            );
+        });
+        if types && let Some((name, scope)) = type_declaration(node) {
+            let binding = if scope.kind() == "program" {
+                Binding::Module
+            } else {
+                Binding::Local
+            };
+            record(name, scope, binding, node.kind() == "internal_module", true);
+        }
         let mut cursor = node.walk();
         let children = node
             .named_children(&mut cursor)
@@ -94,11 +150,21 @@ pub(crate) fn value_references<'tree>(
             {
                 return None;
             }
+            let in_type_space = types
+                && !(reference.kind() == "identifier"
+                    && std::iter::successors(reference.parent(), Node::parent)
+                        .find(|node| matches!(node.kind(), "type_query" | "nested_type_identifier"))
+                        .is_some_and(|node| node.kind() == "type_query"));
             let binding =
                 std::iter::successors(reference.parent(), Node::parent).find_map(|scope| {
-                    definitions
-                        .iter()
-                        .find(|declaration| declaration.scope == scope)
+                    definitions.iter().find(|declaration| {
+                        declaration.scope == scope
+                            && if in_type_space {
+                                declaration.type_name
+                            } else {
+                                declaration.value_name
+                            }
+                    })
                 });
             if !include_internal_bindings
                 && binding.is_some_and(|declaration| contains(&range, declaration.name))
@@ -160,6 +226,59 @@ fn lexical_scope(node: Node<'_>) -> bool {
         node.kind(),
         "program" | "statement_block" | "switch_body" | "for_statement" | "for_in_statement"
     ) || function(node)
+}
+
+fn type_declaration(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    let scope = match node.kind() {
+        "type_parameter" => node.parent()?.parent()?,
+        "type_alias_declaration" | "interface_declaration" | "internal_module" => {
+            std::iter::successors(node.parent(), Node::parent).find(|node| lexical_scope(*node))?
+        }
+        _ => return None,
+    };
+    Some((node.child_by_field_name("name")?, scope))
+}
+
+/// Type bindings visible at a reference but lost when moving to module scope.
+pub fn local_type_names_at(tree: &TreeSnapshot, buffer: &Buffer, byte: usize) -> Vec<String> {
+    let Some(node) = tree
+        .0
+        .root_node()
+        .named_descendant_for_byte_range(byte, byte + 1)
+    else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for scope in
+        std::iter::successors(Some(node), Node::parent).take_while(|node| node.kind() != "program")
+    {
+        let list = scope
+            .child_by_field_name("type_parameters")
+            .or_else(|| lexical_scope(scope).then_some(scope));
+        if let Some(list) = list {
+            for child in list.named_children(&mut list.walk()) {
+                let name = type_declaration(child)
+                    .and_then(|(name, declared_in)| (declared_in == scope).then_some(name))
+                    .or_else(|| {
+                        (lexical_scope(scope)
+                            && matches!(
+                                child.kind(),
+                                "class_declaration"
+                                    | "abstract_class_declaration"
+                                    | "enum_declaration"
+                            ))
+                        .then(|| child.child_by_field_name("name"))
+                        .flatten()
+                    });
+                if let Some(name) = name
+                    && let Ok(text) = buffer.slice(name.byte_range())
+                {
+                    names.push(text.to_string());
+                }
+            }
+        }
+    }
+    names
 }
 
 fn declare<'tree>(node: Node<'tree>, record: &mut impl FnMut(Node<'tree>, Node<'tree>, Binding)) {
