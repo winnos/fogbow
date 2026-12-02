@@ -214,6 +214,20 @@ impl DocumentSyntax {
             .ok()
     }
 
+    pub(crate) fn edited_tree(
+        &self,
+        preview: &AppliedTransaction,
+    ) -> Option<(TreeSnapshot, Vec<Range<usize>>)> {
+        let (_, tree) = self.published.as_ref()?;
+        let ranges = tempest_syntax::html_tags::edited_ranges(
+            self.unpublished.iter().chain(std::iter::once(preview)),
+        )?;
+        let tree = tree
+            .edited(&self.unpublished)
+            .edited(std::slice::from_ref(preview));
+        Some((tree, ranges))
+    }
+
     pub(crate) fn request_swatches(&mut self, buffer: &Buffer, version: u64) -> Option<ScanJob> {
         let (parsed, tree) = self.published.as_ref()?;
         if *parsed != version {
@@ -411,6 +425,9 @@ impl SyntaxJob {
         let syntax_errors = self
             .collect_errors
             .then(|| worker.state.syntax_errors(&self.buffer, 100));
+        if self.language.id == "html" {
+            tempest_syntax::html_tags::prepare_tag_context(&worker.state.snapshot(), &self.buffer);
+        }
         let spans = self
             .ranges
             .iter()

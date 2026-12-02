@@ -75,15 +75,34 @@ impl Document {
         let mut preview = self.buffer.as_ref()?.snapshot();
         let mut selections = self.selections.clone();
         let record = tx.apply(&mut preview, &mut selections).ok()?;
-        let tree = match self.syntax.tree(self.version) {
-            Some(tree) => tree
+        let caret = selections.selections[0].head;
+        let suffix = if let Some(tree) = self.syntax.tree(self.version) {
+            let tree = tree
                 .clone()
                 .reparse_after_edits(language, &preview, &[record])
-                .ok()?,
-            None => SyntaxState::new(language, &preview).ok()?.snapshot(),
-        };
-        let caret = selections.selections[0].head;
-        let suffix = query(&tree, &preview, caret)?;
+                .ok()?;
+            query(&tree, &preview, caret)
+        } else {
+            let nearby = (text == ">" && preview.len_bytes() > html_tags::TAG_WINDOW_BYTES)
+                .then(|| {
+                    let (context, edits) = self.syntax.edited_tree(&record)?;
+                    html_tags::after_opening_tag_near(
+                        &context,
+                        &preview,
+                        caret,
+                        &edits,
+                        html_tags::TAG_WINDOW_BYTES,
+                    )
+                })
+                .flatten();
+            match nearby {
+                Some(close) => close,
+                None => {
+                    let tree = SyntaxState::new(language, &preview).ok()?.snapshot();
+                    query(&tree, &preview, caret)
+                }
+            }
+        }?;
         let caret = if text == "/" {
             caret + suffix.len()
         } else {

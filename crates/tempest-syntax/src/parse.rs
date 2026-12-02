@@ -15,13 +15,28 @@ pub struct SyntaxState {
     tree: Tree,
     implicit_comment_invalidation: bool,
     regions: RegionCache,
+    html_tag_context: Option<Arc<OnceLock<bool>>>,
 }
 
 /// An immutable published tree. Its parser remains owned by the background job.
 #[derive(Clone)]
-pub struct TreeSnapshot(pub(crate) Tree, pub(crate) RegionCache);
+pub struct TreeSnapshot(
+    pub(crate) Tree,
+    pub(crate) RegionCache,
+    pub(crate) Option<Arc<OnceLock<bool>>>,
+);
 
 impl TreeSnapshot {
+    /// Map the published node ranges through edits without reparsing.
+    /// The resulting tree is usable only as context for the changed text.
+    pub fn edited(&self, records: &[AppliedTransaction]) -> Self {
+        let mut tree = self.0.clone();
+        for record in records {
+            edit_tree(&mut tree, record);
+        }
+        Self(tree, Arc::default(), self.2.clone())
+    }
+
     /// Parse a command's post-edit buffer using the tree for its pre-edit version.
     pub fn reparse_after_edits(
         self,
@@ -36,11 +51,16 @@ impl TreeSnapshot {
             tree: self.0,
             implicit_comment_invalidation: language.id == "javascript",
             regions: Arc::default(),
+            html_tag_context: None,
         };
         for record in records {
             state.apply(record);
         }
-        Ok(Self(state.parse_incrementally(buffer), Arc::default()))
+        Ok(Self(
+            state.parse_incrementally(buffer),
+            Arc::default(),
+            None,
+        ))
     }
 }
 
@@ -59,6 +79,7 @@ impl SyntaxState {
             // ownership of a trailing comment after reusing an initializer.
             implicit_comment_invalidation: language.id == "javascript",
             regions: Arc::default(),
+            html_tag_context: (language.id == "html").then(Arc::default),
         })
     }
 
@@ -67,26 +88,15 @@ impl SyntaxState {
     }
 
     pub fn snapshot(&self) -> TreeSnapshot {
-        TreeSnapshot(self.tree.clone(), Arc::clone(&self.regions))
+        TreeSnapshot(
+            self.tree.clone(),
+            Arc::clone(&self.regions),
+            self.html_tag_context.clone(),
+        )
     }
 
     pub fn apply(&mut self, record: &AppliedTransaction) {
-        for edit in &record.edits {
-            self.tree.edit(&InputEdit {
-                start_byte: edit.old_range.start,
-                old_end_byte: edit.old_range.end,
-                new_end_byte: edit.new_range.end,
-                start_position: Point::new(edit.start_position.row, edit.start_position.column),
-                old_end_position: Point::new(
-                    edit.old_end_position.row,
-                    edit.old_end_position.column,
-                ),
-                new_end_position: Point::new(
-                    edit.new_end_position.row,
-                    edit.new_end_position.column,
-                ),
-            });
-        }
+        edit_tree(&mut self.tree, record);
         if !record.edits.is_empty() {
             self.regions = Arc::default();
         }
@@ -94,6 +104,7 @@ impl SyntaxState {
 
     pub fn reparse(&mut self, buffer: &Buffer) {
         self.regions = Arc::default();
+        self.html_tag_context = self.html_tag_context.as_ref().map(|_| Arc::default());
         // Error recovery can choose a different structure when reusing subtrees.
         // Keep the canonical fresh-parse result while code is syntactically broken.
         if !self.tree.root_node().has_error() {
@@ -121,6 +132,19 @@ impl SyntaxState {
             }
         }
         tree
+    }
+}
+
+fn edit_tree(tree: &mut Tree, record: &AppliedTransaction) {
+    for edit in &record.edits {
+        tree.edit(&InputEdit {
+            start_byte: edit.old_range.start,
+            old_end_byte: edit.old_range.end,
+            new_end_byte: edit.new_range.end,
+            start_position: Point::new(edit.start_position.row, edit.start_position.column),
+            old_end_position: Point::new(edit.old_end_position.row, edit.old_end_position.column),
+            new_end_position: Point::new(edit.new_end_position.row, edit.new_end_position.column),
+        });
     }
 }
 

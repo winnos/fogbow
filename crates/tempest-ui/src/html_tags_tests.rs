@@ -371,3 +371,69 @@ fn tag_mirror_and_emmet_tab_do_bounded_work_with_a_stale_tree(cx: &mut TestAppCo
         "mirror={mirror} emmet={emmet} bound={bound}"
     );
 }
+
+#[gpui::test]
+fn auto_close_does_bounded_work_with_a_stale_tree(cx: &mut TestAppContext) {
+    let lines: Vec<_> = (0..4_000)
+        .map(|index| format!("<div class=\"item-{index}\">Item {index}</div>\n"))
+        .collect();
+    let left = format!("<html><body>\n{}", lines[..2_000].concat());
+    let right = format!("{}</body></html>\n", lines[2_000..].concat());
+    let (_root, owner, mut v) = setup(cx, "a.html", &format!("{left}|{right}"));
+    let current = |v: &VisualTestContext| {
+        owner.read_with(v, |view, _| {
+            let doc = view.documents.active().unwrap();
+            doc.syntax.tree(doc.version).is_some()
+        })
+    };
+    assert!(current(&v));
+    input(&owner, &mut v, "<section");
+    assert!(!current(&v));
+    let before = tempest_syntax::parser_bytes_read();
+    input(&owner, &mut v, ">");
+    let bytes = tempest_syntax::parser_bytes_read() - before;
+    assert_edit(&owner, &v, &format!("{left}<section>|</section>{right}"));
+    v.simulate_keystrokes("cmd-z");
+    assert_edit(&owner, &v, &format!("{left}<section|{right}"));
+    const BOUND: usize = 2 * 32 * 1024;
+    eprintln!("auto-close parser bytes read: {bytes}, bound: {BOUND}");
+    assert!(
+        bytes <= BOUND,
+        "auto-close read {bytes} bytes, bound {BOUND}"
+    );
+}
+
+#[gpui::test]
+fn auto_close_fallback_with_a_far_partner_agrees_with_a_current_tree(cx: &mut TestAppContext) {
+    let siblings = "<span class='item'>Item</span>\n".repeat(2_300);
+    let left = format!("<div id='app'>\n{siblings}");
+    // A distant stray close makes the stale tree ineligible for the window.
+    let right = format!("{siblings}</aside></div>");
+    let marked = format!("{left}|{right}");
+    let mut stale_result = None;
+    for park in [false, true] {
+        let (_root, owner, mut v) = setup(cx, "a.html", &marked);
+        input(&owner, &mut v, "<div");
+        if park {
+            v.run_until_parked();
+        }
+        owner.read_with(&v, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!(doc.syntax.tree(doc.version).is_some(), park);
+        });
+        let before = tempest_syntax::parser_bytes_read();
+        input(&owner, &mut v, ">");
+        let bytes = tempest_syntax::parser_bytes_read() - before;
+        assert_edit(&owner, &v, &format!("{left}<div>|{right}"));
+        let result = state(&owner, &v);
+        if let Some(stale_result) = stale_result {
+            assert_eq!(result, stale_result);
+            break;
+        }
+        assert!(
+            bytes > 2 * 32 * 1024,
+            "the stale case must take the full parse"
+        );
+        stale_result = Some(result);
+    }
+}
