@@ -1284,3 +1284,13 @@ fn push_byte_file(
     }
     Ok(())
 }
+
+impl Sources {
+    pub(crate) fn open_version(&self, path: &Path) -> Option<u64> {
+        self.open.get(path).map(|source| source.version)
+    }
+
+    pub(crate) fn is_open(&self, path: &Path) -> bool {
+        self.open.contains_key(path)
+    }
+}

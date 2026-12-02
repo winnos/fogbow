@@ -821,3 +821,15 @@ fn snippet(chars: impl Iterator<Item = char>) -> String {
 #[cfg(test)]
 #[path = "refactor_preview_tests.rs"]
 mod refactor_preview_tests;
+
+#[cfg(test)]
+impl RefactorPreview {
+    pub(crate) fn test_model(&self) -> std::cell::Ref<'_, Preview> {
+        self.model.borrow()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_display_path(view: &Foundation, path: &Path) -> String {
+    display_path(view, path)
+}

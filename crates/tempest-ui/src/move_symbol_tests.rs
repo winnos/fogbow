@@ -212,6 +212,7 @@ fn refactor_this_lists_move_to_file_with_a_destination_hint_and_no_preview_reque
                     "Move File…",
                     "Copy File…",
                     "Introduce Field…",
+                    "Change Signature…",
                 ]
             );
             assert!(matches!(

@@ -60,7 +60,7 @@ pub fn signature_at(
     for node in std::iter::successors(Some(node), Node::parent) {
         let name = node.child_by_field_name("name");
         match node.kind() {
-            "function_signature" | "method_signature" | "abstract_method_signature" => {
+            "function_signature" => {
                 return Err(Refusal::Overload);
             }
             "function_declaration" | "generator_function_declaration" => {
@@ -78,7 +78,7 @@ pub fn signature_at(
                     return read(arrow, parent, name, name, Kind::Arrow, buffer);
                 }
             }
-            "method_definition" => {
+            "method_definition" | "method_signature" | "abstract_method_signature" => {
                 return read_method(tree, buffer, node);
             }
             "class_declaration" | "abstract_class_declaration" => {
@@ -123,7 +123,23 @@ fn read_method(tree: &TreeSnapshot, buffer: &Buffer, node: Node<'_>) -> Result<S
         .iter()
         .find(|member| member.range.start == node.start_byte())
         .ok_or(Refusal::NoDeclaration)?;
-    check_overload(node, name, buffer, "method_signature")?;
+    if shape
+        .members
+        .iter()
+        .filter(|other| {
+            other.kind == member.kind
+                && other.modifiers.is_static == member.modifiers.is_static
+                && other
+                    .name
+                    .as_ref()
+                    .zip(member.name.as_ref())
+                    .is_some_and(|(other, current)| other.text == current.text)
+        })
+        .count()
+        > 1
+    {
+        return Err(Refusal::Overload);
+    }
     let (kind, symbol) = match member.kind {
         MemberKind::Method => (Kind::Method, name),
         MemberKind::Constructor => {
@@ -406,7 +422,7 @@ fn inherited_constructor(tree: &TreeSnapshot, buffer: &Buffer, heritage: Node<'_
         return missing;
     };
     let Some(super_call) = &constructor.super_call else {
-        return Site::Ignore;
+        return Site::Unsafe("The subclass constructor needs a manual update.");
     };
     let Some(call) = node_at(tree, super_call.start).and_then(|node| {
         std::iter::successors(Some(node), Node::parent)

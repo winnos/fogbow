@@ -2,26 +2,49 @@
 use std::path::PathBuf;
 
 use gpui::{prelude::*, *};
-use tempest_syntax::call_sites::{Refusal, Signature, signature_at};
+use tempest_project::DocumentKey;
+use tempest_syntax::call_sites::{Kind, Refusal, Signature, invocation_at, signature_at};
 use tempest_text::{Buffer, SelectionSet};
+use tokio::sync::oneshot;
 
 use crate::{
     foundation::Foundation,
     owned_popup::Owned,
+    refactor::Origin,
     state::{
-        change_signature::{Cell, Column, Form},
+        change_signature::{
+            self, CAPPED, Cell, Column, Form, PROJECT_SOURCE, Rewrite, definition_source,
+            project_script, source_position,
+        },
         dialog::Dialog,
+        intention_bulb::Target,
         line_input::LineInput,
+        lsp::{Answer, DefinitionTarget, Query, SignatureQuery},
         popup::Popup,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Declaration {
     pub(crate) path: PathBuf,
     pub(crate) version: Option<u64>,
     pub(crate) signature: Signature,
+    pub(crate) before: Buffer,
+}
+
+impl Declaration {
+    fn same(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.version == other.version
+            && self.signature == other.signature
+            && self.before.serialize() == other.before.serialize()
+    }
+}
+
+enum Entry {
+    Declaration(Declaration),
+    Call(usize),
 }
 
 pub(crate) struct Session {
@@ -36,87 +59,132 @@ enum FormCommand {
     Up,
     Down,
     Cancel,
+    Accept,
 }
 
 impl Foundation {
     pub(crate) fn open_change_signature(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::refactor_gen::script_language;
-
         self.flush_pending_command(cx);
         self.break_edit_run();
-        let Some(doc) = self.documents.active() else {
+        self.sync_language_server(cx);
+        let Some(target) = self.intentions_target() else {
             return;
         };
-        let Some((key, buffer, selection)) = doc
-            .key()
-            .zip(doc.buffer.as_ref())
-            .zip(doc.selections.selections.first())
-            .map(|((key, buffer), selection)| (key, buffer, selection))
-        else {
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            self.change_signature_notice(PROJECT_SOURCE, cx);
             return;
         };
-        let path = key.path().to_owned();
-        if !crate::state::move_symbol::is_script(&path)
-            || self
-                .canonical_file_operation_root
-                .as_ref()
-                .is_none_or(|root| !path.starts_with(root))
-            || path
-                .components()
-                .any(|component| component.as_os_str() == "node_modules")
-        {
-            self.change_signature_notice(
-                "Change Signature requires a declaration in project source.",
-                cx,
-            );
+        let path = target.key.path().to_owned();
+        if !project_script(&path, &root) {
+            self.change_signature_notice(PROJECT_SOURCE, cx);
             return;
         }
-        let Some(language) = script_language(&path) else {
+        let doc = self.documents.get(target.document).unwrap();
+        let Some(buffer) = doc.buffer.as_ref().map(Buffer::snapshot) else {
             return;
         };
-        let tree = doc.syntax.tree(doc.version).cloned();
-        let buffer = buffer.snapshot();
-        let (id, version, byte) = (doc.id, doc.version, selection.head);
+        let prepared_tree = doc.syntax.tree(doc.version).cloned();
+        let (byte, version) = (target.selection.head, target.version);
         let generation = self.popup_generation;
-        let prepare = cx.background_spawn(async move {
-            let tree = tree
+        let prepare: Task<Result<Entry, Refusal>> = cx.background_spawn(async move {
+            let tree = prepared_tree
                 .or_else(|| crate::state::move_symbol::parse(&path, &buffer))
                 .ok_or(Refusal::NoDeclaration)?;
+            if let Some(byte) = invocation_at(&tree, byte) {
+                return Ok(Entry::Call(byte));
+            }
             let signature = signature_at(&tree, &buffer, byte)?;
-            let form = Form::from_signature(
-                &signature,
-                &buffer,
-                matches!(language.id, "typescript" | "tsx"),
-            );
-            Ok::<_, Refusal>((
-                Declaration {
-                    path,
-                    version: Some(version),
-                    signature,
-                },
-                form,
-            ))
+            Ok(Entry::Declaration(Declaration {
+                path,
+                version: Some(version),
+                signature,
+                before: buffer,
+            }))
         });
         cx.spawn_in(window, async move |owner, cx| {
-            let result = prepare.await;
+            let result = match prepare.await {
+                Ok(Entry::Declaration(declaration)) => Ok(declaration),
+                Ok(Entry::Call(byte)) => {
+                    let setup = owner
+                        .update_in(cx, |view, _, _| {
+                            if !view.signature_entry_is_live(&target, generation) {
+                                return None;
+                            }
+                            Some((
+                                view.intentions_request(&target, Query::Definitions { byte })?,
+                                view.refactor_sources().versions(),
+                            ))
+                        })
+                        .ok()
+                        .flatten();
+                    let Some((incoming, versions)) = setup else {
+                        return;
+                    };
+                    match signature_answer(incoming).await {
+                        Ok(Answer::Definitions(mut definitions)) if definitions.len() == 1 => {
+                            let definition = definitions.remove(0).target;
+                            let worker = owner
+                                .update_in(cx, |view, _, cx| {
+                                    if !view.signature_entry_is_live(&target, generation) {
+                                        return None;
+                                    }
+                                    let root = root.clone();
+                                    let sources =
+                                        view.refactor_sources().at_request(&versions, None);
+                                    Some(cx.background_spawn(async move {
+                                        let (before, signature, version) =
+                                            definition_source(&definition, &sources, &root)?;
+                                        Ok(Declaration {
+                                            path: definition.key.path().to_owned(),
+                                            version,
+                                            signature,
+                                            before,
+                                        })
+                                    }))
+                                })
+                                .ok()
+                                .flatten();
+                            let Some(worker) = worker else { return };
+                            worker.await
+                        }
+                        Ok(Answer::Definitions(definitions)) if definitions.len() > 1 => {
+                            Err(Refusal::Overload.to_string())
+                        }
+                        Ok(_) => Err(Refusal::NoDeclaration.to_string()),
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(error) => Err(error.to_string()),
+            };
             let _ = owner.update_in(cx, |view, window, cx| {
-                if view.popup_generation != generation
-                    || view
-                        .documents
-                        .active()
-                        .is_none_or(|doc| doc.id != id || doc.version != version)
-                {
+                if !view.signature_entry_is_live(&target, generation) {
                     return;
                 }
                 match result {
-                    Ok((declaration, form)) => {
-                        view.show_change_signature(Some(declaration), form, window, cx)
+                    Ok(declaration) => {
+                        let typescript = crate::refactor_gen::script_language(&declaration.path)
+                            .is_some_and(|language| matches!(language.id, "typescript" | "tsx"));
+                        let form = Form::from_signature(
+                            &declaration.signature,
+                            &declaration.before,
+                            typescript,
+                        );
+                        view.show_change_signature(Some(declaration), form, window, cx);
                     }
-                    Err(reason) => view.change_signature_notice(reason.to_string(), cx),
+                    Err(reason) => view.change_signature_notice(reason, cx),
                 }
             });
         })
         .detach();
+    }
+
+    fn signature_entry_is_live(&self, target: &Target, generation: u64) -> bool {
+        self.popup_generation == generation
+            && self.action_document_is_live(target)
+            && self
+                .documents
+                .active()
+                .is_some_and(|doc| doc.id == target.document && doc.version == target.version)
     }
 
     fn change_signature_notice(&mut self, reason: impl Into<String>, cx: &mut Context<Self>) {
@@ -139,7 +207,9 @@ impl Foundation {
                 .refactor_gen
                 .signature
                 .as_ref()
-                .is_some_and(|session| session.declaration == declaration)
+                .and_then(|session| session.declaration.as_ref())
+                .zip(declaration.as_ref())
+                .is_some_and(|(previous, next)| previous.same(next))
         {
             self.refactor_gen.signature = Some(Session { declaration, form });
         }
@@ -200,6 +270,7 @@ impl Foundation {
             "up" if key.modifiers.alt => self.signature_command(FormCommand::Up, window, cx),
             "down" if key.modifiers.alt => self.signature_command(FormCommand::Down, window, cx),
             "escape" => self.signature_command(FormCommand::Cancel, window, cx),
+            "enter" => self.signature_command(FormCommand::Accept, window, cx),
             _ => return false,
         }
         true
@@ -224,9 +295,171 @@ impl Foundation {
             FormCommand::Remove => form.remove(),
             FormCommand::Up => form.move_row(-1),
             FormCommand::Down => form.move_row(1),
+            FormCommand::Accept => {
+                self.accept_change_signature(window, cx);
+                return;
+            }
             FormCommand::Cancel => unreachable!(),
         }
         self.load_change_signature_cell(window, cx);
+    }
+
+    fn accept_change_signature(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.refactor_gen.signature.as_ref() else {
+            return;
+        };
+        if session.form.validate().is_err() {
+            return;
+        }
+        let Some(declaration) = session.declaration.clone() else {
+            return;
+        };
+        let form = session.form.clone();
+        if form.name
+            != Form::from_signature(&declaration.signature, &declaration.before, form.typescript)
+                .name
+        {
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        self.flush_pending_command(cx);
+        self.sync_language_server(cx);
+        let Some(target) = self.intentions_target() else {
+            self.change_signature_notice("TypeScript references are unavailable.", cx);
+            return;
+        };
+        let Some(connection) = self.lsp_status.connection.as_ref() else {
+            return;
+        };
+        let encoding = tempest_lsp::lifecycle::Encoding::Utf16;
+        let implementation_capability = connection.capabilities.implementation;
+        let key = match DocumentKey::new(&declaration.path) {
+            Ok(key) => key,
+            Err(error) => {
+                self.change_signature_notice(error.to_string(), cx);
+                return;
+            }
+        };
+        let byte = declaration.signature.symbol.start;
+        let position = source_position(
+            &declaration.before,
+            encoding,
+            byte,
+            declaration.version.is_none(),
+        );
+        let remote = DefinitionTarget {
+            key,
+            position,
+            encoding,
+        };
+        let same = remote.key == target.key && declaration.version == Some(target.version);
+        let references_query = if same {
+            Query::References { byte }
+        } else {
+            Query::SignatureSource {
+                target: remote.clone(),
+                operation: SignatureQuery::References,
+            }
+        };
+        let Some(references) = self.intentions_request(&target, references_query) else {
+            self.change_signature_notice("TypeScript references are unavailable.", cx);
+            return;
+        };
+        let implementations =
+            if implementation_capability && declaration.signature.kind == Kind::Method {
+                self.intentions_request(
+                    &target,
+                    if same {
+                        Query::Locations {
+                            kind: tempest_lsp::locations::Kind::Implementation,
+                            byte,
+                        }
+                    } else {
+                        Query::SignatureSource {
+                            target: remote,
+                            operation: SignatureQuery::Implementations,
+                        }
+                    },
+                )
+            } else {
+                None
+            };
+        let versions = self.refactor_sources().versions();
+        self.close_popup(window, cx);
+        let generation = self.popup_generation;
+        cx.spawn_in(window, async move |owner, cx| {
+            let replies: Result<_, String> = async {
+                let references = match signature_answer(references).await? {
+                    Answer::References { capped: true, .. } => return Err(CAPPED.into()),
+                    Answer::References { targets, .. } => targets,
+                    _ => return Err("TypeScript did not return references.".into()),
+                };
+                let implementations = if let Some(reply) = implementations {
+                    match signature_answer(reply).await? {
+                        Answer::Locations(targets) => targets,
+                        _ => return Err("TypeScript did not return method implementations.".into()),
+                    }
+                } else {
+                    Vec::new()
+                };
+                Ok((references, implementations))
+            }
+            .await;
+            let worker = owner
+                .update_in(cx, |view, _, cx| {
+                    if !view.signature_entry_is_live(&target, generation) {
+                        return None;
+                    }
+                    let (references, implementations) = match replies {
+                        Ok(replies) => replies,
+                        Err(error) => {
+                            view.change_signature_notice(error, cx);
+                            return None;
+                        }
+                    };
+                    let sources = view.refactor_sources().at_request(&versions, None);
+                    Some(cx.background_spawn(async move {
+                        change_signature::plan(
+                            Rewrite {
+                                path: &declaration.path,
+                                version: declaration.version,
+                                before: &declaration.before,
+                                signature: &declaration.signature,
+                                form: &form,
+                            },
+                            references,
+                            implementations,
+                            &sources,
+                            &root,
+                        )
+                    }))
+                })
+                .ok()
+                .flatten();
+            let Some(worker) = worker else { return };
+            let plan = worker.await;
+            let _ = owner.update_in(cx, |view, _, cx| {
+                if !view.signature_entry_is_live(&target, generation) {
+                    return;
+                }
+                match plan {
+                    Ok(plan) if !plan.files.is_empty() || !plan.conflicts.is_empty() => {
+                        view.refactor_gen.signature = None;
+                        let mut origin = Origin::new("Change Signature");
+                        origin.preview = true;
+                        view.start_refactor(plan, origin, cx);
+                    }
+                    Ok(_) => {
+                        view.refactor_gen.signature = None;
+                        view.change_signature_notice("The signature is unchanged.", cx);
+                    }
+                    Err(error) => view.change_signature_notice(error, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn render_change_signature(
@@ -387,6 +620,13 @@ impl Foundation {
                                     true,
                                     a,
                                     cx,
+                                ))
+                                .child(self.signature_button(
+                                    FormCommand::Accept,
+                                    "OK",
+                                    problem.is_none(),
+                                    a,
+                                    cx,
                                 )),
                         ),
                 )
@@ -416,6 +656,7 @@ impl Foundation {
     ) -> Stateful<Div> {
         let s = &a.scales;
         let c = &a.theme.color;
+        let primary = enabled && command == FormCommand::Accept;
         div()
             .id(label)
             .debug_selector(move || format!("change-signature-{label}"))
@@ -423,10 +664,17 @@ impl Foundation {
             .px(length(s.space.step_3))
             .rounded(length(s.radius.sm))
             .border(length(s.border.hairline))
-            .border_color(color(c.border_default))
+            .border_color(color(if primary {
+                c.accent_base
+            } else {
+                c.border_default
+            }))
             .flex()
             .items_center()
-            .text_color(color(if enabled {
+            .when(primary, |el| el.bg(color(c.accent_base)))
+            .text_color(color(if primary {
+                c.text_on_accent
+            } else if enabled {
                 c.text_primary
             } else {
                 c.text_disabled
@@ -505,4 +753,13 @@ fn signature_column(cell: Div, column: Column, a: &ThemeAdapter) -> Div {
         Column::Default => cell.w(length(metric.change_signature_column_default_width)),
         Column::CallValue => cell.flex_1(),
     }
+}
+
+async fn signature_answer(
+    incoming: oneshot::Receiver<Result<Answer, tempest_lsp::rpc::Error>>,
+) -> Result<Answer, String> {
+    incoming
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }

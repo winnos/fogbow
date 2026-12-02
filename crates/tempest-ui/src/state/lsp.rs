@@ -468,6 +468,15 @@ pub enum Query {
         path: PathBuf,
         position: tempest_lsp::sync::Position,
     },
+    SignatureSource {
+        target: DefinitionTarget,
+        operation: SignatureQuery,
+    },
+}
+
+pub enum SignatureQuery {
+    References,
+    Implementations,
 }
 #[derive(Debug)]
 pub struct HoverAnswer {
@@ -1689,6 +1698,46 @@ async fn request_at_version(
                 })
                 .collect(),
         ),
+        Query::SignatureSource { target, operation } => {
+            let path = target.key.path();
+            let position = target.position;
+            match operation {
+                SignatureQuery::References => {
+                    let locations =
+                        tempest_lsp::signature_edits::references(connection, path, position)
+                            .await?;
+                    let answered = std::time::Instant::now();
+                    let capped = locations.len() > USAGE_LIMIT;
+                    let targets = locations
+                        .into_iter()
+                        .take(USAGE_LIMIT)
+                        .map(|reference| UsageTarget {
+                            key: reference.key,
+                            range: reference.range,
+                            encoding: Encoding::Utf16,
+                        })
+                        .collect();
+                    Answer::References {
+                        targets,
+                        capped,
+                        answered,
+                    }
+                }
+                SignatureQuery::Implementations => Answer::Locations(
+                    tempest_lsp::signature_edits::implementations(connection, path, position)
+                        .await?
+                        .into_iter()
+                        .filter_map(|location| {
+                            Some(DefinitionTarget {
+                                key: uri_to_key(&location.uri).ok()?,
+                                position: location.range.start,
+                                encoding: Encoding::Utf16,
+                            })
+                        })
+                        .collect(),
+                ),
+            }
+        }
     })
 }
 

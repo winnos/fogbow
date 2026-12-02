@@ -233,3 +233,7 @@ mod tests {
         });
     }
 }
+
+pub(crate) fn from_locations(locations: &[Location]) -> Vec<Reference> {
+    bounded_unique(locations.iter())
+}

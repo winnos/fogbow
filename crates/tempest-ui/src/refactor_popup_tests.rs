@@ -259,6 +259,7 @@ fn ctrl_t_groups_scopes_and_requests_invoked_refactorings_only(cx: &mut TestAppC
                 "Move File…",
                 "Copy File…",
                 "Introduce Field…",
+                "Change Signature…",
             ]
         );
         assert!(work.bounds("refactor-picker-heading").is_some());
@@ -578,6 +579,7 @@ fn the_list_refresh_preserves_action_identity_and_leaves_a_vanished_selection_in
                 "Move File…",
                 "Copy File…",
                 "Introduce Field…",
+                "Change Signature…",
             ]
         );
         assert!(work.read(|view, _| !view.intentions.as_ref().unwrap().numbered()));

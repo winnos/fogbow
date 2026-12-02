@@ -65,6 +65,22 @@ fn with_typescript_project(
     no_implicit_override: bool,
     exercise: impl AsyncFnOnce(&Client<'_>, Documents),
 ) {
+    with_typescript_named_project(
+        "account.ts",
+        source,
+        additional_files,
+        no_implicit_override,
+        exercise,
+    );
+}
+
+fn with_typescript_named_project(
+    name: &str,
+    source: &str,
+    additional_files: &[(&str, &str)],
+    no_implicit_override: bool,
+    exercise: impl AsyncFnOnce(&Client<'_>, Documents),
+) {
     let fixture = pinned_typescript::Fixture::new(false);
     let root = fixture.0.path().canonicalize().unwrap();
     let log = root.join("lsp.jsonl");
@@ -81,7 +97,7 @@ fn with_typescript_project(
         .to_string(),
     )
     .unwrap();
-    let path = root.join("account.ts");
+    let path = root.join(name);
     fs::write(&path, source).unwrap();
     for (name, contents) in additional_files {
         fs::write(root.join(name), contents).unwrap();
@@ -624,4 +640,179 @@ fn introduce_field_renames_the_declaration_and_all_references_with_one_undo() {
             source
         );
     });
+}
+
+const PRICING: &str = include_str!("../../../fixtures/ts-sample/src/refactor-gen/pricing.ts");
+const PRICING_CALLERS: &str =
+    include_str!("../../../fixtures/ts-sample/src/refactor-gen/pricing-callers.ts");
+
+#[test]
+fn change_signature_reorders_unopened_calls_with_preview_conflicts_and_one_undo() {
+    use tempest_syntax::call_sites::signature_at;
+    use tempest_ui::state::{
+        change_signature::{Form, Param, Rewrite, plan},
+        refactor::{Preview, Row},
+    };
+
+    with_typescript_named_project(
+        "pricing.ts",
+        PRICING,
+        &[("pricing-callers.ts", PRICING_CALLERS)],
+        false,
+        async |client, mut documents| {
+            let path = client.key.path();
+            let callers = client.root.join("pricing-callers.ts");
+            let before = documents.active().unwrap().buffer.as_ref().unwrap();
+            let syntax = SyntaxState::new(language_for_path(path).unwrap(), before).unwrap();
+            let signature =
+                signature_at(&syntax.snapshot(), before, PRICING.find("total").unwrap()).unwrap();
+            let mut form = Form::from_signature(&signature, before, true);
+            form.rows.swap(0, 1);
+            form.rows.push(Param {
+                name: "tax".into(),
+                ty: "number".into(),
+                call_value: "0".into(),
+                ..Param::default()
+            });
+            let Answer::References {
+                targets,
+                capped: false,
+                ..
+            } = client
+                .request(Query::References {
+                    byte: signature.symbol.start,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("Expected a complete references answer");
+            };
+            assert!(targets.iter().any(|site| site.key.path() == callers));
+            let plan = plan(
+                Rewrite {
+                    path,
+                    version: Some(client.version),
+                    before,
+                    signature: &signature,
+                    form: &form,
+                },
+                targets,
+                Vec::new(),
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+            let preview = Preview::new(plan);
+            assert_eq!(documents.tabs.len(), 1);
+            assert_eq!(
+                preview
+                    .rows()
+                    .iter()
+                    .filter(|row| matches!(row, Row::File(_)))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                preview
+                    .rows()
+                    .iter()
+                    .filter(|row| matches!(row, Row::Conflict(_)))
+                    .count(),
+                2
+            );
+            let plan = preview.plan();
+            assert!(
+                plan.conflicts
+                    .iter()
+                    .all(|conflict| !conflict.blocking && conflict.path == callers)
+            );
+            assert!(
+                plan.conflicts
+                    .iter()
+                    .any(|conflict| conflict.reason.contains("spread"))
+            );
+            assert!(
+                plan.conflicts
+                    .iter()
+                    .any(|conflict| conflict.reason.contains(".call"))
+            );
+            assert_eq!(fs::read_to_string(&callers).unwrap(), PRICING_CALLERS);
+            let mut history = WorkspaceHistory::default();
+            history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+            assert!(
+                fs::read_to_string(path)
+                    .unwrap()
+                    .contains("total(quantity: number, price: number, tax: number)")
+            );
+            let updated = fs::read_to_string(&callers).unwrap();
+            assert!(updated.contains("total(3, 12, 0)"));
+            assert!(updated.contains("total(24, 5, 0)"));
+            assert!(updated.contains("total(...tuple)"));
+            assert!(updated.contains("total.call(null, 10, 2)"));
+            assert!(
+                history
+                    .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(fs::read(path).unwrap(), PRICING.as_bytes());
+            assert_eq!(fs::read(&callers).unwrap(), PRICING_CALLERS.as_bytes());
+            assert_eq!(
+                documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize(),
+                PRICING
+            );
+        },
+    );
+}
+
+#[test]
+fn change_signature_finds_all_references_from_an_unopened_declaration() {
+    use tempest_ui::state::lsp::SignatureQuery;
+
+    with_typescript_named_project(
+        "pricing-callers.ts",
+        PRICING_CALLERS,
+        &[("pricing.ts", PRICING)],
+        false,
+        async |client, documents| {
+            let byte = PRICING_CALLERS.find("total(12").unwrap();
+            let Answer::Definitions(definitions) =
+                client.request(Query::Definitions { byte }).await.unwrap()
+            else {
+                panic!("Expected a definition for the call");
+            };
+            let [definition] = definitions.as_slice() else {
+                panic!("Expected one declaration");
+            };
+            assert_eq!(documents.tabs.len(), 1);
+            assert_eq!(definition.target.key.path(), client.root.join("pricing.ts"));
+            let Answer::References {
+                targets,
+                capped: false,
+                ..
+            } = client
+                .request(Query::SignatureSource {
+                    target: definition.target.clone(),
+                    operation: SignatureQuery::References,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("Expected a complete reference answer from the unopened declaration");
+            };
+            assert!(
+                targets
+                    .iter()
+                    .filter(|site| &site.key == client.key)
+                    .count()
+                    >= 4
+            );
+        },
+    );
 }
