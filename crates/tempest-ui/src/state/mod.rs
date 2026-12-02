@@ -243,3 +243,5 @@ pub mod tailwind_unknown;
 pub(crate) mod stylelint;
 
 pub(crate) mod html_tags;
+
+pub(crate) mod browser_debug;

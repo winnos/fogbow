@@ -27,6 +27,7 @@ pub enum Phase {
     Running,
     Stopped,
     Ending,
+    WaitingForDevServer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,6 +465,14 @@ impl DebugController {
 
     pub fn launch_id(&self) -> u64 {
         self.launch_id
+    }
+
+    pub(crate) fn wait_for_dev_server(&mut self) {
+        debug_assert!(!self.live());
+        self.launch_id += 1;
+        self.phase = Phase::WaitingForDevServer;
+        self.launch = None;
+        self.failure = None;
     }
 
     pub fn launch(&mut self, mut request: LaunchRequest) -> Vec<DebugCommand> {
@@ -1028,7 +1037,10 @@ impl DebugController {
 
     pub fn can(&self, action: DebugAction) -> bool {
         match action {
-            DebugAction::Restart | DebugAction::Stop => self.live() && self.phase != Phase::Ending,
+            DebugAction::Restart => {
+                self.live() && !matches!(self.phase, Phase::Ending | Phase::WaitingForDevServer)
+            }
+            DebugAction::Stop => self.live() && self.phase != Phase::Ending,
             DebugAction::Detach => self.attached() && self.can(DebugAction::Stop),
             DebugAction::Pause => self.phase == Phase::Running && self.running_thread().is_some(),
             _ => {
@@ -1287,6 +1299,7 @@ impl DebugController {
         match self.phase {
             Phase::Idle | Phase::Ending => Err("No debug session"),
             Phase::Starting => Err("Starting…"),
+            Phase::WaitingForDevServer => Err("Waiting for the dev server"),
             Phase::Stopped => self
                 .evaluation_frame()
                 .map(|(ticket, frame)| (ticket, Some(frame)))

@@ -34,6 +34,7 @@ use crate::{
     run::node_command,
     state::{
         actions::ActionId,
+        browser_debug::{PendingBrowserDebug, Poll as BeforeLaunchPoll, URL_WAIT},
         debug::{
             BrowserLaunch, BrowserLaunchRequest, DebugAction, DebugCommand, DebugController,
             DebugReply, EvaluatePurpose, FrameSelection, LaunchKind, LaunchRequest, Ticket,
@@ -43,6 +44,7 @@ use crate::{
         evaluate::Evaluation,
         hover::WordKey,
         run_configs::Invalid,
+        runs::{Identity, RunId, State as RunState},
     },
 };
 
@@ -75,6 +77,8 @@ pub(crate) struct Host {
     canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
     configuration: Option<Availability<(PathBuf, Target)>>,
+    pending_browser: Option<PendingBrowserDebug>,
+    pending_browser_timer: Option<Task<()>>,
     lookup_ticket: u64,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
@@ -320,6 +324,13 @@ impl Foundation {
                         && this.run_configs.selected() == Some(&entry)
                         && this.debug_start_disabled_reason().is_none()
                     {
+                        if let Target::JavaScriptDebug(config) = &entry.target
+                            && let Some(dependency) = &config.before_launch
+                            && let LaunchKind::Browser(browser) = &target
+                        {
+                            this.debug_before_launch(dependency, browser.clone(), window, cx);
+                            return;
+                        }
                         let request = LaunchRequest {
                             name: match &target {
                                 LaunchKind::Browser(browser) => browser.name(),
@@ -338,6 +349,117 @@ impl Foundation {
             }
         })
         .detach();
+    }
+
+    fn debug_before_launch(
+        &mut self,
+        name: &str,
+        mut browser: BrowserLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dependency) = self
+            .run_configs
+            .saved
+            .iter()
+            .find(|entry| entry.name == name && !matches!(entry.target, Target::JavaScriptDebug(_)))
+            .cloned()
+        else {
+            return;
+        };
+        let identity = Identity::Saved(dependency.name);
+        let existing = self
+            .runs
+            .model
+            .entries()
+            .iter()
+            .find(|run| run.identity == identity && run.state.can_stop())
+            .map(|run| run.id);
+        let Some(run) =
+            existing.or_else(|| self.start_run(identity, name, dependency.target, window, cx))
+        else {
+            return;
+        };
+        let own_url = match &mut browser.request {
+            BrowserLaunchRequest::Launch { url } | BrowserLaunchRequest::Attach { url, .. } => {
+                url.take()
+            }
+        };
+        let deadline = cx.background_executor().now() + URL_WAIT;
+        self.debug.pending_browser = Some(PendingBrowserDebug {
+            run,
+            name: name.to_owned(),
+            launch: browser,
+            own_url,
+            deadline,
+        });
+        self.debug.controller.wait_for_dev_server();
+        self.clear_menu(cx);
+        self.debug.tab = crate::debug_panel::DebugTab::Debugger;
+        self.show_tool_window(ToolWindowId::Debug, window, cx);
+        let timer = cx
+            .background_executor()
+            .timer(deadline.saturating_duration_since(cx.background_executor().now()));
+        self.debug.pending_browser_timer = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| this.poll_before_launch(run, cx));
+        }));
+        self.poll_before_launch(run, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn poll_before_launch(&mut self, id: RunId, cx: &mut Context<Self>) {
+        let Some(pending) = self
+            .debug
+            .pending_browser
+            .as_ref()
+            .filter(|pending| pending.run == id)
+        else {
+            return;
+        };
+        let run = self.runs.model.get(id);
+        let poll = pending.poll(
+            run.and_then(|run| run.url.as_deref()),
+            run.map_or(&RunState::Stopped, |run| &run.state),
+            cx.background_executor().now(),
+        );
+        if poll == BeforeLaunchPoll::Waiting {
+            return;
+        }
+        let pending = self.debug.pending_browser.take().unwrap();
+        self.debug.pending_browser_timer = None;
+        if let BeforeLaunchPoll::Ready(url) = poll {
+            self.debug.controller.event(&SessionEvent::Ended {
+                reason: EndReason::Disconnected,
+            });
+            if let Some(root) = self.project_root.clone()
+                && self.debug_start_disabled_reason().is_none()
+            {
+                let mut browser = pending.launch;
+                match &mut browser.request {
+                    BrowserLaunchRequest::Launch { url: target }
+                    | BrowserLaunchRequest::Attach { url: target, .. } => {
+                        *target = Some(url);
+                    }
+                }
+                let request = LaunchRequest {
+                    name: browser.name(),
+                    root: root.clone(),
+                    target: LaunchKind::Browser(browser),
+                    args: Vec::new(),
+                    cwd: root,
+                    breakpoints: self.breakpoint_requests(),
+                    exception_filters: Vec::new(),
+                };
+                let commands = self.debug.controller.launch(request);
+                self.send_debug_commands(commands, cx);
+            }
+        } else if let BeforeLaunchPoll::Failed(message) = poll {
+            self.debug
+                .controller
+                .reply(DebugReply::StartFailed(message));
+        }
+        cx.notify();
     }
 
     pub(crate) fn start_debug(
@@ -429,6 +551,13 @@ impl Foundation {
     pub(crate) fn debug_act(&mut self, action: DebugAction) {
         if action == DebugAction::Stop {
             self.debug.next_lookup_ticket();
+            if self.debug.pending_browser.take().is_some() {
+                self.debug.pending_browser_timer = None;
+                self.debug.controller.event(&SessionEvent::Ended {
+                    reason: EndReason::Disconnected,
+                });
+                return;
+            }
         }
         let commands = self.debug.controller.act(action);
         if !commands.is_empty() && action != DebugAction::Pause {
@@ -804,6 +933,8 @@ impl Host {
             canonical_pause: None,
             worker: None,
             configuration: None,
+            pending_browser: None,
+            pending_browser_timer: None,
             lookup_ticket: 0,
             #[cfg(test)]
             spawn_worker: false,
@@ -834,6 +965,12 @@ impl Host {
     pub(crate) fn next_lookup_ticket(&mut self) -> u64 {
         self.lookup_ticket += 1;
         self.lookup_ticket
+    }
+
+    pub(crate) fn before_launch_status(&self) -> Option<String> {
+        self.pending_browser
+            .as_ref()
+            .map(PendingBrowserDebug::status)
     }
 
     pub(crate) fn request_console_completion(&mut self) {

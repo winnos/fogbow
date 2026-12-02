@@ -395,6 +395,7 @@ impl Foundation {
             cx.background_spawn(exit.clone()).detach();
             self.runs.closed.push(exit);
         }
+        self.poll_before_launch(id, cx);
         cx.notify();
     }
 
@@ -497,6 +498,7 @@ impl Foundation {
                     return;
                 }
                 run.url.get_or_insert(url);
+                self.poll_before_launch(id, cx);
             }
             Update::Finished(state) => {
                 let finished = crate::run_hooks::finish_state(run, &state);
@@ -508,9 +510,15 @@ impl Foundation {
                     self.spawn_run(id, cx);
                     return;
                 }
+                self.poll_before_launch(id, cx);
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_run_url(&mut self, id: RunId, url: String, cx: &mut Context<Self>) {
+        self.update_run(id, Update::Url(url), cx);
     }
 }
 
