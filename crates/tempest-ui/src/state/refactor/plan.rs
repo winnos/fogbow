@@ -271,6 +271,10 @@ impl Sources {
             .collect();
         self
     }
+
+    pub(crate) fn stale_paths(&self) -> impl Iterator<Item = &Path> {
+        self.stale.iter().map(PathBuf::as_path)
+    }
 }
 
 impl EditPlan {

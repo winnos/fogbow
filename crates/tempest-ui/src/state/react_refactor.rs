@@ -602,6 +602,89 @@ mod tests {
         );
         assert!(component.contains("itemKey: any;"));
     }
+
+    #[test]
+    fn to_class_refuses_references_that_predate_a_new_open_caller() {
+        use crate::state::documents::Documents;
+        use tempest_lsp::{
+            lifecycle::Encoding,
+            sync::{Position, Range},
+        };
+        use tempest_project::{DocumentKey, open_file};
+        use tempest_text::{EditKind, SelectionSet, Transaction};
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let view = root.join("view.tsx");
+        let caller = root.join("caller.ts");
+        let source = "export function View() { return <span />; }\n";
+        let mut documents = Documents::default();
+        let mut open = |path: &Path, text| {
+            std::fs::write(path, text).unwrap();
+            let id = documents.request_open(path.to_owned(), None).unwrap().id;
+            documents.complete_open(id, Ok(open_file(path).unwrap()));
+            id
+        };
+        let view_id = open(&view, source);
+        let caller_id = open(&caller, "export const other = 1;\n");
+        let sources = Sources::capture(&documents, |_| None);
+        let before = sources.versions();
+        let byte = source.find("View").unwrap();
+        let prepare = || {
+            Conversion::ToClass
+                .prepare(
+                    &view,
+                    sources.open_version(&view).unwrap(),
+                    byte,
+                    &sources,
+                    &root,
+                )
+                .unwrap()
+        };
+        let references = vec![UsageTarget {
+            key: DocumentKey::new(&view).unwrap(),
+            range: Range {
+                start: Position {
+                    line: 0,
+                    character: byte,
+                },
+                end: Position {
+                    line: 0,
+                    character: byte + 4,
+                },
+            },
+            encoding: Encoding::Utf16,
+        }];
+        assert!(
+            prepare()
+                .finish(Some((references.clone(), &sources)))
+                .is_ok()
+        );
+
+        let caller = documents.get_mut(caller_id).unwrap();
+        let replacement = "import { View } from './view';\nView();\n";
+        let transaction = Transaction::new(
+            vec![Change::new(
+                0..caller.buffer.as_ref().unwrap().len_bytes(),
+                replacement,
+            )],
+            caller.selections.clone(),
+            SelectionSet::caret(replacement.len()),
+        );
+        caller
+            .apply(&transaction, EditKind::Isolated, std::time::Duration::ZERO)
+            .unwrap();
+        assert_eq!(
+            documents.get(view_id).unwrap().version,
+            sources.open_version(&view).unwrap()
+        );
+        let current = Sources::capture(&documents, |_| None).at_request(&before, None);
+        let reason = prepare().finish(Some((references, &current))).unwrap_err();
+        assert!(
+            reason.contains("files changed while checking; try again"),
+            "{reason}"
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -650,6 +733,9 @@ fn check_component_uses(
     sources: &Sources,
     root: &Path,
 ) -> Result<(), String> {
+    if sources.stale_paths().any(super::move_symbol::is_script) {
+        return Err("The files changed while checking; try again.".into());
+    }
     let root = root.canonicalize().map_err(|_| REFERENCES_UNAVAILABLE)?;
     let mut files = BTreeMap::<_, Vec<_>>::new();
     for reference in references {
