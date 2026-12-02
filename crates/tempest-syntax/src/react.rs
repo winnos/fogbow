@@ -339,6 +339,7 @@ fn is_call_receiver(mut node: Node<'_>) -> bool {
     while let Some(parent) = node.parent() {
         match parent.kind() {
             "parenthesized_expression"
+            | "instantiation_expression"
             | "non_null_expression"
             | "as_expression"
             | "satisfies_expression" => node = parent,
@@ -1107,6 +1108,28 @@ mod tests {
                     "{source}: {reasons:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn react_extraction_refuses_calls_with_typescript_wrapped_receivers() {
+        for call in [
+            "(props.getLabel<string>)()",
+            "props.getLabel!()",
+            "(props.getLabel as () => string)()",
+            "(props.getLabel satisfies (() => string))()",
+            "((props.getLabel<string>)!)()",
+        ] {
+            let jsx = format!("<span>{{{call}}}</span>");
+            let source =
+                format!("function View(props: {{ getLabel<T>(): string }}) {{ return {jsx}; }}");
+            let (tree, buffer) = parse(&source);
+            assert!(!tree.0.root_node().has_error(), "{source}");
+            let result = extraction(&tree, &buffer, range(&source, &jsx));
+            assert!(
+                matches!(&result, Err(reasons) if reasons.iter().any(|reason| reason.0.contains("receiver"))),
+                "{call}: {result:?}"
+            );
         }
     }
 
