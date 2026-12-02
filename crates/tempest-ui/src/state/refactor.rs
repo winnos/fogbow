@@ -16,3 +16,5 @@ pub use preview::{Preview, PreviewDiff, Row};
 
 #[cfg(test)]
 mod tests;
+
+pub use plan::resolve_byte_files_with;

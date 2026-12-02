@@ -1182,3 +1182,105 @@ impl EditPlan {
         }
     }
 }
+
+/// Read each target once and compute edits against the buffer the coordinator
+/// stamps. All edits returned for a file use coordinates in that same buffer.
+pub fn resolve_byte_files_with(
+    paths: impl IntoIterator<Item = (PathBuf, Option<u64>)>,
+    creates: Vec<(PathBuf, String)>,
+    sources: &Sources,
+    root: &Path,
+    mut changes_for: impl FnMut(&Path, &Buffer) -> Result<Vec<Change>, PlanError>,
+) -> Result<EditPlan, PlanError> {
+    let mut plan = EditPlan::empty("Refactor", EditSource::Inline, root)?;
+    let mut seen = HashSet::new();
+    let (mut count, mut bytes) = (creates.len(), 0usize);
+    for (path, version) in paths {
+        let checked = match checked_path(&plan.root, &path) {
+            Ok(path) => path,
+            Err(error) => {
+                plan.conflicts.push(Conflict::blocking(&path, error));
+                continue;
+            }
+        };
+        check_version(sources, &checked, None)?;
+        if version.is_some_and(|version| {
+            sources
+                .open
+                .get(&checked)
+                .is_none_or(|open| open.version != version)
+        }) {
+            return Err(PlanError::Stale(checked));
+        }
+        if !seen.insert(checked.clone()) {
+            continue;
+        }
+        let file = match load(&checked, false, sources, MAX_BYTES - bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                plan.conflicts.push(Conflict::blocking(&checked, error));
+                continue;
+            }
+        };
+        bytes = bytes.saturating_add(file.snapshot_bytes());
+        check_budget(count, bytes)?;
+        let changes = changes_for(&checked, &file.before)?;
+        push_byte_file(&mut plan, file, changes, &mut count, &mut bytes)?;
+    }
+    for (path, content) in creates {
+        let operation = FsOp::Create { path };
+        if let Err(conflict) = plan.push_op(operation) {
+            plan.conflicts.push(conflict);
+            continue;
+        }
+        let (path, _) = plan.ops.last().unwrap().paths();
+        if seen.contains(path) {
+            plan.conflicts
+                .push(Conflict::blocking(path, "File is also an edit target"));
+            plan.ops.pop();
+            continue;
+        }
+        let file = match load(path, true, sources, MAX_BYTES - bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                plan.conflicts.push(Conflict::blocking(path, error));
+                plan.ops.pop();
+                continue;
+            }
+        };
+        let changes = if content.is_empty() {
+            Vec::new()
+        } else {
+            vec![Change::new(0..0, content)]
+        };
+        push_byte_file(&mut plan, file, changes, &mut count, &mut bytes)?;
+    }
+    Ok(plan)
+}
+
+fn push_byte_file(
+    plan: &mut EditPlan,
+    file: FilePlan,
+    changes: Vec<Change>,
+    count: &mut usize,
+    bytes: &mut usize,
+) -> Result<(), PlanError> {
+    *count = count.saturating_add(changes.len());
+    for change in &changes {
+        *bytes = bytes.saturating_add(change.text().len());
+    }
+    check_budget(*count, *bytes)?;
+    if changes.iter().any(|change| {
+        change.range.start > change.range.end
+            || !grapheme_boundary(&file.before, change.range.start)
+            || !grapheme_boundary(&file.before, change.range.end)
+    }) {
+        return Err(PlanError::InvalidRange(file.key.path().to_owned()));
+    }
+    let mut composer = Composition::new(file);
+    composer.add(changes.into_iter().map(|change| (change, None)).collect())?;
+    if !composer.file.changes.is_empty() {
+        plan.files.push(composer.file);
+    }
+    Ok(())
+}

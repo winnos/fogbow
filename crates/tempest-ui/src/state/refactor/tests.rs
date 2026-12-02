@@ -1380,3 +1380,94 @@ fn annotated_resource_requires_confirmation_before_the_public_apply_path() {
     Application::apply(preview.confirm_resource_changes(), &mut documents, NOW).unwrap();
     assert!(!old.exists() && new.exists() && created.exists());
 }
+
+#[test]
+fn byte_file_planner_calls_each_snapshot_once_and_plans_creation_with_content() {
+    let project = Project::new();
+    let one = project.write("open.ts", "Disk");
+    let two = project.write("unopened.ts", "Offline");
+    let created = project.root.join("created.ts");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &one);
+    change_open(&mut documents, id, "Open draft");
+    let version = documents.get(id).unwrap().version;
+    let sources = Sources::capture(&documents, |_| None);
+    let mut visits = Vec::new();
+    let plan = resolve_byte_files_with(
+        [
+            (one.clone(), Some(version)),
+            (two.clone(), None),
+            (two.clone(), None),
+        ],
+        vec![(created.clone(), "export const value = 1;\n".into())],
+        &sources,
+        &project.root,
+        |path, before| {
+            visits.push((path.to_owned(), before.serialize()));
+            Ok(vec![Change::new(0..1, "_")])
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        visits,
+        [
+            (one.clone(), "Open draft".into()),
+            (two.clone(), "Offline".into())
+        ]
+    );
+    assert!(
+        matches!(plan.files[0].target, Target::Open { id: target, version: before } if target == id && before == version)
+    );
+    assert!(matches!(plan.files[1].target, Target::Disk { .. }));
+    assert_eq!(
+        plan.ops,
+        [FsOp::Create {
+            path: created.clone()
+        }]
+    );
+    assert_eq!(plan.files[2].key, FileKey::Created(created.clone()));
+    assert_eq!(
+        plan.files[2].changes,
+        [Change::new(0..0, "export const value = 1;\n")]
+    );
+    assert!(!created.exists());
+}
+
+#[test]
+fn byte_file_planner_refuses_a_stale_open_version_before_running_the_callback() {
+    let project = Project::new();
+    let path = project.write("open.ts", "const value = 1;");
+    let mut documents = Documents::default();
+    let id = open(&mut documents, &path);
+    let version = documents.get(id).unwrap().version;
+    change_open(&mut documents, id, "const value = 2;");
+    let sources = Sources::capture(&documents, |_| None);
+    assert_eq!(
+        resolve_byte_files_with(
+            [(path.clone(), Some(version))],
+            Vec::new(),
+            &sources,
+            &project.root,
+            |_, _| panic!("A stale snapshot must never reach the callback"),
+        )
+        .unwrap_err(),
+        PlanError::Stale(path),
+    );
+}
+
+#[test]
+fn byte_file_planner_refuses_overlapping_changes_in_one_snapshot() {
+    let project = Project::new();
+    let path = project.write("overlap.ts", "const value = 1;");
+    assert_eq!(
+        resolve_byte_files_with(
+            [(path.clone(), None)],
+            Vec::new(),
+            &Sources::default(),
+            &project.root,
+            |_, _| Ok(vec![Change::new(0..5, "let"), Change::new(4..8, "var")]),
+        )
+        .unwrap_err(),
+        PlanError::Overlap(path),
+    );
+}
