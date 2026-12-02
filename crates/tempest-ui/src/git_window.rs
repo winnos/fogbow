@@ -99,6 +99,7 @@ impl Foundation {
         if self.git.window.select(tab, self.git.history.tab.is_some()) {
             self.show_tool_window(ToolWindowId::Git, window, cx);
             self.load_git_log(cx);
+            self.sync_git_history_visibility(cx);
         }
     }
 

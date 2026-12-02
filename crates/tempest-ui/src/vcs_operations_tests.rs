@@ -309,3 +309,23 @@ fn the_popup_scenes_reach_ready(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn cancelling_pull_reaps_a_running_merge_hook(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("README.md", "base\n");
+    fixture.bare_remote();
+    fixture.git(&["push", "-u", "origin", "main"]);
+    fixture.git(&["switch", "-c", "advance"]);
+    fixture.commit_file("README.md", "upstream\n");
+    fixture.git(&["push", "origin", "HEAD:main"]);
+    fixture.git(&["switch", "main"]);
+    let hook = fixture.sleeping_hook("post-merge");
+    let mut work = Workbench::new(&fixture, cx);
+    work.update(|view, _, cx| view.start_vcs_sync(SyncOperation::Pull, cx));
+    let socket = hook.wait_until_running();
+    work.draw();
+    work.update(|view, _, cx| view.request_cancel_vcs_sync(cx));
+    work.drain_git();
+    crate::git_test_support::assert_hook_stopped(socket, "cancelling Pull");
+}

@@ -57,6 +57,7 @@ pub use conflict::{ConflictSides, Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
+pub use history::RangeHistoryStart;
 pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
 pub use merge::MergeMode;

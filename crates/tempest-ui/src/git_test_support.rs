@@ -94,11 +94,19 @@ impl Fixture {
     }
 
     pub(crate) fn sleeping_hook(&self, name: &str) -> HeldHook {
+        self.held_hook(name, "")
+    }
+
+    pub(crate) fn sleeping_hook_ignoring_term(&self, name: &str) -> HeldHook {
+        self.held_hook(name, "trap '' TERM\n")
+    }
+
+    fn held_hook(&self, name: &str, setup: &str) -> HeldHook {
         let socket = self.root.with_file_name("hook.sock");
         let receiver = UnixListener::bind(&socket).unwrap();
         install_script(
             &self.root.join(".git/hooks").join(name),
-            &format!("exec /usr/bin/nc -d -U {}", quote(&socket)),
+            &format!("{setup}exec /usr/bin/nc -d -U {}", quote(&socket)),
         );
         HeldHook(receiver)
     }

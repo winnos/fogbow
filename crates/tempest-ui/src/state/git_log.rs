@@ -253,6 +253,7 @@ pub struct GraphCell {
     pub incoming: Vec<HalfEdge>,
     pub outgoing: Vec<HalfEdge>,
     pub dot: Option<u16>,
+    pub overflow: bool,
     pub width: u16,
 }
 
@@ -286,7 +287,8 @@ pub fn graph_cell(previous: Option<&GraphRow>, row: &GraphRow, cap: u16) -> Grap
             .filter(visible)
             .map(|edge| half(edge, edge.from))
             .collect(),
-        dot: (row.lane < cap && row.width > 0).then_some(row.lane),
+        dot: (cap > 0 && row.width > 0).then(|| row.lane.min(cap - 1)),
+        overflow: row.lane >= cap,
         width: row.width.max(previous.map_or(0, |row| row.width)).min(cap),
     }
 }
@@ -470,7 +472,8 @@ pub(crate) mod tests {
         });
         let cell = graph_cell(None, &row, 8);
         assert_eq!(cell.width, 8);
-        assert_eq!(cell.dot, None);
+        assert_eq!(cell.dot, Some(7));
+        assert!(cell.overflow);
         assert_eq!(cell.outgoing.len(), 1);
     }
 

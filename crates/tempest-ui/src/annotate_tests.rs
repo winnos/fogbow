@@ -853,3 +853,40 @@ fn power_save_does_not_rerun_blame_on_a_head_change_until_it_ends(cx: &mut TestA
         );
     });
 }
+
+#[gpui::test]
+fn context_click_below_annotations_keeps_the_selection(cx: &mut TestAppContext) {
+    let (_fixture, mut work) = opened(cx, "export const a = 1;\nexport const b = 2;\n");
+    work.toggle();
+    let (strip, ..) = work.paint().bounds.unwrap();
+    let at = strip.center();
+    for (button, control) in [(MouseButton::Right, false), (MouseButton::Left, true)] {
+        let selection = tempest_text::Selection {
+            anchor: 22,
+            head: 29,
+        };
+        work.update(|view, _, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.selections.selections = vec![selection];
+            cx.notify();
+        });
+        work.paint();
+        let modifiers = Modifiers {
+            control,
+            ..Modifiers::default()
+        };
+        work.visual.simulate_mouse_down(at, button, modifiers);
+        work.visual.simulate_mouse_up(at, button, modifiers);
+        work.read(|view| {
+            assert!(view.editor_menu_visible());
+            assert_eq!(
+                view.documents.active().unwrap().selections.selections,
+                [selection]
+            );
+        });
+        work.update(|view, _, cx| view.clear_menu(cx));
+    }
+}

@@ -1010,3 +1010,43 @@ fn shutdown_waits_for_in_flight_reads(cx: &mut TestAppContext) {
     let exit = reaped.try_recv().unwrap();
     assert_eq!(exit.now_or_never(), Some(()));
 }
+
+#[gpui::test]
+fn shutdown_reaps_a_status_snapshot_held_in_fsmonitor(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("file.txt", "initial");
+    let owner = mount(&fixture, cx);
+    let hook = fixture.sleeping_hook("fsmonitor");
+    fixture.git(&["config", "core.fsmonitor", ".git/hooks/fsmonitor"]);
+    owner.read_with(cx, |view, _| view.request_git_status());
+    let socket = hook.wait_until_running();
+    let exit = owner.update(cx, |view, _| view.shutdown_git().unwrap());
+    futures::executor::block_on(exit);
+    crate::git_test_support::assert_hook_stopped(socket, "Git shutdown");
+}
+
+#[gpui::test]
+fn shutdown_waits_for_sigkill_when_a_git_write_ignores_sigterm(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("file.txt", "initial");
+    fs::write(fixture.root.join("file.txt"), "changed").unwrap();
+    let owner = mount(&fixture, cx);
+    let hook = fixture.sleeping_hook_ignoring_term("reference-transaction");
+    owner.update(cx, |view, _| {
+        assert!(view.git_write(
+            "Creating stash…",
+            true,
+            |repo, _, cancel| repo.stash_push_cancellable("test", Default::default(), cancel),
+            |_, _, _| {},
+        ));
+    });
+    let mut socket = hook.wait_until_running();
+    let (worker, exit) = owner.update(cx, |view, _| {
+        let worker = view.git.session.as_ref().unwrap().worker_exit();
+        (worker, view.shutdown_git().unwrap())
+    });
+    futures::executor::block_on(exit);
+    use futures::FutureExt as _;
+    assert_eq!(worker.now_or_never(), Some(Ok(())), "worker still reaping");
+    assert_eq!(socket.read(&mut [0]).unwrap(), 0, "the Git hook survived");
+}

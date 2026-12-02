@@ -553,3 +553,24 @@ fn an_unfiltered_log_filtered_equals_log() {
         repo.log_more(&cursor, 2).unwrap()
     );
 }
+
+#[test]
+fn author_and_text_filters_fold_accented_case() {
+    let f = Fixture::new();
+    f.git(&["config", "user.name", "-ÁNH"]);
+    commit(&f, "file", "-ÁNH", 1);
+    f.git(&["config", "user.name", "Another Author"]);
+    commit(&f, "file", "-ANH", 2);
+    for filter in [
+        LogFilter {
+            author: Some("-ánh".into()),
+            ..LogFilter::default()
+        },
+        LogFilter {
+            text: Some("-ánh".into()),
+            ..LogFilter::default()
+        },
+    ] {
+        assert_eq!(subjects(&filtered_page(&f, filter)), ["-ÁNH"]);
+    }
+}

@@ -598,7 +598,7 @@ impl Repository {
         if self.is_ancestor(&after, "HEAD")? {
             return Ok(UpdateOutcome::UpToDate);
         }
-        if let Some(reason) = self.integration_block(integrate)? {
+        if let Some(reason) = self.integration_block(integrate, cancel)? {
             return Ok(UpdateOutcome::Blocked { reason });
         }
         if cancel.is_cancelled() {
@@ -613,7 +613,7 @@ impl Repository {
                     .or_else(|| reference.strip_prefix("refs/heads/"))
                     .unwrap_or(reference);
                 let message = format!("Merge remote-tracking branch '{short}'");
-                self.merge_upstream(&after, &message)
+                self.merge_upstream(&after, &message, cancel)
             }
             (Integrate::Rebase, Some(base)) => self.rebase(base, Some(&after), None),
             (Integrate::Rebase, None) => self.rebase(&after, None, None),
@@ -627,9 +627,14 @@ impl Repository {
             SequenceOutcome::Stopped(sequence) => Ok(UpdateOutcome::Stopped(sequence)),
             SequenceOutcome::Failed(GitError::Dirty) => {
                 let reason = self
-                    .integration_block(integrate)?
+                    .integration_block(integrate, cancel)?
                     .unwrap_or_else(|| BlockReason::LocalChanges(Vec::new()));
                 Ok(UpdateOutcome::Blocked { reason })
+            }
+            SequenceOutcome::Failed(GitError::Process(ProcessError::Io(error)))
+                if error.kind() == io::ErrorKind::Interrupted && cancel.is_cancelled() =>
+            {
+                Err(SyncError::Cancelled)
             }
             SequenceOutcome::Failed(error) => {
                 if integrate == Integrate::Merge
@@ -643,10 +648,14 @@ impl Repository {
         }
     }
 
-    fn integration_block(&self, integrate: Integrate) -> Result<Option<BlockReason>, GitError> {
+    fn integration_block(
+        &self,
+        integrate: Integrate,
+        cancel: &Cancel,
+    ) -> Result<Option<BlockReason>, GitError> {
         let mut tracked = Vec::new();
         let mut untracked = Vec::new();
-        for entry in self.status_for(None)?.entries {
+        for entry in self.status_for_cancellable(None, cancel)?.entries {
             match entry {
                 Entry::Tracked { path, .. } | Entry::Conflicted { path, .. } => tracked.push(path),
                 Entry::Untracked { path } => untracked.push(path),

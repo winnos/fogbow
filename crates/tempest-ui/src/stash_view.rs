@@ -59,6 +59,7 @@ impl Foundation {
     pub(crate) fn open_stash_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.stash_available()
             || self.action_context().dialog_open
+            || self.save_batch.is_some()
             || self.project_switch_waiting
             || self.project_prompt_open
         {
@@ -153,7 +154,7 @@ impl Foundation {
     }
 
     fn create_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.stash_available() {
+        if !self.stash_available() || self.save_batch.is_some() {
             return;
         }
         self.commit_composition();
@@ -162,23 +163,27 @@ impl Foundation {
         };
         let message = form.model.message.text();
         let options = form.model.options();
-        if self.git_write(
-            "Creating stash…",
-            true,
-            move |repo, _, cancel| repo.stash_push_cancellable(&message, options, cancel),
-            |this, result, _| {
-                if let Ok(stash) = result {
-                    this.git.state.result_line = Some(if stash.is_some() {
-                        "Stash created".into()
-                    } else {
-                        "No changes to stash".into()
-                    });
-                }
-            },
-        ) {
-            self.close_stash_dialog(window, cx);
-            self.show_git_tab(Tab::Stash, window, cx);
-        }
+        self.close_stash_dialog(window, cx);
+        self.show_git_tab(Tab::Stash, window, cx);
+        self.save_vcs_worktree(
+            Box::new(move |this, _| {
+                this.git_write(
+                    "Creating stash…",
+                    true,
+                    move |repo, _, cancel| repo.stash_push_cancellable(&message, options, cancel),
+                    |this, result, _| {
+                        if let Ok(stash) = result {
+                            this.git.state.result_line = Some(if stash.is_some() {
+                                "Stash created".into()
+                            } else {
+                                "No changes to stash".into()
+                            });
+                        }
+                    },
+                );
+            }),
+            cx,
+        );
     }
 
     pub(crate) fn sync_stash_visibility(&mut self, cx: &mut Context<Self>) {
@@ -361,12 +366,12 @@ impl Foundation {
                 "Applying stash…"
             },
             false,
-            move |repo, _, _| {
+            move |repo, _, cancel| {
                 if pop {
-                    let result = repo.stash_pop(&oid)?;
+                    let result = repo.stash_pop_cancellable(&oid, cancel)?;
                     Ok((result.apply, result.drop_error))
                 } else {
-                    Ok::<_, GitError>((repo.stash_apply(&oid)?, None))
+                    Ok::<_, GitError>((repo.stash_apply_cancellable(&oid, cancel)?, None))
                 }
             },
             move |this, result, cx| match result {

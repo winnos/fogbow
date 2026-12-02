@@ -45,6 +45,13 @@ pub struct RangeHistory {
     pub uncommitted: bool,
 }
 
+/// The start revision and committed line mapping for one selection History walk.
+pub struct RangeHistoryStart {
+    path: PathBuf,
+    head: Option<String>,
+    mapping: RangeMapping,
+}
+
 impl Repository {
     /// List history for a one-based, inclusive range in the working file.
     pub fn range_history(
@@ -71,7 +78,7 @@ impl Repository {
                 mapping.unchanged(1, 1, mapping.end);
             }
         }
-        self.range_history_from_mapping(path, mapping, skip, limit, None, &Cancel::default())
+        self.range_history_from_mapping(path, &mapping, skip, limit, None, &Cancel::default())
     }
 
     /// List history for a one-based, inclusive range in an unsaved buffer.
@@ -89,6 +96,19 @@ impl Repository {
         limit: usize,
         cancel: &Cancel,
     ) -> Result<RangeHistory, GitError> {
+        let start = self.range_history_start(path, contents, start_line, end_line, cancel)?;
+        self.range_history_page(&start, skip, limit, cancel)
+    }
+
+    /// Map the buffer snapshot to HEAD once for a paged selection walk.
+    pub fn range_history_start(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        start_line: u32,
+        end_line: u32,
+        cancel: &Cancel,
+    ) -> Result<RangeHistoryStart, GitError> {
         let mut mapping = RangeMapping::new(start_line, end_line)?;
         let path = self.blob_path(path)?;
         let head = self.resolve_commit_with_cancel("HEAD", Some(cancel))?;
@@ -109,13 +129,34 @@ impl Repository {
         } else {
             mapping.uncommitted = true;
         }
-        self.range_history_from_mapping(&path, mapping, skip, limit, head.as_deref(), cancel)
+        Ok(RangeHistoryStart {
+            path,
+            head,
+            mapping,
+        })
+    }
+
+    pub fn range_history_page(
+        &self,
+        start: &RangeHistoryStart,
+        skip: usize,
+        limit: usize,
+        cancel: &Cancel,
+    ) -> Result<RangeHistory, GitError> {
+        self.range_history_from_mapping(
+            &start.path,
+            &start.mapping,
+            skip,
+            limit,
+            start.head.as_deref(),
+            cancel,
+        )
     }
 
     fn range_history_from_mapping(
         &self,
         path: &Path,
-        mapping: RangeMapping,
+        mapping: &RangeMapping,
         skip: usize,
         limit: usize,
         head: Option<&str>,
@@ -138,7 +179,7 @@ impl Repository {
                 format!("--skip={skip}").into(),
             ]);
             let pathspec = self.pathspec(path);
-            for (start, end) in mapping.committed {
+            for (start, end) in &mapping.committed {
                 let mut range = OsString::from(format!("{start},{end}:"));
                 range.push(&pathspec);
                 args.extend(["-L".into(), range]);
@@ -171,7 +212,7 @@ impl Repository {
         limit: usize,
         cancel: &Cancel,
     ) -> Result<Vec<PathHistoryEntry>, GitError> {
-        self.path_history(path, skip, limit, true, cancel)
+        self.path_history(path, skip, limit, true, None, cancel)
     }
 
     /// List commits touching this folder. The limit counts commits, not entries.
@@ -192,12 +233,23 @@ impl Repository {
         limit: usize,
         cancel: &Cancel,
     ) -> Result<Vec<PathHistoryEntry>, GitError> {
-        let path = if path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            path
-        };
-        self.path_history(path, skip, limit, false, cancel)
+        self.path_history(path, skip, limit, false, None, cancel)
+    }
+
+    /// Read a page of file or folder history from a pinned commit.
+    pub fn path_history_at(
+        &self,
+        path: &Path,
+        head: &str,
+        follow: bool,
+        skip: usize,
+        limit: usize,
+        cancel: &Cancel,
+    ) -> Result<Vec<PathHistoryEntry>, GitError> {
+        if !valid_oid(head) {
+            return Err(GitError::Parse("invalid history start commit".into()));
+        }
+        self.path_history(path, skip, limit, follow, Some(head), cancel)
     }
 
     fn path_history(
@@ -206,8 +258,14 @@ impl Repository {
         skip: usize,
         limit: usize,
         follow: bool,
+        head: Option<&str>,
         cancel: &Cancel,
     ) -> Result<Vec<PathHistoryEntry>, GitError> {
+        let path = if !follow && path.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            path
+        };
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -239,11 +297,11 @@ impl Repository {
             limit
         };
         let mut git_limit = wanted;
-        args.extend([
-            format!("--max-count={git_limit}").into(),
-            "--".into(),
-            self.pathspec(path),
-        ]);
+        args.push(format!("--max-count={git_limit}").into());
+        if let Some(head) = head {
+            args.push(head.into());
+        }
+        args.extend(["--".into(), self.pathspec(path)]);
         loop {
             let output = self.git.invoke_read(&args, &[], None, cancel)?;
             let mut commits = parse_path_history(&output)?;

@@ -7,7 +7,7 @@ use std::{
 
 use tempest_process::ProcessError;
 
-use crate::{Entry, GitError, Repository, Status, invoke::Mode, path_from_bytes};
+use crate::{Cancel, Entry, GitError, Repository, Status, invoke::Mode, path_from_bytes};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sequence {
@@ -52,11 +52,15 @@ pub enum StopReason {
 
 impl Repository {
     pub(crate) fn git_dir(&self) -> Result<PathBuf, GitError> {
-        let output = self.git.invoke(
+        self.git_dir_cancellable(&Cancel::default())
+    }
+
+    fn git_dir_cancellable(&self, cancel: &Cancel) -> Result<PathBuf, GitError> {
+        let output = self.git.invoke_read(
             &["rev-parse", "--absolute-git-dir"].map(OsString::from),
             &[],
-            Mode::Read,
             None,
+            cancel,
         )?;
         path_from_bytes(output.strip_suffix(b"\n").unwrap_or(&output).to_vec())
             .map_err(|error| GitError::Parse(error.to_string()))
@@ -64,17 +68,21 @@ impl Repository {
 
     /// Read Git's per-worktree state fresh, including sessions started outside Tempest.
     pub fn sequence(&self) -> Result<Sequence, GitError> {
-        let dir = self.git_dir()?;
+        self.sequence_cancellable(&Cancel::default())
+    }
+
+    pub fn sequence_cancellable(&self, cancel: &Cancel) -> Result<Sequence, GitError> {
+        let dir = self.git_dir_cancellable(cancel)?;
         let rebase_merge = dir.join("rebase-merge");
         let rebase_apply = dir.join("rebase-apply");
         if rebase_merge.is_dir() {
-            return self.read_rebase(&dir, &rebase_merge);
+            return self.read_rebase(&dir, &rebase_merge, cancel);
         }
         if rebase_apply.is_dir() {
             if rebase_apply.join("applying").exists() {
                 return Ok(Sequence::Am);
             }
-            return self.read_rebase(&dir, &rebase_apply);
+            return self.read_rebase(&dir, &rebase_apply, cancel);
         }
 
         if let Some(head) = read_state(dir.join("MERGE_HEAD"))? {
@@ -101,15 +109,20 @@ impl Repository {
             }
         }
         if read_state(dir.join("SQUASH_MSG"))?.is_some()
-            && !conflict_paths(self.status_for(None)?).is_empty()
+            && !conflict_paths(self.status_for_cancellable(None, cancel)?).is_empty()
         {
             return Ok(Sequence::SquashMerge);
         }
         Ok(Sequence::None)
     }
 
-    fn read_rebase(&self, git_dir: &Path, dir: &Path) -> Result<Sequence, GitError> {
-        let paths = conflict_paths(self.status_for(None)?);
+    fn read_rebase(
+        &self,
+        git_dir: &Path,
+        dir: &Path,
+        cancel: &Cancel,
+    ) -> Result<Sequence, GitError> {
+        let paths = conflict_paths(self.status_for_cancellable(None, cancel)?);
         let done = todo_lines(read_state(dir.join("done"))?);
         let remaining = todo_lines(read_state(dir.join("git-rebase-todo"))?);
         let failed_exec = done.last().filter(|last| {
@@ -201,8 +214,16 @@ pub(crate) const SEQUENCE_CONFIG: &[&str] = &[
 
 impl Repository {
     pub(crate) fn require_clean(&self, allow_untracked: bool) -> Result<(), GitError> {
+        self.require_clean_cancellable(allow_untracked, &Cancel::default())
+    }
+
+    pub(crate) fn require_clean_cancellable(
+        &self,
+        allow_untracked: bool,
+        cancel: &Cancel,
+    ) -> Result<(), GitError> {
         let dirty = self
-            .status_for(None)?
+            .status_for_cancellable(None, cancel)?
             .entries
             .iter()
             .any(|entry| !allow_untracked || !matches!(entry, Entry::Untracked { .. }));
@@ -218,7 +239,17 @@ impl Repository {
         timeout: Option<Duration>,
         extra: &[(&str, &OsStr)],
     ) -> SequenceOutcome {
-        self.run_sequence_inner(args, timeout, extra)
+        self.run_sequence_cancellable(args, timeout, extra, &Cancel::default())
+    }
+
+    pub(crate) fn run_sequence_cancellable(
+        &self,
+        args: &[&str],
+        timeout: Option<Duration>,
+        extra: &[(&str, &OsStr)],
+        cancel: &Cancel,
+    ) -> SequenceOutcome {
+        self.run_sequence_inner(args, timeout, extra, cancel)
             .unwrap_or_else(SequenceOutcome::Failed)
     }
 
@@ -227,33 +258,36 @@ impl Repository {
         args: &[&str],
         timeout: Option<Duration>,
         extra: &[(&str, &OsStr)],
+        cancel: &Cancel,
     ) -> Result<SequenceOutcome, GitError> {
-        match self.invoke_sequence(args, timeout, extra) {
+        match self.invoke_sequence(args, timeout, extra, cancel) {
             Ok(_) => {
-                let sequence = self.sequence()?;
+                let sequence = self.sequence_cancellable(cancel)?;
                 if sequence != Sequence::None {
                     return Ok(SequenceOutcome::Stopped(sequence));
                 }
                 let head = self
-                    .resolve_commit("HEAD")?
+                    .resolve_commit_cancellable("HEAD", cancel)?
                     .ok_or_else(|| GitError::Parse("missing HEAD after sequence command".into()))?;
                 Ok(SequenceOutcome::Completed { head })
             }
-            Err(error @ GitError::Failed { .. }) => match self.sequence()? {
+            Err(error @ GitError::Failed { .. }) => match self.sequence_cancellable(cancel)? {
                 Sequence::None => Err(error),
                 sequence => Ok(SequenceOutcome::Stopped(sequence)),
             },
-            Err(GitError::TimedOut) if args.first() == Some(&"rebase") => match self.sequence()? {
-                mut sequence @ Sequence::Rebase {
-                    interactive: true, ..
-                } => {
-                    if let Sequence::Rebase { reason, .. } = &mut sequence {
-                        *reason = StopReason::Other;
+            Err(GitError::TimedOut) if args.first() == Some(&"rebase") => {
+                match self.sequence_cancellable(cancel)? {
+                    mut sequence @ Sequence::Rebase {
+                        interactive: true, ..
+                    } => {
+                        if let Sequence::Rebase { reason, .. } = &mut sequence {
+                            *reason = StopReason::Other;
+                        }
+                        Ok(SequenceOutcome::Stopped(sequence))
                     }
-                    Ok(SequenceOutcome::Stopped(sequence))
+                    _ => Err(GitError::TimedOut),
                 }
-                _ => Err(GitError::TimedOut),
-            },
+            }
             Err(error) => Err(error),
         }
     }
@@ -263,6 +297,7 @@ impl Repository {
         args: &[&str],
         timeout: Option<Duration>,
         extra: &[(&str, &OsStr)],
+        cancel: &Cancel,
     ) -> Result<Vec<u8>, GitError> {
         let args = SEQUENCE_CONFIG
             .iter()
@@ -274,11 +309,15 @@ impl Repository {
             .chain(extra.iter().copied())
             .collect::<Vec<_>>();
         self.git
-            .invoke_with_env(&args, &[], Mode::Write, timeout, &env)
+            .invoke_with_env_cancellable(&args, &[], Mode::Write, timeout, &env, Some(cancel))
     }
 
     pub(crate) fn require_no_sequence(&self) -> Result<(), GitError> {
-        match self.sequence()? {
+        self.require_no_sequence_cancellable(&Cancel::default())
+    }
+
+    pub(crate) fn require_no_sequence_cancellable(&self, cancel: &Cancel) -> Result<(), GitError> {
+        match self.sequence_cancellable(cancel)? {
             Sequence::None => Ok(()),
             _ => Err(GitError::SequenceInProgress),
         }
@@ -318,7 +357,7 @@ impl Repository {
         } else {
             [verb, "--abort"]
         };
-        self.invoke_sequence(&args, None, &[])?;
+        self.invoke_sequence(&args, None, &[], &Cancel::default())?;
         if verb == "rebase" {
             crate::rebase::remove_rebase_scratch(&dir)?;
         }

@@ -1,8 +1,12 @@
-use std::{ffi::OsString, io::ErrorKind, path::PathBuf};
+use std::{
+    ffi::{OsStr, OsString},
+    io::ErrorKind,
+    path::PathBuf,
+};
 
 use tempest_process::ProcessError;
 
-use crate::{Cancel, Edge, GitError, Repository, graph::Lanes};
+use crate::{Cancel, Edge, GitError, Repository, graph::Lanes, invoke::Mode};
 
 pub(crate) const LOG_FORMAT: &str = "%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%D";
 pub(crate) const LOG_FLAGS: &[&str] = &[
@@ -142,9 +146,19 @@ impl Repository {
         }
         let mut stdin = cursor.starts.join("\n");
         stdin.push('\n');
-        let output = self
-            .git
-            .invoke_read(&args, stdin.as_bytes(), None, cancel)?;
+        let output = if graph {
+            self.git
+                .invoke_read(&args, stdin.as_bytes(), None, cancel)?
+        } else {
+            self.git.invoke_with_env_cancellable(
+                &args,
+                stdin.as_bytes(),
+                Mode::Read,
+                None,
+                &[("LC_ALL", OsStr::new("C.UTF-8"))],
+                Some(cancel),
+            )?
+        };
         let mut commits = parse_log(&output)?.into_iter().peekable();
         let mut lanes = cursor.lanes.clone();
         let mut rows = Vec::new();
@@ -245,6 +259,14 @@ impl Repository {
 
     pub(crate) fn resolve_commit(&self, name: &str) -> Result<Option<String>, GitError> {
         self.resolve_commit_with_cancel(name, None)
+    }
+
+    pub fn resolve_commit_cancellable(
+        &self,
+        name: &str,
+        cancel: &Cancel,
+    ) -> Result<Option<String>, GitError> {
+        self.resolve_commit_with_cancel(name, Some(cancel))
     }
 
     pub(crate) fn resolve_commit_with_cancel(

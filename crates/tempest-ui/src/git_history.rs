@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
-use tempest_git::{Cancel, GitError, PathChange, Repository};
+use tempest_git::{Cancel, GitError, PathChange, RangeHistoryStart, Repository};
 
 use crate::{
     foundation::Foundation,
@@ -39,6 +39,7 @@ pub(crate) struct HistoryTab {
     pub(crate) model: HistoryModel,
     pub(crate) read: Option<Cancel>,
     contents: Option<Arc<[u8]>>,
+    start: Option<Arc<Start>>,
     scroll: UniformListScrollHandle,
 }
 
@@ -50,17 +51,22 @@ impl Drop for HistoryTab {
     }
 }
 
-#[derive(Default)]
+enum Start {
+    Path(Option<String>),
+    Lines(RangeHistoryStart),
+}
+
 struct Page {
     rows: Vec<Row>,
     uncommitted: bool,
+    start: Arc<Start>,
 }
 
 fn read_page(
     repo: &Repository,
     scope: Scope,
     contents: Option<&[u8]>,
-    unborn: bool,
+    start: Option<Arc<Start>>,
     skip: usize,
     limit: usize,
     cancel: &Cancel,
@@ -69,32 +75,50 @@ fn read_page(
     let path = path
         .strip_prefix(repo.worktree())
         .map_err(|_| GitError::OutsideProject)?;
-    if skip == 0
-        && !matches!(scope, Scope::Folder(_))
-        && repo.has_content_filter_cancellable(path, cancel)?
-    {
-        return Ok(None);
-    }
-    if let Scope::Lines { start, end, .. } = scope {
-        let contents = contents.ok_or_else(|| GitError::Parse("missing buffer snapshot".into()))?;
-        let history =
-            repo.range_history_contents(path, contents, start, end, skip, limit, cancel)?;
-        return Ok(Some(Page {
-            rows: history.entries.into_iter().map(Row::from).collect(),
-            uncommitted: history.uncommitted,
-        }));
-    }
-    if unborn {
-        return Ok(Some(Page::default()));
-    }
-    let rows = if matches!(scope, Scope::Folder(_)) {
-        repo.folder_history_cancellable(path, skip, limit, cancel)?
-    } else {
-        repo.file_history_cancellable(path, skip, limit, cancel)?
+    let start = match (start, &scope) {
+        (Some(start), _) => start,
+        (None, Scope::Lines { start, end, .. }) => {
+            if repo.has_content_filter_cancellable(path, cancel)? {
+                return Ok(None);
+            }
+            let contents =
+                contents.ok_or_else(|| GitError::Parse("missing buffer snapshot".into()))?;
+            Arc::new(Start::Lines(
+                repo.range_history_start(path, contents, *start, *end, cancel)?,
+            ))
+        }
+        (None, _) => Arc::new(Start::Path(
+            repo.resolve_commit_cancellable("HEAD", cancel)?,
+        )),
+    };
+    let (rows, uncommitted) = match start.as_ref() {
+        Start::Lines(range) => {
+            let history = repo.range_history_page(range, skip, limit, cancel)?;
+            (
+                history.entries.into_iter().map(Row::from).collect(),
+                history.uncommitted,
+            )
+        }
+        Start::Path(Some(oid)) => (
+            repo.path_history_at(
+                path,
+                oid,
+                matches!(scope, Scope::File(_)),
+                skip,
+                limit,
+                cancel,
+            )?
+            .into_iter()
+            .map(Row::from)
+            .collect(),
+            false,
+        ),
+        Start::Path(None) => (Vec::new(), false),
     };
     Ok(Some(Page {
-        rows: rows.into_iter().map(Row::from).collect(),
-        uncommitted: false,
+        rows,
+        uncommitted,
+        start,
     }))
 }
 
@@ -234,6 +258,7 @@ impl Foundation {
             model: HistoryModel::new(scope, title, history.generation),
             read: None,
             contents: contents.map(Arc::from),
+            start: None,
             scroll: UniformListScrollHandle::new(),
         });
         self.show_git_tab(Tab::History, window, cx);
@@ -247,8 +272,24 @@ impl Foundation {
         cx.notify();
     }
 
-    fn load_git_history(&mut self, cx: &mut Context<Self>) {
-        let (Repo::Ready(ready), Some(session), Some(tab)) = (
+    pub(crate) fn sync_git_history_visibility(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = &self.git.history.tab else {
+            return;
+        };
+        if !self.git_tab_showing(Tab::History) {
+            if let Some(read) = &tab.read {
+                read.cancel();
+            }
+        } else if tab.model.fetched == 0 {
+            self.load_git_history(cx);
+        }
+    }
+
+    pub(crate) fn load_git_history(&mut self, cx: &mut Context<Self>) {
+        if !self.git_tab_showing(Tab::History) {
+            return;
+        }
+        let (Repo::Ready(_), Some(session), Some(tab)) = (
             &self.git.state.repo,
             &self.git.session,
             &mut self.git.history.tab,
@@ -261,7 +302,7 @@ impl Foundation {
         let repo = Arc::clone(&session.repo);
         let scope = tab.model.scope.clone();
         let contents = tab.contents.clone();
-        let unborn = ready.head.oid.is_none();
+        let start = tab.start.clone();
         let generation = tab.model.generation;
         let skip = tab.model.fetched;
         let limit = if matches!(scope, Scope::Lines { .. }) {
@@ -272,15 +313,7 @@ impl Foundation {
         tab.model.loading = true;
         let read = self.git_read_cancellable(
             move |repo, cancel| {
-                read_page(
-                    repo,
-                    scope,
-                    contents.as_deref(),
-                    unborn,
-                    skip,
-                    limit,
-                    cancel,
-                )
+                read_page(repo, scope, contents.as_deref(), start, skip, limit, cancel)
             },
             move |this, outcome, cx| {
                 if !this
@@ -307,6 +340,8 @@ impl Foundation {
                         let fetched = commits_in_page(&page.rows);
                         if skip == 0 {
                             tab.model.uncommitted = page.uncommitted;
+                            tab.start = Some(page.start);
+                            tab.contents = None;
                         }
                         tab.model.adopt(generation, page.rows, fetched, limit);
                     }

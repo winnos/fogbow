@@ -321,7 +321,7 @@ fn the_uncommitted_row_opens_the_head_worktree_diff(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_filtered_file_shows_changes_unavailable(cx: &mut TestAppContext) {
+fn a_filtered_file_has_path_history_but_no_selection_history(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     fixture.commit_file("cache.txt", "stored\n");
     fs::write(
@@ -330,7 +330,24 @@ fn a_filtered_file_shows_changes_unavailable(cx: &mut TestAppContext) {
     )
     .unwrap();
     let mut work = Workbench::new(&fixture, cx);
-    work.show(Scope::File(fixture.root.join("cache.txt")));
+    let path = fixture.root.join("cache.txt");
+    work.show(Scope::File(path.clone()));
+    work.history(|model| assert_eq!(model.rows.len(), 1));
+    work.show(Scope::Folder(fixture.root.clone()));
+    work.history(|model| assert_eq!(model.rows.len(), 1));
+    work.update(|view, window, cx| {
+        view.show_git_history(
+            Scope::Lines {
+                path,
+                start: 1,
+                end: 1,
+            },
+            Some(b"stored\n".to_vec()),
+            window,
+            cx,
+        );
+    });
+    work.draw();
     assert!(
         work.visual
             .debug_bounds("git-history-message:Changes unavailable for filtered files")
@@ -514,5 +531,87 @@ fn the_history_and_menu_scenes_reach_ready(cx: &mut TestAppContext) {
             };
             assert!(work.visual.debug_bounds(selector).is_some());
         }
+    }
+}
+
+#[gpui::test]
+fn history_pages_stay_on_the_original_head_and_selection_mapping(cx: &mut TestAppContext) {
+    use crate::state::git_history::{PATH_PAGE, RANGE_PAGE};
+
+    let fixture = Fixture::new();
+    let mut oids = Vec::new();
+    for i in 0..=PATH_PAGE {
+        oids.push(fixture.commit_file("cache.txt", &format!("value {i}\n")));
+    }
+    let path = fixture.root.join("cache.txt");
+    let mut work = Workbench::new(&fixture, cx);
+    for (scope, page) in [
+        (Scope::File(path.clone()), PATH_PAGE),
+        (Scope::Folder(fixture.root.clone()), PATH_PAGE),
+        (
+            Scope::Lines {
+                path: path.clone(),
+                start: 1,
+                end: 1,
+            },
+            RANGE_PAGE,
+        ),
+    ] {
+        fixture.git(&["reset", "--hard", oids.last().unwrap()]);
+        let contents = fs::read(&path).unwrap();
+        work.update(|view, window, cx| view.show_git_history(scope, Some(contents), window, cx));
+        work.draw();
+        work.history(|model| assert_eq!(model.fetched, page));
+
+        fixture.commit_file("cache.txt", "replacement at HEAD\n");
+        work.update(|view, _, cx| view.load_git_history(cx));
+        work.draw();
+        work.history(|model| {
+            let actual: Vec<_> = model.rows.iter().map(|row| &row.commit.oid).collect();
+            let expected: Vec<_> = oids.iter().rev().take(page * 2).collect();
+            assert_eq!(
+                actual.len(),
+                expected.len(),
+                "the next page lost or repeated a commit"
+            );
+            assert!(
+                actual == expected,
+                "the next page drifted away from the original HEAD"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn hiding_history_cancels_a_page_and_prevents_hidden_requests(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("cache.txt", "cache\n");
+    let mut work = Workbench::new(&fixture, cx);
+    for switch_tab in [true, false] {
+        let cancel = work.update(|view, window, cx| {
+            view.show_git_history(
+                Scope::File(fixture.root.join("cache.txt")),
+                None,
+                window,
+                cx,
+            );
+            let cancel = view.git.history.tab.as_ref().unwrap().read.clone().unwrap();
+            if switch_tab {
+                view.show_git_tab(Tab::Log, window, cx);
+            } else {
+                view.hide_tool_window(window, cx);
+            }
+            cancel
+        });
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cancel.is_cancelled(), "History kept reading while hidden");
+        work.draw();
+        work.update(|view, _, cx| {
+            view.load_git_history(cx);
+            assert!(view.git.history.tab.as_ref().unwrap().read.is_none());
+        });
     }
 }

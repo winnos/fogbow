@@ -182,7 +182,13 @@ impl Foundation {
         let log = &mut self.git.log;
         let limit = log.page_size();
         let count = log.model.rows.len().max(limit);
-        let (query, mut filter) = log.filters.query(count);
+        // The core reads one more commit to connect the last row to its successor.
+        let refresh_limit = if log.refs.is_some() || log.refresh {
+            limit.min(PAGE - 1)
+        } else {
+            limit
+        };
+        let (query, mut filter) = log.filters.query(refresh_limit);
         if let Some(root) = self.canonical_file_operation_root.as_ref() {
             for path in &mut filter.paths {
                 *path = root.join(&*path);
@@ -221,7 +227,14 @@ impl Foundation {
                 if matches!(request, Request::Probe) {
                     return Ok(Response::Refs(fingerprint));
                 }
-                let page = repo.log_filtered(&query, &filter, cancel)?;
+                let mut page = repo.log_filtered(&query, &filter, cancel)?;
+                while let Some(cursor) = page.cursor.as_ref().filter(|_| page.rows.len() < count) {
+                    let remaining = count - page.rows.len();
+                    let next =
+                        repo.log_more_cancellable(cursor, refresh_limit.min(remaining), cancel)?;
+                    page.rows.extend(next.rows);
+                    page.cursor = next.cursor;
+                }
                 Ok(Response::FirstPage(fingerprint, page))
             },
             move |this, outcome, cx| {
@@ -1243,6 +1256,7 @@ fn graph(entry: &GraphRow, previous: Option<&GraphRow>, a: &ThemeAdapter) -> imp
         incoming,
         outgoing,
         dot,
+        overflow,
         width,
     } = graph_cell(previous, entry, s.metric.git_log_lane_cap as u16);
     let spacing = length(s.metric.git_log_lane_width);
@@ -1257,6 +1271,7 @@ fn graph(entry: &GraphRow, previous: Option<&GraphRow>, a: &ThemeAdapter) -> imp
         c.git_graph_lane_6,
     ]
     .map(color);
+    let dot_fill = color(c.surface_chrome);
     let ink = move |lane: u16| palette[usize::from(lane) % palette.len()];
     canvas(
         |_, _, _| (),
@@ -1280,8 +1295,8 @@ fn graph(entry: &GraphRow, previous: Option<&GraphRow>, a: &ThemeAdapter) -> imp
                     window.paint_quad(quad(
                         Bounds::centered_at(center, size(diameter, diameter)),
                         radius,
-                        ink(lane),
-                        Pixels::ZERO,
+                        if overflow { dot_fill } else { ink(lane) },
+                        if overflow { stroke } else { Pixels::ZERO },
                         ink(lane),
                         BorderStyle::Solid,
                     ));

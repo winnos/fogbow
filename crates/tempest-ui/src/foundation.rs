@@ -1941,6 +1941,7 @@ impl Render for Foundation {
         self.sync_breakpoints_list();
         self.load_git_log(cx);
         self.sync_stash_visibility(cx);
+        self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (

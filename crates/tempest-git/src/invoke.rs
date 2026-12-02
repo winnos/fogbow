@@ -78,7 +78,19 @@ impl Git {
         timeout: Option<Duration>,
         extra: &[(&str, &OsStr)],
     ) -> Result<Vec<u8>, GitError> {
-        successful_stdout(self.invoke_raw_with_env(args, stdin, mode, timeout, extra, None)?)
+        self.invoke_with_env_cancellable(args, stdin, mode, timeout, extra, None)
+    }
+
+    pub(crate) fn invoke_with_env_cancellable(
+        &self,
+        args: &[OsString],
+        stdin: &[u8],
+        mode: Mode,
+        timeout: Option<Duration>,
+        extra: &[(&str, &OsStr)],
+        cancel: Option<&Cancel>,
+    ) -> Result<Vec<u8>, GitError> {
+        successful_stdout(self.invoke_raw_with_env(args, stdin, mode, timeout, extra, cancel)?)
     }
 
     pub(crate) fn invoke_write(
@@ -129,7 +141,7 @@ impl Git {
         self.invoke_raw_with_env(args, stdin, mode, timeout, &[], None)
     }
 
-    fn invoke_raw_with_env(
+    pub(crate) fn invoke_raw_with_env(
         &self,
         args: &[OsString],
         stdin: &[u8],

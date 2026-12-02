@@ -165,6 +165,15 @@ impl Foundation {
         pointer: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.request_editor_menu_at(Some(byte), pointer, cx);
+    }
+
+    pub(crate) fn request_editor_menu_at(
+        &mut self,
+        byte: Option<usize>,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         if self.action_context().dialog_open {
             return;
         }
@@ -179,16 +188,18 @@ impl Foundation {
         let Some(buffer) = &doc.buffer else {
             return;
         };
-        if byte > buffer.len_bytes() || !buffer.is_char_boundary(byte) {
-            return;
-        }
-        if !doc
-            .selections
-            .selections
-            .iter()
-            .any(|s| s.range().contains(&byte) || (s.is_empty() && s.head == byte))
-        {
-            doc.selections = tempest_text::SelectionSet::caret(byte);
+        if let Some(byte) = byte {
+            if byte > buffer.len_bytes() || !buffer.is_char_boundary(byte) {
+                return;
+            }
+            if !doc
+                .selections
+                .selections
+                .iter()
+                .any(|s| s.range().contains(&byte) || (s.is_empty() && s.head == byte))
+            {
+                doc.selections = tempest_text::SelectionSet::caret(byte);
+            }
         }
         self.reset_caret(cx);
         self.diagnostic_hover.hide();

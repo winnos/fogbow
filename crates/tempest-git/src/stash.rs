@@ -64,6 +64,7 @@ impl Repository {
             .collect())
     }
 
+    #[cfg(test)]
     fn stash_records(&self) -> Result<Vec<StashRecord>, GitError> {
         self.stash_records_cancellable(&Cancel::default())
     }
@@ -216,8 +217,16 @@ impl Repository {
 
     /// Apply an entry by object ID and leave it on the stack.
     pub fn stash_apply(&self, oid: &str) -> Result<ApplyOutcome, GitError> {
+        self.stash_apply_cancellable(oid, &Cancel::default())
+    }
+
+    pub fn stash_apply_cancellable(
+        &self,
+        oid: &str,
+        cancel: &Cancel,
+    ) -> Result<ApplyOutcome, GitError> {
         let entry = if valid_oid(oid) {
-            self.stash_list()?
+            self.stash_list_cancellable(cancel)?
                 .into_iter()
                 .find(|entry| entry.oid.eq_ignore_ascii_case(oid))
         } else {
@@ -225,12 +234,14 @@ impl Repository {
         };
         let entry = entry.ok_or_else(|| no_stash(oid))?;
         let args = ["stash", "apply", &entry.oid].map(OsString::from);
-        let output = self.git.invoke_raw(&args, &[], Mode::Write, None)?;
+        let output =
+            self.git
+                .invoke_raw_with_env(&args, &[], Mode::Write, None, &[], Some(cancel))?;
         if output.code == Some(0) {
             return Ok(ApplyOutcome::Clean);
         }
         let conflicts: Vec<_> = self
-            .status_for(None)?
+            .status_for_cancellable(None, cancel)?
             .entries
             .into_iter()
             .filter_map(|entry| match entry {
@@ -250,28 +261,41 @@ impl Repository {
 
     /// Drop the entry at its current stack position and verify the removed ID.
     pub fn stash_drop(&self, oid: &str) -> Result<(), GitError> {
+        self.stash_drop_cancellable(oid, &Cancel::default())
+    }
+
+    fn stash_drop_cancellable(&self, oid: &str, cancel: &Cancel) -> Result<(), GitError> {
         if !valid_oid(oid) {
             return Err(stale_stash());
         }
-        let records = self.stash_records()?;
+        let records = self.stash_records_cancellable(cancel)?;
         let entry = records
             .iter()
             .map(|record| &record.stash)
             .find(|entry| entry.oid.eq_ignore_ascii_case(oid))
             .ok_or_else(stale_stash)?;
-        self.drop_at(entry.index, &entry.oid, &records)
+        self.drop_at(entry.index, &entry.oid, &records, cancel)
     }
 
     pub fn stash_pop(&self, oid: &str) -> Result<PopOutcome, GitError> {
-        self.stash_pop_with(oid, || self.stash_drop(oid))
+        self.stash_pop_cancellable(oid, &Cancel::default())
+    }
+
+    pub fn stash_pop_cancellable(
+        &self,
+        oid: &str,
+        cancel: &Cancel,
+    ) -> Result<PopOutcome, GitError> {
+        self.stash_pop_with(oid, cancel, || self.stash_drop_cancellable(oid, cancel))
     }
 
     fn stash_pop_with(
         &self,
         oid: &str,
+        cancel: &Cancel,
         drop: impl FnOnce() -> Result<(), GitError>,
     ) -> Result<PopOutcome, GitError> {
-        let apply = self.stash_apply(oid)?;
+        let apply = self.stash_apply_cancellable(oid, cancel)?;
         let drop_result = (apply == ApplyOutcome::Clean).then(drop);
         let dropped = matches!(drop_result, Some(Ok(())));
         let drop_error = drop_result.and_then(Result::err).map(|error| match error {
@@ -292,10 +316,13 @@ impl Repository {
         index: usize,
         expected: &str,
         records: &[StashRecord],
+        cancel: &Cancel,
     ) -> Result<(), GitError> {
         let selector = format!("stash@{{{index}}}");
         let args = ["stash", "drop", &selector].map(OsString::from);
-        let output = self.git.invoke_raw(&args, &[], Mode::Write, None)?;
+        let output =
+            self.git
+                .invoke_raw_with_env(&args, &[], Mode::Write, None, &[], Some(cancel))?;
         if output.code != Some(0) {
             if self
                 .stash_list()?
@@ -440,7 +467,7 @@ mod tests {
         let _guard = crate::lock_hook_fixture();
         let (_fixture, repo, expected, other) = stack();
         let records = repo.stash_records().unwrap();
-        let result = repo.drop_at(0, &expected.oid, &records);
+        let result = repo.drop_at(0, &expected.oid, &records, &Cancel::default());
         assert!(
             matches!(result, Err(GitError::StaleStash { restored: true, dropped: Some(oid) }) if oid == other.oid)
         );
@@ -462,7 +489,9 @@ mod tests {
         let (fixture, repo, expected, other) = stack();
         let records = repo.stash_records().unwrap();
         let result = repo
-            .stash_pop_with(&expected.oid, || repo.drop_at(0, &expected.oid, &records))
+            .stash_pop_with(&expected.oid, &Cancel::default(), || {
+                repo.drop_at(0, &expected.oid, &records, &Cancel::default())
+            })
             .unwrap();
         assert_eq!(
             result,
@@ -497,7 +526,7 @@ mod tests {
             expected.oid
         ));
         let records = repo.stash_records().unwrap();
-        let result = repo.drop_at(1, &other.oid, &records);
+        let result = repo.drop_at(1, &other.oid, &records, &Cancel::default());
         assert!(
             matches!(result, Err(GitError::StaleStash { restored: false, dropped: Some(oid) }) if oid == expected.oid)
         );

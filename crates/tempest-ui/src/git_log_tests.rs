@@ -402,8 +402,29 @@ fn reload_keeps_the_scroll_anchor_and_selection_below_page_one(cx: &mut TestAppC
     assert_eq!(index, 14);
     assert!(loaded >= 30);
     assert_eq!(selection, oids[7]);
+    let launcher = fixture.root.with_file_name("bin").join("git");
+    let commands = fixture.root.join(".git/log-commands");
+    let wrapper = std::fs::read_to_string(&launcher).unwrap();
+    std::fs::write(
+        launcher,
+        wrapper.replace("exec git ", &format!(
+            "for arg do case \"$arg\" in --max-count=*) printf '%s\\n' \"${{arg#*=}}\" >> '{}';; esac; done\nexec git ",
+            commands.display(),
+        )),
+    )
+    .unwrap();
     let latest = fixture.commit_file("file.txt", "new HEAD\n");
     status(&owner, &mut visual);
+    let limits: Vec<usize> = std::fs::read_to_string(commands)
+        .unwrap()
+        .lines()
+        .map(|limit| limit.parse().unwrap())
+        .collect();
+    assert!(!limits.is_empty());
+    assert!(
+        limits.iter().all(|limit| *limit <= 15),
+        "refresh Git limits: {limits:?}"
+    );
     let (index, top, new_count, selected) = owner.read_with(&visual, state);
     assert_eq!(index, 15);
     assert_eq!(top, anchor);

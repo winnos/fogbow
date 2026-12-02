@@ -36,9 +36,12 @@ impl Workbench {
         }
     }
 
-    fn update(&mut self, f: impl FnOnce(&mut Foundation, &mut Window, &mut Context<Foundation>)) {
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut Foundation, &mut Window, &mut Context<Foundation>) -> R,
+    ) -> R {
         self.visual
-            .update(|window, cx| self.owner.update(cx, |view, cx| f(view, window, cx)));
+            .update(|window, cx| self.owner.update(cx, |view, cx| f(view, window, cx)))
     }
 
     fn read(&self, f: impl FnOnce(&Foundation)) {
@@ -572,4 +575,58 @@ fn the_stash_scenes_reach_ready(cx: &mut TestAppContext) {
             });
         }
     }
+}
+
+#[gpui::test]
+fn creating_a_stash_saves_the_dirty_editor_contents(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("cache.txt", "original\n");
+    let path = fixture.root.join("cache.txt");
+    let mut work = Workbench::new(&fixture, cx);
+    work.update(|view, window, cx| {
+        view.open_document(path.clone(), cx);
+        view.focus_editor(window, cx);
+    });
+    work.draw();
+    work.update(|view, window, cx| {
+        view.replace_text_in_range(Some(0..8), "unsaved", window, cx);
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), "original\n");
+    work.open_dialog();
+    work.click("stash-create", 1);
+    work.drain();
+    assert_eq!(fixture.git(&["stash", "list", "--format=%gd"]), "stash@{0}");
+    assert_eq!(fixture.git(&["show", "stash@{0}:cache.txt"]), "unsaved");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "original\n");
+}
+
+fn shutdown_during_stash_restore(cx: &mut TestAppContext, pop: bool) {
+    let fixture = Fixture::new();
+    create_stack(&fixture, false);
+    let mut work = Workbench::new(&fixture, cx);
+    work.show();
+    let hook = fixture.sleeping_hook("fsmonitor");
+    fixture.git(&["config", "core.fsmonitor", ".git/hooks/fsmonitor"]);
+    work.update(|view, _, cx| {
+        if pop {
+            view.pop_stash(cx);
+        } else {
+            view.apply_stash(cx);
+        }
+    });
+    let socket = hook.wait_until_running();
+    let exit = work.update(|view, _, _| view.shutdown_git().unwrap());
+    futures::executor::block_on(exit);
+    assert_hook_stopped(socket, "Git shutdown");
+    assert_eq!(fixture.open().stash_list().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn shutdown_reaps_a_held_stash_apply(cx: &mut TestAppContext) {
+    shutdown_during_stash_restore(cx, false);
+}
+
+#[gpui::test]
+fn shutdown_reaps_a_held_stash_pop(cx: &mut TestAppContext) {
+    shutdown_during_stash_restore(cx, true);
 }

@@ -2978,6 +2978,12 @@ impl Element for EditorElement {
                     }
                     let cell = annotate::hit(&click_cells, event.position);
                     if event.button == MouseButton::Right || event.modifiers.control {
+                        if cell.is_none() {
+                            this.hover_annotation(document, None, cx);
+                            this.focus_editor(window, cx);
+                            this.request_editor_menu_at(None, event.position, cx);
+                            return;
+                        }
                         let byte = cell.map_or(0, |cell| {
                             this.documents
                                 .active()

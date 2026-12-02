@@ -41,7 +41,7 @@ const REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 const AFTER_WRITE: Duration = Duration::from_millis(250);
 const INDEX_BUSY: &str = "Another Git command is using the repository — try again";
 const MARKER_DEBOUNCE: Duration = Duration::from_millis(120);
-const GIT_EXIT_LIMIT: Duration = Duration::from_secs(2);
+const GIT_READ_EXIT_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -178,6 +178,7 @@ pub(crate) struct GitSession {
     pub(crate) history: Arc<HistoryStore>,
     refresh: Refresh,
     control: Arc<Mutex<Control>>,
+    snapshot_cancel: Cancel,
     writes_finished: Arc<AtomicU64>,
     exited: Shared<oneshot::Receiver<()>>,
     reads: Arc<Mutex<Reads>>,
@@ -225,6 +226,7 @@ impl GitSession {
         let (commands, queue) = mpsc::channel();
         let (publish, receiver) = events::unbounded();
         let control = Arc::new(Mutex::new(Control::default()));
+        let snapshot_cancel = Cancel::new();
         let writes_finished = Arc::new(AtomicU64::new(0));
         let refresh = Refresh {
             commands,
@@ -262,6 +264,7 @@ impl GitSession {
             repo: Arc::clone(&repo),
             refresh_queued: Arc::clone(&refresh.queued),
             control: Arc::clone(&control),
+            snapshot_cancel: snapshot_cancel.clone(),
             writes_finished: Arc::clone(&writes_finished),
             publish,
             #[cfg(test)]
@@ -282,6 +285,7 @@ impl GitSession {
                 history,
                 refresh,
                 control,
+                snapshot_cancel,
                 writes_finished,
                 exited: exited.shared(),
                 reads: Default::default(),
@@ -311,6 +315,7 @@ impl GitSession {
 
 impl Drop for GitSession {
     fn drop(&mut self) {
+        self.snapshot_cancel.cancel();
         let running = {
             let mut control = self.control.lock().unwrap();
             control.stopped = true;
@@ -330,6 +335,7 @@ struct Worker {
     repo: Arc<Repository>,
     refresh_queued: Arc<AtomicBool>,
     control: Arc<Mutex<Control>>,
+    snapshot_cancel: Cancel,
     writes_finished: Arc<AtomicU64>,
     publish: events::UnboundedSender<Event>,
     #[cfg(test)]
@@ -389,9 +395,9 @@ impl Worker {
     fn snapshot(&self) -> Result<Ready, GitError> {
         let status = {
             let _span = crate::measurement::WorkSpan::new("git.status");
-            self.repo.status()?
+            self.repo.status_cancellable(&self.snapshot_cancel)?
         };
-        let sequence = match self.repo.sequence() {
+        let sequence = match self.repo.sequence_cancellable(&self.snapshot_cancel) {
             Ok(sequence) => sequence,
             Err(error @ (GitError::Untrusted | GitError::UntrustedWorktree(_))) => {
                 return Err(error);
@@ -1003,17 +1009,17 @@ impl Foundation {
             })
         };
         drop(session);
-        let timeout = crate::project_switch::deadline(GIT_EXIT_LIMIT);
+        let timeout = crate::project_switch::deadline(GIT_READ_EXIT_LIMIT);
         Some(Box::pin(async move {
             let reads = async move {
-                if let Some(drained) = reads_drained {
-                    let _ = drained.await;
+                if let Some(drained) = reads_drained
+                    && matches!(select(drained, timeout).await, Either::Right(_))
+                {
+                    log::warn!("Timed out waiting for Git reads to exit");
                 }
             };
-            let reaped = std::pin::pin!(join(exited, reads));
-            if matches!(select(reaped, timeout).await, Either::Right(_)) {
-                log::warn!("Timed out waiting for Git operations to exit");
-            }
+            // A cancelled write must finish its termination grace and reap the child.
+            let _ = join(exited, reads).await;
         }))
     }
 
