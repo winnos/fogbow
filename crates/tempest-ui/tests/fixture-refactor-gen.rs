@@ -997,6 +997,124 @@ fn change_signature_rename_reaches_an_unopened_declaration() {
 }
 
 #[test]
+fn change_signature_from_an_unopened_declaration_rewrites_an_unopened_caller_with_one_undo() {
+    use tempest_syntax::call_sites::signature_at;
+    use tempest_ui::state::{
+        change_signature::{Form, Rewrite, plan},
+        lsp::SignatureQuery,
+        refactor::{Preview, Row},
+    };
+    const BULK: &str =
+        "import { total } from \"./pricing\";\n\nexport const bulk = total(2, 50);\n";
+
+    with_typescript_named_project(
+        "pricing-callers.ts",
+        PRICING_CALLERS,
+        &[("pricing.ts", PRICING), ("pricing-bulk.ts", BULK)],
+        false,
+        async |client, mut documents| {
+            let declaration = client.root.join("pricing.ts");
+            let bulk = client.root.join("pricing-bulk.ts");
+            let byte = PRICING_CALLERS.find("total(12").unwrap();
+            let Answer::Definitions(definitions) =
+                client.request(Query::Definitions { byte }).await.unwrap()
+            else {
+                panic!("Expected a definition for the call");
+            };
+            let [definition] = definitions.as_slice() else {
+                panic!("Expected one declaration");
+            };
+            assert_eq!(definition.target.key.path(), declaration);
+            let Answer::References {
+                targets,
+                capped: false,
+                ..
+            } = client
+                .request(Query::SignatureSource {
+                    target: definition.target.clone(),
+                    operation: SignatureQuery::References,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("Expected a complete reference answer from the unopened declaration");
+            };
+            assert!(targets.iter().any(|site| site.key.path() == bulk));
+            let before = tempest_text::Buffer::new(PRICING);
+            let syntax =
+                SyntaxState::new(language_for_path(&declaration).unwrap(), &before).unwrap();
+            let signature =
+                signature_at(&syntax.snapshot(), &before, PRICING.find("total").unwrap()).unwrap();
+            let mut form = Form::from_signature(&signature, &before, true);
+            form.rows.swap(0, 1);
+            let plan = plan(
+                Rewrite {
+                    path: &declaration,
+                    version: None,
+                    before: &before,
+                    signature: &signature,
+                    form: &form,
+                },
+                targets,
+                Vec::new(),
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+            let preview = Preview::new(plan);
+            assert_eq!(
+                preview
+                    .rows()
+                    .iter()
+                    .filter(|row| matches!(row, Row::File(_)))
+                    .count(),
+                3
+            );
+            let mut history = WorkspaceHistory::default();
+            history.record(
+                Application::apply(preview.plan(), &mut documents, Duration::ZERO).unwrap(),
+            );
+            assert_eq!(documents.tabs.len(), 1);
+            assert!(
+                fs::read_to_string(&declaration)
+                    .unwrap()
+                    .contains("total(quantity: number, price: number)")
+            );
+            assert!(fs::read_to_string(&bulk).unwrap().contains("total(50, 2)"));
+            let open = || {
+                documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize()
+            };
+            assert!(open().contains("total(3, 12)"));
+            assert!(
+                history
+                    .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(history.newest(Direction::Undo).is_none());
+            assert_eq!(fs::read(&declaration).unwrap(), PRICING.as_bytes());
+            assert_eq!(fs::read(&bulk).unwrap(), BULK.as_bytes());
+            assert_eq!(
+                documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize(),
+                PRICING_CALLERS
+            );
+        },
+    );
+}
+
+#[test]
 fn safe_delete_symbol_removes_an_unused_exported_function_and_undo_restores_it() {
     use tempest_syntax::removal::removable_at;
     use tempest_ui::state::safe_delete::{UsageCheck, symbol_plan, symbol_usages};
