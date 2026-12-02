@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{GitError, Repository, invoke::Mode, path_from_bytes};
+use crate::{Cancel, GitError, Repository, path_from_bytes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -65,7 +65,19 @@ impl Repository {
         self.status_for(self.project_pathspec())
     }
 
+    pub fn status_cancellable(&self, cancel: &Cancel) -> Result<Status, GitError> {
+        self.status_for_cancellable(self.project_pathspec(), cancel)
+    }
+
     pub(crate) fn status_for(&self, path: Option<&Path>) -> Result<Status, GitError> {
+        self.status_for_cancellable(path, &Cancel::default())
+    }
+
+    pub(crate) fn status_for_cancellable(
+        &self,
+        path: Option<&Path>,
+        cancel: &Cancel,
+    ) -> Result<Status, GitError> {
         let mut args = [
             "status",
             "--porcelain=v2",
@@ -78,7 +90,7 @@ impl Repository {
         if let Some(path) = path {
             args.extend(["--".into(), path.as_os_str().to_owned()]);
         }
-        parse(&self.git.invoke(&args, &[], Mode::Read, None)?)
+        parse(&self.git.invoke_read(&args, &[], None, cancel)?)
     }
 }
 

@@ -712,6 +712,49 @@ fn ime_text_goes_to_the_memory_field_even_with_the_debug_console_focused_behind_
 }
 
 #[gpui::test]
+fn version_control_is_the_last_settings_page(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+    let editor = work.bounds("settings-code-style").unwrap();
+    let typescript = work.bounds("settings-typescript-server").unwrap();
+    let version_control = work.bounds("settings-version-control").unwrap();
+    assert!(editor.bottom() <= typescript.top());
+    assert!(typescript.bottom() <= version_control.top());
+    work.click("settings-version-control-group");
+    assert!(work.bounds("settings-version-control").is_none());
+    assert!(work.bounds("settings-typescript-server").is_some());
+    work.click("settings-version-control-group");
+    assert!(work.bounds("settings-version-control").is_some());
+}
+
+#[gpui::test]
+fn the_inline_author_checkbox_writes_the_setting(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let path = config.path().join("settings.json");
+    let original = "// Keep this comment\n{\n  \"editor.tabSize\": 2,\n}\n";
+    std::fs::write(&path, original).unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.update(|view, _, _| view.config_directory = Some(config.path().to_owned()));
+    open(&mut work);
+    work.click("settings-version-control");
+    assert!(work.bounds("settings-version-control-page").is_some());
+    assert!(!work.read(|view, _| view.settings.git_annotate_inline_author));
+    for enabled in [true, false] {
+        work.click("settings-inline-author");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let entry = format!("\n  \"git.annotate.inlineAuthor\": {enabled},");
+        assert!(saved.contains(&entry));
+        assert_eq!(saved.replacen(&entry, "", 1), original);
+        assert_eq!(
+            work.read(|view, _| view.settings.git_annotate_inline_author),
+            enabled
+        );
+    }
+}
+
+#[gpui::test]
 fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
@@ -725,10 +768,13 @@ fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
     let code_style = work.bounds("settings-code-style").unwrap();
     assert_eq!(editor.bottom(), code_style.top());
     assert_eq!(code_style.bottom(), group.top());
+    let version_control = work.bounds("settings-version-control-group").unwrap();
+    assert_eq!(web.bottom(), version_control.top());
     work.click("settings-languages-group");
     assert!(work.bounds("settings-typescript-server").is_none());
     assert!(work.bounds("settings-web-languages").is_none());
     assert!(work.bounds("settings-code-style").is_some());
+    assert!(work.bounds("settings-version-control").is_some());
     work.click("settings-languages-group");
     work.click("settings-web-languages");
     assert!(work.bounds("settings-web-languages-page").is_some());

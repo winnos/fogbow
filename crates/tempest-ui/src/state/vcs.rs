@@ -269,6 +269,7 @@ pub enum SyncOperation {
     Fetch,
     Update,
     Push,
+    Pull,
 }
 
 impl SyncOperation {
@@ -277,7 +278,12 @@ impl SyncOperation {
             Self::Fetch => "Fetch",
             Self::Update => "Update Project",
             Self::Push => "Push",
+            Self::Pull => "Pull",
         }
+    }
+
+    pub fn integrates_worktree(self) -> bool {
+        matches!(self, Self::Update | Self::Pull)
     }
 }
 

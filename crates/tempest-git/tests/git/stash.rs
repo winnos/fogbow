@@ -1,6 +1,11 @@
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use tempest_git::{ApplyOutcome, GitError, Repository, Stash};
+use tempest_git::{
+    ApplyOutcome, Cancel, GitError, PathChange, Repository, Stash, StashSaveOptions,
+};
 
 use crate::support::Fixture;
 
@@ -270,4 +275,103 @@ fn stash_pop_keeps_the_entry_when_dirty_changes_block_the_apply() {
     ));
     assert_eq!(fs::read(f.root.join("file")).unwrap(), b"dirty\n");
     assert_eq!(repo.stash_list().unwrap(), [stash]);
+}
+
+#[test]
+fn push_with_keep_index_leaves_the_staged_change_in_the_index() {
+    let (f, repo) = repository();
+    let file = f.root.join("file");
+    fs::write(&file, "staged\n").unwrap();
+    repo.stage(&[Path::new("file")]).unwrap();
+    fs::write(&file, "unstaged\n").unwrap();
+    let stash = repo
+        .stash_push(
+            "keep staged",
+            StashSaveOptions {
+                keep_index: true,
+                include_untracked: false,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.git(&["show", ":file"]), b"staged\n");
+    assert_eq!(fs::read(file).unwrap(), b"staged\n");
+    assert_eq!(
+        repo.read_commit_blob(&stash.oid, Path::new("file"))
+            .unwrap()
+            .as_deref(),
+        Some(&b"unstaged\n"[..])
+    );
+}
+
+#[test]
+fn changes_list_tracked_files_against_the_base() {
+    let (f, repo) = repository();
+    let stash = save(&f, &repo, "first");
+    save(&f, &repo, "second");
+    f.commit_file("file", "later HEAD\n", "later");
+
+    let changes = repo.stash_changes(&stash.oid, &Cancel::new()).unwrap();
+    let [change] = changes.as_slice() else {
+        panic!("expected one tracked change: {changes:?}");
+    };
+    assert_eq!(change.path, Path::new("file"));
+    assert_eq!(change.previous_path, None);
+    assert_eq!(change.change, PathChange::Modified);
+    assert_eq!(change.left.as_deref(), Some(stash.base.as_str()));
+    assert_eq!(change.right, stash.oid);
+}
+
+#[test]
+fn changes_include_untracked_files_from_the_third_parent() {
+    let (f, repo) = repository();
+    let path = Path::new("drafts/new\tfile");
+    fs::create_dir(f.root.join("drafts")).unwrap();
+    fs::write(f.root.join(path), b"untracked\n").unwrap();
+    fs::write(f.root.join("file"), b"tracked\n").unwrap();
+    let stash = repo
+        .stash_push(
+            "both kinds",
+            StashSaveOptions {
+                include_untracked: true,
+                keep_index: false,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(stash.has_untracked);
+
+    let changes = repo.stash_changes(&stash.oid, &Cancel::new()).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].path, Path::new("file"));
+    assert_eq!(changes[0].right, stash.oid);
+    let change = &changes[1];
+    assert_eq!(change.path, path);
+    assert_eq!(change.change, PathChange::Added);
+    assert_eq!(change.left, None);
+    assert_eq!(change.right, f.git_text(&["rev-parse", "stash@{0}^3"]));
+    assert_eq!(
+        repo.read_commit_blob(&change.right, path)
+            .unwrap()
+            .as_deref(),
+        Some(&b"untracked\n"[..])
+    );
+}
+
+#[test]
+fn changes_reject_an_id_that_is_not_on_the_stack() {
+    let (f, repo) = repository();
+    let stash = save(&f, &repo, "drop");
+    repo.stash_drop(&stash.oid).unwrap();
+    assert!(
+        f.git_output(&["cat-file", "-e", &stash.oid])
+            .status
+            .success()
+    );
+    for oid in [&stash.base, &stash.oid] {
+        assert!(matches!(
+            repo.stash_changes(oid, &Cancel::new()),
+            Err(GitError::Failed { code: None, .. })
+        ));
+    }
 }

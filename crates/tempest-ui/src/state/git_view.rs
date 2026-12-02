@@ -26,6 +26,30 @@ pub enum DiffBase {
     IndexVsHead,
     WorktreeVsIndex,
     LocalHistory,
+    Revisions(RevisionKey),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RevisionKey(pub(crate) usize);
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct RevisionPair {
+    pub left: Option<(String, PathBuf)>,
+    pub right: (String, PathBuf),
+}
+
+impl RevisionPair {
+    pub(crate) fn label(&self) -> String {
+        let left = self
+            .left
+            .as_ref()
+            .map_or("Empty", |(oid, _)| short_oid(oid));
+        format!("{left} ↔ {}", short_oid(&self.right.0))
+    }
+}
+
+pub(crate) fn short_oid(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -40,6 +64,7 @@ pub struct DiffTab {
     pub base: DiffBase,
     pub mode: DiffMode,
     pub(crate) content: Option<Result<Arc<DiffRows>, String>>,
+    pub(crate) revision_label: Option<String>,
 }
 
 impl DiffTab {
@@ -49,6 +74,7 @@ impl DiffTab {
             base,
             mode: DiffMode::SideBySide,
             content: None,
+            revision_label: None,
         }
     }
 }
@@ -60,6 +86,7 @@ impl DiffBase {
             Self::IndexVsHead => "HEAD ↔ Index",
             Self::WorktreeVsIndex => "Index ↔ Working Tree",
             Self::LocalHistory => "Revision ↔ Current",
+            Self::Revisions(_) => "Revision ↔ Revision",
         }
     }
 
@@ -174,5 +201,37 @@ impl DiffRows {
 
     pub(crate) fn line_count(&self) -> usize {
         self.left.lines.len().max(self.right.lines.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(left: &str, right: &str) -> RevisionPair {
+        RevisionPair {
+            left: Some((left.into(), "old.txt".into())),
+            right: (right.into(), "new.txt".into()),
+        }
+    }
+
+    #[test]
+    fn revision_pairs_of_different_commits_are_different_tabs() {
+        let tab = |key| GitView::Diff(DiffTab::new("file.txt".into(), DiffBase::Revisions(key)));
+        assert!(tab(RevisionKey(0)).same_key(&tab(RevisionKey(0))));
+        assert!(!tab(RevisionKey(0)).same_key(&tab(RevisionKey(1))));
+    }
+
+    #[test]
+    fn a_revision_diff_does_not_use_the_worktree() {
+        assert!(!DiffBase::Revisions(RevisionKey(0)).uses_worktree());
+    }
+
+    #[test]
+    fn the_revision_label_shows_short_ids() {
+        assert_eq!(
+            pair("abcdef012345", "9876543210").label(),
+            "abcdef0 ↔ 9876543"
+        );
     }
 }

@@ -1059,3 +1059,17 @@ fn alt_tab_is_passed_through_in_the_terminal() {
             .any(|stroke| stroke.keystroke() == "alt-shift-tab")
     );
 }
+
+#[cfg(test)]
+#[test]
+fn ctrl_v_opens_vcs_operations_and_passes_through_in_the_terminal() {
+    let keymap = Keymap::default();
+    let binding = keymap.effective_shortcut(ActionId::VcsOperations).unwrap();
+    assert_eq!(binding.keystroke(), "ctrl-v");
+    assert!(
+        keymap
+            .terminal_passthrough()
+            .iter()
+            .any(|stroke| { stroke.keystroke() == binding.keystroke() })
+    );
+}

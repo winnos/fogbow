@@ -89,7 +89,7 @@ impl Foundation {
                         }
                     }
                     SavePurpose::Close(targets) => self.request_close_targets(targets, cx),
-                    SavePurpose::KeepOpen => (),
+                    SavePurpose::KeepOpen | SavePurpose::CreateStash => (),
                 }
             }
             cx.notify();

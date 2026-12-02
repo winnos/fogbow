@@ -97,6 +97,20 @@ pub fn start(
                 | tempest_ui::state::scenes::GitScene::CommitWindow
                 | tempest_ui::state::scenes::GitScene::CommitComposing
                 | tempest_ui::state::scenes::GitScene::CommitAmend
+                | tempest_ui::state::scenes::GitScene::Log
+                | tempest_ui::state::scenes::GitScene::RevisionDiff
+                | tempest_ui::state::scenes::GitScene::LogFiltered
+                | tempest_ui::state::scenes::GitScene::LogFilterTelex
+                | tempest_ui::state::scenes::GitScene::LogEmpty
+                | tempest_ui::state::scenes::GitScene::HistoryFile
+                | tempest_ui::state::scenes::GitScene::HistorySelection
+                | tempest_ui::state::scenes::GitScene::TreeMenuGit
+                | tempest_ui::state::scenes::GitScene::StashList
+                | tempest_ui::state::scenes::GitScene::StashDialog
+                | tempest_ui::state::scenes::GitScene::StashDropConfirm
+                | tempest_ui::state::scenes::GitScene::VersionControlSettings
+                | tempest_ui::state::scenes::GitScene::VcsOperations
+                | tempest_ui::state::scenes::GitScene::VcsOperationsFiltered
         ));
         let git_fixture = if let Some(kind) = git_scene {
             let directory = trust_directory.clone();

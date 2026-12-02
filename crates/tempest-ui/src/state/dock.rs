@@ -19,6 +19,7 @@ pub enum ToolWindowId {
     Problems,
     Structure,
     CallHierarchy,
+    Git,
 }
 
 pub struct ToolWindowSpec {
@@ -120,6 +121,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Call Hierarchy",
         target: "dock-tab-call-hierarchy",
         empty: "Press ⌃⌥H on a symbol to see its callers",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Git,
+        action: ActionId::Git,
+        title: "Git",
+        target: "dock-tab-git",
+        empty: "No Git repository",
     },
 ];
 
@@ -692,7 +700,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 13);
+        assert_eq!(TOOL_WINDOWS.len(), 14);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {
@@ -819,5 +827,25 @@ mod tests {
         docks.move_to(ToolWindowId::Structure, Side::Right, &mut focus, |_| true);
         assert!(!docks.visible_on(Side::Left));
         assert_eq!(docks.active_on(Side::Left), None);
+    }
+
+    #[test]
+    fn git_defaults_to_the_bottom_dock_and_round_trips_its_layout_id() {
+        use super::super::dock_layout::LayoutWriter;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut docks = Docks::new(248., 304.);
+        assert_eq!(docks.side_of(ToolWindowId::Git), Side::Bottom);
+        let (writer, _) = LayoutWriter::load(temp.path(), &root, docks.layout(|_| true));
+        docks.show(ToolWindowId::Git, &mut FocusState::default(), |_| true);
+        let layout = docks.layout(|_| true);
+        writer.write(1, &layout).unwrap();
+
+        let mut restored = Docks::new(248., 304.);
+        let (_, saved) = LayoutWriter::load(temp.path(), &root, restored.layout(|_| true));
+        restored.restore(saved.unwrap(), |_| true);
+        assert_eq!(restored.layout(|_| true), layout);
+        assert!(restored.showing(ToolWindowId::Git));
     }
 }

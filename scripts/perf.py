@@ -24,6 +24,10 @@ LARGE = ROOT / 'fixtures/large/TypeScript'
 LARGE_UNTRACKED = ROOT / 'fixtures/large-untracked'
 LARGE_UNTRACKED_FILE_COUNT = 27_600
 LARGE_UNTRACKED_MANIFEST = '.git/tempest-fixture.sha256'
+LARGE_LOG = ROOT / 'fixtures/large-log'
+LARGE_LOG_PIN = '7fa20df5d4cf0c127525d3d75a09d072587cf60b'
+LARGE_LOG_ROWS = 100_000
+LARGE_LOG_PAGES = 50
 
 
 def binary_digest(path):
@@ -599,6 +603,8 @@ def process_limit(scenario, snippet=False):
         return sum(LANGUAGE_PHASE_BUDGETS.values()) + LANGUAGE_PROCESS_OVERHEAD
     if scenario == 'perf-usages':
         return 125
+    if scenario == 'perf-git-log':
+        return 120
     if scenario == 'perf-web':
         return 80
     return 180 if scenario == 'perf-completion' else 45
@@ -736,6 +742,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 raise RuntimeError(f'submission failed: {value["submission_errors"]}')
             if scenario == 'perf-large-untracked':
                 large_untracked_readings(value)
+            if scenario == 'perf-git-log':
+                git_log_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -775,6 +783,13 @@ GIT_INFORMATIONAL_ROWS = {
     'marker_keystroke_p95': 10, 'marker_recompute_ms': None, 'diff_open_ms': 500,
     'diff_scroll_frame_p95': 10, 'diff_unified_scroll_frame_p95': 10,
     'merge_scroll_frame_p95': 10,
+}
+GIT_LOG_INFORMATIONAL_ROWS = {
+    'log_first_page_ms': 1000,
+    'log_scroll_frame_p95': 10,
+    'log_page_adopt_frame_p95': 16,
+    'log_all_pages_ms': None,
+    'log_rss_delta_mb': 200,
 }
 
 SEARCH_INFORMATIONAL_ROWS = {
@@ -920,6 +935,29 @@ def git_readings(record):
             raise RuntimeError(f'{name} requires at least {minimum} valid samples')
         if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
                    and math.isfinite(value) for value in samples):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def git_log_readings(record):
+    log = record.get('git_log')
+    if not isinstance(log, dict) or log.get('complete') is not True:
+        raise RuntimeError('perf-git-log requires a completed workload record')
+    if type(log.get('rows')) is not int or log['rows'] != LARGE_LOG_ROWS:
+        raise RuntimeError('perf-git-log requires exactly 100000 rows')
+    first, total, rss = (log.get(name) for name in ('first_page_ms', 'all_pages_ms', 'rss_delta_mb'))
+    if not search_timing(first) or not search_timing(total) or total < first:
+        raise RuntimeError('perf-git-log has invalid page timings')
+    if type(rss) not in (int, float) or not -sys.float_info.max <= rss <= sys.float_info.max:
+        raise RuntimeError('perf-git-log has an invalid RSS delta')
+    values = {'log_first_page_ms': first, 'log_all_pages_ms': total, 'log_rss_delta_mb': rss}
+    for name, field, minimum in [('log_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('log_page_adopt_frame_p95', 'page_adopt_ms', LARGE_LOG_PAGES - 1)]:
+        samples = log.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(search_timing(value) for value in samples):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
@@ -1788,12 +1826,14 @@ def compare(limits, values, snippet=None):
                             *HISTORY_INFORMATIONAL_ROWS.items(),
                             *EDIT_ASSIST_INFORMATIONAL_ROWS.items(),
                             *POWER_SAVE_INFORMATIONAL_ROWS.items(),
+                            *GIT_LOG_INFORMATIONAL_ROWS.items(),
                             *WEB_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
+            unit = 'MB' if name == 'log_rss_delta_mb' else 'ms'
             if threshold is not None:
-                note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} ms'
-            rows.append(f'{name} | informational | {values[name]:.3f} ms | {note}')
+                note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} {unit}'
+            rows.append(f'{name} | informational | {values[name]:.3f} {unit} | {note}')
         elif name in {'hover_show_ms', 'hover_show_large_ms', 'hover_sweep_frame_max'} and values.get('hover_not_run_reason'):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
@@ -1877,7 +1917,7 @@ def arguments():
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
-                                      'perf-large-untracked', 'perf-power-save', 'perf-web'}:
+                                      'perf-large-untracked', 'perf-power-save', 'perf-git-log', 'perf-web'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1982,6 +2022,8 @@ def run_diagnostic(destination, fixture, identity, window, options, display):
         path = fixture / 'stress'
     if scenario == 'perf-large-untracked':
         path = LARGE_UNTRACKED
+    if scenario == 'perf-git-log':
+        path = LARGE_LOG
     record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
                                              display=display, window=window, fresh_since=fresh, diagnostic=options),
                       destination, scenario, window)
@@ -2005,10 +2047,12 @@ def run_set(destination, scenarios, identity, window, options):
         raise NotRun('display', 'perf-usages requires a main display with a known refresh rate')
     if 'perf-search-everywhere' in scenarios and display['hz'] is None:
         raise NotRun('display', 'perf-search-everywhere requires a main display with a known refresh rate')
+    if 'perf-git-log' in scenarios and display['hz'] is None:
+        raise NotRun('display', 'perf-git-log requires a main display with a known refresh rate')
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
-        scenario not in {'perf-large-untracked', 'perf-web'} for scenario in scenarios)
+        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web'} for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
             raise NotRun('fixture', f'large fixture is missing: {LARGE}')
@@ -2020,6 +2064,8 @@ def run_set(destination, scenarios, identity, window, options):
         if not (LARGE_UNTRACKED / '.git').is_dir() or not (LARGE_UNTRACKED / 'plans/README.md').is_file():
             raise NotRun('fixture', 'run sh scripts/prepare-large-untracked.sh')
         verify_large_untracked_manifest(LARGE_UNTRACKED)
+    if 'perf-git-log' in scenarios:
+        verify_large_log(LARGE_LOG)
     web_source = ROOT / 'fixtures' / 'web-sample'
     if 'perf-web' in scenarios and not (web_source / 'perf/large.css').is_file():
         raise NotRun('fixture', 'Run fixtures/web-sample/prepare.sh first')
@@ -2041,6 +2087,7 @@ def run_set(destination, scenarios, identity, window, options):
     edit_assist = None
     large_untracked = None
     power_save = None
+    git_log = None
     web = None
     files = []
     memory = {}
@@ -2074,6 +2121,8 @@ def run_set(destination, scenarios, identity, window, options):
             projects = [('large', LARGE)] if scenario != 'perf-structure-nav' else []
             if scenario == 'perf-large-untracked':
                 projects = [('untracked', LARGE_UNTRACKED)]
+            if scenario == 'perf-git-log':
+                projects = [('large-log', LARGE_LOG)]
             if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
@@ -2116,6 +2165,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-edit-assist': edit_assist = result
                 elif scenario == 'perf-large-untracked': large_untracked = result
                 elif scenario == 'perf-power-save': power_save = result
+                elif scenario == 'perf-git-log': git_log = result
                 elif scenario == 'perf-web': web = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -2144,6 +2194,8 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(edit_assist_readings(edit_assist))
     if large_untracked is not None:
         values.update(large_untracked_readings(large_untracked))
+    if git_log is not None:
+        values.update(git_log_readings(git_log))
     values.update(power_save_readings(power_save))
     values.update(web_readings(web))
     snippet = None
@@ -2179,6 +2231,19 @@ def problems_tree_readings(record):
         raise RuntimeError('perf-problems-tree has invalid timings')
     return {'problems_tree_scroll_frame_p95': sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1],
             'problems_tree_update_ms': update}
+
+
+def verify_large_log(root):
+    if not (root / '.git').is_dir() or not (root / 'README.md').is_file():
+        raise NotRun('fixture', 'run sh scripts/prepare-large-log.sh')
+    if any((root / '.git/objects/info').glob('commit-graph*')):
+        raise NotRun('fixture', 'large-log contains a commit graph')
+    if command('git', '-C', str(root), 'rev-parse', 'HEAD') != LARGE_LOG_PIN:
+        raise NotRun('fixture', 'large-log HEAD does not match the pin')
+    if command('git', '-C', str(root), 'rev-list', '--count', '--all') != str(LARGE_LOG_ROWS):
+        raise NotRun('fixture', 'large-log requires exactly 100000 commits')
+    if command('git', '-C', str(root), 'status', '--porcelain'):
+        raise NotRun('fixture', 'large-log worktree is modified')
 
 
 def large_untracked_manifest(root):

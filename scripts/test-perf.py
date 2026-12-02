@@ -2727,6 +2727,115 @@ class PowerSaveTests(unittest.TestCase):
         ])
 
 
+class GitLogTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'git_log': {
+            'complete': True, 'rows': 100_000,
+            'first_page_ms': 985, 'all_pages_ms': 23_000, 'rss_delta_mb': 205,
+            'scroll_ms': [11] * 16 + [9] * 284,
+            'page_adopt_ms': [17] * 3 + [15] * 46,
+        }}
+
+    def test_git_log_readings_require_a_completed_workload(self):
+        record = self.record()
+        record['git_log']['complete'] = False
+        with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+            perf.git_log_readings(record)
+
+    def test_git_log_readings_require_100000_rows(self):
+        record = self.record()
+        record['git_log']['rows'] = 98_000
+        with self.assertRaisesRegex(RuntimeError, 'exactly 100000 rows'):
+            perf.git_log_readings(record)
+
+    def test_git_log_scroll_requires_300_samples(self):
+        record = self.record()
+        record['git_log']['scroll_ms'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'at least 300 valid samples'):
+            perf.git_log_readings(record)
+
+    def test_git_log_page_adoption_requires_49_samples(self):
+        record = self.record()
+        record['git_log']['page_adopt_ms'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'at least 49 valid samples'):
+            perf.git_log_readings(record)
+
+    def test_git_log_rows_are_emitted_with_their_thresholds(self):
+        rows, missed = perf.compare({}, perf.git_log_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertEqual(rows, [
+            'log_first_page_ms | informational | 985.000 ms | informational; report above 1000 ms',
+            'log_scroll_frame_p95 | informational | 11.000 ms | informational; above report threshold 10 ms',
+            'log_page_adopt_frame_p95 | informational | 17.000 ms | informational; above report threshold 16 ms',
+            'log_all_pages_ms | informational | 23000.000 ms | informational',
+            'log_rss_delta_mb | informational | 205.000 MB | informational; above report threshold 200 MB',
+        ])
+
+    def test_perf_git_log_is_not_run_without_the_fixture(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            with patch.object(perf, 'LARGE_LOG', destination / 'missing'), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display_snapshot('Main', '1', '1920x1080 @ 60Hz')), \
+                 patch.object(perf, 'run_pair', side_effect=AssertionError('fixture gate must run before launch')):
+                options = SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False)
+                with self.assertRaisesRegex(perf.NotRun, 'run sh scripts/prepare-large-log.sh'):
+                    perf.run_set(destination, ['perf-git-log'], {}, None, options)
+
+    def test_perf_git_log_refuses_a_fixture_with_a_commit_graph(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            info = root / '.git/objects/info'
+            info.mkdir(parents=True)
+            (root / 'README.md').touch()
+            graph = info / 'commit-graph'
+            with patch.object(perf, 'command', side_effect=[perf.LARGE_LOG_PIN, '100000', ''] * 2):
+                graph.touch()
+                with self.assertRaisesRegex(perf.NotRun, 'contains a commit graph'):
+                    perf.verify_large_log(root)
+                graph.unlink()
+                (info / 'commit-graphs').mkdir()
+                with self.assertRaisesRegex(perf.NotRun, 'contains a commit graph'):
+                    perf.verify_large_log(root)
+
+    def test_perf_git_log_has_its_own_process_limit(self):
+        self.assertEqual(perf.process_limit('perf-git-log'), 120)
+        self.assertEqual(perf.process_limit('perf-git'), 45)
+
+    def test_perf_git_log_launches_only_its_own_fixture_and_reports_the_rows(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            root = destination / 'large-log'
+            display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
+            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            with patch.object(sys, 'argv', ['perf.sh', 'git-log', 'perf-git-log']), \
+                 patch.object(perf, 'LARGE_LOG', root), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display), \
+                 patch.object(perf, 'verify_large_log') as verify, \
+                 patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
+                 patch.object(perf, 'run', return_value=self.record()) as launch:
+                options = perf.arguments()
+                table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
+            verify.assert_called_once_with(root)
+            self.assertEqual(launch.call_args.args[:2], ('perf-git-log', root))
+            self.assertFalse(missed)
+            self.assertIn('log_all_pages_ms | informational | 23000.000 ms', table)
+            self.assertNotIn('perf-git-log', perf.SCENARIOS)
+
+
 class WebTests(unittest.TestCase):
     def record(self):
         return {

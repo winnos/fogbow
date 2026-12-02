@@ -11,6 +11,8 @@
 /fixtures/ts-sample/stress/
 
 __pycache__/
+
+/fixtures/large-log/
 /fixtures/web-sample/node_modules/
 /fixtures/web-sample/perf/
 /fixtures/tailwind-v3/node_modules/

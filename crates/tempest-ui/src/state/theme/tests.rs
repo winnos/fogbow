@@ -1100,3 +1100,58 @@ fn squall_scales_include_the_history_list_width() {
 fn squall_scales_include_the_install_notice_card_width() {
     assert_eq!(Scales::load().unwrap().metric.notice_card_width, 320.);
 }
+
+#[test]
+fn vcs_tokens_match_the_approved_delta() {
+    let metric = Scales::load().unwrap().metric;
+    assert_eq!(
+        [
+            metric.git_log_lane_width,
+            metric.git_log_dot_radius,
+            metric.git_log_lane_cap,
+            metric.gutter_annotate_author_chars,
+            metric.gutter_annotate_pad,
+        ],
+        [12., 3., 12., 12., 8.],
+    );
+    for (appearance, expected) in [
+        (
+            Appearance::Dark,
+            [
+                "#719FDC", "#BB8CCF", "#79BA87", "#D5AF65", "#E97985", "#63B7B8", "#F2D04B",
+                "#A9DA8C", "#7CC3F7", "#C4A7FF", "#A7D7FF", "#97C7EF", "#87B7E0", "#77A6CF",
+                "#6894BA",
+            ],
+        ),
+        (
+            Appearance::Light,
+            [
+                "#365FAB", "#754485", "#32633C", "#865F12", "#AC283D", "#1A7475", "#785107",
+                "#276B33", "#1D5FB0", "#6B3FD1", "#255681", "#355E86", "#406487", "#47688A",
+                "#4D6C8D",
+            ],
+        ),
+    ] {
+        let color = Theme::load(appearance).unwrap().color;
+        assert_eq!(
+            [
+                color.git_graph_lane_1,
+                color.git_graph_lane_2,
+                color.git_graph_lane_3,
+                color.git_graph_lane_4,
+                color.git_graph_lane_5,
+                color.git_graph_lane_6,
+                color.git_ref_head,
+                color.git_ref_branch,
+                color.git_ref_remote,
+                color.git_ref_tag,
+                color.annotate_age_1,
+                color.annotate_age_2,
+                color.annotate_age_3,
+                color.annotate_age_4,
+                color.annotate_age_5,
+            ],
+            expected.map(|value| Color::parse(value).unwrap()),
+        );
+    }
+}

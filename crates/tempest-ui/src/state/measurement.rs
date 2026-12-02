@@ -1915,6 +1915,8 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power_save: Option<PowerSaveReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_log: Option<GitLogReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web: Option<WebReadings>,
 }
 
@@ -2422,6 +2424,9 @@ impl Measurement {
             history.submitted(draw_start, submitted);
         }
         if let Some(run) = &mut self.power_save {
+            run.submitted(draw_start, submitted);
+        }
+        if let Some(run) = &mut self.git_log {
             run.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
@@ -4718,6 +4723,124 @@ fn power_save_samples_require_the_edited_revision_in_a_submitted_frame() {
     assert_eq!(run.off_keystrokes, [6.]);
     assert_eq!(run.start_on(8.), None);
     assert_eq!(run.finish(), None);
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct GitLogReadings {
+    pub complete: bool,
+    pub rows: usize,
+    pub first_page_ms: Option<f64>,
+    pub scroll_ms: Vec<f64>,
+    pub page_adopt_ms: Vec<f64>,
+    pub all_pages_ms: Option<f64>,
+    pub rss_delta_mb: Option<f64>,
+    #[serde(skip)]
+    opened_at: f64,
+    #[serde(skip)]
+    paint: Option<((usize, f32), f64)>,
+    #[serde(skip)]
+    last_y: Option<f32>,
+}
+
+impl GitLogReadings {
+    pub const ROWS: usize = 100_000;
+    pub const SCROLL_SAMPLES: usize = 300;
+
+    pub(crate) fn new(opened_at: f64) -> Self {
+        Self {
+            opened_at,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn painted(&mut self, rows: usize, y: f32, at: f64) {
+        self.paint = Some(((rows, y), at));
+    }
+
+    fn submitted(&mut self, start: f64, end: f64) {
+        let Some((rows, y)) = submitted_paint(&mut self.paint, start, end) else {
+            return;
+        };
+        if self.rows == 0 {
+            self.first_page_ms = Some(end - self.opened_at);
+        } else if rows > self.rows {
+            self.page_adopt_ms.push(end - start);
+        } else if rows == self.rows
+            && self.scroll_ms.len() < Self::SCROLL_SAMPLES
+            && self.last_y.is_some_and(|last| last != y)
+        {
+            self.scroll_ms.push(end - start);
+        }
+        if rows == Self::ROWS {
+            self.all_pages_ms.get_or_insert(end - self.opened_at);
+        }
+        self.rows = rows;
+        self.last_y = Some(y);
+    }
+
+    pub(crate) fn finish(&mut self, rss_delta_mb: f64) -> Result<(), &'static str> {
+        if self.rows != Self::ROWS
+            || self.all_pages_ms.is_none()
+            || self.scroll_ms.len() != Self::SCROLL_SAMPLES
+            || self.page_adopt_ms.len() != Self::ROWS.div_ceil(super::git_log::PAGE) - 1
+        {
+            return Err("incomplete Git Log workload");
+        }
+        self.rss_delta_mb = Some(rss_delta_mb);
+        self.complete = true;
+        Ok(())
+    }
+}
+
+#[test]
+fn git_log_readings_serialize_their_samples() {
+    use crate::state::git_log::PAGE;
+
+    let mut measurement = Measurement {
+        git_log: Some(GitLogReadings::new(10.)),
+        ..Default::default()
+    };
+    // A zero-row paint is absent. A draw without the Log's paint has no sample.
+    measurement.submitted(11., 12., None, None);
+    let run = measurement.git_log.as_mut().unwrap();
+    assert_eq!(run.first_page_ms, None);
+    run.painted(PAGE, 0., 15.);
+    measurement.submitted(12., 14., None, None);
+    assert_eq!(measurement.git_log.as_ref().unwrap().rows, 0);
+    measurement.submitted(15., 17., None, None);
+    measurement.submitted(18., 19., None, None);
+    let mut frame = 20.;
+    for row in 1..=GitLogReadings::SCROLL_SAMPLES {
+        measurement
+            .git_log
+            .as_mut()
+            .unwrap()
+            .painted(PAGE, row as f32, frame + 1.);
+        measurement.submitted(frame, frame + 2., None, None);
+        frame += 3.;
+    }
+    let run = measurement.git_log.as_mut().unwrap();
+    assert!(run.finish(42.).is_err());
+    run.painted(PAGE, 300., frame);
+    run.submitted(frame, frame + 4.);
+    for rows in (2 * PAGE..=GitLogReadings::ROWS).step_by(PAGE) {
+        frame += 5.;
+        run.painted(rows, 300., frame + 1.);
+        run.submitted(frame, frame + 3.);
+    }
+    run.finish(42.).unwrap();
+    assert_eq!(
+        serde_json::to_value(&measurement).unwrap()["git_log"],
+        serde_json::json!({
+            "complete": true,
+            "rows": 100_000,
+            "first_page_ms": 7.,
+            "scroll_ms": vec![2.; 300],
+            "page_adopt_ms": vec![3.; 49],
+            "all_pages_ms": frame + 3. - 10.,
+            "rss_delta_mb": 42.,
+        })
+    );
 }
 
 #[derive(Debug, Default, Serialize)]

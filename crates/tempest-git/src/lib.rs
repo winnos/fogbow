@@ -57,6 +57,7 @@ pub use conflict::{ConflictSides, Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
+pub use history::RangeHistoryStart;
 pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
 pub use merge::MergeMode;
@@ -80,6 +81,7 @@ use tempest_process::ProcessError;
 pub use watch::{GitChange, GitWatcher};
 
 pub use clone::{clone, clone_url_has_password};
+pub use log::LogFilter;
 
 #[derive(Debug)]
 pub enum GitError {
@@ -196,3 +198,6 @@ fn path_from_bytes(bytes: Vec<u8>) -> Result<PathBuf, std::string::FromUtf8Error
         String::from_utf8(bytes).map(PathBuf::from)
     }
 }
+
+pub use commit::{ChangedFile, CommitDetails};
+pub use stash::StashSaveOptions;

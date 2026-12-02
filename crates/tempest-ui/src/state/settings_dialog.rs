@@ -8,6 +8,7 @@ const INVALID_MEMORY: &str = "Enter a whole number of megabytes";
 pub enum Page {
     TypeScriptServer,
     CodeStyle,
+    VersionControl,
     WebLanguages,
 }
 
@@ -15,6 +16,7 @@ pub enum Page {
 pub(crate) enum Group {
     Editor,
     Languages,
+    VersionControl,
 }
 
 pub struct SettingsDialog {
@@ -26,6 +28,8 @@ pub struct SettingsDialog {
     pub(crate) auto: bool,
     pub(crate) error: Option<String>,
     pub(crate) memory_scroll: Cell<f32>,
+    pub(crate) inline_author_error: Option<String>,
+    version_control_expanded: bool,
     pub(crate) tailwind_error: Option<String>,
 }
 
@@ -50,6 +54,8 @@ impl SettingsDialog {
             auto: setting_mb == 0,
             error: None,
             memory_scroll: Cell::default(),
+            inline_author_error: None,
+            version_control_expanded: true,
             tailwind_error: None,
         }
     }
@@ -82,6 +88,7 @@ impl SettingsDialog {
         match group {
             Group::Editor => self.editor_expanded,
             Group::Languages => self.languages_expanded,
+            Group::VersionControl => self.version_control_expanded,
         }
     }
 
@@ -89,6 +96,7 @@ impl SettingsDialog {
         let expanded = match group {
             Group::Editor => &mut self.editor_expanded,
             Group::Languages => &mut self.languages_expanded,
+            Group::VersionControl => &mut self.version_control_expanded,
         };
         *expanded = !*expanded;
     }

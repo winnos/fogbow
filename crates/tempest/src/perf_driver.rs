@@ -7,7 +7,7 @@ use tempest_ui::{
 };
 
 fn trust_folder_for_scene(scene: &str) -> bool {
-    scene == "perf-completion"
+    matches!(scene, "perf-completion" | "perf-git-log")
 }
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
@@ -66,6 +66,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
             measurement::memory("interactive");
             if scene == "perf-large-untracked" {
                 run_large_untracked(&view, cx, deadline).await;
+                return;
+            }
+            if scene == "perf-git-log" {
+                run_git_log(&view, cx, deadline).await;
                 return;
             }
             if let Some(run) = in_memory_workload(scene) {
@@ -1684,13 +1688,13 @@ mod tests {
     }
 
     #[test]
-    fn only_completion_trusts_its_perf_folder() {
+    fn only_completion_and_git_log_trust_their_perf_folders() {
         let trusted: Vec<_> = tempest_ui::state::scenes::SCENES
             .iter()
             .map(|scene| scene.name)
             .filter(|scene| scene.starts_with("perf-") && trust_folder_for_scene(scene))
             .collect();
-        assert_eq!(trusted, ["perf-completion"]);
+        assert_eq!(trusted, ["perf-completion", "perf-git-log"]);
     }
 
     #[test]
@@ -5036,6 +5040,102 @@ fn run_power_save<'a>(
         })
         .expect("Power Save perf shutdown");
     })
+}
+
+async fn run_git_log(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    startup_deadline: Instant,
+) {
+    use tempest_ui::state::measurement::GitLogReadings;
+
+    language_wait(
+        view,
+        cx,
+        startup_deadline,
+        Foundation::perf_git_log_repo_ready,
+        "the trusted Git Log fixture repository",
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(85);
+    let rss_before = cx
+        .update(|window, cx| {
+            view.update(cx, |view, cx| view.open_perf_git_log(window, cx))
+                .unwrap_or_else(|error| git_log_failed(&error))
+        })
+        .expect("Git Log perf window");
+    let submitted_rows =
+        || measurement::record(|m| m.git_log.as_ref().unwrap().rows).expect("Git Log measurement");
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |_| submitted_rows() > 0,
+        "the first submitted Git Log page",
+    )
+    .await;
+    cx.update(|window, _| scroll_git_log_frame(window, view.clone(), 1))
+        .expect("Git Log scroll window");
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |_| git_log_scroll_samples() >= GitLogReadings::SCROLL_SAMPLES,
+        "300 submitted Git Log scroll frames",
+    )
+    .await;
+
+    loop {
+        let rows = submitted_rows();
+        if rows >= GitLogReadings::ROWS {
+            break;
+        }
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.scroll_perf_git_log(rows - 1, cx));
+        })
+        .expect("Git Log page scroll");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |_| submitted_rows() > rows,
+            "the next submitted Git Log page",
+        )
+        .await;
+    }
+    cx.update(|_, cx| {
+        view.read(cx)
+            .finish_perf_git_log(rss_before)
+            .unwrap_or_else(|error| git_log_failed(&error));
+        cx.quit();
+    })
+    .expect("Git Log perf shutdown");
+}
+
+fn git_log_scroll_samples() -> usize {
+    measurement::record(|m| m.git_log.as_ref().unwrap().scroll_ms.len())
+        .expect("Git Log measurement")
+}
+
+fn scroll_git_log_frame(window: &mut Window, view: Entity<Foundation>, row: usize) {
+    use tempest_ui::state::measurement::GitLogReadings;
+
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if git_log_scroll_samples() >= GitLogReadings::SCROLL_SAMPLES {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_git_log(row, cx));
+        scroll_git_log_frame(window, view, row + 1);
+        window.refresh();
+    });
+}
+
+fn git_log_failed(reason: &str) -> ! {
+    eprintln!("tempest-perf-failed: perf-git-log {reason}");
+    std::process::exit(1)
 }
 
 fn run_web<'a>(

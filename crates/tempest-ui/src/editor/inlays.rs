@@ -44,7 +44,7 @@ impl Inline<'_> {
 }
 
 impl Pill {
-    fn new(
+    pub(super) fn new(
         hint: &Hint,
         anchor: usize,
         x: f32,
@@ -118,7 +118,7 @@ impl Pill {
         }
     }
 
-    fn right(&self) -> f32 {
+    pub(super) fn right(&self) -> f32 {
         self.x + self.left_gap + self.fill_width() + self.right_gap
     }
 

@@ -438,3 +438,68 @@ fn closing_the_tab_cancels_the_pending_read(cx: &mut TestAppContext) {
         assert!(view.diff_ui(id).is_none());
     });
 }
+
+fn revision_change(
+    fixture: &crate::git_test_support::Fixture,
+    oid: &str,
+) -> tempest_git::ChangedFile {
+    fixture
+        .open()
+        .commit_details(oid, &tempest_git::Cancel::new())
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|file| file.path == Path::new("a.ts"))
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_revision_diff_of_an_added_file_has_an_empty_left_side(cx: &mut TestAppContext) {
+    let (fixture, owner, mut visual) = setup(cx, HEAD, WORKTREE);
+    let oid = fixture.git(&["rev-parse", "HEAD"]);
+    let file = revision_change(&fixture, &oid);
+    owner.update(&mut visual, |view, cx| {
+        view.open_revision_diff(&file, cx).unwrap()
+    });
+    visual.run_until_parked();
+    active(&owner, &visual, |_, tab| {
+        let data = data(tab);
+        assert_eq!(data.layout(tab.mode).rows[0].kind, RowKind::Added);
+        assert_eq!(data.right.line(1), "old");
+    });
+}
+
+#[gpui::test]
+fn a_revision_diff_of_a_deleted_file_has_an_empty_right_side(cx: &mut TestAppContext) {
+    let (fixture, owner, mut visual) = setup(cx, HEAD, WORKTREE);
+    fixture.git(&["rm", "-f", "a.ts"]);
+    fixture.git(&["commit", "-m", "Delete file"]);
+    let file = revision_change(&fixture, &fixture.git(&["rev-parse", "HEAD"]));
+    owner.update(&mut visual, |view, cx| {
+        view.open_revision_diff(&file, cx).unwrap()
+    });
+    visual.run_until_parked();
+    active(&owner, &visual, |_, tab| {
+        let data = data(tab);
+        assert_eq!(data.layout(tab.mode).rows[0].kind, RowKind::Removed);
+        assert_eq!(data.left.line(1), "old");
+    });
+}
+
+#[gpui::test]
+fn opening_the_same_revision_pair_reuses_its_tab(cx: &mut TestAppContext) {
+    let (fixture, owner, mut visual) = setup(cx, HEAD, WORKTREE);
+    let first = revision_change(&fixture, &fixture.git(&["rev-parse", "HEAD"]));
+    let second_oid = fixture.commit_file("a.ts", "second\n");
+    let second = revision_change(&fixture, &second_oid);
+    owner.update(&mut visual, |view, cx| {
+        let a = view.open_revision_diff(&first, cx).unwrap();
+        let b = view.open_revision_diff(&second, cx).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(view.open_revision_diff(&first, cx), Some(a));
+    });
+    visual.run_until_parked();
+    active(&owner, &visual, |_, tab| {
+        assert_eq!(data(tab).right.line(1), "old")
+    });
+}

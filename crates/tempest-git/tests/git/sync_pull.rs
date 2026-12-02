@@ -311,6 +311,35 @@ fn cancelling_pull_reaps_the_held_fetch_without_starting_a_sequence() {
     assert_eq!(repo.sequence().unwrap(), Sequence::None);
 }
 
+#[test]
+fn cancelling_during_integration_status_reports_cancelled() {
+    for update in [false, true] {
+        let (fixture, bare, base) = seeded(RemoteUrl::File);
+        let upstream = fixture.remote_commit(&bare, "main", "remote", "remote");
+        let repo = fixture.open(&fixture.root);
+        let holder = SleepingHook::install(
+            &fixture,
+            "fsmonitor",
+            &format!(
+                "[ \"$(git rev-parse origin/main)\" = {upstream} ] || exit 0\n\
+                 [ ! -e .git/hooks/fsmonitor.pid ] || exit 0"
+            ),
+        );
+        fixture.git(&["config", "core.fsmonitor", ".git/hooks/fsmonitor"]);
+        let cancel = Cancel::new();
+        let outcome = holder.cancel_while_running(&cancel, || {
+            if update {
+                repo.update_project(Integrate::Merge, &mut |_| {}, &cancel)
+            } else {
+                repo.pull(Integrate::Merge, &mut |_| {}, &cancel)
+            }
+        });
+        assert_eq!(fixture.git_text(&["rev-parse", "origin/main"]), upstream);
+        assert_eq!(fixture.git_text(&["rev-parse", "HEAD"]), base);
+        assert!(matches!(outcome, Err(SyncError::Cancelled)), "{outcome:?}");
+    }
+}
+
 pub(super) fn seeded(url: RemoteUrl) -> (Fixture, PathBuf, String) {
     let fixture = Fixture::new();
     let bare = fixture.bare_remote("origin", url);

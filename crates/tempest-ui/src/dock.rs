@@ -482,6 +482,9 @@ impl Foundation {
                 || actions::dock_blocks_keystroke(&event.keystroke, cx);
         }
         let key = &event.keystroke;
+        if self.git_log_key(event, window, cx) {
+            return true;
+        }
         if crate::dock_panels::console_key(self, key, cx) {
             return true;
         }

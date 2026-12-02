@@ -128,6 +128,18 @@ text or a dialog. It offers Update Project for push rejections and Resolve Confl
 update stops in a merge. It displays the paths that block an update and the sync core’s redacted
 error text. A first push with one configured remote selects that remote and Git sets the upstream.
 
+The Git Log uses `log_filtered` and `log_more_cancellable` to load up to 2,000 rows at a time.
+For status refreshes, compare `log_refs_fingerprint` and HEAD before reloading the loaded range.
+Recheck after a completed write as well. The UI anchors the replacement to the top visible commit
+and retains a selected commit that still exists. In Power Save Mode the Refresh button can reload
+the Log on request.
+
+Use `commit_details` for the message and files changed relative to the first parent. Read the two
+commit and path pairs with `read_commit_blob_cancellable`, using the earlier path for a rename.
+An absent path has an empty side. Both sides come from Git objects, so editor and worktree edits
+leave a revision diff unchanged. Route Log, details and revision diff reads through the Git session
+so cancellation and shutdown reap their Git processes.
+
 ## Conflict views
 
 `conflict_regions(path)` parses complete conflict blocks from the working file, so it reflects manual edits and partial resolutions. `parse_conflict_markers` recognizes merge, diff3 and zdiff3 markers, keeps LF and CRLF in the content, and returns unfinished blocks as common text. Conflict payloads omit the marker lines. For the working file, `conflict-marker-size` comes from Git attributes and defaults to seven.
@@ -138,15 +150,25 @@ error text. A first push with one configured remote selects that remote and Git 
 
 `log(LogQuery)` walks from HEAD, from HEAD plus all branch and tag refs, or from explicitly named refs. It returns commit summaries in topological order with a lane, row width and edges to parent and through lanes. `log_more` resumes from the opaque cursor, which keeps the original start commits and lane state. Git supplies the ref decorations when each page is read. Paging re-walks history, and later pages can get slower on repositories without a commit-graph file. Log reads use the 30-second timeout. [Commit log API](../crates/tempest-git/src/log.rs) · [Lane assignment](../crates/tempest-git/src/graph.rs)
 
+`log_filtered` passes the author and commit-message fields of `LogFilter` to Git as case-insensitive literal matches. Path filters use literal paths relative to the worktree and keep the graph connected through Git's rewritten parents. A page with an author or message filter has `graph: false` and flat rows. `log_more_cancellable` resumes with the same filter. Both methods take a `Cancel` and report cancellation as an interrupted I/O error.
+
+`commit_details(oid, cancel)` takes a full commit ID and returns its summary, message body, committer name and time, and changed files relative to the first parent. Each `ChangedFile` contains the worktree-relative path, change kind, previous path for a rename or copy, and the full IDs for the two diff sides. A root commit has no left side.
+
 ## History
 
 `file_history` follows a file across renames with Git's `--follow`. Some merges can obscure a rename. File history includes combined changes introduced by merge resolutions and pages over commits that produced a path change. Folder history shows merge changes relative to the first parent. `folder_history` returns one entry per changed path in the folder, so its page limit counts commits and a page can contain several entries for one commit. Paths are relative to the worktree.
 
 `range_history` takes a one-based inclusive range in the working file, maps the unchanged lines to HEAD, and uses `git log -L` to return historical hunks. Added and changed working lines set `uncommitted`. Deleted lines between surviving selected lines do not contribute their own history. An entirely uncommitted selection has no history entries. A merge emitted by Git without a patch still occupies one entry, with the requested path and no hunks. Git's line walk can be slow on long histories. [History API](../crates/tempest-git/src/history.rs)
 
+`range_history_contents` takes the same range in supplied buffer bytes and maps it against the HEAD commit captured at the start of the read. Mapping treats CRLF and LF as equivalent. A path absent from HEAD is entirely uncommitted. Buffer history, `file_history_cancellable`, and `folder_history_cancellable` take a `Cancel` and report cancellation as an interrupted I/O error.
+
 ## Blame
 
 `blame` returns a commit table and one record per attributed line. A line refers to the table by index and stores its original line number, final line number and content. Pass a full commit ID for a historical view or supply bytes for an unsaved buffer. Combining both options returns a `GitError` before Git starts. Whitespace and move options correspond to Git's `-w`, `-M` and `-C`. Git's all-zero ID marks uncommitted lines. When present, the previous commit and path support a follow-up blame. Blame uses a 120-second timeout. [Blame API](../crates/tempest-git/src/blame.rs)
+
+`blame_cancellable` accepts the same options and a `Cancel`. Cancellation reaps the Git child and returns an interrupted I/O error.
+
+In the editor, choose **Git → Annotate with Git Blame** to show the date and author at the left edge of the gutter. Hover a committed line for the message, or click it to reveal the commit in Git Log. Edits mark new and changed lines as **Not Committed Yet**. Annotations refresh on save or a repository change. Power Save pauses these refreshes and clears the lane after an edit until Power Save ends. Use **Git → Close Annotations** to hide the lane.
 
 ## Stashes
 
@@ -155,6 +177,8 @@ The stack is shared across the repository's worktrees. `stash_save` saves change
 Apply, pop and drop take a stash commit ID. Apply returns the conflicting paths when Git leaves conflicts. Pop leaves the entry on a conflict. After a clean apply with an unsuccessful drop, pop returns `dropped: false` and the reason in `drop_error`. A stale drop includes the dropped ID and restore status so callers can recover without applying again.
 
 Drop re-reads the stack before dropping by index and checks Git's reported commit ID afterwards. If a concurrent change caused Git to drop a different entry, Tempest attempts to restore it once and returns `StaleStash` with the dropped ID and restore status. A restored entry moves to `stash@{0}`. To recover a dropped commit after an unsuccessful restore, run `git stash store -m "<message>" <oid>` while the object is still available. [Stash API](../crates/tempest-git/src/stash.rs)
+
+`stash_push` takes `StashSaveOptions`. Set `keep_index` to retain staged changes in the index and worktree, and `include_untracked` to capture untracked files. `stash_changes(oid, cancel)` requires an ID on the stash stack. It returns tracked changes against the stash base and additions from the untracked parent. These additions have an empty left side and the untracked parent's full ID on the right.
 
 ## Parked changes
 
@@ -218,6 +242,9 @@ worktree or absolute within it. Git treats them literally. Missing paths,
 unborn HEAD and unmerged index entries without stage zero return `None`.
 An empty blob returns `Some(Vec::new())`.
 
+`read_commit_blob(oid, path)` takes a full commit ID and uses the same literal path rules.
+A path with no blob at that commit returns `None`.
+
 ## Resolving conflicts
 
 `conflict_sides(entry)` reads the three optional stage blobs. `conflict_worktree_preview(entry)` returns a three-way model and the exact bytes it read. When those bytes differ from Git’s staged preview, complete markers and common text are taken from disk.
@@ -265,3 +292,25 @@ amend is allowed. `head_message()` returns the full message, including embedded
 newlines and lines beginning with `#`, or `None` before the first commit.
 `merge_message()` reads the per-worktree `MERGE_MSG` for use with a merge
 sequence.
+
+## Calling from the UI
+
+Use `git_read_cancellable` for a cancellable background read and pass its
+`Cancel` signal into the repository call. The function returns `None` when
+there is no Git session. While the workbench exists, a registered read's
+completion callback receives `ReadOutcome::Done`, `Dropped` or `Cancelled`.
+Only `Done` carries a result. A write completing during the read can invalidate
+the result. The caller clears its in-flight state for the completed request
+and retries an invalidated read if the view still needs it.
+
+Session teardown cancels registered reads. The shutdown future waits for the
+write worker and the in-flight read guards for up to two seconds. Cmd-Q,
+project switch and SIGTERM use this shutdown path.
+
+## VCS Operations
+
+⌃V opens the numbered Git action picker. **Pull** fetches the current branch’s
+upstream remote and integrates by merging, including when `pull.rebase=true`.
+**Update Project** fetches all eligible remotes before integrating. Both use
+the Git sync progress, cancellation and conflict handling. **Rollback Hunk**
+operates on the change at the caret and is disabled when there is no change.

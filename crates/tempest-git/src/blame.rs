@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{GitError, Repository, invoke::Mode, log::valid_oid, path_from_bytes};
+use crate::{Cancel, GitError, Repository, log::valid_oid, path_from_bytes};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BlameMoves {
@@ -54,6 +54,16 @@ pub struct Blame {
 
 impl Repository {
     pub fn blame(&self, path: &Path, options: &BlameOptions<'_>) -> Result<Blame, GitError> {
+        self.blame_cancellable(path, options, &Cancel::default())
+    }
+
+    /// Attribute lines, allowing an in-flight Git process to be cancelled and reaped.
+    pub fn blame_cancellable(
+        &self,
+        path: &Path,
+        options: &BlameOptions<'_>,
+        cancel: &Cancel,
+    ) -> Result<Blame, GitError> {
         if options.revision.is_some() && options.contents.is_some() {
             return Err(GitError::Failed {
                 code: None,
@@ -84,11 +94,11 @@ impl Repository {
             args.push(revision.into());
         }
         args.extend(["--".into(), self.pathspec(path)]);
-        let output = self.git.invoke(
+        let output = self.git.invoke_read(
             &args,
             options.contents.unwrap_or_default(),
-            Mode::Read,
             Some(Duration::from_secs(120)),
+            cancel,
         )?;
         parse_blame(&output)
     }

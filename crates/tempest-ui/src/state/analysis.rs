@@ -39,6 +39,7 @@ pub enum Passive {
     EslintConfigReload,
     FileWatchers,
     CodeStyle,
+    GitBlame,
     TailwindUnknownClass,
     StylelintLint,
 }
@@ -178,6 +179,7 @@ pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {
         | Passive::EslintConfigReload
         | Passive::FileWatchers
         | Passive::CodeStyle => !power_save,
+        Passive::GitBlame => !power_save,
         Passive::TailwindUnknownClass => effective == Level::All && !power_save,
         Passive::StylelintLint => effective == Level::All && !power_save,
     }
@@ -433,4 +435,11 @@ impl Diagnostics {
         combined.sort_by_key(|entry| (entry.range.start, entry.severity, entry.server.0));
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn git_blame_is_paused_by_power_save() {
+    assert!(allows(Passive::GitBlame, Level::All, false));
+    assert!(!allows(Passive::GitBlame, Level::All, true));
 }

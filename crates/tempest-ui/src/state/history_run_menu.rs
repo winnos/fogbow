@@ -69,3 +69,72 @@ pub(crate) fn install_tree_row(
     }
     Some(Row::action(ActionId::RunInstall, context, true))
 }
+
+pub(crate) fn git_editor_rows(context: &ActionContext, annotated: bool) -> Vec<Row> {
+    let mut rows = git_rows(
+        context,
+        &[
+            ActionId::GitShowHistory,
+            ActionId::GitShowHistoryForSelection,
+        ],
+    );
+    if let Some(submenu) = rows.last_mut()
+        && ActionId::Annotate.spec().enabled(context, true)
+    {
+        let mut row = Row::action(ActionId::Annotate, context, true);
+        if annotated {
+            row.label = Some("Close Annotations".into());
+        }
+        submenu.children.push(row);
+    }
+    rows
+}
+
+pub(crate) fn git_tree_rows(context: &ActionContext) -> Vec<Row> {
+    git_rows(context, &[ActionId::GitShowHistory])
+}
+
+fn git_rows(context: &ActionContext, actions: &[ActionId]) -> Vec<Row> {
+    if !ActionId::GitShowHistory.spec().enabled(context, true) {
+        return Vec::new();
+    }
+    let mut submenu = Row::separator();
+    submenu.label = Some("Git".into());
+    submenu.enabled = true;
+    submenu.children = actions
+        .iter()
+        .map(|&id| Row::action(id, context, true))
+        .collect();
+    vec![Row::separator(), submenu]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_git_submenu_offers_show_history_for_files_and_folders() {
+        let context = ActionContext {
+            git_repo: true,
+            git_history_target: true,
+            ..Default::default()
+        };
+        let rows = git_tree_rows(&context);
+        let [show] = rows[1].children.as_slice() else {
+            panic!("expected one action in the tree Git submenu");
+        };
+        assert_eq!(show.action, Some(ActionId::GitShowHistory));
+        assert!(show.enabled);
+    }
+
+    #[test]
+    fn there_is_no_git_submenu_without_a_repository() {
+        let context = ActionContext {
+            git_history_target: true,
+            git_history_selection: true,
+            ..Default::default()
+        };
+        assert!(git_editor_rows(&context, false).is_empty());
+        assert!(git_tree_rows(&context).is_empty());
+    }
+}

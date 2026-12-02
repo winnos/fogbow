@@ -11,23 +11,27 @@ use std::{
 
 use gpui::{
     AnyElement, Bounds, Context, Div, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Point, ScrollStrategy, Size, Stateful,
+    ParentElement as _, Pixels, Point, ScrollStrategy, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, canvas, div,
     point, prelude::FluentBuilder as _, uniform_list,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
-use tempest_git::{Repository, Revision};
+use tempest_git::{Cancel, Repository, Revision};
 use tempest_text::Buffer;
 
 use crate::{
     actions,
     foundation::Foundation,
+    git::ReadOutcome,
     state::{
         actions::{ActionContext, ActionId},
         diff_view::{Row, RowKind, anchor},
         documents::DocumentId,
         git::Repo,
-        git_view::{DiffBase, DiffMode, DiffRows, DiffTab, DiffText, GitView, Rows},
+        git_view::{
+            DiffBase, DiffMode, DiffRows, DiffTab, DiffText, GitView, RevisionKey, RevisionPair,
+            Rows,
+        },
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill},
 };
@@ -38,6 +42,7 @@ pub(crate) struct Host {
     filters: HashMap<PathBuf, bool>,
     pub(crate) local_history: crate::local_history::Host,
     pub(crate) owned_popup: Option<(u64, crate::owned_popup::Owned)>,
+    revisions: Vec<Arc<RevisionPair>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -57,6 +62,26 @@ pub(crate) struct TabUi {
     #[cfg(test)]
     pub(crate) shaped: Rc<std::cell::RefCell<std::collections::BTreeSet<usize>>>,
     pub(crate) history: local_history_view::HistoryUi,
+    revision_read: Option<Cancel>,
+}
+
+impl Host {
+    fn revision_key(&mut self, pair: RevisionPair) -> RevisionKey {
+        if let Some(index) = self.revisions.iter().position(|stored| **stored == pair) {
+            return RevisionKey(index);
+        }
+        let key = RevisionKey(self.revisions.len());
+        self.revisions.push(Arc::new(pair));
+        key
+    }
+}
+
+impl Drop for TabUi {
+    fn drop(&mut self) {
+        if let Some(read) = &self.revision_read {
+            read.cancel();
+        }
+    }
 }
 
 impl TabUi {
@@ -195,15 +220,27 @@ impl Foundation {
         Some(id)
     }
 
+    pub(crate) fn open_revision_pair(
+        &mut self,
+        pair: RevisionPair,
+        cx: &mut Context<Self>,
+    ) -> Option<DocumentId> {
+        let path = pair.right.1.clone();
+        let key = self.diff.revision_key(pair);
+        self.open_git_diff(path, DiffBase::Revisions(key), cx)
+    }
+
     fn open_diff_tab(
         &mut self,
         path: PathBuf,
         base: DiffBase,
         cx: &mut Context<Self>,
     ) -> DocumentId {
-        let id = self
-            .documents
-            .open_view(path.clone(), GitView::Diff(DiffTab::new(path, base)));
+        let mut tab = DiffTab::new(path.clone(), base);
+        if let DiffBase::Revisions(key) = base {
+            tab.revision_label = self.diff.revisions.get(key.0).map(|pair| pair.label());
+        }
+        let id = self.documents.open_view(path, GitView::Diff(tab));
         self.ensure_active_tab_visible();
         cx.notify();
         id
@@ -241,7 +278,11 @@ impl Foundation {
 
     fn diff_request(&self, tab: &DiffTab) -> Request {
         Request {
-            epoch: self.git.marker_epoch,
+            epoch: if matches!(tab.base, DiffBase::Revisions(_)) {
+                0
+            } else {
+                self.git.marker_epoch
+            },
             source: self.diff_source(tab).map(|doc| (doc.id, doc.version)),
         }
     }
@@ -281,6 +322,10 @@ impl Foundation {
                 Some(Err("The Git repository is unavailable.".into()));
             return;
         };
+        if let DiffBase::Revisions(key) = base {
+            self.load_revision_diff(id, key, request, cx);
+            return;
+        }
         let loaded = self.diff.filters.get(&path).copied().or_else(|| {
             self.documents
                 .tabs
@@ -309,6 +354,59 @@ impl Foundation {
             (Some((path, filtered)), result)
         });
         self.await_diff(id, Some(request), work, cx);
+    }
+
+    fn load_revision_diff(
+        &mut self,
+        id: DocumentId,
+        key: RevisionKey,
+        request: Request,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pair) = self.diff.revisions.get(key.0).cloned() else {
+            return;
+        };
+        let Some(session) = &self.git.session else {
+            return;
+        };
+        let repo = Arc::clone(&session.repo);
+        let read = self.git_read_cancellable(
+            move |repo, cancel| read_revision_diff(repo, &pair, cancel),
+            move |this, outcome, cx| {
+                if !this
+                    .git
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| Arc::ptr_eq(&session.repo, &repo))
+                {
+                    return;
+                }
+                let (Some(ui), Some(tab)) = (
+                    this.diff.tabs.get_mut(&id),
+                    this.documents.get_mut(id).and_then(|doc| doc.diff_mut()),
+                ) else {
+                    return;
+                };
+                if tab.base != DiffBase::Revisions(key) {
+                    return;
+                }
+                ui.revision_read = None;
+                match outcome {
+                    ReadOutcome::Done(result) => tab.content = Some(result),
+                    ReadOutcome::Dropped | ReadOutcome::Cancelled => {
+                        ui.request = None;
+                        this.sync_diff_tab(cx);
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        if let Some(read) = read {
+            let ui = self.diff.tabs.get_mut(&id).unwrap();
+            ui.request = Some(request);
+            ui.revision_read = Some(read);
+        }
     }
 
     fn await_diff(
@@ -423,6 +521,15 @@ impl Foundation {
         }
         let tab = doc.diff()?;
         let ui = self.diff.tabs.get(&doc.id)?;
+        if matches!(tab.base, DiffBase::Revisions(_)) {
+            let path = self
+                .git
+                .marker_root
+                .as_ref()
+                .map(|root| self.git_display_path(root, &tab.path))
+                .unwrap_or_else(|| tab.path.file_name().map(PathBuf::from).unwrap_or_default());
+            return Some(self.diff_pane(tab, ui, &path, "Loading diff…", None, cx));
+        }
         let relative = self
             .git
             .session
@@ -484,7 +591,12 @@ impl Foundation {
                 div()
                     .flex_shrink_0()
                     .text_color(color(c.text_secondary))
-                    .child(tab.base.label()),
+                    .child(
+                        tab.revision_label.clone().map_or_else(
+                            || SharedString::from(tab.base.label()),
+                            SharedString::from,
+                        ),
+                    ),
             )
             .when(data.is_some(), |header| {
                 header
@@ -554,6 +666,25 @@ impl Foundation {
             .child(header)
             .child(body)
     }
+}
+
+fn read_revision_diff(
+    repo: &Repository,
+    pair: &RevisionPair,
+    cancel: &Cancel,
+) -> Result<Arc<DiffRows>, String> {
+    let read = |(oid, path): &(String, PathBuf)| {
+        repo.read_commit_blob_cancellable(oid, path, cancel)
+            .map(|blob| blob.unwrap_or_default())
+            .map_err(|error| format!("Could not read diff: {error}"))
+    };
+    let left = pair
+        .left
+        .as_ref()
+        .map(read)
+        .transpose()?
+        .unwrap_or_default();
+    DiffRows::build(&left, &read(&pair.right)?)
 }
 
 fn read_diff(
