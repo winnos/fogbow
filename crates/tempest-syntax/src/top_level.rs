@@ -98,6 +98,81 @@ pub fn static_imports(tree: &TreeSnapshot, buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
+/// Whether this file has explicit module syntax.
+pub fn is_module(tree: &TreeSnapshot) -> bool {
+    let root = tree.0.root_node();
+    root.named_children(&mut root.walk())
+        .any(|node| matches!(node.kind(), "import_statement" | "export_statement"))
+}
+
+/// The insertion point after the module's directives and initial imports.
+pub fn import_insertion(tree: &TreeSnapshot, buffer: &Buffer) -> usize {
+    let root = tree.0.root_node();
+    let mut end = 0;
+    for node in root.named_children(&mut root.walk()) {
+        if node.kind() == "comment" {
+            let comment = text(buffer, node);
+            if comment.starts_with("///")
+                || comment
+                    .trim_start_matches('/')
+                    .trim_start()
+                    .starts_with("@ts-")
+                || (end > 0 && buffer.byte_to_line(end) == buffer.byte_to_line(node.start_byte()))
+            {
+                end = node.end_byte();
+            }
+            continue;
+        }
+        let header = matches!(
+            node.kind(),
+            "hash_bang_line" | "import_statement" | "import_alias"
+        ) || (node.kind() == "expression_statement"
+            && node
+                .named_child(0)
+                .is_some_and(|value| value.kind() == "string"));
+        if !header {
+            break;
+        }
+        end = node.end_byte();
+    }
+    end
+}
+
+/// The exported spelling of a local binding explicitly re-exported by its file.
+pub fn local_export(tree: &TreeSnapshot, buffer: &Buffer, local: &str) -> Option<(String, bool)> {
+    let root = tree.0.root_node();
+    for node in root.named_children(&mut root.walk()) {
+        if node.kind() != "export_statement" || node.child_by_field_name("source").is_some() {
+            continue;
+        }
+        if node
+            .child_by_field_name("value")
+            .is_some_and(|value| value.kind() == "identifier" && text(buffer, value) == local)
+        {
+            return Some(("default".into(), false));
+        }
+        for list in node
+            .named_children(&mut node.walk())
+            .filter(|list| list.kind() == "export_clause")
+        {
+            for item in list.named_children(&mut list.walk()) {
+                if item
+                    .child_by_field_name("name")
+                    .is_some_and(|name| text(buffer, name) == local)
+                {
+                    let exported = property_text(buffer, specifier_name(item)?);
+                    let type_only = [node, item].into_iter().any(|part| {
+                        part.children(&mut part.walk())
+                            .any(|child| child.kind() == "type")
+                    });
+                    return Some((exported, type_only));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether the selected statements contain JSX, including when the request is at a caret.
 pub fn contains_jsx(tree: &TreeSnapshot, range: Range<usize>) -> bool {
     let root = tree.0.root_node();

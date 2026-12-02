@@ -1,4 +1,7 @@
 //! Read inherited signatures and generate forwarding methods.
+mod dependencies;
+
+use dependencies::{Imports, TypeArgument, merge};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
@@ -28,12 +31,13 @@ use super::{
 
 pub const UNRESOLVED_BASE: &str = "Base class is computed or unresolved. Members cannot be listed";
 const MAX_INHERITANCE_DEPTH: usize = 16;
-type Substitutions = HashMap<String, String>;
+type Substitutions = HashMap<String, TypeArgument>;
 
 pub struct Source {
     pub path: PathBuf,
     pub buffer: Buffer,
     tree: TreeSnapshot,
+    module: dependencies::Module,
     pub snapshot: Option<BaseSnapshot>,
 }
 
@@ -96,10 +100,15 @@ impl Source {
     pub fn parse(path: PathBuf, buffer: Buffer) -> Option<Self> {
         let language = language_for_path(&path)?;
         let tree = SyntaxState::new(language, &buffer).ok()?.snapshot();
+        let is_module = tempest_syntax::top_level::is_module(&tree)
+            || path.extension().is_some_and(|extension| {
+                matches!(extension.to_str(), Some("mts" | "cts" | "mjs" | "cjs"))
+            });
         Some(Self {
             path,
             buffer,
             tree,
+            module: dependencies::Module::new(is_module),
             snapshot: None,
         })
     }
@@ -202,12 +211,19 @@ struct Level {
 
 pub struct Override {
     pub name: String,
+    pub reason: Option<String>,
+    import_at: usize,
+    imports: Imports,
     overloads: Vec<String>,
     implementation: String,
     forwarding: String,
 }
 
 impl Override {
+    pub(crate) fn unresolved(&self) -> &[dependencies::Unresolved] {
+        &self.imports.unresolved
+    }
+
     pub fn write(&self, output: &mut String, indent: &str, body_indent: &str) {
         for overload in &self.overloads {
             writeln!(output, "{indent}{overload}").unwrap();
@@ -218,12 +234,58 @@ impl Override {
     }
 }
 
+pub(super) fn import_edit<'a>(
+    methods: impl IntoIterator<Item = &'a Override>,
+    buffer: &Buffer,
+) -> Result<Option<tempest_text::Change>, String> {
+    let mut imports = Imports::default();
+    let mut at = 0;
+    for method in methods {
+        if let Some(reason) = &method.reason {
+            return Err(reason.clone());
+        }
+        at = method.import_at;
+        merge(&mut imports, &method.imports)?;
+    }
+    if imports.bindings.is_empty() {
+        return Ok(None);
+    }
+    // A module may place another statement after its final import on the same line.
+    let mut text = String::new();
+    if at > 0 {
+        text.push('\n');
+    }
+    for import in imports.bindings.into_values() {
+        text.push_str(&import);
+    }
+    if at > 0
+        && buffer
+            .slice(at..at + 1)
+            .is_ok_and(|next| next.to_string() == "\n")
+    {
+        text.pop();
+    }
+    Ok(Some(tempest_text::Change::new(at..at, text)))
+}
+
 pub async fn inherited_methods(
     root: Base,
     typescript: bool,
     no_implicit_override: bool,
     mut locate: impl AsyncFnMut(&Source, &Heritage) -> Result<Vec<Base>, String>,
 ) -> Result<Vec<Override>, String> {
+    let derived = root.source.clone();
+    let type_parameters = root
+        .shape
+        .type_parameters
+        .iter()
+        .map(|parameter| parameter.name.text.clone())
+        .collect::<Vec<_>>();
+    let context = dependencies::Context {
+        derived: &derived,
+        type_parameters: type_parameters.iter().map(String::as_str).collect(),
+    };
+    let import_at = tempest_syntax::top_level::import_insertion(&derived.tree, &derived.buffer);
     let mut seen_names = root
         .shape
         .members
@@ -251,10 +313,12 @@ pub async fn inherited_methods(
                     .type_arguments
                     .iter()
                     .map(|range| {
-                        parent
-                            .base
-                            .source
-                            .type_text(range.clone(), &parent.substitutions)
+                        type_argument(
+                            &context,
+                            &parent.base.source,
+                            range.clone(),
+                            &parent.substitutions,
+                        )
                     })
                     .collect::<Vec<_>>();
                 for base in bases {
@@ -263,7 +327,12 @@ pub async fn inherited_methods(
                         for (index, parameter) in base.shape.type_parameters.iter().enumerate() {
                             let value = args.get(index).cloned().or_else(|| {
                                 let default = parameter.default.clone()?;
-                                Some(base.source.type_text(default, &substitutions))
+                                Some(type_argument(
+                                    &context,
+                                    &base.source,
+                                    default,
+                                    &substitutions,
+                                ))
                             });
                             if let Some(value) = value {
                                 substitutions.insert(parameter.name.text.clone(), value);
@@ -308,13 +377,30 @@ pub async fn inherited_methods(
             }) {
                 continue;
             }
-            if let Some(member) = render(name, &group, typescript, no_implicit_override) {
+            if let Some(mut member) =
+                render(name, &group, typescript, no_implicit_override, &context)
+            {
+                member.import_at = import_at;
                 candidates.push(member);
             }
         }
         parents = levels;
     }
     Ok(candidates)
+}
+
+fn type_argument(
+    context: &dependencies::Context<'_>,
+    source: &Source,
+    range: Range<usize>,
+    substitutions: &Substitutions,
+) -> TypeArgument {
+    let mut imports = Imports::default();
+    let result = context.type_imports(source, range.clone(), substitutions, &[], &mut imports);
+    TypeArgument {
+        text: source.type_text(range, substitutions),
+        imports: result.map(|()| imports),
+    }
 }
 
 fn member_name(name: &str) -> String {
@@ -326,6 +412,7 @@ fn render(
     group: &[(&Level, &Member)],
     typescript: bool,
     no_implicit_override: bool,
+    context: &dependencies::Context<'_>,
 ) -> Option<Override> {
     let (level, implementation) = group
         .iter()
@@ -387,6 +474,44 @@ fn render(
                     annotation(part, &overload.annotation).as_deref(),
                 )
         });
+    let mut imports = Imports::default();
+    let reason = if typescript {
+        let copied_overloads = group
+            .iter()
+            .copied()
+            .filter(|(_, member)| !overloads.is_empty() && member.body.is_none())
+            .map(|(level, member)| (level, member, false));
+        let copied_implementation =
+            (!ambient_needs_widening).then_some((level, implementation, true));
+        copied_overloads.chain(copied_implementation).find_map(
+            |(level, part, replaces_bindings)| {
+                let locals = part
+                    .type_parameters
+                    .iter()
+                    .map(|parameter| parameter.name.text.as_str())
+                    .collect::<Vec<_>>();
+                context
+                    .type_imports(
+                        &level.base.source,
+                        part.signature.clone(),
+                        &level.substitutions,
+                        &locals,
+                        &mut imports,
+                    )
+                    .and_then(|()| {
+                        context.value_imports(
+                            &level.base.source,
+                            part,
+                            replaces_bindings,
+                            &mut imports,
+                        )
+                    })
+                    .err()
+            },
+        )
+    } else {
+        None
+    };
     let mut forwarding_arguments = arguments.join(", ");
     let implementation = if typescript {
         if implementation.modifiers.generator {
@@ -474,6 +599,9 @@ fn render(
     };
     Some(Override {
         name,
+        reason,
+        imports,
+        import_at: 0,
         overloads,
         implementation,
         forwarding: format!("return super{method}({forwarding_arguments});"),
@@ -598,6 +726,7 @@ fn substitute(
         {
             let before = &result[..identifier.start - range.start];
             if !before.trim_end().ends_with('.') {
+                let value = &value.text;
                 let grouped = value.contains(['|', '&', '?'])
                     || value.contains("=>")
                     || ["keyof ", "typeof ", "readonly "]

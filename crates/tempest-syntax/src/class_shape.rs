@@ -808,6 +808,61 @@ fn requires_method(node: Node<'_>) -> bool {
     }
 }
 
+/// Type names and qualifier roots read by a copied method signature.
+pub fn signature_type_references(tree: &TreeSnapshot, range: Range<usize>) -> Vec<Range<usize>> {
+    let mut references = Vec::new();
+    let Some(node) = tree
+        .0
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)
+    else {
+        return references;
+    };
+    let mut nodes = vec![node];
+    while let Some(node) = nodes.pop() {
+        if within(&range, &node.byte_range()) && is_type_reference(node) {
+            references.push(node.byte_range());
+        }
+        nodes.extend(node.named_children(&mut node.walk()).filter(|child| {
+            child.start_byte() < range.end && range.start < child.end_byte() && !child.is_extra()
+        }));
+    }
+    references
+}
+
+fn is_type_reference(node: Node<'_>) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match node.kind() {
+        "type_identifier" => {
+            !matches!(
+                parent.kind(),
+                "nested_type_identifier" | "type_parameter" | "infer_type"
+            ) || (parent.kind() != "infer_type" && parent.child_by_field_name("name") != Some(node))
+        }
+        "identifier" => {
+            let mut child = node;
+            for parent in std::iter::successors(Some(parent), Node::parent) {
+                match parent.kind() {
+                    "nested_type_identifier" => {
+                        return parent.child_by_field_name("module") == Some(child);
+                    }
+                    "type_query" => return true,
+                    "nested_identifier" | "member_expression"
+                        if parent.child_by_field_name("object") == Some(child) =>
+                    {
+                        child = parent
+                    }
+                    _ => break,
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 pub fn type_identifiers_at(tree: &TreeSnapshot, range: Range<usize>) -> Vec<Range<usize>> {
     tree.0
         .root_node()

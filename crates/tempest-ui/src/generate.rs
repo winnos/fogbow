@@ -21,8 +21,8 @@ use crate::{
         dialog::Dialog,
         documents::{Document, DocumentId},
         generate::{
-            AccessorTarget, Checklist, Command, accessor_plan, generate, generate_overrides,
-            hover_type,
+            AccessorTarget, Checklist, Command, accessor_plan, generate,
+            generate_overrides_checked, hover_type,
             implement::{Implementations, implementations},
             rows,
             test_file::{self, TestFile},
@@ -380,15 +380,19 @@ impl Foundation {
                 );
                 return;
             }
-            if let Some(transaction) = generate_overrides(
+            match generate_overrides_checked(
                 doc.buffer.as_ref().unwrap(),
                 &doc.selections,
                 session.shape.as_ref().unwrap(),
                 doc.indentation(&self.settings),
                 checklist.selected().map(|index| &session.overrides[index]),
             ) {
-                self.apply_editor_transaction(transaction, EditKind::Isolated, cx);
-                window.notify_text_input_changed(&self.focus_handle);
+                Ok(Some(transaction)) => {
+                    self.apply_editor_transaction(transaction, EditKind::Isolated, cx);
+                    window.notify_text_input_changed(&self.focus_handle);
+                }
+                Ok(None) => {}
+                Err(reason) => self.generate_failed(Command::Override, reason, cx),
             }
             return;
         }
@@ -666,7 +670,7 @@ impl Foundation {
                 .await;
             let Some(source) = source else { return };
             let mut snapshots = HashMap::new();
-            let result = override_members::inherited_methods(
+            let mut result = override_members::inherited_methods(
                 Base {
                     source: Arc::new(source),
                     shape,
@@ -710,16 +714,55 @@ impl Foundation {
                 },
             )
             .await;
+            if let Ok(methods) = &mut result {
+                let mut checked = HashMap::new();
+                for method in methods.iter_mut().filter(|method| method.reason.is_none()) {
+                    let mut reason = None;
+                    for dependency in method.unresolved() {
+                        let key = (dependency.path.clone(), dependency.position);
+                        let available = match checked.get(&key) {
+                            Some(&available) => available,
+                            None => {
+                                let Some(reply) = this
+                                    .update_in(cx, |view, _, _| {
+                                        view.generate_lookup_is_current(generation, &target)
+                                            .then(|| {
+                                                view.intentions_request(&target, dependency.query())
+                                            })
+                                            .flatten()
+                                    })
+                                    .ok()
+                                    .flatten()
+                                else {
+                                    return;
+                                };
+                                let available = matches!(
+                                    reply.await,
+                                    Ok(Ok(Answer::Definitions(definitions)))
+                                        if definitions.iter().any(|item| dependency.visible(item))
+                                );
+                                checked.insert(key, available);
+                                available
+                            }
+                        };
+                        if !available {
+                            reason = Some(format!(
+                                "{} cannot be resolved in the derived file",
+                                dependency.name
+                            ));
+                            break;
+                        }
+                    }
+                    method.reason = reason;
+                }
+            }
             let _ = this.update_in(cx, |view, window, cx| {
                 if !view.generate_lookup_is_current(generation, &target) {
                     return;
                 }
                 match result {
                     Ok(methods) if !methods.is_empty() => {
-                        let checklist = Checklist::members(
-                            Command::Override,
-                            methods.iter().map(|method| method.name.clone()),
-                        );
+                        let checklist = Checklist::overrides(&methods);
                         let session = view.refactor_gen.generate.as_mut().unwrap();
                         session.overrides = methods;
                         session.override_bases = snapshots.into_values().collect();

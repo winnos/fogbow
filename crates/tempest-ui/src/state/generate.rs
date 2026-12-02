@@ -260,6 +260,15 @@ impl Checklist {
         Self::from_choices(command, choices)
     }
 
+    pub fn overrides(methods: &[super::override_members::Override]) -> Self {
+        let choices = methods
+            .iter()
+            .enumerate()
+            .map(|(index, method)| (index, item(&method.name, method.reason.as_deref())))
+            .collect();
+        Self::from_choices(Command::Override, choices)
+    }
+
     fn from_choices(command: Command, choices: Vec<(usize, Item)>) -> Self {
         let checked = choices.iter().map(|(_, item)| item.enabled).collect();
         Self {
@@ -521,26 +530,49 @@ pub fn generate_overrides<'a>(
     indentation: Indentation,
     methods: impl IntoIterator<Item = &'a super::override_members::Override>,
 ) -> Option<Transaction> {
+    generate_overrides_checked(buffer, selections, shape, indentation, methods)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn generate_overrides_checked<'a>(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    shape: &ClassShape,
+    indentation: Indentation,
+    methods: impl IntoIterator<Item = &'a super::override_members::Override>,
+) -> Result<Option<Transaction>, String> {
+    let methods: Vec<_> = methods.into_iter().collect();
+    let imports = super::override_members::import_edit(methods.iter().copied(), buffer)?;
     let MemberInsertion {
         range,
         prefix: mut text,
         suffix,
         indent,
         body_indent,
-    } = member_insertion(buffer, shape, indentation)?;
+    } = match member_insertion(buffer, shape, indentation) {
+        Some(insertion) => insertion,
+        None => return Ok(None),
+    };
     for (index, method) in methods.into_iter().enumerate() {
         if index > 0 {
             text.push_str("\n\n");
         }
         method.write(&mut text, &indent, &body_indent);
     }
-    let end = range.start + text.len();
+    let mut end = range.start + text.len();
     text.push_str(&suffix);
-    Some(Transaction::new(
-        vec![Change::new(range, text)],
+    let mut changes = Vec::new();
+    if let Some(imports) = imports {
+        end += imports.text().len();
+        changes.push(imports);
+    }
+    changes.push(Change::new(range, text));
+    Ok(Some(Transaction::new(
+        changes,
         selections.clone(),
         SelectionSet::caret(end),
-    ))
+    )))
 }
 
 fn reserved_parameter(name: &str) -> bool {

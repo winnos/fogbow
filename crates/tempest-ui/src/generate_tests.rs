@@ -410,9 +410,11 @@ fn with_cross_file_override(
     if method == 'workspace/executeCommand' and message['params']['command'] == 'typescript.tsserverRequest':
         name, args = message['params']['arguments']
         assert name == 'definition'
-        file = args['file'].replace('child.ts', 'base.ts')
-        location = dict(file=file, start=dict(line=1, offset=14), end=dict(line=1, offset=18))
-        send(dict(id=message['id'], result=dict(type='response', success=True, body=[location])))
+        definitions = []
+        if args['file'].endswith('child.ts'):
+            file = args['file'].replace('child.ts', 'base.ts')
+            definitions.append(dict(file=file, start=dict(line=1, offset=14), end=dict(line=1, offset=18)))
+        send(dict(id=message['id'], result=dict(type='response', success=True, body=definitions)))
 "#;
     with_server_capabilities(
         cx,
@@ -442,6 +444,44 @@ fn with_cross_file_override(
                 work.read(|view, _| view.owned_popup() == Some(&Owned::GenerateMembers))
             });
             check(work, source);
+        },
+    );
+}
+
+#[gpui::test]
+fn override_checklist_imports_exported_signature_names_and_disables_private_ones(
+    cx: &mut TestAppContext,
+) {
+    with_cross_file_override(
+        cx,
+        "export class Base { run(value: Payload = DEFAULT): Payload { return value; } hidden(value: Private) { return value; } secret(value = PRIVATE_DEFAULT) { return value; } missing(value: Missing) { return value; } }\nexport type Payload = number;\nexport const DEFAULT = 0;\ntype Private = string;\nconst PRIVATE_DEFAULT = 1;",
+        |work, source| {
+            let id = work.read(|view, _| view.documents.active().unwrap().id);
+            work.read(|view, _| {
+                let items = &view.popup.as_ref().unwrap().state.items;
+                assert!(items.iter().any(|item| item.enabled && item.text == "run"));
+                for (method, dependency) in [
+                    ("hidden", "Private"),
+                    ("secret", "PRIVATE_DEFAULT"),
+                    ("missing", "Missing"),
+                ] {
+                    assert!(items.iter().any(|item| !item.enabled
+                        && item.text.starts_with(method)
+                        && item.text.contains(dependency)));
+                }
+            });
+            work.keys("enter");
+            let text = work.text(id);
+            assert!(text.lines().any(|line| line.starts_with("import")
+                && line.contains("Payload")
+                && line.contains("./base")));
+            assert!(text.lines().any(|line| line.starts_with("import")
+                && line.contains("DEFAULT")
+                && line.contains("./base")));
+            assert!(text.contains("run(value: Payload = DEFAULT): Payload"));
+            assert!(!text.contains("hidden(") && !text.contains("secret("));
+            work.keys("cmd-z");
+            assert_eq!(work.text(id), source);
         },
     );
 }
