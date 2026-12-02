@@ -659,6 +659,62 @@ mod selector {
     use gpui::{Modifiers, MouseButton, VisualTestContext};
     use tempest_run::{RunConfiguration, load_configurations, save_configurations};
 
+    fn browser(f: &Fixture) -> RunConfiguration {
+        RunConfiguration {
+            name: "Web".into(),
+            target: Target::JavaScriptDebug(Box::new(tempest_run::BrowserDebug {
+                browser: tempest_run::Browser::Chrome,
+                request: tempest_run::DebugRequest::Launch,
+                url: Some("http://localhost:5173".into()),
+                web_root: f.project.clone(),
+                before_launch: None,
+            })),
+        }
+    }
+
+    #[gpui::test]
+    fn run_on_a_javascript_debug_configuration_starts_no_run(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        let view = f.view(cx);
+        view.update(cx, |view, cx| {
+            view.run_configs.saved = vec![browser(&f)];
+            view.run_configs.selected = Some(Selection::Saved(0));
+            view.recheck_run_selection();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        f.window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    assert!(
+                        ActionId::RunSelected
+                            .spec()
+                            .enabled(&view.action_context(), true)
+                    );
+                    view.run_selected(window, cx);
+                    assert!(view.runs.model.entries().is_empty());
+                })
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_script_list_cannot_start_a_javascript_debug_target_as_a_run(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        let view = f.view(cx);
+        let entry = browser(&f);
+        f.window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.run_configs.selected = None;
+                    view.run_script_from_list(&entry.name, entry.target, window, cx);
+                    assert!(view.runs.model.entries().is_empty());
+                    assert!(view.run_configs.selected().is_none());
+                })
+            })
+            .unwrap();
+    }
+
     fn configure(f: &Fixture, entries: &[RunConfiguration], cx: &mut TestAppContext) {
         save_configurations(&f.project, entries).unwrap();
         f.view(cx).update(cx, |view, cx| {

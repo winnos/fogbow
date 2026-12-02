@@ -886,6 +886,7 @@ fn debug_configuration<'a>(
                 cwd,
             ))
         }
+        Target::JavaScriptDebug(_) => Err("JavaScript Debug needs the browser launcher"),
     }
 }
 

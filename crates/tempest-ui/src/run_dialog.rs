@@ -544,6 +544,7 @@ impl Foundation {
                     match kind {
                         Kind::Script => "Script",
                         Kind::Command => "Command",
+                        Kind::JavaScriptDebug => "JavaScript Debug",
                     }
                     .into(),
                     None,
@@ -645,6 +646,7 @@ impl Foundation {
                             cx,
                         ));
                 }
+                Kind::JavaScriptDebug => {}
             }
         }
         let can_save = form.can_save() && self.run_configs.load_error.is_none();

@@ -3,7 +3,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use tempest_run::{Package, RunConfiguration, Script, Target};
+use tempest_run::{Browser, BrowserDebug, DebugRequest, Package, RunConfiguration, Script, Target};
 
 use super::run_configs::{Invalid, unused_name, validity};
 
@@ -39,12 +39,14 @@ pub enum Focus {
 pub enum Kind {
     Script,
     Command,
+    JavaScriptDebug,
 }
 
 #[derive(Clone)]
 enum DraftTarget {
     Script { package: PathBuf, script: String },
     Command { line: String, directory: String },
+    JavaScriptDebug(Box<BrowserDebug>),
 }
 
 #[derive(Clone)]
@@ -74,6 +76,7 @@ impl Draft {
                     },
                 }
             }
+            Target::JavaScriptDebug(debug) => DraftTarget::JavaScriptDebug(debug.clone()),
         };
         Self {
             name: entry.name.clone(),
@@ -85,6 +88,7 @@ impl Draft {
         match self.target {
             DraftTarget::Script { .. } => Kind::Script,
             DraftTarget::Command { .. } => Kind::Command,
+            DraftTarget::JavaScriptDebug(_) => Kind::JavaScriptDebug,
         }
     }
 
@@ -100,14 +104,14 @@ impl Draft {
     pub fn package(&self) -> Option<&Path> {
         match &self.target {
             DraftTarget::Script { package, .. } => Some(package),
-            DraftTarget::Command { .. } => None,
+            _ => None,
         }
     }
 
     pub fn script(&self) -> Option<&str> {
         match &self.target {
             DraftTarget::Script { script, .. } => Some(script),
-            DraftTarget::Command { .. } => None,
+            _ => None,
         }
     }
 
@@ -133,6 +137,7 @@ impl Draft {
                     cwd: root.join(path),
                 }
             }
+            DraftTarget::JavaScriptDebug(debug) => Target::JavaScriptDebug(debug.clone()),
         };
         Ok(RunConfiguration {
             name: self.name.clone(),
@@ -235,6 +240,13 @@ impl Dialog {
                 line: String::new(),
                 directory: ".".into(),
             },
+            Kind::JavaScriptDebug => DraftTarget::JavaScriptDebug(Box::new(BrowserDebug {
+                browser: Browser::Chrome,
+                request: DebugRequest::Launch,
+                url: None,
+                web_root: root.to_owned(),
+                before_launch: None,
+            })),
         };
         self.dirty = true;
     }
@@ -283,6 +295,7 @@ impl Dialog {
                     Focus::Text(Field::Command),
                     Focus::Text(Field::WorkingDirectory),
                 ]),
+                Kind::JavaScriptDebug => {}
             }
         }
         order.extend([

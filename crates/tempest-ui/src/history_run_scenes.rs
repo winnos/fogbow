@@ -1098,7 +1098,8 @@ impl Foundation {
         let id = self
             .runs
             .model
-            .start(Identity::from(&target), "main.ts", target.clone(), now);
+            .start(Identity::from(&target), "main.ts", target.clone(), now)
+            .unwrap();
         self.runs.hooks.notes.insert(
             id,
             Note {

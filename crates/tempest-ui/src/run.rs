@@ -192,6 +192,10 @@ impl Foundation {
             return;
         }
         if let Some(entry) = self.run_configs.selected().cloned() {
+            if matches!(entry.target, Target::JavaScriptDebug(_)) {
+                self.debug_selected(window, cx);
+                return;
+            }
             self.clear_menu(cx);
             self.start_run(
                 self.selected_run_identity(&entry),
@@ -268,7 +272,8 @@ impl Foundation {
         let id = self
             .runs
             .model
-            .start(identity, label, target, Instant::now());
+            .start(identity, label, target, Instant::now())
+            .ok()?;
         if first {
             self.services.selection.select(id);
         }
@@ -516,6 +521,9 @@ fn launch(
             )
             .map(|started| started.running)
             .map_err(|error| error.to_string())
+        }
+        Target::JavaScriptDebug(_) => {
+            Err("JavaScript Debug configurations start a debug session".into())
         }
     }
 }

@@ -159,6 +159,7 @@ pub fn validity(
             }
             contained(root, cwd).ok_or(Invalid::WorkingDirectory)?;
         }
+        Target::JavaScriptDebug(_) => {}
     }
     Ok(())
 }
