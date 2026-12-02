@@ -203,3 +203,5 @@ pub mod web_scenes;
 pub(crate) mod web_lsp;
 
 pub mod css_definitions;
+
+pub(crate) mod color_swatches;

@@ -2198,6 +2198,12 @@ impl Measurement {
         if let Some(run) = &mut self.inlay {
             run.painted(target, at);
         }
+        if let Target::Document(id, _, _) = target
+            && let Some(run) = self.web.as_mut().and_then(|web| web.swatches.as_mut())
+            && id == run.document
+        {
+            run.painted(target, at);
+        }
         if let Some(run) = &mut self.power_save {
             run.painted(target, at);
         }
@@ -4709,10 +4715,15 @@ pub struct WebReadings {
     pub pending_structure: Option<(f64, f32)>,
     #[serde(skip)]
     last_structure_offset: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swatches: Option<InlayReadings>,
 }
 
 impl WebReadings {
     fn submitted(&mut self, started: f64, submitted: f64) {
+        if let Some(swatches) = &mut self.swatches {
+            swatches.submitted(started, submitted);
+        }
         let Some((painted, offset)) = self.pending_structure.take() else {
             return;
         };
@@ -4741,4 +4752,37 @@ fn web_structure_scroll_requires_movement_in_a_submitted_frame() {
         m.submitted(drawn, presented, None, None);
     }
     assert_eq!(m.web.unwrap().structure_scroll_frames, [3., 1.]);
+}
+
+#[test]
+fn web_swatch_layout_survives_the_structure_filter_paint() {
+    let mut swatches = InlayReadings::new(7);
+    swatches.request_key(2, 1.);
+    swatches.layout(InlayViewport {
+        first_row: 10,
+        rows: 20,
+        visible_hints: 80,
+        shaped_labels: 0,
+    });
+    let mut m = Measurement {
+        web: Some(WebReadings {
+            swatches: Some(swatches),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    m.edit_painted(
+        Target::LineInput {
+            session: 0,
+            revision: 1,
+            generation: 0,
+        },
+        3.,
+    );
+    m.edit_painted(Target::Document(7, 2, 0), 4.);
+    m.submitted(2., 5., None, None);
+    let samples = m.web.unwrap().swatches.unwrap().keystrokes;
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].ms, 4.);
+    assert_eq!(samples[0].visible_hints, 80);
 }

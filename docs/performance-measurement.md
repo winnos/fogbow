@@ -1764,3 +1764,18 @@ scroll offset.
 | `web_outline_build_ms` | Tree-sitter parse and outline data construction for the 20,000-rule stylesheet | Informational |
 | `web_structure_scroll_frame_p95` | Draw start to frame submission during Structure scrolling, nearest-rank p95 | Informational |
 | `web_stylesheet_index_cold_build_ms` | Project walk and stylesheet extraction with an empty cache on a utility worker | Informational |
+
+The editor scroll phase also samples 300 submitted frames that move the
+viewport with visible colour swatches. After the Structure and index phases,
+the driver types a hex digit and backspaces inside a displayed colour for 100
+keys. The keystroke endpoint is the first submitted frame for the new document
+version with visible swatches.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_swatch_scroll_frame_p95` | Draw start to submission with visible swatches during CSS scrolling, nearest-rank p95 | Informational |
+| `web_swatch_keystroke_p95` | Key input to submission with visible CSS swatches, nearest-rank p95 | Informational |
+
+If either result exceeds its matching approved editor target of 10 ms,
+propose a dedicated swatch target. The approved targets remain in
+`scripts/perf-targets.txt`.

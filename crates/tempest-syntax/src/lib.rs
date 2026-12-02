@@ -438,5 +438,6 @@ const CSS_SERVERS: &[ServerDefinition] = &[ServerDefinition {
     args: &["--stdio"],
 }];
 
+pub mod color;
 pub mod css_index;
 pub mod web_symbols;

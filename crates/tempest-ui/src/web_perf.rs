@@ -15,6 +15,7 @@ impl Foundation {
 
     pub fn perf_web_css_ready(&self) -> bool {
         self.web_document_ready(CSS_FILE)
+            && self.swatches_settled()
             && measurement::record(|m| {
                 m.files.iter().any(|file| {
                     Path::new(&file.path).ends_with(CSS_FILE) && file.coloured.is_some()
@@ -191,4 +192,115 @@ fn scroll_structure_frame(window: &mut gpui::Window, view: gpui::Entity<Foundati
         scroll_structure_frame(window, view, step + 1);
         window.refresh();
     });
+}
+
+impl Foundation {
+    pub fn start_perf_swatch_scroll(&self) -> Option<()> {
+        let doc = self.documents.active()?;
+        let mut run = crate::state::measurement::InlayReadings::new(doc.id);
+        run.scrolling = true;
+        measurement::record(|m| {
+            m.web.as_mut()?.swatches = Some(run);
+            Some(())
+        })
+        .flatten()
+    }
+
+    pub(crate) fn record_perf_swatch_viewport(
+        &self,
+        document: crate::state::documents::DocumentId,
+        rows: Option<(usize, usize)>,
+    ) {
+        let Some((first, last)) = rows else { return };
+        measurement::record(|m| {
+            let Some(run) = m.web.as_mut().and_then(|web| web.swatches.as_mut()) else {
+                return;
+            };
+            let Some(doc) = self.documents.active().filter(|doc| doc.id == document) else {
+                return;
+            };
+            let Some(buffer) = &doc.buffer else { return };
+            let viewport = doc.viewport.borrow();
+            let start = buffer.line_to_byte(first);
+            let end = buffer.line_to_byte(last + 1);
+            let visible = viewport
+                .inlays
+                .swatches(start..=end.saturating_sub(1))
+                .len();
+            if visible > 0 && viewport.wrap.is_none() {
+                run.layout(crate::state::measurement::InlayViewport {
+                    first_row: first,
+                    rows: last - first + 1,
+                    visible_hints: visible,
+                    shaped_labels: 0,
+                });
+            }
+        });
+    }
+
+    pub fn prepare_perf_swatch_typing(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let doc = self.documents.active()?;
+        let id = doc.id;
+        let buffer = doc.buffer.as_ref()?;
+        let viewport = doc.viewport.borrow();
+        let row = viewport.visible.start + 1;
+        let pin = viewport
+            .inlays
+            .swatches(buffer.line_to_byte(row)..=buffer.line_to_byte(row + 1).saturating_sub(1))
+            .first()?
+            .range
+            .end;
+        drop(viewport);
+        self.place_navigation(id, pin, cx);
+        self.focus_editor(window, cx);
+        Some(())
+    }
+
+    pub fn request_perf_swatch_key(&self) -> Option<()> {
+        let version = self.documents.active()?.version + 1;
+        measurement::record(|m| {
+            m.web
+                .as_mut()?
+                .swatches
+                .as_mut()?
+                .request_key(version, measurement::now());
+            Some(())
+        })
+        .flatten()
+    }
+}
+
+pub fn swatch_scroll_complete() -> bool {
+    measurement::record(|m| {
+        m.web
+            .as_ref()
+            .and_then(|web| web.swatches.as_ref())
+            .is_some_and(|run| run.scroll.len() >= SCROLL_SAMPLES)
+    })
+    .unwrap_or(false)
+}
+
+pub fn swatch_keys_submitted() -> usize {
+    measurement::record(|m| {
+        m.web
+            .as_ref()
+            .and_then(|web| web.swatches.as_ref())
+            .map_or(0, |run| run.keystrokes.len())
+    })
+    .unwrap_or_default()
+}
+
+pub fn finish_perf_swatches() -> Result<(), &'static str> {
+    measurement::record(|m| {
+        m.web
+            .as_mut()
+            .and_then(|web| web.swatches.as_mut())
+            .ok_or("swatch workload missing")?
+            .finish()
+    })
+    .ok_or("swatch measurements disabled")?
 }

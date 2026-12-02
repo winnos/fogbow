@@ -294,6 +294,8 @@
     "paste-history.preview.lines": 8,
     "settings-dialog.width": 680,
     "settings-dialog.height": 360,
-    "settings-dialog.page-list.width": 184
+    "settings-dialog.page-list.width": 184,
+    "color-swatch.size": 12,
+    "color-swatch.gap": 4
   }
 }

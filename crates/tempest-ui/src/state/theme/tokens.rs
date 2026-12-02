@@ -138,6 +138,9 @@ tokens!(Colors {
     editor_sticky_separator: Color => "editor.sticky-separator",
     status_power_save: Color => "status.power-save",
     status_memory_warning: Color => "status.memory-warning",
+    editor_swatch_border: Color => "editor.swatch.border",
+    editor_swatch_checker_light: Color => "editor.swatch.checker-light",
+    editor_swatch_checker_dark: Color => "editor.swatch.checker-dark",
 });
 
 tokens!(Syntax {
@@ -421,6 +424,8 @@ tokens!(Metric {
     settings_dialog_width: f32 => "settings-dialog.width",
     settings_dialog_height: f32 => "settings-dialog.height",
     settings_dialog_page_list_width: f32 => "settings-dialog.page-list.width",
+    color_swatch_size: f32 => "color-swatch.size",
+    color_swatch_gap: f32 => "color-swatch.gap",
 });
 
 tokens!(UiFont {
@@ -501,7 +506,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 87] {
+    pub fn entries(&self) -> [(&'static str, Color); 90] {
         [
             (
                 "editor.snippet-placeholder",
@@ -623,6 +628,15 @@ impl Colors {
             ),
             ("status.power-save", self.status_power_save),
             ("status.memory-warning", self.status_memory_warning),
+            ("editor.swatch.border", self.editor_swatch_border),
+            (
+                "editor.swatch.checker-light",
+                self.editor_swatch_checker_light,
+            ),
+            (
+                "editor.swatch.checker-dark",
+                self.editor_swatch_checker_dark,
+            ),
         ]
     }
 }
@@ -638,7 +652,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                87,
+                90,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

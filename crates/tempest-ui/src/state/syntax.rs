@@ -1,5 +1,6 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
 use super::actions::ActionId;
+use super::color_swatches::{ScanJob, SwatchState, Swatches, script};
 use super::folds::{Fold, Folds};
 use std::{
     ops::Range,
@@ -112,6 +113,7 @@ pub struct DocumentSyntax {
     /// The accept a deferred Complete Current Statement joins for one undo step.
     pub(crate) statement_group: Option<tempest_text::UndoGroupToken>,
     syntax_errors: Option<Vec<tempest_syntax::syntax_errors::SyntaxError>>,
+    pub(crate) swatches: SwatchState,
 }
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
@@ -142,6 +144,7 @@ struct CompletedSyntax {
     candidates: Vec<FoldCandidate>,
     validation: Option<Vec<Fold>>,
     syntax_errors: Option<Vec<tempest_syntax::syntax_errors::SyntaxError>>,
+    script_swatches: Option<Swatches>,
 }
 
 impl DocumentSyntax {
@@ -179,6 +182,7 @@ impl DocumentSyntax {
             self.published = None;
             self.expansion.clear();
             self.spans = Arc::default();
+            self.swatches = SwatchState::default();
             self.error = None;
             self.generation += 1;
         }
@@ -190,6 +194,20 @@ impl DocumentSyntax {
             .as_ref()
             .filter(|(v, _)| *v == version)
             .map(|(_, tree)| tree)
+    }
+
+    pub(crate) fn request_swatches(&mut self, buffer: &Buffer, version: u64) -> Option<ScanJob> {
+        let (parsed, tree) = self.published.as_ref()?;
+        if *parsed != version {
+            return None;
+        }
+        self.swatches
+            .request(self.language?, version, &self.desired, tree, buffer)
+    }
+
+    pub(crate) fn swatches_settled(&self, version: u64) -> bool {
+        self.language
+            .is_none_or(|language| self.swatches.settled(language, version, &self.desired))
     }
 
     pub fn take_pending(
@@ -218,6 +236,7 @@ impl DocumentSyntax {
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
         for record in records.iter().filter(|record| !record.edits.is_empty()) {
             shift_spans(Arc::make_mut(&mut self.spans), record);
+            self.swatches.snapshot = self.swatches.snapshot.shifted(record);
             shift_candidates(Arc::make_mut(&mut self.candidates), record);
             self.pending.push(record.clone());
             self.generation += 1;
@@ -296,6 +315,10 @@ impl DocumentSyntax {
                     self.candidates = Arc::new(result.candidates);
                 }
                 if highlights_ready {
+                    if let Some(swatches) = result.script_swatches {
+                        self.swatches
+                            .publish(version, result.ranges.clone(), swatches);
+                    }
                     self.completed = Some((version, result.ranges));
                     self.spans = Arc::new(result.spans);
                 }
@@ -398,6 +421,16 @@ impl SyntaxJob {
             folds.sort_by_key(|fold| (fold.start, fold.end));
             folds
         });
+        // Keep script swatches on the same syntax pass as script highlighting.
+        // Stylesheets use the separate scan to keep up with large-file scrolling.
+        let script_swatches = (!self.ranges.is_empty() && script(self.language.id)).then(|| {
+            Swatches::scan(
+                &worker.state.snapshot(),
+                &self.buffer,
+                self.language.id,
+                &self.ranges,
+            )
+        });
         Ok(CompletedSyntax {
             worker,
             version: self.version,
@@ -407,6 +440,7 @@ impl SyntaxJob {
             candidates,
             validation,
             syntax_errors,
+            script_swatches,
         })
     }
 }

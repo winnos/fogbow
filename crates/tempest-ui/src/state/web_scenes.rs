@@ -15,6 +15,8 @@ pub enum WebScene {
     HtmlCompletion,
     CssHover,
     CssCompletionLive,
+    ColorSwatchesCss,
+    ColorSwatchesTs,
 }
 
 impl WebScene {
@@ -33,6 +35,8 @@ impl WebScene {
             Self::CssDefinitionChooser => "styles/app.css",
             Self::CssCompletion | Self::CssHover | Self::CssCompletionLive => "styles/app.css",
             Self::HtmlCompletion => "index.html",
+            Self::ColorSwatchesCss => "styles/palette.css",
+            Self::ColorSwatchesTs => "src/palette.ts",
         }
     }
 }

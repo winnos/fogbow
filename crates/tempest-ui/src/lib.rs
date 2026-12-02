@@ -490,3 +490,7 @@ mod web_hover_tests;
 mod web_reformat;
 #[cfg(test)]
 mod web_reformat_tests;
+
+mod color_swatches;
+#[cfg(test)]
+mod color_swatches_tests;

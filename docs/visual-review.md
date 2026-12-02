@@ -1767,3 +1767,7 @@ the candidate window follows the active field.
 | `web-css-hover` | Squall Light | The hover card shows the description of `color` and a CSS example. | pending-manager |
 | `web-css-completion-live` | Squall Dark | The pinned CSS server suggests `display` in `styles/app.css`. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
 | `web-css-completion-live` | Squall Light | The pinned CSS server suggests `display` in `styles/app.css`. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-color-swatches-css` | Squall Dark | Inline squares precede all ten palette values. Translucent colours and `transparent` show the checkerboard. | pending-manager |
+| `web-color-swatches-css` | Squall Light | Inline squares precede all ten palette values. Translucent colours and `transparent` show the checkerboard. | pending-manager |
+| `web-color-swatches-ts` | Squall Dark | The hex, rgba and hsl strings have inline squares. The name and the string containing a phrase are plain text. | pending-manager |
+| `web-color-swatches-ts` | Squall Light | The hex, rgba and hsl strings have inline squares. The name and the string containing a phrase are plain text. | pending-manager |

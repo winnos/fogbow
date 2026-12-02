@@ -854,6 +854,8 @@ WEB_INFORMATIONAL_ROWS = {
     'web_outline_build_ms': None,
     'web_structure_scroll_frame_p95': None,
     'web_stylesheet_index_cold_build_ms': None,
+    'web_swatch_scroll_frame_p95': 10,
+    'web_swatch_keystroke_p95': 10,
 }
 
 def fold_readings(record):
@@ -1154,12 +1156,16 @@ def inlay_readings(record):
     if record is None:
         return dict.fromkeys(INLAY_INFORMATIONAL_ROWS)
     workload = record.get('inlay') if isinstance(record, dict) else None
+    return inline_readings(workload, 'inlay', 'perf-inlay')
+
+
+def inline_readings(workload, prefix, scenario, *, swatches=False):
     if not isinstance(workload, dict) or workload.get('complete') is not True:
-        raise RuntimeError('perf-inlay requires a completed workload record')
+        raise RuntimeError(f'{scenario} requires a completed workload record')
     values = {}
     for name, phase, minimum in [
-        ('inlay_scroll_frame_p95', 'scroll', 300),
-        ('inlay_keystroke_p95', 'keystrokes', 100),
+        (f'{prefix}_scroll_frame_p95', 'scroll', 300),
+        (f'{prefix}_keystroke_p95', 'keystrokes', 100),
     ]:
         samples = workload.get(phase)
         if not isinstance(samples, list) or len(samples) < minimum:
@@ -1172,7 +1178,8 @@ def inlay_readings(record):
             shaped = sample.get('shaped_labels')
             ms = sample.get('ms')
             if (type(visible) is not int or visible <= 0 or type(shaped) is not int
-                    or not 0 <= shaped <= visible or not search_timing(ms)):
+                    or not 0 <= shaped <= visible or (swatches and shaped != 0)
+                    or not search_timing(ms)):
                 raise RuntimeError(f'{name} has an invalid sample')
             timings.append(ms)
         values[name] = sorted(timings)[(len(timings) * 95 + 99) // 100 - 1]
@@ -1315,6 +1322,7 @@ def web_readings(record):
     readings['web_outline_build_ms'] = web['outline_build_ms']
     readings['web_structure_scroll_frame_p95'] = sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1]
     readings['web_stylesheet_index_cold_build_ms'] = web['cold_index_build_ms']
+    readings.update(inline_readings(web.get('swatches'), 'web_swatch', 'perf-web', swatches=True))
     return readings
 
 

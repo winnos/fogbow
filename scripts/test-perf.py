@@ -2738,6 +2738,13 @@ class WebTests(unittest.TestCase):
                 'structure_scroll_frames': list(range(1, 301)),
                 'cold_index_build_ms': 43,
                 'cold_index_copies': 3,
+                'swatches': {
+                    'complete': True,
+                    'scroll': [{'ms': ms, 'visible_hints': 4, 'shaped_labels': 0}
+                               for ms in range(1, 301)],
+                    'keystrokes': [{'ms': ms, 'visible_hints': 4, 'shaped_labels': 0}
+                                   for ms in range(1, 101)],
+                },
             },
         }
 
@@ -2756,10 +2763,13 @@ class WebTests(unittest.TestCase):
             'web_outline_build_ms': 17,
             'web_structure_scroll_frame_p95': 285,
             'web_stylesheet_index_cold_build_ms': 43,
+            'web_swatch_scroll_frame_p95': 285,
+            'web_swatch_keystroke_p95': 95,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
         self.assertIn('web_css_scroll_frame_p95 | informational | 285.000 ms | informational', rows)
+        self.assertIn('web_swatch_keystroke_p95 | informational | 95.000 ms | informational; above report threshold 10 ms', rows)
 
     def test_omitted_workload_is_unmeasured(self):
         rows, missed = perf.compare({}, perf.web_readings(None))
@@ -2797,6 +2807,21 @@ class WebTests(unittest.TestCase):
                 record = self.record()
                 record['web'][field] = value
                 with self.assertRaisesRegex(RuntimeError, message):
+                    perf.web_readings(record)
+
+    def test_requires_submitted_swatches_without_shaped_labels(self):
+        for phase, count in [('scroll', 300), ('keystrokes', 100)]:
+            with self.subTest(phase=phase):
+                record = self.record()
+                samples = record['web']['swatches'][phase]
+                samples.pop()
+                with self.assertRaisesRegex(RuntimeError, f'at least {count} samples'):
+                    perf.web_readings(record)
+                samples.append({'ms': 1, 'visible_hints': 0, 'shaped_labels': 0})
+                with self.assertRaisesRegex(RuntimeError, 'invalid sample'):
+                    perf.web_readings(record)
+                samples[-1].update(visible_hints=4, shaped_labels=1)
+                with self.assertRaisesRegex(RuntimeError, 'invalid sample'):
                     perf.web_readings(record)
 
 

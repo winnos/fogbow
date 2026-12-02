@@ -3429,6 +3429,26 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::CssCompletionLive),
         ],
     },
+    Scene {
+        name: "web-color-swatches-css",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorSwatchesCss),
+        ],
+    },
+    Scene {
+        name: "web-color-swatches-ts",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::ColorSwatchesTs),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

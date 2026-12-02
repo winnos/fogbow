@@ -5057,21 +5057,73 @@ fn run_web<'a>(
             "a highlighted perf/large.css frame (run fixtures/web-sample/prepare.sh first)",
         )
         .await;
-        cx.update(|window, cx| begin_scroll(window, view.clone(), Some(false), false, cx))
-            .expect("web scroll window");
+        cx.update(|window, cx| {
+            view.read(cx)
+                .start_perf_swatch_scroll()
+                .unwrap_or_else(|| fail("web swatch scroll measurement"));
+            begin_scroll(window, view.clone(), Some(false), false, cx);
+        })
+        .expect("web scroll window");
         language_wait(
             view,
             cx,
             Instant::now() + Duration::from_secs(11),
-            |_| tempest_ui::web_perf::css_scroll_complete(),
-            "300 submitted CSS scroll frames",
+            |_| {
+                tempest_ui::web_perf::css_scroll_complete()
+                    && tempest_ui::web_perf::swatch_scroll_complete()
+            },
+            "300 submitted CSS scroll frames with visible swatches",
         )
         .await;
         tempest_ui::web_perf::measure_structure_and_index(view, cx)
             .await
             .unwrap_or_else(|reason| fail(reason));
+        measure_web_swatch_keys(view, cx).await;
         cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
     })
+}
+
+async fn measure_web_swatch_keys(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::{state::measurement::InlayReadings, web_perf};
+
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| view.prepare_perf_swatch_typing(window, cx))
+            .unwrap_or_else(|| fail("a visible CSS colour literal for typing"));
+    })
+    .expect("web swatch typing window");
+    for index in 0..InlayReadings::KEY_SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                owner
+                    .read(cx)
+                    .request_perf_swatch_key()
+                    .unwrap_or_else(|| fail("web swatch keystroke measurement"));
+                let key = if index.is_multiple_of(2) {
+                    "9"
+                } else {
+                    "backspace"
+                };
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            });
+            window.refresh();
+        })
+        .expect("web swatch typing window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| web_perf::swatch_keys_submitted() > index,
+            &format!(
+                "submitted CSS keystroke {} with visible swatches",
+                index + 1
+            ),
+        )
+        .await;
+    }
+    web_perf::finish_perf_swatches().unwrap_or_else(|reason| fail(reason));
 }
 
 #[test]

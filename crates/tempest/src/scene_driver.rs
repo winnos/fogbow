@@ -3192,6 +3192,8 @@ mod tests {
             "web-scss-highlight",
             "web-less-highlight",
             "web-html-highlight",
+            "web-color-swatches-css",
+            "web-color-swatches-ts",
         ] {
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             let [Step::ShowShell, Step::MainTree, Step::Web(kind)] = *scene.steps else {

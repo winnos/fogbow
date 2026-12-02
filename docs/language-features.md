@@ -542,3 +542,20 @@ Prettier is disabled or undeclared, Tempest uses the primary language server.
 Enable `actionsOnSave.reformatWeb` to run the same formatter on ⌘S.
 
 See [Reformat Code](format-and-lint.md#reformat-code).
+
+### Inline colour swatches
+
+The editor shows a small square before supported colour literals in CSS, SCSS
+and Less declaration values. It recognizes 3-, 4-, 6- and 8-digit hex,
+`rgb()`, `rgba()`, `hsl()`, `hsla()`, CSS colour names and `transparent`.
+The functions accept comma or space syntax. HSL hue can be a bare number or
+use `deg`. A checkerboard shows through translucent colours.
+
+In TypeScript and JavaScript a swatch requires a whole string or a static
+template literal containing one hex, RGB or HSL colour. A name such as `"red"`,
+a string such as `"1px solid #fff"`, and templates with substitutions display
+as ordinary text.
+
+Swatches remain available with inlay hints off and in Power Save Mode. The
+editor hides them in soft-wrap mode and on lines above the long-line byte
+limit.

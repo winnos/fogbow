@@ -127,7 +127,10 @@
     "editor.sticky-hover": "#E2E6ED",
     "editor.sticky-separator": "#AEB7C6",
     "status.power-save": "#2B633D",
-    "status.memory-warning": "#8B4810"
+    "status.memory-warning": "#8B4810",
+    "editor.swatch.border": "#656F83",
+    "editor.swatch.checker-light": "#F3F5FA",
+    "editor.swatch.checker-dark": "#AEB7C7"
   },
   "syntax": {
     "keyword": {

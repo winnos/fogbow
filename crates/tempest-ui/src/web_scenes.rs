@@ -47,6 +47,7 @@ impl Foundation {
 
     pub fn web_scene_ready(&self, scene: WebScene) -> bool {
         self.web_document_ready(scene.file())
+            && self.swatches_settled()
             && (if self.web_lsp.seeded_features {
                 self.completion_requests_settled() && self.hover_request.is_none()
             } else {
@@ -89,6 +90,8 @@ impl Foundation {
                         && self.diagnostic_card_bounds.get().width > 0.
                 }
                 WebScene::CssCompletionLive => self.json_completion_ready("display", false),
+                WebScene::ColorSwatchesCss => self.web_swatch_scene_ready(10),
+                WebScene::ColorSwatchesTs => self.web_swatch_scene_ready(3),
                 _ => true,
             }
     }
@@ -107,6 +110,14 @@ impl Foundation {
         self.canonical_file_operation_root
             .as_ref()
             .map(|root| root.join(file))
+    }
+}
+
+impl Foundation {
+    fn web_swatch_scene_ready(&self, expected: usize) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            doc.viewport.borrow().inlays.swatches(0..=usize::MAX).len() == expected
+        })
     }
 }
 
