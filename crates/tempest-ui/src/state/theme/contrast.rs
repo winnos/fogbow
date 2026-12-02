@@ -853,6 +853,15 @@ impl Theme {
         ] {
             add("text.secondary", self.color.text_secondary, name, tint, 4.5);
         }
+        for background in ["surface.editor", "fill.hover", "fill.selected"] {
+            add(
+                "todo.marker",
+                self.color.todo_marker,
+                background,
+                color(background),
+                4.5,
+            );
+        }
         pairs
     }
 }

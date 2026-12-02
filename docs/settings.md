@@ -543,6 +543,7 @@ expanded when recent projects are available.
 | `JumpToBookmark8` | Jump to Bookmark 8 | `ctrl-8` | Built |
 | `JumpToBookmark9` | Jump to Bookmark 9 | `ctrl-9` | Built |
 | `Bookmarks` | Bookmarks | `cmd-2` | Built |
+| `TodoWindow` | TODO | Unbound | Built |
 
 <!-- /actions -->
 

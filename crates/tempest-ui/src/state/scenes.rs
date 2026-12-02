@@ -3466,6 +3466,46 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::BookmarksDescriptionTelex),
         ],
     },
+    Scene {
+        name: "todo-window",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoWindow),
+        ],
+    },
+    Scene {
+        name: "todo-window-current-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoCurrentFile),
+        ],
+    },
+    Scene {
+        name: "todo-window-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoEmpty),
+        ],
+    },
+    Scene {
+        name: "todo-window-power-save",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoPowerSave),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4353,4 +4393,8 @@ pub enum NavWorkbenchScene {
     BookmarksWindow,
     BookmarksWindowEmpty,
     BookmarksDescriptionTelex,
+    TodoWindow,
+    TodoCurrentFile,
+    TodoEmpty,
+    TodoPowerSave,
 }

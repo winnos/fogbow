@@ -15,6 +15,7 @@ const BOOKMARKS_FILE: &str = "src/nav-workbench/bookmarks.ts";
 const BOOKMARK_ROWS: [(usize, &str); 2] = [(0, "Label formatting"), (7, "Greeting text")];
 const BREAKPOINT_ROW: usize = 6;
 const BOOKMARK_MNEMONICS: [char; 2] = ['3', 'A'];
+const TODO_FILE: &str = "src/nav-workbench/todo-a.ts";
 
 impl Foundation {
     pub fn arrange_nav_workbench_scene(
@@ -34,6 +35,10 @@ impl Foundation {
             NavWorkbenchScene::BookmarksWindowEmpty => {
                 self.show_tool_window(ToolWindowId::Bookmarks, window, cx);
             }
+            NavWorkbenchScene::TodoWindow
+            | NavWorkbenchScene::TodoCurrentFile
+            | NavWorkbenchScene::TodoEmpty
+            | NavWorkbenchScene::TodoPowerSave => self.arrange_todo_scene(kind, window, cx),
         }
     }
 
@@ -81,6 +86,10 @@ impl Foundation {
                         .input_composition()
                         .is_some_and(|mark| mark.text == "tiếng")
             }
+            NavWorkbenchScene::TodoWindow
+            | NavWorkbenchScene::TodoCurrentFile
+            | NavWorkbenchScene::TodoEmpty
+            | NavWorkbenchScene::TodoPowerSave => self.todo_scene_ready(kind),
         }
     }
 
@@ -249,5 +258,79 @@ impl Foundation {
             self.replace_and_mark_text_in_range(Some(0..len), "tiếng", None, window, cx);
             self.hold_scene_caret(cx);
         }
+    }
+}
+
+impl Foundation {
+    fn arrange_todo_scene(
+        &mut self,
+        kind: NavWorkbenchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::todo::Scope;
+
+        let file = if kind == NavWorkbenchScene::TodoEmpty {
+            BOOKMARKS_FILE
+        } else {
+            TODO_FILE
+        };
+        let Some(path) = self
+            .canonical_file_operation_root
+            .as_ref()
+            .map(|root| root.join(file))
+        else {
+            return;
+        };
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            return;
+        }
+        if !self.documents_ready() {
+            return;
+        }
+        if !self.dock.showing(ToolWindowId::Todo) {
+            self.show_tool_window(ToolWindowId::Todo, window, cx);
+        }
+        let scope = match kind {
+            NavWorkbenchScene::TodoCurrentFile | NavWorkbenchScene::TodoEmpty => Scope::CurrentFile,
+            _ => Scope::Project,
+        };
+        self.set_todo_scope(scope, cx);
+        if kind == NavWorkbenchScene::TodoPowerSave && self.todo_window.settled() {
+            self.set_power_save(true, cx);
+        }
+        self.hold_scene_caret(cx);
+    }
+
+    fn todo_scene_ready(&self, kind: NavWorkbenchScene) -> bool {
+        use crate::state::todo::Scope;
+
+        self.dock.showing(ToolWindowId::Todo)
+            && self.documents_ready()
+            && self.active_syntax_ready()
+            && self.todo_window.settled()
+            && match kind {
+                NavWorkbenchScene::TodoWindow => {
+                    self.todo_window.scope == Scope::Project
+                        && self.todo_window.model.tree.len() >= 5
+                }
+                NavWorkbenchScene::TodoCurrentFile => {
+                    self.todo_window.scope == Scope::CurrentFile
+                        && self.todo_window.model.tree.len() == 3
+                }
+                NavWorkbenchScene::TodoEmpty => {
+                    self.todo_window.scope == Scope::CurrentFile
+                        && self.todo_window.model.tree.is_empty()
+                }
+                NavWorkbenchScene::TodoPowerSave => {
+                    self.power_save() && self.todo_window.model.tree.len() >= 5
+                }
+                _ => false,
+            }
     }
 }

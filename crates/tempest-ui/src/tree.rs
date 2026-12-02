@@ -105,6 +105,9 @@ pub(crate) struct PackageManifestChanged;
 pub(crate) struct ProjectFilesChanged(pub Arc<[tempest_project::ProjectChange]>);
 impl EventEmitter<ProjectFilesChanged> for ProjectTree {}
 
+pub(crate) struct ProjectRescan;
+impl EventEmitter<ProjectRescan> for ProjectTree {}
+
 impl EventEmitter<StyleConfigChanged> for ProjectTree {}
 
 #[derive(Clone, Copy, Default)]
@@ -376,6 +379,9 @@ impl ProjectTree {
             && !changes.is_empty()
         {
             cx.emit(ProjectFilesChanged(changes.clone().into()));
+        }
+        if matches!(&event, Ok(ProjectEvent::Rescan)) {
+            cx.emit(ProjectRescan);
         }
         if matches!(&event, Ok(ProjectEvent::Rescan))
             || matches!(&event, Ok(ProjectEvent::Changes(changes))

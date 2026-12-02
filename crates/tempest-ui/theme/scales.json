@@ -130,6 +130,8 @@
     "inlay-hint.scroll-delay.ms": 100,
     "syntax-error.delay.ms": 300,
     "find-window.drain.ms": 32
+    ,
+    "todo.debounce.ms": 300
   },
   "metric": {
     "completion.width.min": 280,

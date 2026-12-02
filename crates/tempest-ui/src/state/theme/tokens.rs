@@ -161,6 +161,7 @@ tokens!(Colors {
     bookmark_icon: Color => "bookmark.icon",
     bookmark_badge_background: Color => "bookmark.badge.background",
     bookmark_badge_text: Color => "bookmark.badge.text",
+    todo_marker: Color => "todo.marker",
 });
 
 tokens!(Syntax {
@@ -276,6 +277,7 @@ tokens!(Motion {
     inlay_hint_delay_ms: f32 => "inlay-hint.delay.ms",
     inlay_hint_scroll_delay_ms: f32 => "inlay-hint.scroll-delay.ms",
     syntax_error_delay_ms: f32 => "syntax-error.delay.ms",
+    todo_debounce_ms: f32 => "todo.debounce.ms",
 });
 
 tokens!(Metric {

@@ -1882,3 +1882,16 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `bookmarks-window-empty` | Squall Light | The left dock shows Bookmarks and the empty message. | pending-manager |
 | `bookmarks-description-telex` | Squall Dark | The description field shows the underlined Telex mark over the open Bookmarks panel. | pending-manager |
 | `bookmarks-description-telex` | Squall Light | The description field shows the underlined Telex mark over the open Bookmarks panel. | pending-manager |
+
+### TODO tool window
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `todo-window` | Squall Dark | The Project scope shows expanded file groups with counts and colored TODO and FIXME markers. | pending-manager |
+| `todo-window` | Squall Light | The Project scope shows expanded file groups with counts and colored TODO and FIXME markers. | pending-manager |
+| `todo-window-current-file` | Squall Dark | Current File shows just the rows from the open file. | pending-manager |
+| `todo-window-current-file` | Squall Light | Current File shows just the rows from the open file. | pending-manager |
+| `todo-window-empty` | Squall Dark | Current File shows “No TODO items in this file”. | pending-manager |
+| `todo-window-empty` | Squall Light | Current File shows “No TODO items in this file”. | pending-manager |
+| `todo-window-power-save` | Squall Dark | Existing rows remain visible with “Paused in Power Save Mode” in the header. | pending-manager |
+| `todo-window-power-save` | Squall Light | Existing rows remain visible with “Paused in Power Save Mode” in the header. | pending-manager |

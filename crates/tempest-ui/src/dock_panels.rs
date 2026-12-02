@@ -93,6 +93,7 @@ pub(crate) fn panel(
         ToolWindowId::Structure => view.structure_view(a, cx),
         ToolWindowId::Git => view.git_window_view(a, cx),
         ToolWindowId::Bookmarks => view.bookmarks_window_view(a, cx),
+        ToolWindowId::Todo => view.todo_window_view(a, cx),
     }
 }
 
@@ -116,6 +117,7 @@ pub(crate) fn deactivate(
         ToolWindowId::Structure => {}
         ToolWindowId::Git => {}
         ToolWindowId::Bookmarks => {}
+        ToolWindowId::Todo => {}
     }
 }
 
@@ -132,6 +134,7 @@ pub(crate) fn console_key(
         Some(ToolWindowId::Run) => view.runs.model.current(),
         Some(ToolWindowId::Services) => view.selected_service(),
         Some(ToolWindowId::Bookmarks) => None,
+        Some(ToolWindowId::Todo) => None,
         Some(
             ToolWindowId::Terminal
             | ToolWindowId::NpmScripts

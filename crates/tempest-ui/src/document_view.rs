@@ -462,6 +462,7 @@ impl Foundation {
         let hunk = match kind {
             SaveKind::Refactor(request, reply) => {
                 let write_request = request.clone();
+                let todo_buffer = buffer.snapshot();
                 let task = cx.background_executor().spawn(async move {
                     let capture = recorder
                         .and_then(|recorder| recorder.prepare_save(disk.key().path(), &buffer));
@@ -479,6 +480,7 @@ impl Foundation {
                         if completion.1.is_ok() {
                             this.language_server_saved(id, cx);
                             this.prettier_document_saved(id, cx);
+                            this.todo_document_saved(request.path(), &todo_buffer, cx);
                         }
                         let _ = reply.send(completion);
                         cx.notify();
@@ -524,6 +526,10 @@ impl Foundation {
                         this.prettier_document_saved(id, cx);
                         this.code_style_document_saved(id, cx);
                         this.request_git_status();
+                        if let Some(key) = this.documents.get(id).and_then(|doc| doc.key()).cloned()
+                        {
+                            this.todo_document_saved(key.path(), &bookmark_buffer, cx);
+                        }
                         this.save_bookmarks(id, clean, &bookmark_buffer, bookmark_positions);
                         if clean && !pipeline_write {
                             this.clear_save_actions_report(id);

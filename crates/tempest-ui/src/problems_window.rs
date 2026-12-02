@@ -563,7 +563,7 @@ impl Foundation {
     }
 }
 
-fn header_button(id: &'static str, selected: bool, a: &ThemeAdapter) -> Stateful<Div> {
+pub(crate) fn header_button(id: &'static str, selected: bool, a: &ThemeAdapter) -> Stateful<Div> {
     let c = &a.theme.color;
     let s = &a.scales;
     div()

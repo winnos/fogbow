@@ -6,7 +6,7 @@ case-insensitively. Callers can add named regexes with their own case flag.
 The first match on a comment line wins, with pattern order breaking ties.
 Consecutive, more-indented comment lines without a marker extend the item
 until a blank comment line, a gap or a line with insufficient indentation.
-The editor UI is a later milestone. [Public exports](../crates/tempest-todo/src/lib.rs)
+[Public exports](../crates/tempest-todo/src/lib.rs)
 
 ## Comment rules
 
@@ -37,3 +37,17 @@ or removal, rebuilds the index. `scan_text` also accepts
 caller-provided text, with zero-based line and byte-column positions.
 The index stays in memory. Scanning requires no folder trust and makes no
 network requests. [Project index](../crates/tempest-todo/src/index.rs)
+
+## TODO tool window
+
+Open **View → Tool Windows → TODO** or click TODO in the tool window stripe.
+The bottom dock groups markers by project-relative file path, with counts and
+disclosure arrows. Choose **Project** for all markers, **Current File** for
+the active editor, or **Changed Files** for files in Git status. The last tab
+appears when a Git repository is available. Use the arrow keys to move between
+rows and expand or collapse a file. Press Enter or double-click a marker to
+jump to its location.
+
+The project scan starts on the first open. Saving updates that file immediately,
+and external changes update the list through the Project tree watcher. Power
+Save Mode shows the last results and queues updates until analysis resumes.

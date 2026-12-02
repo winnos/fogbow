@@ -152,6 +152,8 @@
     "bookmark.icon": "#8A6300",
     "bookmark.badge.background": "#8A6300",
     "bookmark.badge.text": "#FFFFFF"
+    ,
+    "todo.marker": "#805300"
   },
   "syntax": {
     "keyword": {

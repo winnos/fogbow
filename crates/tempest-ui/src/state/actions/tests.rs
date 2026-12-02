@@ -423,6 +423,7 @@ fn enabled_rule_table() {
         TypeScriptServerSettings,
         CodeStyleSettings,
         Bookmarks,
+        TodoWindow,
     ]
     .into_iter()
     .collect();
@@ -470,6 +471,7 @@ fn enabled_rule_table() {
         TypeScriptServerSettings,
         CodeStyleSettings,
         Bookmarks,
+        TodoWindow,
     ]
     .into_iter()
     .collect();
@@ -1794,6 +1796,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         JumpToBookmark8,
         JumpToBookmark9,
         Bookmarks,
+        TodoWindow,
     ]
     .into_iter()
     .collect();

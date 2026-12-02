@@ -502,3 +502,7 @@ mod bookmark_popups_tests;
 mod bookmarks_window;
 #[cfg(test)]
 mod bookmarks_window_tests;
+
+mod todo_window;
+#[cfg(test)]
+mod todo_window_tests;

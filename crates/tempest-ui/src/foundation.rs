@@ -262,6 +262,7 @@ pub struct Foundation {
     pub(crate) bookmark_discards: std::collections::HashMap<PathBuf, Task<()>>,
     pub(crate) bookmark_notice: Option<(PathBuf, String, Task<()>)>,
     pub(crate) bookmarks_window: crate::bookmarks_window::Panel,
+    pub(crate) todo_window: crate::todo_window::Panel,
 }
 
 impl Foundation {
@@ -499,6 +500,7 @@ impl Foundation {
             bookmark_discards: Default::default(),
             bookmark_notice: None,
             bookmarks_window: Default::default(),
+            todo_window: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -920,8 +922,31 @@ impl Foundation {
             },
         )
         .detach();
+        self.todo_window = Default::default();
+        cx.subscribe(
+            &project,
+            |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.todo_files_changed(&event.0, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &project,
+            |this, project, _: &crate::tree::ProjectRescan, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.todo_project_rescan(cx);
+                }
+            },
+        )
+        .detach();
         self.project = Some(project);
         cx.notify();
+    }
+
+    pub(crate) fn todo_ignore_matcher(&self) -> Option<Arc<tempest_project::IgnoreMatcher>> {
+        self.project_ignore.clone()
     }
 
     pub fn arrange_settings_error(&mut self, cx: &mut Context<Self>) {
@@ -2038,6 +2063,7 @@ impl Render for Foundation {
         self.sync_inlay_hints(cx);
         self.sync_bookmarks(cx);
         self.sync_bookmarks_window(cx);
+        self.sync_todo_window(cx);
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
         self.sync_code_style(cx);
@@ -2707,6 +2733,11 @@ impl Render for Foundation {
             .when(ActionId::Bookmarks.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Bookmarks, window, cx| {
                     this.toggle_tool_window(ToolWindowId::Bookmarks, window, cx);
+                }))
+            })
+            .when(ActionId::TodoWindow.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::TodoWindow, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Todo, window, cx);
                 }))
             })
             .when(measuring, |el| {

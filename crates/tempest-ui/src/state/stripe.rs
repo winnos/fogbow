@@ -115,6 +115,12 @@ pub const BUTTONS: &[Button] = &[
         target: "stripe-bookmarks",
         group: Group::Top,
     },
+    Button {
+        action: ActionId::TodoWindow,
+        icon: "icons/list-todo.svg",
+        target: "stripe-todo",
+        group: Group::Bottom,
+    },
 ];
 
 pub(crate) struct Entry<'a> {

@@ -21,6 +21,7 @@ pub enum ToolWindowId {
     CallHierarchy,
     Git,
     Bookmarks,
+    Todo,
 }
 
 pub struct ToolWindowSpec {
@@ -136,6 +137,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Bookmarks",
         target: "dock-tab-bookmarks",
         empty: "No bookmarks",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Todo,
+        action: ActionId::TodoWindow,
+        title: "TODO",
+        target: "dock-tab-todo",
+        empty: "No TODO items",
     },
 ];
 
@@ -709,7 +717,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 15);
+        assert_eq!(TOOL_WINDOWS.len(), 16);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

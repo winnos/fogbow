@@ -40,6 +40,7 @@ pub enum Passive {
     FileWatchers,
     CodeStyle,
     GitBlame,
+    TodoIndex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +179,7 @@ pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {
         | Passive::FileWatchers
         | Passive::CodeStyle => !power_save,
         Passive::GitBlame => !power_save,
+        Passive::TodoIndex => !power_save,
     }
 }
 
