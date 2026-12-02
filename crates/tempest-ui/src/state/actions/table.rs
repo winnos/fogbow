@@ -291,6 +291,7 @@ macro_rules! action_table {
             ChangeSignature, "ChangeSignature", "Change Signature…", None, key("f6", CMD), 6, Some(script_refactor), false;
             SafeDelete, "SafeDelete", "Safe Delete…", None, key("delete", CMD), 6, Some(safe_delete), false;
             ExtractComponent, "ExtractComponent", "Extract Component…", None, None, 6, Some(script_refactor), false;
+            ConvertToFunctionComponent, "ConvertToFunctionComponent", "Convert to Function Component", None, None, 6, Some(script_refactor), false;
         }
     };
 }

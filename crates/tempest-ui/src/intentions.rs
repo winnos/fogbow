@@ -344,6 +344,7 @@ impl Foundation {
         }
         if mode == Mode::Refactor && crate::state::react_refactor::jsx_path(target.key.path()) {
             popup.list.local.push(ActionId::ExtractComponent);
+            popup.list.local.push(ActionId::ConvertToFunctionComponent);
         }
         if !matches!(mode, Mode::Family(_))
             && let Some(actions) = self.cached_intentions(&target)

@@ -5,7 +5,7 @@ declare module "react" {
     state: S;
     setState(update: Partial<S>): void;
   }
-  export function useState<S>(initial: S): [S, (next: S) => void];
+  export function useState<S>(initial: S | (() => S)): [S, (next: S) => void];
   export function useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
 }
 

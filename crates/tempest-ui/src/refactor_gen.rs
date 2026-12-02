@@ -128,6 +128,22 @@ pub(crate) fn register(
             )
         },
     )
+    .when(
+        ActionId::ConvertToFunctionComponent
+            .spec()
+            .enabled(context, true),
+        |el| {
+            el.on_action(cx.listener(
+                |this, _: &actions::ConvertToFunctionComponent, window, cx| {
+                    this.convert_react_component(
+                        crate::state::react_refactor::Conversion::ToFunction,
+                        window,
+                        cx,
+                    );
+                },
+            ))
+        },
+    )
 }
 
 pub(crate) struct List {

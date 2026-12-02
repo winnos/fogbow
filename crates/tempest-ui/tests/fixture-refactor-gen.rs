@@ -1158,6 +1158,14 @@ const PROFILE_SECTION: &str =
     "<section onClick={showScore}><Badge label={initials} /><span>{props.score}</span></section>";
 
 fn with_react_sample(exercise: impl AsyncFnOnce(&Client<'_>, Documents)) {
+    with_react_sample_file("profile-card.tsx", None, exercise);
+}
+
+fn with_react_sample_file(
+    filename: &str,
+    replacement: Option<&str>,
+    exercise: impl AsyncFnOnce(&Client<'_>, Documents),
+) {
     let fixture = pinned_typescript::Fixture::new(false);
     let root = fixture.0.path().canonicalize().unwrap();
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/react-sample");
@@ -1169,13 +1177,11 @@ fn with_react_sample(exercise: impl AsyncFnOnce(&Client<'_>, Documents)) {
         }
     }
     fs::copy(sample.join("tsconfig.json"), root.join("tsconfig.json")).unwrap();
-    with_started_typescript(
-        fixture,
-        &root,
-        &root.join("src/profile-card.tsx"),
-        "typescriptreact",
-        exercise,
-    );
+    let path = root.join("src").join(filename);
+    if let Some(replacement) = replacement {
+        fs::write(&path, replacement).unwrap();
+    }
+    with_started_typescript(fixture, &root, &path, "typescriptreact", exercise);
 }
 
 async fn profile_extraction(
@@ -1372,5 +1378,82 @@ fn extract_component_file_rewrites_imports_and_undo_trashes_the_created_file() {
             PROFILE_CARD
         );
         assert_eq!(fs::read_to_string(&source_alias).unwrap(), PROFILE_CARD);
+    });
+}
+
+#[test]
+fn convert_to_function_counter_applies_and_undoes_with_clean_pinned_diagnostics() {
+    use tempest_ui::state::react_refactor::Conversion;
+    let before = include_str!("../../../fixtures/react-sample/src/counter.tsx");
+    let converted = std::cell::RefCell::new(String::new());
+    with_react_sample_file("counter.tsx", None, async |client, mut documents| {
+        assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+        let plan = Conversion::ToFunction
+            .plan(
+                client.key.path(),
+                client.version,
+                before.find("Counter").unwrap(),
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        assert_eq!(plan.files.len(), 1);
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        let source = |documents: &Documents| {
+            documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize()
+        };
+        let after = source(&documents);
+        assert!(after.contains("export function Counter"), "{after}");
+        assert!(after.contains("setCount(count + 1)"), "{after}");
+        assert!(
+            after.contains("<button onClick={increment}>{componentProps.label}: {count}</button>"),
+            "{after}"
+        );
+        converted.replace(after);
+        assert!(
+            history
+                .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(source(&documents), before);
+        assert!(history.newest(Direction::Undo).is_none());
+    });
+    with_react_sample_file(
+        "counter.tsx",
+        Some(&converted.into_inner()),
+        async |client, _| {
+            assert!(client.diagnostics.is_empty(), "{:?}", client.diagnostics);
+        },
+    );
+}
+
+#[test]
+fn convert_to_function_refuses_legacy_timer_with_lifecycle_reason() {
+    use tempest_ui::state::react_refactor::Conversion;
+    with_react_sample_file("legacy-timer.tsx", None, async |client, documents| {
+        let error = Conversion::ToFunction
+            .plan(
+                client.key.path(),
+                client.version,
+                include_str!("../../../fixtures/react-sample/src/legacy-timer.tsx")
+                    .find("LegacyTimer")
+                    .unwrap(),
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("lifecycle method componentDidUpdate"),
+            "{error}"
+        );
     });
 }

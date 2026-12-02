@@ -83,12 +83,19 @@ fn name_validation_and_native_composition_share_the_centered_form(cx: &mut TestA
 }
 
 #[gpui::test]
-fn refactor_this_offers_extract_only_in_jsx_and_incomplete_selection_has_a_reason(
+fn refactor_this_offers_react_actions_only_in_jsx_and_incomplete_selection_has_a_reason(
     cx: &mut TestAppContext,
 ) {
     with_server_capabilities(cx, "", "codeActionProvider=True", |work, _| {
         for (file, source, selection, offered) in [
             ("plain.ts", "function view() { return 1; }", "1", false),
+            ("plain.js", "function view() { return 1; }", "1", false),
+            (
+                "view.jsx",
+                "function View() { return <b />; }",
+                "<b />",
+                true,
+            ),
             ("view.tsx", SOURCE, "<b>{title", true),
         ] {
             let path = work.write(file, source);
@@ -103,10 +110,12 @@ fn refactor_this_offers_extract_only_in_jsx_and_incomplete_selection_has_a_reaso
             });
             work.read(|view, _| {
                 let popup = view.intentions.as_ref().unwrap();
-                assert_eq!(
-                    popup.list.local.contains(&ActionId::ExtractComponent),
-                    offered
-                );
+                for id in [
+                    ActionId::ExtractComponent,
+                    ActionId::ConvertToFunctionComponent,
+                ] {
+                    assert_eq!(popup.list.local.contains(&id), offered, "{file}, {id:?}");
+                }
             });
             work.keys("escape");
         }
@@ -304,5 +313,66 @@ fn path_composition_stays_in_the_path_field_through_a_symlinked_root(cx: &mut Te
         });
         assert!(!destination.exists());
         assert_eq!(work.text(id), SOURCE);
+    });
+}
+
+#[gpui::test]
+fn to_function_uses_refactor_preview_and_one_undo(cx: &mut TestAppContext) {
+    const COUNTER: &str = include_str!("../../../fixtures/react-sample/src/counter.tsx");
+    with_server_capabilities(cx, "", "codeActionProvider=True", |work, _| {
+        let path = work.write("counter.tsx", COUNTER);
+        let id = work.open(&path);
+        select(work, COUNTER, "Counter");
+        work.until("Refactor This is unavailable", |work| {
+            work.read(|view, _| view.intentions_target().is_some())
+        });
+        work.keys("ctrl-t");
+        work.until("Convert to Function Component row did not load", |work| {
+            work.read(|view, _| {
+                view.intentions.as_ref().is_some_and(|popup| {
+                    popup.list.loaded
+                        && popup
+                            .list
+                            .local
+                            .contains(&ActionId::ConvertToFunctionComponent)
+                })
+            })
+        });
+        work.keys("f u n c t i o n");
+        work.read(|view, _| {
+            assert_eq!(
+                view.intentions
+                    .as_ref()
+                    .unwrap()
+                    .list
+                    .selected()
+                    .unwrap()
+                    .local,
+                Some(ActionId::ConvertToFunctionComponent)
+            );
+        });
+        work.keys("enter");
+        work.visual
+            .update(|window, cx| window.simulate_next_frame(cx));
+        work.until(
+            "Convert to Function Component did not open Refactor Preview",
+            |work| {
+                work.read(|view, _| {
+                    view.refactor
+                        .preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.can_apply())
+                })
+            },
+        );
+        assert_eq!(work.text(id), COUNTER);
+        work.keys("cmd-enter");
+        work.until("Apply did not convert the class", |work| {
+            work.text(id).contains("function Counter")
+        });
+        work.keys("cmd-z");
+        work.until("Undo did not restore the class", |work| {
+            work.text(id) == COUNTER
+        });
     });
 }

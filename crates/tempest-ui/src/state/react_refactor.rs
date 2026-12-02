@@ -563,3 +563,55 @@ mod tests {
         assert!(component.contains("itemKey: any;"));
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+pub enum Conversion {
+    ToFunction,
+}
+
+impl Conversion {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::ToFunction => "Convert to Function Component",
+        }
+    }
+
+    pub fn plan(
+        self,
+        path: &Path,
+        version: u64,
+        byte: usize,
+        sources: &Sources,
+        root: &Path,
+    ) -> Result<EditPlan, String> {
+        if !jsx_path(path) {
+            return Err("Component conversion requires a TSX or JSX file.".into());
+        }
+        let before = sources
+            .open_buffer(path, version)
+            .ok_or("The open source snapshot is unavailable.")?;
+        let syntax = SyntaxState::new(language_for_path(path).unwrap(), before)
+            .map_err(|_| "The JSX syntax is unavailable.")?;
+        let typed = path.extension().is_some_and(|extension| extension == "tsx");
+        let mut changes = match self {
+            Self::ToFunction => react::to_function(&syntax.snapshot(), before, byte, typed),
+        }
+        .map_err(|reasons| {
+            reasons
+                .into_iter()
+                .map(|reason| reason.0)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let mut plan = resolve_byte_files_with(
+            [(path.to_owned(), Some(version))],
+            Vec::new(),
+            sources,
+            root,
+            |_, _| Ok(std::mem::take(&mut changes)),
+        )
+        .map_err(|error| error.to_string())?;
+        plan.label = self.title().into();
+        Ok(plan)
+    }
+}

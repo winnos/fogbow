@@ -15,7 +15,7 @@ use crate::{
         lsp::{Answer, Query},
         move_symbol::parse,
         popup::Popup,
-        react_refactor::{Extraction, Kind, Options, TITLE},
+        react_refactor::{Conversion, Extraction, Kind, Options, TITLE},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -78,6 +78,72 @@ impl Session {
 }
 
 impl Foundation {
+    pub(crate) fn convert_react_component(
+        &mut self,
+        conversion: Conversion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        let (Some(doc), Some(root)) = (
+            self.documents.active(),
+            self.canonical_file_operation_root.as_ref(),
+        ) else {
+            return;
+        };
+        let (Some(key), Some(selection)) = (doc.key(), doc.selections.selections.first()) else {
+            return;
+        };
+        if doc.read_only_reason.is_some() || !project_script(key.path(), root) {
+            self.replace_dialog(Some(Dialog::notice(
+                conversion.title().into(),
+                "Component conversion requires a writable file in project source.".into(),
+            )));
+            cx.notify();
+            return;
+        }
+
+        let (id, version, selection) = (doc.id, doc.version, *selection);
+        let root = root.clone();
+        let path = key.path().to_owned();
+        let sources = self.refactor_sources();
+        let generation = self.popup_generation;
+        let task = cx.background_spawn(async move {
+            conversion.plan(&path, version, selection.head, &sources, &root)
+        });
+        cx.spawn_in(window, async move |owner, cx| {
+            let plan = task.await;
+            let _ = owner.update_in(cx, |view, _, cx| {
+                if view.popup_generation != generation
+                    || !view.documents.active().is_some_and(|doc| {
+                        doc.id == id
+                            && doc.version == version
+                            && doc.selections.selections.first() == Some(&selection)
+                    })
+                {
+                    return;
+                }
+                match plan {
+                    Ok(plan) => {
+                        let mut origin = Origin::new(conversion.title());
+                        origin.preview = true;
+                        origin.atomic_preview = true;
+                        view.start_refactor(plan, origin, cx);
+                    }
+                    Err(reason) => {
+                        view.replace_dialog(Some(Dialog::notice(
+                            conversion.title().into(),
+                            reason,
+                        )));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_extract_component(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_pending_command(cx);
         self.break_edit_run();

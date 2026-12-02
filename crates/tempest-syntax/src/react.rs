@@ -10,6 +10,9 @@ use crate::{
     scope::{self, Binding, FreeIdentifier, ReactReadKind},
 };
 
+mod conversion;
+pub use conversion::to_function;
+
 mod module_bindings;
 pub use module_bindings::{ModuleBinding, module_bindings};
 
@@ -351,10 +354,40 @@ pub fn class_component(
             "The class must extend Component or React.Component.",
         ));
     }
+    if class.has_error() || !shape.implements.is_empty() || shape.ambient {
+        reasons.push(refuse(
+            "Incomplete, ambient or implementing classes cannot be converted.",
+        ));
+    }
     let mut render = None;
     let mut state = None;
+    let mut names = std::collections::HashSet::new();
     for member in &shape.members {
         let name = member.name.as_ref().map_or("", |name| name.text.as_str());
+        let modifiers = &member.modifiers;
+        if member.optional
+            || modifiers
+                .visibility
+                .is_some_and(|visibility| visibility != class_shape::Visibility::Public)
+            || modifiers.is_abstract
+            || modifiers.declare
+            || modifiers.readonly
+            || modifiers.accessor
+            || modifiers.asynchronous
+            || modifiers.generator
+            || !member.type_parameters.is_empty()
+            || member
+                .name
+                .as_ref()
+                .is_some_and(|name| name.kind != class_shape::NameKind::Identifier)
+        {
+            reasons.push(refuse(format!(
+                "The class member {name} has an unsupported signature."
+            )));
+        }
+        if !name.is_empty() && !names.insert(name) {
+            reasons.push(refuse(format!("The class declares {name} more than once.")));
+        }
         let root = tree.0.root_node();
         let initializer = member
             .initializer
@@ -367,27 +400,60 @@ pub fn class_component(
                 render = member.body.clone();
             }
             (MemberKind::Field, "state", false) if initializer.is_some_and(literal_state) => {
+                if state.is_some() {
+                    reasons.push(refuse("The class initializes state more than once."));
+                }
                 state = member.initializer.clone();
             }
             (MemberKind::Field, "propTypes", true) if initializer.is_some() => {}
             (MemberKind::Method, "componentDidMount" | "componentWillUnmount", false)
                 if member.parameters.is_empty() && member.body.is_some() => {}
+            (
+                _,
+                "componentDidMount"
+                | "componentWillUnmount"
+                | "componentDidUpdate"
+                | "componentWillUpdate"
+                | "componentWillMount"
+                | "componentWillReceiveProps"
+                | "UNSAFE_componentWillUpdate"
+                | "UNSAFE_componentWillMount"
+                | "UNSAFE_componentWillReceiveProps"
+                | "shouldComponentUpdate"
+                | "getSnapshotBeforeUpdate"
+                | "getDerivedStateFromProps"
+                | "getDerivedStateFromError"
+                | "componentDidCatch",
+                _,
+            ) => {
+                reasons.push(refuse(format!(
+                    "The lifecycle method {name} cannot be converted."
+                )));
+            }
             (MemberKind::Constructor, _, false) => {
+                let valid_parameter = matches!(member.parameters.as_slice(), [parameter]
+                    if parameter.name.as_ref().is_some_and(|name| name.text == "props")
+                        && !parameter.rest && !parameter.optional && parameter.initializer.is_none()
+                        && parameter.modifiers == class_shape::Modifiers::default());
                 let assignment = member
                     .body
                     .as_ref()
+                    .filter(|_| valid_parameter)
                     .and_then(|range| root.named_descendant_for_byte_range(range.start, range.end))
                     .and_then(|body| constructor_state(body, buffer));
                 match assignment {
-                    Some(range) => state = Some(range),
+                    Some(range) if state.is_none() => state = Some(range),
+                    Some(_) => reasons.push(refuse("The class initializes state more than once.")),
                     None => reasons.push(refuse(
                         "The constructor must call super(props) and assign object-literal state.",
                     )),
                 }
             }
             (MemberKind::Field, _, false)
-                if !matches!(name, "state" | "context" | "refs")
-                    && initializer.is_some_and(|node| node.kind() == "arrow_function") => {}
+                if !matches!(
+                    name,
+                    "props" | "state" | "context" | "refs" | "setState" | "forceUpdate"
+                ) && initializer.is_some_and(|node| node.kind() == "arrow_function") => {}
             _ => reasons.push(refuse(format!(
                 "The class member {name} cannot be converted."
             ))),
@@ -398,19 +464,35 @@ pub fn class_component(
     }
     let mut nodes = vec![class];
     while let Some(node) = nodes.pop() {
+        if node.kind() == "super"
+            && !shape
+                .constructor()
+                .and_then(|member| member.super_call.as_ref())
+                .is_some_and(|range| contains(range, &node.byte_range()))
+        {
+            reasons.push(refuse("The class uses super outside super(props)."));
+        }
         if node.kind() == "decorator" {
             reasons.push(refuse("The class uses a decorator."));
         }
         if node.kind() == "this" && !convertible_this(node, buffer, &shape) {
-            reasons.push(refuse(
-                "The class uses this in a way that cannot be converted.",
-            ));
+            let reason = if node
+                .parent()
+                .and_then(|member| member.child_by_field_name("property"))
+                .is_some_and(|property| text(buffer, property) == "setState")
+            {
+                "The class uses this.setState without one object-literal update and no callback."
+            } else {
+                "The class uses this in a way that cannot be converted."
+            };
+            reasons.push(refuse(reason));
         }
         nodes.extend(
             node.named_children(&mut node.walk())
                 .filter(|node| !node.is_extra()),
         );
     }
+    reasons.dedup();
     if !reasons.is_empty() {
         return Err(reasons);
     }
@@ -428,10 +510,11 @@ fn literal_state(node: Node<'_>) -> bool {
             .named_children(&mut node.walk())
             .filter(|node| !node.is_extra())
             .all(|property| {
-                property.kind() == "pair"
-                    && property.child_by_field_name("key").is_some_and(|key| {
-                        matches!(key.kind(), "property_identifier" | "string" | "number")
-                    })
+                property.kind() == "shorthand_property_identifier"
+                    || (property.kind() == "pair"
+                        && property.child_by_field_name("key").is_some_and(|key| {
+                            matches!(key.kind(), "property_identifier" | "string" | "number")
+                        }))
             })
 }
 
@@ -440,7 +523,10 @@ fn constructor_state(body: Node<'_>, buffer: &Buffer) -> Option<Range<usize>> {
     let mut statements = body
         .named_children(&mut cursor)
         .filter(|node| !node.is_extra());
-    let super_call = statements.next()?.named_child(0)?;
+    let first = statements
+        .next()
+        .filter(|node| node.kind() == "expression_statement")?;
+    let super_call = first.named_child(0)?;
     let arguments = super_call.child_by_field_name("arguments")?;
     if super_call.child_by_field_name("function")?.kind() != "super"
         || arguments.named_child_count() != 1
@@ -448,7 +534,10 @@ fn constructor_state(body: Node<'_>, buffer: &Buffer) -> Option<Range<usize>> {
     {
         return None;
     }
-    let assignment = statements.next()?.named_child(0)?;
+    let second = statements
+        .next()
+        .filter(|node| node.kind() == "expression_statement")?;
+    let assignment = second.named_child(0)?;
     let value = assignment.child_by_field_name("right")?;
     (assignment.kind() == "assignment_expression"
         && text(buffer, assignment.child_by_field_name("left")?) == "this.state"
@@ -466,7 +555,12 @@ fn convertible_this(node: Node<'_>, buffer: &Buffer, shape: &ClassShape) -> bool
     };
     if std::iter::successors(member.parent(), Node::parent)
         .find(|node| scope::function(*node) && node.kind() != "arrow_function")
-        .is_some_and(|node| node.kind() != "method_definition")
+        .is_some_and(|node| {
+            node.kind() != "method_definition"
+                || node
+                    .parent()
+                    .is_none_or(|parent| parent.byte_range() != shape.body)
+        })
     {
         return false;
     }
@@ -481,7 +575,7 @@ fn convertible_this(node: Node<'_>, buffer: &Buffer, shape: &ClassShape) -> bool
                 && call.child_by_field_name("arguments").is_some_and(|arguments| {
                     let args = arguments.named_children(&mut arguments.walk())
                         .filter(|node| !node.is_extra()).collect::<Vec<_>>();
-                    matches!(args.as_slice(), [arg] if literal_state(*arg) && arg.named_children(&mut arg.walk()).any(|node| node.kind() == "pair"))
+                    matches!(args.as_slice(), [arg] if literal_state(*arg) && arg.named_children(&mut arg.walk()).any(|node| !node.is_extra()))
                 })
         }),
         name => shape.members.iter().any(|candidate| {
