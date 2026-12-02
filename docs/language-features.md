@@ -38,6 +38,7 @@ tooltips show the effective bindings.
 | `OverrideMethods` | ⌃O | Choose inherited methods to override |
 | `IntroduceField` | ⌃⌥F | Introduce a class field from an expression |
 | `ChangeSignature` | ⌘F6 | Change a signature and update its callers |
+| `SafeDelete` | ⌘⌦ | Check usages before deleting a declaration or Project tree file |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -616,3 +617,30 @@ The command needs a ready TypeScript server and a declaration in project
 source. It refuses library declarations, overloads, rest parameters and
 destructured or explicit `this` parameters. A truncated reference list
 also stops the refactoring.
+
+## Safe Delete
+
+Place the caret on the name of a JavaScript or TypeScript function, class, single variable
+declaration, type alias, interface, enum, class member or parameter. Press ⌘⌦, choose
+**Refactor → Safe Delete…**, or choose **Safe Delete…** under **More Refactorings** in
+**Refactor This…**. Tempest checks references and removes an unused declaration and its local
+export entries. Removing a parameter uses the Change Signature engine to remove the corresponding
+arguments at call sites. Refactor Preview shows callers that need manual updates.
+
+**Usages detected** shows the usage and file counts. **View Usages** opens the results in the Find
+dock. **Search in comments and strings** is available after code usages are found. Space toggles
+that search. Tab moves through the controls, Enter activates the focused control and Escape
+cancels. Cancel is focused when the dialog opens. **Delete Anyway** applies the edit. One editor
+Undo restores the workspace edit.
+
+In the Project tree, select a JavaScript or TypeScript file and press ⌘⌦ or choose **Safe Delete…**
+from the context menu. Tempest searches project scripts, including open edits, for imports,
+re-exports, literal dynamic imports and `require` calls. It resolves relative module paths and
+configured aliases. The dialog lists importers using project-relative paths. If a check is
+incomplete, Tempest shows the reason and waits for **Delete Anyway** or **Cancel**.
+
+Save pending edits to the selected file before deleting it. Safe Delete moves it to Trash and
+records a Local History snapshot. Press ⌘Z in the Project tree, then confirm to restore the file.
+Undo restores the original Trash item when available and restores the recorded bytes when the
+item is gone. Press ⇧⌘Z in the Project tree and confirm to move the file to Trash again. Use
+**Move to Trash** for folders.

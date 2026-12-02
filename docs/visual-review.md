@@ -1785,3 +1785,12 @@ the candidate window follows the active field.
 | `change-signature-telex` | Squall Light | The focused parameter name cell paints the native marked text underline. | pending-manager |
 | `change-signature-preview` | Squall Dark | Refactor Preview shows project-relative paths for both files and warning rows for the spread and `.call` sites. | pending-manager |
 | `change-signature-preview` | Squall Light | Refactor Preview shows project-relative paths for both files and warning rows for the spread and `.call` sites. | pending-manager |
+
+## Safe Delete
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `safe-delete-symbol-dialog` | Squall Dark | **Usages detected** shows two uses in one file, the comments and strings checkbox and the three decisions. Cancel has the focus ring. | pending-manager |
+| `safe-delete-symbol-dialog` | Squall Light | **Usages detected** shows two uses in one file, the comments and strings checkbox and the three decisions. Cancel has the focus ring. | pending-manager |
+| `safe-delete-file-dialog` | Squall Dark | The selected Project file and its importer use project-relative paths. The importer row shows the line and module specifier. | pending-manager |
+| `safe-delete-file-dialog` | Squall Light | The selected Project file and its importer use project-relative paths. The importer row shows the line and module specifier. | pending-manager |

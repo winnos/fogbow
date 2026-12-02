@@ -531,6 +531,7 @@ expanded when recent projects are available.
 | `OverrideMethods` | Override Methods… | `ctrl-o` | Built |
 | `IntroduceField` | Introduce Field… | `ctrl-alt-f` | Built |
 | `ChangeSignature` | Change Signature… | `cmd-f6` | Built |
+| `SafeDelete` | Safe Delete… | `cmd-delete` | Built |
 
 <!-- /actions -->
 
