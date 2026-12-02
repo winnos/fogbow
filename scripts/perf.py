@@ -859,6 +859,7 @@ WEB_INFORMATIONAL_ROWS = {
     'web_picker_drag_frame_p95': None,
     'web_tailwind_completion_filter_p95': 50,
     'web_tailwind_completion_scroll_frame_p95': None,
+    'web_tag_keystroke_p95': 10,
 }
 
 def fold_readings(record):
@@ -1354,6 +1355,10 @@ def web_readings(record):
         raise RuntimeError('perf-web requires at least 300 submitted Tailwind completion scroll frames')
     timings = sorted(scroll)
     readings['web_tailwind_completion_scroll_frame_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
+    tags = web.get('tag_keystrokes')
+    if not isinstance(tags, list) or len(tags) != 100 or not all(map(search_timing, tags)):
+        raise RuntimeError('perf-web requires 100 valid submitted HTML tag keystrokes')
+    readings['web_tag_keystroke_p95'] = sorted(tags)[94]
     return readings
 
 

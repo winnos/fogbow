@@ -392,6 +392,12 @@ impl EntityInputHandler for Foundation {
             } else {
                 None
             };
+            let smart = smart.or_else(|| {
+                (!had_composition && !explicit_range && matches!(text, ">" | "/"))
+                    .then(|| doc.html_tag_typed(text, replacement.transaction()))
+                    .flatten()
+                    .map(|transaction| (transaction, Vec::new()))
+            });
             let (transaction, added) = smart.unwrap_or_else(|| {
                 (
                     replacement.committed_transaction(
@@ -418,7 +424,7 @@ impl EntityInputHandler for Foundation {
             let applied = if had_composition {
                 doc.apply_composition_commit(&transaction, kind, now)
             } else {
-                doc.apply(&transaction, kind, now)
+                doc.apply_tag_edit(&transaction, kind, now)
             };
             if !had_composition && applied.is_ok() {
                 doc.rewrap_column(&replacement.before);
@@ -473,6 +479,7 @@ impl EntityInputHandler for Foundation {
             input.composition = Some(composition);
         } else {
             self.note_quality_composition(composition.identity);
+            self.begin_composing_tag_edit(&composition.range);
             self.input.composition = Some(composition);
         }
         self.input.composition_generation += 1;

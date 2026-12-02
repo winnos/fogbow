@@ -8,11 +8,19 @@ pub(crate) fn setup(
     cx: &mut TestAppContext,
     text: &[u8],
 ) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    setup_document(cx, "a.ts", text)
+}
+
+pub(crate) fn setup_document(
+    cx: &mut TestAppContext,
+    file: &str,
+    text: &[u8],
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
     let temp = tempfile::Builder::new()
         .prefix("Dự án thử ")
         .tempdir()
         .unwrap();
-    let path = temp.path().join("a.ts");
+    let path = temp.path().join(file);
     std::fs::write(&path, text).unwrap();
     cx.update(|app| {
         gpui_component::init(app);

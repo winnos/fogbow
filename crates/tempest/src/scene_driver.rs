@@ -3206,6 +3206,8 @@ mod tests {
             "web-color-picker",
             "web-color-picker-alpha",
             "web-color-picker-telex",
+            "web-html-auto-close",
+            "web-html-tag-rename",
         ] {
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             let [Step::ShowShell, Step::MainTree, Step::Web(kind)] = *scene.steps else {

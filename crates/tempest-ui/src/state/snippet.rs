@@ -47,6 +47,10 @@ impl SnippetSession {
         if stops.len() <= 1 {
             return None;
         }
+        Self::from_stops(stops, selections)
+    }
+
+    fn from_stops(stops: Vec<Vec<Range<usize>>>, selections: &SelectionSet) -> Option<Self> {
         let mut session = Self {
             stops,
             current: 0,
@@ -1564,5 +1568,65 @@ mod tests {
             assert!(result.text.is_char_boundary(range.start));
             assert!(result.text.is_char_boundary(range.end));
         }
+    }
+}
+
+impl SnippetSession {
+    pub(crate) fn linked(ranges: Vec<Range<usize>>, selections: &SelectionSet) -> Option<Self> {
+        Self::from_stops(vec![ranges], selections)
+    }
+
+    // A local linked edit can keep its mirror caret private to the transaction.
+    pub(crate) fn mirror_primary_change(
+        &self,
+        buffer: &tempest_text::Buffer,
+        tx: &tempest_text::Transaction,
+    ) -> Option<tempest_text::Transaction> {
+        use tempest_text::{Replacement, replace_each};
+
+        let [source, mirror] = self.stops[self.current].as_slice() else {
+            return None;
+        };
+        let [change] = tx.changes.as_slice() else {
+            return None;
+        };
+        let [before] = tx.selections_before.selections.as_slice() else {
+            return None;
+        };
+        let [after] = tx.selections_after.selections.as_slice() else {
+            return None;
+        };
+        let offset = change.range.start.checked_sub(source.start)?;
+        if change.range.end > source.end || offset + change.range.len() > mirror.len() {
+            return None;
+        }
+        let target = mirror.start + offset..mirror.start + offset + change.range.len();
+        let selections = SelectionSet {
+            selections: vec![*before, Selection::caret(target.start)],
+        };
+        let text = change.text().to_owned();
+        let mut tx = replace_each(
+            buffer,
+            &selections,
+            &[
+                Replacement {
+                    range: change.range.clone(),
+                    text: text.clone(),
+                    selection_in_text: Selection {
+                        anchor: after.anchor.checked_sub(change.range.start)?,
+                        head: after.head.checked_sub(change.range.start)?,
+                    },
+                },
+                Replacement {
+                    range: target,
+                    selection_in_text: Selection::caret(text.len()),
+                    text,
+                },
+            ],
+        )
+        .ok()?;
+        tx.selections_before.selections.truncate(1);
+        tx.selections_after.selections.truncate(1);
+        Some(tx)
     }
 }

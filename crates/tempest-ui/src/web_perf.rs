@@ -468,3 +468,130 @@ fn scroll_tailwind_frame(window: &mut gpui::Window, view: gpui::Entity<Foundatio
         window.refresh();
     });
 }
+
+const HTML_FILE: &str = "perf/large.html";
+const TAG_KEY_SAMPLES: usize = 100;
+
+pub async fn measure_html_tag_keys(
+    view: &gpui::Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<(), &'static str> {
+    use std::time::{Duration, Instant};
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let path = view
+                .web_document_path(HTML_FILE)
+                .ok_or("web project root")?;
+            view.close_completion();
+            view.open_document(path, cx);
+            view.focus_editor(window, cx);
+            Ok::<(), &'static str>(())
+        })
+    })
+    .map_err(|_| "web perf window closed")??;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cx
+        .update(|_, cx| view.read(cx).web_document_ready(HTML_FILE))
+        .map_err(|_| "web perf window closed")?
+    {
+        if Instant::now() >= deadline {
+            return Err("the highlighted perf/large.html fixture");
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    for index in 0..TAG_KEY_SAMPLES {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.prepare_html_tag_key(index, cx))?;
+            let view = view.clone();
+            window.on_next_frame(move |window, cx| {
+                view.update(cx, |view, cx| view.run_html_tag_key(index, window, cx));
+            });
+            window.refresh();
+            Ok::<(), &'static str>(())
+        })
+        .map_err(|_| "web perf window closed")??;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !measurement::record(|m| {
+            m.web
+                .as_ref()
+                .is_some_and(|web| web.tag_keystrokes.len() > index)
+        })
+        .unwrap_or(false)
+        {
+            if Instant::now() >= deadline {
+                return Err(if index.is_multiple_of(2) {
+                    "a submitted HTML frame with an inserted closing tag"
+                } else {
+                    "a submitted HTML frame with both tag names edited"
+                });
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+    }
+    Ok(())
+}
+
+impl Foundation {
+    fn prepare_html_tag_key(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        use tempest_text::{EditCommand, EditKind};
+
+        let buffer = self
+            .documents
+            .active()
+            .and_then(|doc| doc.buffer.as_ref())
+            .ok_or("the loaded HTML buffer")?;
+        let row = 2 + index / 2;
+        let start = buffer.line_to_byte(row);
+        if index.is_multiple_of(2) {
+            self.select_at(start, false, false, cx);
+            self.edit(EditCommand::Insert("<section"), EditKind::Isolated, cx);
+        } else {
+            self.select_at(start + "<section".len(), false, false, cx);
+        }
+        Ok(())
+    }
+
+    fn run_html_tag_key(
+        &mut self,
+        index: usize,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler;
+
+        let opening = index.is_multiple_of(2);
+        let (key, expected) = if opening {
+            (">", "<section></section>")
+        } else {
+            ("x", "<sectionx></sectionx>")
+        };
+        let started = measurement::now();
+        self.replace_text_in_range(None, key, window, cx);
+        if let Some(doc) = self.documents.active()
+            && let Some(buffer) = &doc.buffer
+        {
+            let start = buffer.line_to_byte(2 + index / 2);
+            let matches = buffer
+                .slice(start..start + expected.len())
+                .is_ok_and(|slice| slice.to_string() == expected);
+            if matches && (opening || doc.tag_mirror().is_some()) {
+                measurement::record(|m| {
+                    if let Some(web) = &mut m.web {
+                        web.pending_tag_key = Some((doc.id, doc.version, started, None));
+                    }
+                });
+            }
+        }
+    }
+}

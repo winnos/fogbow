@@ -3549,6 +3549,26 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::StylelintLive),
         ],
     },
+    Scene {
+        name: "web-html-auto-close",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlAutoClose),
+        ],
+    },
+    Scene {
+        name: "web-html-tag-rename",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::HtmlTagRename),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

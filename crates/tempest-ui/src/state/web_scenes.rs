@@ -27,6 +27,8 @@ pub enum WebScene {
     StylelintProblems,
     StylelintActions,
     StylelintLive,
+    HtmlAutoClose,
+    HtmlTagRename,
 }
 
 impl WebScene {
@@ -56,6 +58,7 @@ impl WebScene {
             Self::StylelintProblems | Self::StylelintActions | Self::StylelintLive => {
                 "styles/app.css"
             }
+            Self::HtmlAutoClose | Self::HtmlTagRename => "index.html",
         }
     }
 

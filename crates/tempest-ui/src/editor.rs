@@ -2112,7 +2112,7 @@ impl Element for EditorElement {
             .read(cx)
             .documents
             .get(self.document)
-            .and_then(|doc| doc.snippet.as_ref())
+            .and_then(|doc| doc.snippet.as_ref().or_else(|| doc.tag_mirror()))
         {
             let snippets = session.paint_ranges_in_runs(
                 runs.iter().map(|run| run.bytes.clone()),

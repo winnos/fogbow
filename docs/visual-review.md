@@ -1791,3 +1791,7 @@ the candidate window follows the active field.
 | `web-stylelint-actions` | Squall Light | The caret popup has a Stylelint section with the rule fix and the current-file fix. | pending-manager |
 | `web-stylelint-live` | Squall Dark | The project-local Stylelint worker underlines the long hex color and reports it in Problems. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
 | `web-stylelint-live` | Squall Light | The project-local Stylelint worker underlines the long hex color and reports it in Problems. Run `fixtures/web-sample/prepare.sh` before capture. | pending-manager |
+| `web-html-auto-close` | Squall Dark | Typing `>` inserted the closing `section` tag and left the caret between the tags. | pending-manager |
+| `web-html-auto-close` | Squall Light | Typing `>` inserted the closing `section` tag and left the caret between the tags. | pending-manager |
+| `web-html-tag-rename` | Squall Dark | Both `menu` tag names show the linked edit highlight and one real caret remains in the opening name. | pending-manager |
+| `web-html-tag-rename` | Squall Light | Both `menu` tag names show the linked edit highlight and one real caret remains in the opening name. | pending-manager |

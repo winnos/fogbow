@@ -52,6 +52,7 @@ impl Foundation {
         } else if self.web_document_ready(scene.file()) {
             self.arrange_web_server_scene(scene, window, cx);
             self.arrange_web_color_picker(scene, window, cx);
+            self.arrange_web_html_tags(scene, window, cx);
         }
     }
 
@@ -139,6 +140,9 @@ impl Foundation {
                             .intentions
                             .as_ref()
                             .is_some_and(|popup| popup.refactor_scene_ready())
+                }
+                WebScene::HtmlAutoClose | WebScene::HtmlTagRename => {
+                    self.web_html_tags_ready(scene)
                 }
                 _ => true,
             }
@@ -758,5 +762,71 @@ impl Foundation {
             self.hold_scene_caret(cx);
             cx.notify();
         }
+    }
+}
+
+impl Foundation {
+    fn web_html_tags_ready(&self, scene: WebScene) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            let Some(buffer) = &doc.buffer else {
+                return false;
+            };
+            let caret = doc.selections.selections[0].head;
+            let text = buffer.to_string();
+            match scene {
+                WebScene::HtmlAutoClose => text
+                    .find("<section></section>")
+                    .is_some_and(|start| caret == start + "<section>".len()),
+                WebScene::HtmlTagRename => {
+                    doc.tag_mirror().is_some()
+                        && text.contains("<menu><li>CSS, SCSS and Less</li></menu>")
+                }
+                _ => false,
+            }
+        })
+    }
+
+    fn arrange_web_html_tags(
+        &mut self,
+        scene: WebScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler;
+
+        if !matches!(scene, WebScene::HtmlAutoClose | WebScene::HtmlTagRename)
+            || self.web_html_tags_ready(scene)
+        {
+            return;
+        }
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(buffer) = &doc.buffer else { return };
+        let text = buffer.to_string();
+        match scene {
+            WebScene::HtmlAutoClose => {
+                let Some(heading) = text.find("</h1>") else {
+                    return;
+                };
+                self.select_at(heading + "</h1>".len(), false, false, cx);
+                self.edit(
+                    EditCommand::Insert("\n      <section"),
+                    EditKind::Isolated,
+                    cx,
+                );
+                self.replace_text_in_range(None, ">", window, cx);
+            }
+            WebScene::HtmlTagRename => {
+                let Some(open) = text.find("<ul><li>") else {
+                    return;
+                };
+                self.select_at(open + 1, false, false, cx);
+                self.select_at(open + "<ul".len(), true, false, cx);
+                self.replace_text_in_range(None, "menu", window, cx);
+            }
+            _ => return,
+        }
+        self.hold_scene_caret(cx);
     }
 }

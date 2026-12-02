@@ -510,3 +510,7 @@ mod tailwind_unknown_tests;
 mod stylelint;
 #[cfg(test)]
 mod stylelint_tests;
+
+mod html_tags;
+#[cfg(test)]
+mod html_tags_tests;

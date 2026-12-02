@@ -126,6 +126,7 @@ impl Foundation {
             .and_then(|id| self.documents.get_mut(id))
         {
             doc.pairs.observe(&doc.selections);
+            doc.sync_tag_edit();
         }
         self.navigation.invalidate();
         if self.occurrences.is_some() && self.occurrence_session().is_none() {
@@ -202,7 +203,7 @@ impl Foundation {
             && let Ok(tx) = edit_selections(buffer, &doc.selections, command)
         {
             changed = doc
-                .apply(&tx, kind, now)
+                .apply_tag_edit(&tx, kind, now)
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
             doc.viewport.borrow_mut().reveal_caret = true;
         }
@@ -226,7 +227,7 @@ impl Foundation {
                 .and_then(|id| self.documents.get_mut(id))
         {
             let changed = doc
-                .apply(&tx, kind, self.input.epoch.elapsed())
+                .apply_tag_edit(&tx, kind, self.input.epoch.elapsed())
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
             doc.viewport.borrow_mut().reveal_caret = true;
             if changed {

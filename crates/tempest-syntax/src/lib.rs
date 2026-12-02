@@ -442,3 +442,5 @@ pub mod class_tokens;
 pub mod color;
 pub mod css_index;
 pub mod web_symbols;
+
+pub mod html_tags;

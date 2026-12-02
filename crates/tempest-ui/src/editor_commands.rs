@@ -269,12 +269,15 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !id.spec().enabled(&self.action_context(), true) {
+        if self.html_tag_input_action(id, window, cx)
+            || !id.spec().enabled(&self.action_context(), true)
+        {
             return;
         }
         if self.quick_definition_action(id, window, cx) {
             return;
         }
+        self.end_tag_edit_for_tab(id, cx);
         if self.completion_action(id, window, cx) {
             return;
         }

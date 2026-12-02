@@ -5081,6 +5081,9 @@ fn run_web<'a>(
         measure_web_swatch_keys(view, cx).await;
         measure_web_picker_drag(view, cx).await;
         measure_web_tailwind_completion(view, cx).await;
+        tempest_ui::web_perf::measure_html_tag_keys(view, cx)
+            .await
+            .unwrap_or_else(|reason| fail(reason));
         cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
     })
 }

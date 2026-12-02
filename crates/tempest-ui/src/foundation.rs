@@ -2965,7 +2965,7 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                if this.completion_key(event, window, cx) {
+                if this.html_tag_key(event, window, cx) || this.completion_key(event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

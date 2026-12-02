@@ -1798,3 +1798,11 @@ colour items. It measures 100 editor keystrokes that filter those items and
 
 If filter p95 exceeds the existing 50 ms completion target, propose a
 dedicated Tailwind target.
+
+The HTML phase alternates 50 opening-tag completions with 50 edits that
+mirror a tag name in `perf/large.html`. Each sample requires a submitted
+frame with the resulting tag pair.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_tag_keystroke_p95` | Tag keystroke to the first submitted frame for the resulting document version, nearest-rank p95 | Informational |

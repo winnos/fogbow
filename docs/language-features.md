@@ -611,3 +611,21 @@ server supports `cssConflict`, `invalidApply`, `invalidScreen`,
 `invalidTailwindDirective`, `invalidSourceDirective`,
 `recommendedVariantOrder`, `usedBlocklistedClass` and
 `suggestCanonicalClasses`.
+
+### HTML tag assists
+
+In an `.html` file, type `>` to finish an opening tag and insert its matching
+close with the caret between the tags. Void elements such as `br`, `img` and
+`input`, self-closing tags, and tags that already have a matching close stay
+as typed. Type `</` in HTML content to complete the nearest open tag.
+
+Edit either name of a matching tag pair to update its partner live. Both
+names are highlighted while the mirror is active. Move the caret out of the
+name or press Escape to end the session. One Undo restores both names.
+An active snippet keeps its own tab stops. Tab ends a tag mirror and follows
+the ordinary editor Tab order.
+
+Marked IME text appears at the caret. Enter commits it to both names and
+keeps the mirror active. Escape discards the marked text and ends the mirror.
+Tab commits the marked text and ends the mirror. A subsequent Tab follows the
+ordinary editor Tab order.

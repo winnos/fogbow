@@ -2754,6 +2754,7 @@ class WebTests(unittest.TestCase):
                 },
                 'picker_drag_frames': [{'ms': ms, 'edits': 1} for ms in range(1, 301)],
                 'tailwind_completion_scroll_frames': list(range(1, 301)),
+                'tag_keystrokes': list(range(1, 101)),
             },
         }
 
@@ -2777,6 +2778,7 @@ class WebTests(unittest.TestCase):
             'web_picker_drag_frame_p95': 285,
             'web_tailwind_completion_filter_p95': 95,
             'web_tailwind_completion_scroll_frame_p95': 285,
+            'web_tag_keystroke_p95': 95,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
@@ -2797,6 +2799,13 @@ class WebTests(unittest.TestCase):
         record['web']['tailwind_completion_scroll_frames'].pop()
         with self.assertRaisesRegex(RuntimeError, '300 submitted Tailwind completion scroll frames'):
             perf.web_readings(record)
+
+    def test_requires_100_valid_submitted_html_tag_keystrokes(self):
+        for tags in [list(range(1, 100)), [1] * 99 + [float('nan')]]:
+            record = self.record()
+            record['web']['tag_keystrokes'] = tags
+            with self.assertRaisesRegex(RuntimeError, '100 valid submitted HTML tag keystrokes'):
+                perf.web_readings(record)
 
     def test_requires_the_highlighted_css_file_and_valid_submissions(self):
         record = self.record()

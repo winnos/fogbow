@@ -2204,6 +2204,15 @@ impl Measurement {
         {
             run.painted(target, at);
         }
+        if let Target::Document(id, version, _) = target
+            && let Some((document, revision, _, paint)) = self
+                .web
+                .as_mut()
+                .and_then(|web| web.pending_tag_key.as_mut())
+            && (id, version) == (*document, *revision)
+        {
+            *paint = Some(at);
+        }
         if let Some(run) = &mut self.power_save {
             run.painted(target, at);
         }
@@ -4729,6 +4738,10 @@ pub struct WebReadings {
     pub pending_tailwind_scroll: Option<(f64, f32)>,
     #[serde(skip)]
     last_tailwind_scroll_offset: f32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tag_keystrokes: Vec<f64>,
+    #[serde(skip)]
+    pub(crate) pending_tag_key: Option<(u64, u64, f64, Option<f64>)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -4739,6 +4752,12 @@ pub struct PickerDragFrame {
 
 impl WebReadings {
     fn submitted(&mut self, started: f64, submitted: f64) {
+        if let Some((_, _, key, Some(painted))) = self.pending_tag_key
+            && (started..=submitted).contains(&painted)
+        {
+            self.tag_keystrokes.push(submitted - key);
+            self.pending_tag_key = None;
+        }
         if let Some((_, edits, Some(painted))) = self.picker_drag_pending
             && (started..=submitted).contains(&painted)
         {
@@ -4821,4 +4840,23 @@ fn web_swatch_layout_survives_the_structure_filter_paint() {
     assert_eq!(samples.len(), 1);
     assert_eq!(samples[0].ms, 4.);
     assert_eq!(samples[0].visible_hints, 80);
+}
+
+#[test]
+fn html_tag_keystrokes_require_a_submitted_frame_of_the_expected_edit() {
+    let mut measurement = Measurement {
+        web: Some(WebReadings {
+            pending_tag_key: Some((1, 2, 1., None)),
+            ..WebReadings::default()
+        }),
+        ..Measurement::default()
+    };
+    measurement.edit_painted(Target::Document(9, 2, 0), 3.);
+    measurement.edit_painted(Target::Document(1, 1, 0), 3.5);
+    measurement.submitted(2., 4., None, None);
+    assert!(measurement.web.as_ref().unwrap().tag_keystrokes.is_empty());
+    measurement.edit_painted(Target::Document(1, 2, 0), 6.);
+    measurement.submitted(5., 7., None, None);
+    measurement.submitted(8., 9., None, None);
+    assert_eq!(measurement.web.unwrap().tag_keystrokes, [6.]);
 }
