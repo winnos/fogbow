@@ -782,6 +782,87 @@ fn change_signature_reorders_unopened_calls_with_preview_conflicts_and_one_undo(
 }
 
 #[test]
+fn change_signature_blocks_an_unopened_reference_to_a_replaced_callee() {
+    use tempest_syntax::call_sites::signature_at;
+    use tempest_ui::state::change_signature::{Form, Rewrite, plan};
+
+    const SOURCE: &str = "export function work(a: number, b: number) { return a - b; }";
+    const CALLER: &str = "import { work, work as alias } from './account';\nconst swap = (a: number, b: number) => a + b;\nexport const direct = work(1, 2);\nexport const aliased = alias(3, 4);\nimport * as ns from './account';\nexport const member = ns.work(5, 6);\n";
+    with_typescript_project(
+        SOURCE,
+        &[("caller.ts", CALLER)],
+        false,
+        async |client, mut documents| {
+            let before = documents.active().unwrap().buffer.as_ref().unwrap();
+            let path = client.key.path();
+            let syntax = SyntaxState::new(language_for_path(path).unwrap(), before).unwrap();
+            let signature =
+                signature_at(&syntax.snapshot(), before, SOURCE.find("work").unwrap()).unwrap();
+            let mut form = Form::from_signature(&signature, before, true);
+            form.rows.swap(0, 1);
+            let Answer::References {
+                targets,
+                capped: false,
+                ..
+            } = client
+                .request(Query::References {
+                    byte: signature.symbol.start,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("Expected complete call references");
+            };
+            let caller = client.root.join("caller.ts");
+            assert_eq!(documents.tabs.len(), 1);
+            assert!(
+                targets
+                    .iter()
+                    .any(|site| site.key.path() == caller && site.range.start.line == 2)
+            );
+            let replaced = CALLER.replace("work(1, 2)", "swap(1, 2)");
+            fs::write(&caller, &replaced).unwrap();
+
+            let plan = plan(
+                Rewrite {
+                    path,
+                    version: Some(client.version),
+                    before,
+                    signature: &signature,
+                    form: &form,
+                },
+                targets,
+                Vec::new(),
+                &Sources::capture(&documents, |_| None),
+                client.root,
+            )
+            .unwrap();
+            let [conflict] = plan.conflicts.as_slice() else {
+                panic!("Expected a stale call conflict, got {:?}", plan.conflicts);
+            };
+            assert!(conflict.blocking);
+            assert_eq!(conflict.path, caller);
+            assert!(conflict.reason.starts_with("Line 3, column "));
+            let caller_edit = plan
+                .files
+                .iter()
+                .find(|file| file.key.path() == caller)
+                .unwrap();
+            assert_eq!(
+                caller_edit
+                    .changes
+                    .iter()
+                    .map(|change| change.text())
+                    .collect::<Vec<_>>(),
+                ["4, 3", "6, 5"]
+            );
+            assert!(Application::apply(plan, &mut documents, Duration::ZERO).is_err());
+            assert_eq!(fs::read_to_string(&caller).unwrap(), replaced);
+        },
+    );
+}
+
+#[test]
 fn change_signature_finds_all_references_from_an_unopened_declaration() {
     use tempest_ui::state::lsp::SignatureQuery;
 

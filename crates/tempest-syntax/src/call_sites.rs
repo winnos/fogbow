@@ -1,5 +1,5 @@
 //! Syntax and byte ranges used by Change Signature.
-use std::{fmt, ops::Range};
+use std::{collections::HashSet, fmt, ops::Range};
 
 use tempest_text::Buffer;
 use tree_sitter::Node;
@@ -8,6 +8,7 @@ use crate::{
     TreeSnapshot,
     class_shape::{MemberKind, Parameter, class_at, parameter},
     declaration::preceding_jsdoc,
+    scope::{self, Binding},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub struct Signature {
     pub kind: Kind,
     pub name: Range<usize>,
     pub symbol: Range<usize>,
+    pub default_export: bool,
     pub declaration: Range<usize>,
     pub parameters_range: Range<usize>,
     pub parameters: Vec<Parameter>,
@@ -235,6 +237,7 @@ fn read(
         kind,
         name: name.byte_range(),
         symbol: symbol.byte_range(),
+        default_export: kind != Kind::Method && is_default_export(symbol, buffer),
         declaration: node.byte_range(),
         parameters_range,
         parameters,
@@ -260,6 +263,45 @@ pub struct JsDocParam {
     pub name: Range<usize>,
     /// The parameter name, without JSDoc's optional or default syntax.
     pub binding: String,
+}
+
+fn is_default_export(symbol: Node<'_>, buffer: &Buffer) -> bool {
+    let root = std::iter::successors(Some(symbol), Node::parent)
+        .last()
+        .unwrap();
+    let name = text(buffer, symbol.byte_range());
+    root.named_children(&mut root.walk()).any(|statement| {
+        if statement.kind() != "export_statement" {
+            return false;
+        }
+        if statement
+            .children(&mut statement.walk())
+            .any(|child| child.kind() == "default")
+        {
+            return statement
+                .child_by_field_name("declaration")
+                .is_some_and(|declaration| {
+                    declaration.child_by_field_name("name") == Some(symbol)
+                })
+                || statement.child_by_field_name("value").is_some_and(|value| {
+                    value.kind() == "identifier" && text(buffer, value.byte_range()) == name
+                });
+        }
+        statement
+            .named_children(&mut statement.walk())
+            .any(|clause| {
+                clause.kind() == "export_clause"
+                    && statement.child_by_field_name("source").is_none()
+                    && clause.named_children(&mut clause.walk()).any(|specifier| {
+                        specifier
+                            .child_by_field_name("name")
+                            .is_some_and(|local| text(buffer, local.byte_range()) == name)
+                            && specifier
+                                .child_by_field_name("alias")
+                                .is_some_and(|alias| text(buffer, alias.byte_range()) == "default")
+                    })
+            })
+    })
 }
 
 fn text(buffer: &Buffer, range: Range<usize>) -> String {
@@ -383,6 +425,51 @@ fn callee(node: Node<'_>) -> Option<Node<'_>> {
         "new_expression" => node.child_by_field_name("constructor"),
         _ => None,
     }
+}
+
+pub fn reference_names_callable(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    reference: &Range<usize>,
+    name: &str,
+) -> bool {
+    node_at(tree, reference.start).is_some_and(|node| {
+        node.byte_range() == *reference
+            && matches!(
+                node.kind(),
+                "identifier" | "property_identifier" | "private_property_identifier"
+            )
+            && text(buffer, node.byte_range()) == name
+    })
+}
+
+/// Resolve imported aliases at their use sites, including local shadowing.
+pub fn callable_alias_references(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    name: &str,
+    default_export: bool,
+) -> HashSet<Range<usize>> {
+    let range = tree.0.root_node().byte_range();
+    scope::value_references(tree, buffer, range, true)
+        .into_iter()
+        .filter_map(|reference| {
+            if reference.binding != Binding::Import {
+                return None;
+            }
+            let import = node_at(tree, reference.declaration?.start)?.parent()?;
+            let matches = match import.kind() {
+                "import_clause" => default_export,
+                "import_specifier" => import.child_by_field_name("name").is_some_and(|imported| {
+                    let imported = text(buffer, imported.byte_range());
+                    let imported = imported.trim_matches(['"', '\'']);
+                    imported == name || (imported == "default" && default_export)
+                }),
+                _ => false,
+            };
+            matches.then_some(reference.range)
+        })
+        .collect()
 }
 
 pub fn call_at(tree: &TreeSnapshot, buffer: &Buffer, reference: Range<usize>) -> Site {

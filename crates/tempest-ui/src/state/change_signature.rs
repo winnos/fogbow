@@ -1,5 +1,6 @@
 //! The Change Signature draft is independent of its input host.
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
@@ -10,7 +11,9 @@ use tempest_lsp::{
     lifecycle::Encoding,
     workspace_edit::{Operation, WorkspaceEdit},
 };
-use tempest_syntax::call_sites::{Arguments, Kind, Signature, Site, call_at};
+use tempest_syntax::call_sites::{
+    Arguments, Kind, Signature, Site, call_at, callable_alias_references, reference_names_callable,
+};
 use tempest_text::{Buffer, Change};
 
 use crate::state::{
@@ -379,6 +382,7 @@ pub fn plan_with_renames(
             (path.clone(), version)
         })
         .collect();
+    let callable_name = source_text(rewrite.before, rewrite.signature.symbol.clone());
     let mut plan = resolve_byte_files_with(paths, Vec::new(), sources, &root, |path, before| {
         let declaration = path == rewrite.path;
         if declaration && before.serialize() != rewrite.before.serialize() {
@@ -392,25 +396,48 @@ pub fn plan_with_renames(
             });
             return Ok(Vec::new());
         };
+        let disk = !sources.is_open(path);
+        let aliases = OnceCell::new();
         let mut sites = Vec::new();
         let mut unsafe_sites = Vec::new();
         let references = files
             .get(path)
             .ok_or_else(|| PlanError::Stale(path.to_owned()))?;
         for reference in references {
-            let range = source_range(
-                before,
-                reference.encoding,
-                reference.range,
-                !sources.is_open(path),
-            )
-            .ok_or_else(|| PlanError::InvalidRange(path.to_owned()))?;
+            let range = source_range(before, reference.encoding, reference.range, disk)
+                .ok_or_else(|| PlanError::InvalidRange(path.to_owned()))?;
             if declaration && (range == rewrite.signature.symbol || range == rewrite.signature.name)
             {
                 continue;
             }
             match call_at(&tree, before, range.clone()) {
-                Site::Call { arguments } | Site::New { arguments } => sites.push(arguments),
+                Site::Call { arguments } | Site::New { arguments } => {
+                    if disk
+                        && !reference_names_callable(&tree, before, &range, &callable_name)
+                        && !aliases
+                            .get_or_init(|| {
+                                callable_alias_references(
+                                    &tree,
+                                    before,
+                                    &callable_name,
+                                    rewrite.signature.default_export,
+                                )
+                            })
+                            .contains(&range)
+                    {
+                        let mut conflict = site_conflict(
+                            path,
+                            before,
+                            range.start,
+                            "The call no longer names the changed function.",
+                        );
+                        conflict.blocking = true;
+                        conflicts.push(conflict);
+                        unsafe_sites.push(range);
+                    } else {
+                        sites.push(arguments);
+                    }
+                }
                 Site::Ignore => {}
                 Site::Unsafe(reason) => {
                     conflicts.push(site_conflict(path, before, range.start, reason));
@@ -424,13 +451,8 @@ pub fn plan_with_renames(
                 start: position,
                 end: position,
             };
-            let range = source_range(
-                before,
-                implementation.encoding,
-                range,
-                !sources.is_open(path),
-            )
-            .ok_or_else(|| PlanError::InvalidRange(path.to_owned()))?;
+            let range = source_range(before, implementation.encoding, range, disk)
+                .ok_or_else(|| PlanError::InvalidRange(path.to_owned()))?;
             if !declaration || !rewrite.signature.name.contains(&range.start) {
                 conflicts.push(site_conflict(
                     path,
@@ -443,13 +465,7 @@ pub fn plan_with_renames(
         }
         sites.sort_by_key(|site| (site.range.len(), site.range.start));
         sites.dedup_by(|left, right| left.range == right.range);
-        let mut changes = rename_changes(
-            path,
-            before,
-            !sources.is_open(path),
-            renames.get(path),
-            &unsafe_sites,
-        )?;
+        let mut changes = rename_changes(path, before, disk, renames.get(path), &unsafe_sites)?;
         for arguments in sites {
             let prior = changes_in(&changes, &arguments.range);
             if let Some(change) = rewrite_arguments(

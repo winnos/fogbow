@@ -27,10 +27,19 @@ struct Declaration<'tree> {
     binding: Binding,
 }
 
-pub fn free_identifiers<'tree>(
+pub fn free_identifiers(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    range: Range<usize>,
+) -> Vec<FreeIdentifier> {
+    value_references(tree, buffer, range, false)
+}
+
+pub(crate) fn value_references<'tree>(
     tree: &'tree TreeSnapshot,
     buffer: &Buffer,
     range: Range<usize>,
+    include_internal_bindings: bool,
 ) -> Vec<FreeIdentifier> {
     let root = tree.0.root_node();
     if range.is_empty() || range.end > root.end_byte() {
@@ -91,7 +100,9 @@ pub fn free_identifiers<'tree>(
                         .iter()
                         .find(|declaration| declaration.scope == scope)
                 });
-            if binding.is_some_and(|declaration| contains(&range, declaration.name)) {
+            if !include_internal_bindings
+                && binding.is_some_and(|declaration| contains(&range, declaration.name))
+            {
                 return None;
             }
             Some(FreeIdentifier {
