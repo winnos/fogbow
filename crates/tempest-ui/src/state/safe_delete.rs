@@ -330,18 +330,36 @@ fn scan_importers(
             .unwrap_or(name),
         _ => name,
     };
-    let mut terms = vec![regex::escape(name)];
-    if target_relative
+    let index_directory = target_relative
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with("index."))
-        && let Some(folder) = target_relative
+        .then(|| target_relative.parent())
+        .flatten();
+    let mut spellings = vec![name];
+    if index_directory.is_some()
+        && let Some(folder) = target
             .parent()
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
     {
-        terms.push(regex::escape(folder));
+        spellings.push(folder);
     }
+    let nearby = |path: &Path| {
+        index_directory.is_some_and(|directory| {
+            path.parent() == Some(directory)
+                || directory
+                    .parent()
+                    .is_some_and(|parent| path.parent() == Some(parent))
+        })
+    };
+    let mentions_target = |text: &str| spellings.iter().any(|spelling| text.contains(spelling));
+    let mut terms: Vec<_> = spellings
+        .iter()
+        .map(|spelling| regex::escape(spelling))
+        .collect();
+    // An escape can hide every literal spelling of a module name.
+    terms.push(r#"['"\x60][^'"\x60\r\n]*\\"#.to_owned());
     // A path alias can spell the target without its stem.
     let (aliases, catch_all) =
         tempest_resolve::path_alias_search_terms(&root, &target, SCRIPT_EXTENSIONS)
@@ -356,19 +374,27 @@ fn scan_importers(
             regex: true,
         },
     );
-    let hits = Mutex::new(Vec::new());
+    let hits = Mutex::new(HashMap::new());
     let skipped = Mutex::new(Vec::new());
     let summary = search_project_with_skipped_paths(
         &request,
         &|path| {
+            // These scripts may use a dot-only import without matching the search.
+            if nearby(path) {
+                hits.lock().unwrap().insert(path.to_owned(), true);
+            }
             overlays
                 .get(&DocumentKey::new(root.join(path)).ok()?)
                 .map(Buffer::snapshot)
         },
         cancelled,
         &|found| {
-            let mentions_stem = found.matches.iter().any(|hit| hit.matched.contains(name));
-            hits.lock().unwrap().push((found.path, mentions_stem));
+            let plausible = nearby(&found.path)
+                || found
+                    .matches
+                    .iter()
+                    .any(|hit| mentions_target(&hit.matched) || hit.matched.contains('\\'));
+            hits.lock().unwrap().insert(found.path, plausible);
         },
         &|path| skipped.lock().unwrap().push(path.to_owned()),
     )
@@ -381,9 +407,9 @@ fn scan_importers(
     }
     let mut unknown = catch_all.then(|| "a catch-all alias could not be checked".to_owned());
     let mut importers = Vec::new();
-    let mut hits = hits.into_inner().unwrap();
+    let mut hits: Vec<_> = hits.into_inner().unwrap().into_iter().collect();
     hits.sort_unstable();
-    for (relative, mentions_stem) in hits {
+    for (relative, plausible) in hits {
         if cancelled.load(Ordering::Relaxed) {
             return Err("the import search was cancelled".into());
         }
@@ -404,7 +430,7 @@ fn scan_importers(
             Ok(Some(candidate)) => candidate,
             Ok(None) => continue,
             Err(reason) => {
-                if mentions_stem {
+                if plausible {
                     unknown.get_or_insert_with(|| format!("{}: {reason}", relative.display()));
                 }
                 continue;
@@ -412,14 +438,12 @@ fn scan_importers(
         };
         for (range, specifier) in tempest_syntax::module_refs::specifiers(&tree, &buffer) {
             if specifier.contains('\\') {
-                if specifier.contains(name) {
-                    unknown.get_or_insert_with(|| {
-                        format!(
-                            "{}: an escaped module path could not be checked",
-                            relative.display()
-                        )
-                    });
-                }
+                unknown.get_or_insert_with(|| {
+                    format!(
+                        "{}: an escaped module path could not be checked",
+                        relative.display()
+                    )
+                });
                 continue;
             }
             let resolved = if matches!(specifier.as_str(), "." | "..")
@@ -439,7 +463,7 @@ fn scan_importers(
                     Ok(resolved) => Some(resolved.path),
                     Err(ResolveError::NotFound { unsupported }) if unsupported.is_empty() => None,
                     Err(error) => {
-                        if specifier.contains(name) {
+                        if mentions_target(&specifier) {
                             unknown
                                 .get_or_insert_with(|| format!("{}: {error}", relative.display()));
                         }
@@ -457,9 +481,12 @@ fn scan_importers(
         }
     }
     if importers.is_empty() {
+        spellings.push("\\");
         for relative in skipped.into_inner().unwrap() {
             let path = root.join(&relative);
-            if path != target && skipped_mentions(&path, name.as_bytes(), cancelled) {
+            if path != target
+                && (nearby(&relative) || skipped_mentions(&path, &spellings, cancelled))
+            {
                 unknown
                     .get_or_insert_with(|| format!("{} could not be searched", relative.display()));
                 break;
@@ -475,13 +502,17 @@ fn scan_importers(
     Ok(importers)
 }
 
-fn skipped_mentions(path: &Path, stem: &[u8], cancelled: &AtomicBool) -> bool {
+fn skipped_mentions(path: &Path, spellings: &[&str], cancelled: &AtomicBool) -> bool {
     use std::{io::Read, sync::atomic::Ordering};
 
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
-    let overlap = stem.len() - 1;
+    let overlap = spellings
+        .iter()
+        .map(|spelling| spelling.len() - 1)
+        .max()
+        .unwrap_or_default();
     let mut bytes = vec![0; 8192 + overlap];
     let mut retained = 0;
     while !cancelled.load(Ordering::Relaxed) {
@@ -492,10 +523,11 @@ fn skipped_mentions(path: &Path, stem: &[u8], cancelled: &AtomicBool) -> bool {
             break;
         }
         let end = retained + read;
-        if bytes[..end]
-            .windows(stem.len())
-            .any(|window| window == stem)
-        {
+        if spellings.iter().any(|spelling| {
+            bytes[..end]
+                .windows(spelling.len())
+                .any(|window| window == spelling.as_bytes())
+        }) {
             return true;
         }
         retained = end.min(overlap);
@@ -580,6 +612,40 @@ mod file_scan_tests {
         let (check, rows) = project.scan(&target);
         assert_eq!(check, UsageCheck::Found(1));
         assert_eq!(rows[0].specifier, "./lib/utils");
+    }
+
+    #[test]
+    fn file_finds_an_index_importer_in_the_same_folder() {
+        let project = Project::new(true);
+        let target = project.write("dir/index.ts", "export const x = 1;");
+        project.write("dir/consumer.ts", "import { x } from '.';");
+        let (check, importers) = project.scan(&target);
+        assert_eq!(check, UsageCheck::Found(1));
+        assert_eq!(importers[0].path, Path::new("dir/consumer.ts"));
+    }
+
+    #[test]
+    fn file_reports_an_index_importer_through_an_unsupported_alias() {
+        let project = Project::new(true);
+        let target = project.write("src/lib/index.js", "export const x = 1;");
+        project.write(
+            "vite.config.js",
+            "const dir = './src'; export default { resolve: { alias: { '@': dir } } };",
+        );
+        project.write("src/use.js", "import '@/lib';");
+        assert!(
+            matches!(project.scan(&target).0, UsageCheck::Unknown(reason) if reason.contains("src/use.js"))
+        );
+    }
+
+    #[test]
+    fn file_reports_an_importer_with_an_escaped_specifier() {
+        let project = Project::new(true);
+        let target = project.write("name.ts", "export const x = 1;");
+        project.write("consumer.ts", r"import { x } from './\u006eame';");
+        assert!(
+            matches!(project.scan(&target).0, UsageCheck::Unknown(reason) if reason.contains("escaped module path"))
+        );
     }
 
     #[test]
