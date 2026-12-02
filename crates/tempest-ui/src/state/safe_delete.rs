@@ -536,6 +536,24 @@ mod file_scan_tests {
     }
 
     #[test]
+    fn file_finds_its_importer_among_unrelated_imports_beyond_the_match_limit() {
+        let project = Project::new(true);
+        let target = project.write("lib/report.ts", "export const report = 1;");
+        project.write("lib/other.ts", "export const other = 1;");
+        let unrelated = "import { other } from '../lib/other';\n".repeat(5);
+        for index in 0..tempest_project::PROJECT_MATCH_LIMIT / 10 + 1 {
+            project.write(&format!("views/view-{index}.ts"), &unrelated);
+        }
+        project.write(
+            "uses/consumer.ts",
+            "import { report } from '../lib/report';\n",
+        );
+        let (check, rows) = project.scan(&target);
+        assert_eq!(check, UsageCheck::Found(1));
+        assert_eq!(rows[0].path, Path::new("uses/consumer.ts"));
+    }
+
+    #[test]
     fn file_uses_unsaved_importer_text_and_returns_none_for_an_unrelated_stem() {
         let project = Project::new(true);
         let target = project.write("lib/report.ts", "export const value = 1;");
