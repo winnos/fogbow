@@ -23,6 +23,19 @@ mod tests {
     }
 
     #[test]
+    fn namespace_and_namespace_export_names_cannot_take_expression_wrappers() {
+        for (source, name) in [
+            ("namespace Ns { export const x=1; }", "Ns"),
+            ("export * as ns from './m';", "ns"),
+            ("export as namespace /* UMD */ Library;", "Library"),
+        ] {
+            check(source, name, "sample.ts", |tree, range| {
+                assert!(!complete_expression(tree, range), "{source}");
+            });
+        }
+    }
+
+    #[test]
     fn jsx_children_and_exact_elements_and_fragments_can_be_wrapped() {
         for (source, selected) in [
             (
@@ -274,7 +287,11 @@ fn value_expression(node: Node<'_>) -> bool {
                     | "type_arguments"
                     | "type_parameters"
                     | "type_query"
-            )
+                    | "namespace_export"
+            ) || (matches!(parent.kind(), "internal_module" | "module")
+                && parent.child_by_field_name("name").is_some_and(|name| {
+                    name.start_byte() <= node.start_byte() && node.end_byte() <= name.end_byte()
+                }))
         })
     {
         return false;
@@ -302,8 +319,10 @@ fn value_expression(node: Node<'_>) -> bool {
             "pair" if field("key") => return false,
             "method_definition"
             | "method_signature"
+            | "abstract_method_signature"
             | "public_field_definition"
             | "field_definition"
+            | "enum_assignment"
                 if field("name") || field("property") =>
             {
                 return false;
@@ -312,7 +331,14 @@ fn value_expression(node: Node<'_>) -> bool {
             | "rest_pattern" => {
                 return false;
             }
-            "export_statement" if field("source") => return false,
+            "export_statement"
+                if field("source")
+                    || parent
+                        .children(&mut parent.walk())
+                        .any(|token| token.kind() == "namespace") =>
+            {
+                return false;
+            }
             "parenthesized_expression" | "as_expression" | "non_null_expression" => child = parent,
             _ => break,
         }
