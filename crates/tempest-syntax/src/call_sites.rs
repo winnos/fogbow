@@ -441,6 +441,7 @@ pub struct Arguments {
     /// The range inside the parentheses, or the insertion point after a bare `new` expression.
     pub range: Range<usize>,
     pub items: Vec<Range<usize>>,
+    pub effectful_items: Vec<usize>,
     pub parenthesized: bool,
     pub trailing_comment: Option<Range<usize>>,
 }
@@ -609,6 +610,7 @@ fn read_arguments(node: Node<'_>) -> Site {
             return Site::Unsafe("The call does not have a complete argument list.");
         }
         let mut items = Vec::new();
+        let mut effectful_items = Vec::new();
         let mut start = list.start_byte() + 1;
         let mut has_argument = false;
         let mut trailing_comment = None;
@@ -631,6 +633,9 @@ fn read_arguments(node: Node<'_>) -> Site {
                 }
                 "comment" if !has_argument => trailing_comment = Some(child.byte_range()),
                 _ if child.is_named() && !child.is_extra() => {
+                    if has_possible_effects(child) {
+                        effectful_items.push(items.len());
+                    }
                     has_argument = true;
                     trailing_comment = None;
                 }
@@ -640,6 +645,7 @@ fn read_arguments(node: Node<'_>) -> Site {
         Arguments {
             range: list.start_byte() + 1..list.end_byte() - 1,
             items,
+            effectful_items,
             parenthesized: true,
             trailing_comment,
         }
@@ -647,6 +653,7 @@ fn read_arguments(node: Node<'_>) -> Site {
         Arguments {
             range: node.end_byte()..node.end_byte(),
             items: Vec::new(),
+            effectful_items: Vec::new(),
             parenthesized: false,
             trailing_comment: None,
         }
@@ -658,6 +665,34 @@ fn read_arguments(node: Node<'_>) -> Site {
     } else {
         Site::Call { arguments }
     }
+}
+
+fn has_possible_effects(argument: Node<'_>) -> bool {
+    let mut nodes = vec![argument];
+    while let Some(node) = nodes.pop() {
+        if matches!(
+            node.kind(),
+            "call_expression"
+                | "new_expression"
+                | "assignment_expression"
+                | "augmented_assignment_expression"
+                | "update_expression"
+                | "await_expression"
+                | "yield_expression"
+        ) || (node.kind() == "unary_expression"
+            && node
+                .child_by_field_name("operator")
+                .is_some_and(|operator| operator.kind() == "delete"))
+        {
+            return true;
+        }
+        nodes.extend(node.named_children(&mut node.walk()).filter(|child| {
+            !scope::function(node)
+                || node.child_by_field_name("body") != Some(*child)
+                    && node.child_by_field_name("parameters") != Some(*child)
+        }));
+    }
+    false
 }
 
 #[cfg(test)]

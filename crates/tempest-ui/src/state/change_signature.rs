@@ -475,6 +475,7 @@ pub fn plan_with_renames(
                 rewrite.form,
                 before,
                 &prior,
+                |reason| conflicts.push(site_conflict(path, before, arguments.range.start, reason)),
             ) {
                 replace_nested(&mut changes, change);
             }
@@ -686,7 +687,7 @@ pub fn rewrite_site(
     match site {
         Site::Call { arguments } | Site::New { arguments } => {
             Ok(
-                rewrite_arguments(arguments, original_count, form, source, &[])
+                rewrite_arguments(arguments, original_count, form, source, &[], |_| {})
                     .into_iter()
                     .collect(),
             )
@@ -702,6 +703,7 @@ fn rewrite_arguments(
     form: &Form,
     source: &Buffer,
     prior: &[Change],
+    mut warn: impl FnMut(&str),
 ) -> Option<Change> {
     let mut mapping: Vec<_> = form
         .rows
@@ -730,6 +732,23 @@ fn rewrite_arguments(
             .all(|(index, arg)| *arg == Some(Argument::Existing(index)))
     {
         return None;
+    }
+    if !arguments.effectful_items.is_empty() {
+        let existing = mapping.iter().filter_map(|argument| match argument {
+            Some(Argument::Existing(index)) => Some(*index),
+            _ => None,
+        });
+        if !existing.clone().is_sorted() {
+            warn("Reordering arguments may change the order of side effects.");
+        }
+        let retained: HashSet<_> = existing.collect();
+        if arguments
+            .effectful_items
+            .iter()
+            .any(|index| !retained.contains(index))
+        {
+            warn("Removing an argument may discard side effects.");
+        }
     }
     let mut text = mapping
         .into_iter()
@@ -1026,6 +1045,93 @@ mod tests {
             form.rows[0].default = "2".into();
         });
         assert!(edited.conflicts.is_empty());
+    }
+
+    #[test]
+    fn signature_preview_warns_when_reordering_effectful_arguments() {
+        let plan = preview_plan(
+            "function total(a, b) {}\ntotal(first(), second());",
+            |form| {
+                form.rows.swap(0, 1);
+            },
+        );
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!(
+                "Expected an argument order conflict, got {:?}",
+                plan.conflicts
+            );
+        };
+        assert!(!conflict.blocking);
+        assert!(conflict.reason.contains("Reordering arguments may change"));
+        assert!(
+            plan.files[0]
+                .changes
+                .iter()
+                .any(|change| change.text() == "second(), first()")
+        );
+    }
+
+    #[test]
+    fn signature_preview_warns_when_removing_an_effectful_argument() {
+        let plan = preview_plan(
+            "function total(obsolete, keep) {}\ntotal(recordAudit(), 1);",
+            |form| {
+                form.rows.remove(0);
+            },
+        );
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!(
+                "Expected a removed argument conflict, got {:?}",
+                plan.conflicts
+            );
+        };
+        assert!(!conflict.blocking);
+        assert!(conflict.reason.contains("Removing an argument may discard"));
+        assert!(
+            plan.files[0]
+                .changes
+                .iter()
+                .any(|change| change.text() == "1")
+        );
+
+        for expression in [
+            "new Audit()",
+            "value = 2",
+            "value += 2",
+            "value++",
+            "await pending",
+            "yield value",
+            "delete item.value",
+            "tag`audit`",
+        ] {
+            let source = format!(
+                "function total(obsolete, keep) {{}}\nasync function* caller() {{\ntotal({expression}, 1);\n}}"
+            );
+            let plan = preview_plan(&source, |form| {
+                form.rows.remove(0);
+            });
+            assert_eq!(
+                plan.conflicts.len(),
+                1,
+                "{expression}: {:?}",
+                plan.conflicts
+            );
+            assert!(!plan.conflicts[0].blocking, "{expression}");
+            assert!(
+                plan.conflicts[0]
+                    .reason
+                    .contains("Removing an argument may discard"),
+                "{expression}"
+            );
+        }
+
+        let kept = preview_plan(
+            "function total(obsolete, keep) {}\ntotal(1, recordAudit());",
+            |form| {
+                form.rows.remove(0);
+            },
+        );
+        assert!(kept.conflicts.is_empty());
     }
 
     #[test]
