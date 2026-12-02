@@ -89,6 +89,10 @@ impl Foundation {
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
             GitScene::VersionControlSettings => {}
+            GitScene::VcsOperations | GitScene::VcsOperationsFiltered => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
         }
     }
 
@@ -169,6 +173,22 @@ impl Foundation {
             let path = fixture.join("src/cache.ts");
             if self.documents.active().is_none_or(|doc| doc.path != path) {
                 self.open_document(path, cx);
+            }
+            return;
+        }
+        if matches!(
+            kind,
+            GitScene::VcsOperations | GitScene::VcsOperationsFiltered
+        ) {
+            let path = fixture.join("README.md");
+            if self.documents.active().is_none_or(|doc| doc.path != path) {
+                self.open_document(path, cx);
+            } else if !matches!(self.owned_popup(), Some(Owned::VcsOperations { .. })) {
+                self.focus_editor(window, cx);
+                self.open_vcs_operations(window, cx);
+                if kind == GitScene::VcsOperationsFiltered {
+                    self.replace_text_in_range(None, "sta", window, cx);
+                }
             }
             return;
         }
@@ -480,6 +500,17 @@ impl Foundation {
             GitScene::VersionControlSettings => self.settings_dialog.as_ref().is_some_and(|dialog| {
                 dialog.page == crate::state::settings_dialog::Page::VersionControl
             }),
+            GitScene::VcsOperations | GitScene::VcsOperationsFiltered => {
+                matches!(self.owned_popup(), Some(Owned::VcsOperations { .. }))
+                    && self.input.line_bounds.is_some()
+                    && self.popup.as_ref().is_some_and(|popup| {
+                        if kind == GitScene::VcsOperationsFiltered {
+                            popup.state.query() == "sta" && popup.state.filtered.len() == 1
+                        } else {
+                            popup.state.filtered.len() == crate::state::vcs_operations::ROWS.len()
+                        }
+                    })
+            }
         }
     }
 

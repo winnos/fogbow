@@ -809,6 +809,8 @@ fn enabled_rule_table() {
                     Commit,
                     Git,
                     StashChanges,
+                    Pull,
+                    VcsOperations,
                 ])
                 .collect(),
         ),
@@ -831,6 +833,8 @@ fn enabled_rule_table() {
                     Git,
                     StashChanges,
                     Annotate,
+                    Pull,
+                    VcsOperations,
                 ])
                 .collect(),
         ),
@@ -874,6 +878,7 @@ fn enabled_rule_table() {
                 .copied()
                 .chain([Branches, NewBranch, CancelGitOperation, Commit])
                 .chain([Git])
+                .chain([VcsOperations])
                 .collect(),
         ),
         (
@@ -1372,6 +1377,8 @@ fn enabled_rule_table() {
             GitShowHistoryForSelection,
             StashChanges,
             Annotate,
+            Pull,
+            VcsOperations,
         ]))
         .copied()
         .collect()
@@ -1746,6 +1753,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         GitShowHistoryForSelection,
         StashChanges,
         Annotate,
+        Pull,
+        VcsOperations,
     ]
     .into_iter()
     .collect();

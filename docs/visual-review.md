@@ -1169,6 +1169,7 @@ Re-record these workbench scenes in both themes. The full-height stripes and alw
 | Git | `git-worktree-trust`, `git-gutter-markers`, `git-hunk-popup`, `git-diff-side-by-side`, `git-diff-unified`, `git-merge-view`, `git-merge-resolved`, `git-branches-popup`, `git-branch-actions`, `git-branch-new`, `git-widget-off`, `git-sync-progress`, `git-sync-error`, `git-clone-dialog`, `git-clone-progress`, `git-clone-invalid`, `git-commit-window`, `git-commit-composing`, `git-commit-amend` |
 | Search | `find-in-files-results`, `find-in-files-empty`, `find-in-files-searching`, `find-in-files-telex`, `find-window-pinned-tabs`, `find-window-preview`, `replace-in-files-preview`, `replace-in-files-outcome`, `find-usages-results`, `find-usages-empty`, `usages-popup`, `usages-popup-analysing`, `search-everywhere-all`, `search-everywhere-classes`, `search-everywhere-text`, `search-everywhere-telex` |
 | Debug and Tests | `gutter-breakpoints`, `debug-window-paused`, `debug-console`, `debug-window-empty`, `debug-paused-line`, `debug-variables`, `debug-watches`, `debug-watch-telex`, `debug-evaluate`, `debug-evaluate-telex`, `debug-quick-evaluate`, `debug-hover-value`, `tests-gutter-icons`, `tests-gutter-menu`, `tests-window-results`, `tests-window-failed-output`, `tests-window-empty`, `tests-window-search-telex`, `tests-subject-chooser`, `tests-gutter-menu-debug`, `debug-test-paused` |
+| M6 VCS UI | `git-log`, `git-revision-diff`, `git-log-filtered`, `git-log-filter-telex`, `git-log-empty`, `git-history-file`, `git-history-selection`, `git-editor-menu-git`, `git-tree-menu-git`, `git-stash-list`, `git-stash-dialog`, `git-stash-drop-confirm`, `git-annotate`, `git-annotate-hover`, `git-inline-author`, `settings-version-control`, `git-vcs-operations`, `git-vcs-operations-filtered` |
 
 ## M3 refactoring and intentions review
 
@@ -1808,3 +1809,12 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `git-inline-author` | Squall Light | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
 | `settings-version-control` | Squall Dark | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
 | `settings-version-control` | Squall Light | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
+
+### VCS Operations
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-vcs-operations` | Squall Dark | The popup shows nine numbered actions and the Commit shortcut. Rollback Hunk is dimmed. | pending-manager |
+| `git-vcs-operations` | Squall Light | The popup shows nine numbered actions and the Commit shortcut. Rollback Hunk is dimmed. | pending-manager |
+| `git-vcs-operations-filtered` | Squall Dark | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |
+| `git-vcs-operations-filtered` | Squall Light | The `sta` query highlights and selects Stash Changes, which keeps its original number 6. | pending-manager |

@@ -193,6 +193,11 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
         }
         GitScene::InlineAuthor => tempest_ui::prepare_git_annotate_fixture(directory),
         GitScene::VersionControlSettings => Ok(directory.to_owned()),
+        GitScene::VcsOperations | GitScene::VcsOperationsFiltered => {
+            let root = directory.join("vcs-operations-repository");
+            build_header(&root, "main")?;
+            root.canonicalize()
+        }
     }
 }
 

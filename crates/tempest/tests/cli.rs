@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let vcs_operations_scenes = b"git-vcs-operations\ngit-vcs-operations-filtered\n";
+    assert!(output.stdout.ends_with(vcs_operations_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - vcs_operations_scenes.len());
+
     let inline_author_scenes = b"git-inline-author\nsettings-version-control\n";
     assert!(output.stdout.ends_with(inline_author_scenes));
     output

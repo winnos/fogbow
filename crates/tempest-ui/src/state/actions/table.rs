@@ -289,6 +289,9 @@ macro_rules! action_table {
             StashChanges, "StashChanges", "Stash Changes…", None, None, 4, Some(git_idle), true;
 
             Annotate, "Annotate", "Annotate with Git Blame", None, None, 4, Some(git_file), true;
+
+            Pull, "Pull", "Pull", None, None, 4, Some(git_idle), true;
+            VcsOperations, "VcsOperations", "VCS Operations…", None, key("v", CTRL), 4, Some(git_repo), true;
         }
     };
 }

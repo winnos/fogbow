@@ -2033,6 +2033,7 @@ impl Render for Foundation {
         let mut context = self.action_context();
         context.tree_item_selected |= self.selected_move_source(cx).is_some();
         self.terminal_action_context(&mut context, cx);
+        self.focused_git_history_action_context(&mut context, cx);
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
@@ -2658,6 +2659,14 @@ impl Render for Foundation {
                     this.toggle_annotate(cx);
                 }))
             })
+            .when(
+                ActionId::VcsOperations.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::VcsOperations, window, cx| {
+                        this.open_vcs_operations(window, cx);
+                    }))
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();

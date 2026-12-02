@@ -208,3 +208,5 @@ pub mod stash;
 
 pub mod annotate;
 pub mod git_dates;
+
+pub mod vcs_operations;

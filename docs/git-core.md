@@ -306,3 +306,11 @@ and retries an invalidated read if the view still needs it.
 Session teardown cancels registered reads. The shutdown future waits for the
 write worker and the in-flight read guards for up to two seconds. Cmd-Q,
 project switch and SIGTERM use this shutdown path.
+
+## VCS Operations
+
+⌃V opens the numbered Git action picker. **Pull** fetches the current branch’s
+upstream remote and integrates by merging, including when `pull.rebase=true`.
+**Update Project** fetches all eligible remotes before integrating. Both use
+the Git sync progress, cancellation and conflict handling. **Rollback Hunk**
+operates on the change at the caret and is disabled when there is no change.

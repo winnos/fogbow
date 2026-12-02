@@ -15,6 +15,7 @@ use crate::{
     state::{
         actions::ActionContext,
         dock::ToolWindowId,
+        focus::FocusRegion,
         git::Repo,
         git_history::{
             Entry, HistoryModel, PATH_PAGE, RANGE_PAGE, Row, Scope, commits_in_page, title,
@@ -135,6 +136,30 @@ impl Foundation {
         self.git_history_path(path).map(Scope::File)
     }
 
+    fn focused_git_history_target(&self, cx: &App) -> Option<Scope> {
+        if self.menu_target.is_some() || !self.focus.owns(FocusRegion::Tree) {
+            return self.git_history_target();
+        }
+        if !self.dock.showing(ToolWindowId::Project) {
+            return None;
+        }
+        let tree = self.project.as_ref()?.read(cx);
+        let row = tree.state.row_for_key(tree.state.selected()?)?;
+        if tree.is_ignored(&row.path, row.is_dir) {
+            return None;
+        }
+        let path = self.git_history_path(&row.path)?;
+        Some(if row.is_dir {
+            Scope::Folder(path)
+        } else {
+            Scope::File(path)
+        })
+    }
+
+    pub(crate) fn focused_git_history_action_context(&self, context: &mut ActionContext, cx: &App) {
+        context.git_history_target = self.focused_git_history_target(cx).is_some();
+    }
+
     fn git_history_selection(&self) -> Option<Scope> {
         if self.menu_target.is_some() {
             return None;
@@ -170,7 +195,7 @@ impl Foundation {
         let scope = if selection {
             self.git_history_selection()
         } else {
-            self.git_history_target()
+            self.focused_git_history_target(cx)
         };
         self.clear_menu(cx);
         if let Some(scope) = scope {

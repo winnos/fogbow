@@ -141,6 +141,8 @@ pub enum GitScene {
     AnnotateHover,
     InlineAuthor,
     VersionControlSettings,
+    VcsOperations,
+    VcsOperationsFiltered,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3394,6 +3396,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::VersionControlSettings)],
     },
+    Scene {
+        name: "git-vcs-operations",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::VcsOperations)],
+    },
+    Scene {
+        name: "git-vcs-operations-filtered",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::VcsOperationsFiltered)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4252,5 +4266,23 @@ fn inline_author_scenes_are_registered() {
         assert!(!scene.tree_required);
         assert!(!scene.tooltip_required);
         assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn vcs_operations_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-vcs-operations", GitScene::VcsOperations),
+        (
+            "git-vcs-operations-filtered",
+            GitScene::VcsOperationsFiltered,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::Git(kind)]);
+        assert_eq!(names().iter().filter(|&&entry| entry == name).count(), 1);
     }
 }

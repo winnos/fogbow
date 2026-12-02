@@ -484,3 +484,7 @@ mod stash_view_tests;
 pub use git_scenes::prepare_git_annotate_fixture;
 #[cfg(test)]
 mod annotate_tests;
+
+mod vcs_operations;
+#[cfg(test)]
+mod vcs_operations_tests;

@@ -15,6 +15,10 @@ pub(crate) enum Owned {
     HistoryFilter(DocumentId),
     Tsconfig(Vec<std::path::PathBuf>),
     LogFilter(crate::state::git_log::Field),
+    VcsOperations {
+        tree_focused: bool,
+        items: Vec<crate::state::vcs_operations::Item>,
+    },
 }
 
 impl Foundation {
@@ -68,6 +72,9 @@ impl Foundation {
             if let Some(Owned::LogFilter(_)) = self.owned_popup() {
                 self.sync_log_filter(cx);
             }
+            if let Some(Owned::VcsOperations { .. }) = self.owned_popup() {
+                self.sync_vcs_operations();
+            }
             return true;
         }
         match self.owned_popup() {
@@ -76,6 +83,9 @@ impl Foundation {
             Some(Owned::HistoryFilter(id)) => self.history_filter_key(*id, key, window, cx),
             Some(Owned::Tsconfig(_)) => self.tsconfig_chooser_key(key, window, cx),
             Some(Owned::LogFilter(field)) => self.log_filter_key(*field, key, window, cx),
+            Some(Owned::VcsOperations { .. }) => {
+                self.vcs_operations_key(&event.keystroke, window, cx)
+            }
             None => false,
         }
     }
@@ -86,6 +96,7 @@ impl Foundation {
             Some(Owned::HistoryFilter(id)) => self.sync_history_filter_input(*id, cx),
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
             Some(Owned::LogFilter(_)) => self.sync_log_filter(cx),
+            Some(Owned::VcsOperations { .. }) => self.sync_vcs_operations(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -106,6 +117,7 @@ impl Foundation {
             Owned::HistoryFilter(_) => None,
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
             Owned::LogFilter(field) => Some(self.render_log_filter(*field, a, window, cx)),
+            Owned::VcsOperations { .. } => Some(self.render_vcs_operations(a, window, cx)),
         }
     }
 

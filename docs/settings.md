@@ -527,6 +527,8 @@ expanded when recent projects are available.
 | `GitShowHistoryForSelection` | Git: Show History for Selection | Unbound | Built |
 | `StashChanges` | Stash Changes… | Unbound | Built |
 | `Annotate` | Annotate with Git Blame | Unbound | Built |
+| `Pull` | Pull | Unbound | Built |
+| `VcsOperations` | VCS Operations… | `ctrl-v` | Built |
 
 <!-- /actions -->
 
@@ -574,6 +576,12 @@ Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å
 Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.
 
 ⌘Y also opens Quick Definition when the editor has focus.
+
+⌃V opens **VCS Operations…** in a Git repository, matching JetBrains on macOS.
+It replaces AppKit page-down in Tempest text views. A focused terminal receives
+the original literal-next byte `0x16`. Type to filter, press Enter to run the
+selected action, or use 1–9 with an empty query. **Rollback Hunk** is disabled
+unless the active document has a change at the caret.
 
 ## Terminal and dock bindings
 
