@@ -600,7 +600,12 @@ impl Foundation {
                     return;
                 }
                 match plan {
-                    Ok(plan) => view.start_refactor(plan, Origin::new(TITLE), cx),
+                    Ok(plan) => {
+                        let mut origin = Origin::new(TITLE);
+                        origin.preview = true;
+                        origin.atomic_preview = true;
+                        view.start_refactor(plan, origin, cx);
+                    }
                     Err(error) => view.safe_delete_notice(error, cx),
                 }
             });

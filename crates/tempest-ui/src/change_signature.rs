@@ -508,6 +508,7 @@ impl Foundation {
                         view.refactor_gen.signature = None;
                         let mut origin = Origin::new("Change Signature");
                         origin.preview = true;
+                        origin.atomic_preview = true;
                         view.start_refactor(plan, origin, cx);
                     }
                     Ok(_) => {

@@ -319,3 +319,94 @@ fn a_capped_reference_answer_refuses_to_open_a_preview(cx: &mut TestAppContext) 
         },
     );
 }
+
+const PREVIEW_SOURCE: &str = "export function work(a: number, b: number) {}\n";
+const PREVIEW_CALLER: &str = "import { work } from './pricing';\nwork(1, 2);\n";
+
+fn with_signature_preview_server(
+    cx: &mut TestAppContext,
+    exercise: impl FnOnce(&mut Workbench, u64),
+) {
+    use crate::refactor_test_support::with_server_capabilities;
+
+    const SCRIPT: &str = r#"
+    if method == 'textDocument/references':
+        params = message['params']
+        uri = params['textDocument']['uri'].rsplit('/', 1)[0] + '/caller.ts'
+        refs = [] if params['position']['character'] != 16 else [dict(uri=uri, range=dict(
+            start=dict(line=1, character=0), end=dict(line=1, character=4)))]
+        send(dict(id=message['id'], result=refs))
+"#;
+    with_server_capabilities(
+        cx,
+        SCRIPT,
+        "codeActionProvider=True, referencesProvider=True",
+        |work, _| {
+            work.write("tsconfig.json", "{}");
+            let path = work.write("pricing.ts", PREVIEW_SOURCE);
+            work.write("caller.ts", PREVIEW_CALLER);
+            let id = work.open(&path);
+            work.until(
+                "The references server did not acknowledge the document",
+                |work| {
+                    work.read(|view, _| {
+                        view.language_server_ready() && view.lsp_attached.contains_key(&id)
+                    })
+                },
+            );
+            exercise(work, id);
+        },
+    );
+}
+
+fn assert_signature_preview_keeps_caller_selected(work: &mut Workbench) {
+    use crate::state::refactor::Row;
+
+    work.until("The signature edit did not open a preview", |work| {
+        work.read(|view, _| view.refactor.preview.is_some())
+    });
+    let caller = work.read(|view, _| {
+        let model = view.refactor.preview.as_ref().unwrap().test_model();
+        assert_eq!(model.plan().files.len(), 2);
+        model.rows().iter().copied().find(|row| {
+            matches!(row, Row::File(file) if model.file(*file).unwrap().key.path().ends_with("caller.ts"))
+        }).unwrap()
+    });
+    work.update(|view, _, _| {
+        view.refactor.preview.as_mut().unwrap().toggle_row(caller);
+    });
+    work.read(|view, _| {
+        let preview = view.refactor.preview.as_ref().unwrap();
+        assert_eq!(preview.test_model().included(caller), Some(true));
+        assert_eq!(preview.test_model().plan().files.len(), 2);
+        assert!(preview.can_apply());
+    });
+}
+
+#[gpui::test]
+fn change_signature_preview_cannot_exclude_a_caller(cx: &mut TestAppContext) {
+    with_signature_preview_server(cx, |work, _| {
+        open_form(work, PREVIEW_SOURCE.find("work").unwrap());
+        work.keys("tab tab alt-down enter");
+        assert_signature_preview_keeps_caller_selected(work);
+    });
+}
+
+#[gpui::test]
+fn safe_delete_parameter_opens_a_preview_that_cannot_exclude_a_caller(cx: &mut TestAppContext) {
+    with_signature_preview_server(cx, |work, id| {
+        work.update(|view, _, cx| {
+            view.select_at(PREVIEW_SOURCE.find("a:").unwrap(), false, false, cx);
+        });
+        work.keys("cmd-delete");
+        work.until("Safe Delete did not finish checking references", |work| {
+            work.read(|view, _| view.refactor.preview.is_some()) || work.text(id) != PREVIEW_SOURCE
+        });
+        assert_eq!(
+            work.text(id),
+            PREVIEW_SOURCE,
+            "Safe Delete applied before preview"
+        );
+        assert_signature_preview_keeps_caller_selected(work);
+    });
+}
