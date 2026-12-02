@@ -20,11 +20,14 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
-    AttachConfig, EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session,
-    SessionEvent, SessionShutdown, locate, protocol::EvaluateResult,
+    AttachConfig, BrowserConfig, BrowserKind, BrowserRequest, BrowserTarget, EndReason,
+    JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionError, SessionEvent,
+    SessionShutdown, discover, locate, protocol::EvaluateResult,
 };
 use tempest_project::TrustStore;
-use tempest_run::{Target, command_line, detect_package_manager};
+use tempest_run::{
+    Browser, BrowserDebug, DebugRequest, Target, command_line, detect_package_manager,
+};
 
 use crate::{
     foundation::Foundation,
@@ -32,13 +35,14 @@ use crate::{
     state::{
         actions::ActionId,
         debug::{
-            DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose,
-            FrameSelection, LaunchKind, LaunchRequest, Ticket,
+            BrowserLaunch, BrowserLaunchRequest, DebugAction, DebugCommand, DebugController,
+            DebugReply, EvaluatePurpose, FrameSelection, LaunchKind, LaunchRequest, Ticket,
         },
         debug_console::Completion,
         dock::ToolWindowId,
         evaluate::Evaluation,
         hover::WordKey,
+        run_configs::Invalid,
     },
 };
 
@@ -78,6 +82,8 @@ pub(crate) struct Host {
     commands: Vec<DebugCommand>,
     #[cfg(test)]
     pub(crate) adapter_env: Option<OsString>,
+    #[cfg(test)]
+    pub(crate) browser_paths: Option<[Option<PathBuf>; 2]>,
     #[cfg(test)]
     wake: Option<worker_channel::Receiver<()>>,
     pub(crate) evaluate_panel: crate::evaluate_panel::EvaluatePanel,
@@ -202,6 +208,9 @@ impl Foundation {
     pub(crate) fn debug_disabled_reason(&self) -> Option<&'static str> {
         let entry = self.run_configs.selected()?;
         self.debug_start_disabled_reason().or_else(|| {
+            if matches!(entry.target, Target::JavaScriptDebug(_)) {
+                return self.run_config_error.map(Invalid::message);
+            }
             let reason = self
                 .debug
                 .configuration
@@ -219,7 +228,11 @@ impl Foundation {
     }
 
     pub(crate) fn sync_debug_configuration(&mut self, cx: &mut Context<Self>) {
-        let target = self.run_configs.selected().map(|entry| &entry.target);
+        let target = self
+            .run_configs
+            .selected()
+            .map(|entry| &entry.target)
+            .filter(|target| !matches!(target, Target::JavaScriptDebug(_)));
         let (Some(root), Some(target)) = (&self.project_root, target) else {
             self.debug.configuration = None;
             return;
@@ -308,7 +321,10 @@ impl Foundation {
                         && this.debug_start_disabled_reason().is_none()
                     {
                         let request = LaunchRequest {
-                            name: entry.name,
+                            name: match &target {
+                                LaunchKind::Browser(browser) => browser.name(),
+                                _ => entry.name,
+                            },
                             root,
                             target,
                             args,
@@ -682,6 +698,7 @@ impl Foundation {
             cx,
         );
         let adapter_env = self.debug.adapter_env();
+        let find_browser = self.debug.browser_discovery();
         let launch = self.debug.controller.launch_id();
         let (commands, inbox) = worker_channel::channel();
         let (cancel, cancellation) = oneshot::channel();
@@ -724,6 +741,7 @@ impl Foundation {
                         adapter_env,
                         resolution.path,
                         &cancelled,
+                        find_browser,
                     ) {
                         Ok((session, events)) => {
                             let handle = Arc::new(session.shutdown_handle());
@@ -794,6 +812,8 @@ impl Host {
             #[cfg(test)]
             adapter_env: None,
             #[cfg(test)]
+            browser_paths: None,
+            #[cfg(test)]
             wake: None,
             evaluate_panel: Default::default(),
             evaluate_sequence: 0,
@@ -844,6 +864,23 @@ impl Host {
         std::env::var_os(JS_DEBUG_ENV)
     }
 
+    pub(crate) fn browser_discovery(
+        &self,
+    ) -> impl Fn(BrowserKind) -> Result<PathBuf, Vec<PathBuf>> + Send + 'static + use<> {
+        #[cfg(test)]
+        let browser_paths = self.browser_paths.clone();
+        move |browser| {
+            #[cfg(test)]
+            if let Some(paths) = &browser_paths {
+                let index = usize::from(browser == BrowserKind::Edge);
+                return paths[index]
+                    .clone()
+                    .ok_or_else(|| tempest_dap::browser_candidates(browser, &browser_home()));
+            }
+            discover(browser, &browser_home(), &Path::exists)
+        }
+    }
+
     fn send(&mut self, command: DebugCommand) {
         #[cfg(test)]
         if !self.spawn_worker {
@@ -886,8 +923,35 @@ fn debug_configuration<'a>(
                 cwd,
             ))
         }
-        Target::JavaScriptDebug(_) => Err("JavaScript Debug needs the browser launcher"),
+        Target::JavaScriptDebug(debug) => {
+            let browser = match debug.browser {
+                Browser::Chrome => BrowserKind::Chrome,
+                Browser::Edge => BrowserKind::Edge,
+            };
+            let request = match debug.request {
+                DebugRequest::Launch => BrowserLaunchRequest::Launch {
+                    url: debug.url.clone(),
+                },
+                DebugRequest::Attach { port } => BrowserLaunchRequest::Attach {
+                    port,
+                    url: debug.url.clone(),
+                },
+            };
+            Ok((
+                LaunchKind::Browser(BrowserLaunch {
+                    browser,
+                    request,
+                    web_root: debug.web_root.clone(),
+                }),
+                Vec::new(),
+                &debug.web_root,
+            ))
+        }
     }
+}
+
+fn browser_home() -> PathBuf {
+    std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn launch_session(
@@ -896,16 +960,17 @@ fn launch_session(
     adapter_env: Option<OsString>,
     path_env: OsString,
     cancelled: &dyn Fn() -> bool,
+    find_browser: impl Fn(BrowserKind) -> Result<PathBuf, Vec<PathBuf>>,
 ) -> Result<(Session, worker_channel::Receiver<SessionEvent>), String> {
     let adapter =
-        locate(None, adapter_env.as_deref(), &trust_dir).map_err(|error| error.to_string())?;
-    let trust = TrustStore::load(trust_dir);
+        || locate(None, adapter_env.as_deref(), &trust_dir).map_err(|error| error.to_string());
+    let trust = TrustStore::load(&trust_dir);
     let target = match &request.target {
         LaunchKind::Program(program) => LaunchTarget::Program(program),
         LaunchKind::Runtime { executable, args } => LaunchTarget::Runtime { executable, args },
         LaunchKind::Attach { host, port } => {
             return Session::attach_cancellable(
-                &adapter,
+                &adapter()?,
                 AttachConfig {
                     project_root: &request.root,
                     host,
@@ -919,9 +984,47 @@ fn launch_session(
             )
             .map_err(|error| error.to_string());
         }
+        LaunchKind::Browser(browser) => {
+            let browser_request = match &browser.request {
+                BrowserLaunchRequest::Launch { url } => {
+                    let url = url.clone().ok_or(BrowserDebug::URL_ERROR)?;
+                    let executable = find_browser(browser.browser).map_err(|checked| {
+                        SessionError::BrowserNotFound {
+                            browser: browser.browser,
+                            checked,
+                        }
+                        .to_string()
+                    })?;
+                    BrowserRequest::Launch {
+                        target: BrowserTarget::Url(url),
+                        executable,
+                        runtime_args: Vec::new(),
+                    }
+                }
+                BrowserLaunchRequest::Attach { port, url } => BrowserRequest::Attach {
+                    port: *port,
+                    url: url.clone(),
+                },
+            };
+            return Session::launch_browser(
+                &adapter()?,
+                BrowserConfig {
+                    project_root: &request.root,
+                    browser: browser.browser,
+                    request: browser_request,
+                    web_root: &browser.web_root,
+                    path_env: &path_env,
+                    breakpoints: request.breakpoints,
+                    exception_filters: request.exception_filters,
+                },
+                &trust,
+                cancelled,
+            )
+            .map_err(|error| error.to_string());
+        }
     };
     Session::launch_cancellable(
-        &adapter,
+        &adapter()?,
         LaunchConfig {
             project_root: &request.root,
             target,

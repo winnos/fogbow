@@ -3,7 +3,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use tempest_run::{Browser, BrowserDebug, DebugRequest, Package, RunConfiguration, Script, Target};
+use tempest_run::{
+    Browser, BrowserDebug, DEFAULT_DEBUG_PORT, DebugRequest, Package, RunConfiguration, Script,
+    Target,
+};
 
 use super::run_configs::{Invalid, unused_name, validity};
 
@@ -12,6 +15,8 @@ pub enum Field {
     Name,
     Command,
     WorkingDirectory,
+    Url,
+    Port,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +24,9 @@ pub enum Choice {
     Type,
     Package,
     Script,
+    Browser,
+    Request,
+    BeforeLaunch,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,7 +54,56 @@ pub enum Kind {
 enum DraftTarget {
     Script { package: PathBuf, script: String },
     Command { line: String, directory: String },
-    JavaScriptDebug(Box<BrowserDebug>),
+    JavaScriptDebug(BrowserDraft),
+}
+
+#[derive(Clone)]
+pub struct BrowserDraft {
+    pub browser: Browser,
+    pub attach: bool,
+    pub url: String,
+    pub port: String,
+    pub web_root: PathBuf,
+    pub before_launch: Option<String>,
+}
+
+impl BrowserDraft {
+    fn new(browser: &BrowserDebug) -> Self {
+        let (attach, port) = match browser.request {
+            DebugRequest::Attach { port } => (true, port),
+            DebugRequest::Launch => (false, DEFAULT_DEBUG_PORT),
+        };
+        Self {
+            browser: browser.browser,
+            attach,
+            url: browser.url.clone().unwrap_or_default(),
+            port: port.to_string(),
+            web_root: browser.web_root.clone(),
+            before_launch: browser.before_launch.clone(),
+        }
+    }
+
+    fn configuration(&self) -> Result<BrowserDebug, Invalid> {
+        let request = if self.attach {
+            let port = self
+                .port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .filter(|_| self.port.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or(Invalid::Port)?;
+            DebugRequest::Attach { port }
+        } else {
+            DebugRequest::Launch
+        };
+        Ok(BrowserDebug {
+            browser: self.browser,
+            request,
+            url: (!self.url.is_empty()).then(|| self.url.clone()),
+            web_root: self.web_root.clone(),
+            before_launch: self.before_launch.clone(),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -76,7 +133,9 @@ impl Draft {
                     },
                 }
             }
-            Target::JavaScriptDebug(debug) => DraftTarget::JavaScriptDebug(debug.clone()),
+            Target::JavaScriptDebug(debug) => {
+                DraftTarget::JavaScriptDebug(BrowserDraft::new(debug))
+            }
         };
         Self {
             name: entry.name.clone(),
@@ -97,6 +156,8 @@ impl Draft {
             (_, Field::Name) => &self.name,
             (DraftTarget::Command { line, .. }, Field::Command) => line,
             (DraftTarget::Command { directory, .. }, Field::WorkingDirectory) => directory,
+            (DraftTarget::JavaScriptDebug(debug), Field::Url) => &debug.url,
+            (DraftTarget::JavaScriptDebug(debug), Field::Port) => &debug.port,
             _ => "",
         }
     }
@@ -111,6 +172,13 @@ impl Draft {
     pub fn script(&self) -> Option<&str> {
         match &self.target {
             DraftTarget::Script { script, .. } => Some(script),
+            _ => None,
+        }
+    }
+
+    pub fn browser_debug(&self) -> Option<&BrowserDraft> {
+        match &self.target {
+            DraftTarget::JavaScriptDebug(debug) => Some(debug),
             _ => None,
         }
     }
@@ -137,7 +205,9 @@ impl Draft {
                     cwd: root.join(path),
                 }
             }
-            DraftTarget::JavaScriptDebug(debug) => Target::JavaScriptDebug(debug.clone()),
+            DraftTarget::JavaScriptDebug(debug) => {
+                Target::JavaScriptDebug(Box::new(debug.configuration()?))
+            }
         };
         Ok(RunConfiguration {
             name: self.name.clone(),
@@ -218,14 +288,27 @@ impl Dialog {
         let Some(entry) = self.current_mut() else {
             return;
         };
+        let rename_dependency = field == Field::Name && entry.kind() != Kind::JavaScriptDebug;
         let target = match (&mut entry.target, field) {
             (_, Field::Name) => &mut entry.name,
             (DraftTarget::Command { line, .. }, Field::Command) => line,
             (DraftTarget::Command { directory, .. }, Field::WorkingDirectory) => directory,
+            (DraftTarget::JavaScriptDebug(debug), Field::Url) => &mut debug.url,
+            (DraftTarget::JavaScriptDebug(debug), Field::Port) => &mut debug.port,
             _ => return,
         };
         if *target != text {
-            *target = text;
+            let previous = std::mem::replace(target, text);
+            if rename_dependency {
+                let name = target.clone();
+                for draft in &mut self.entries {
+                    if let DraftTarget::JavaScriptDebug(debug) = &mut draft.target
+                        && debug.before_launch.as_ref() == Some(&previous)
+                    {
+                        debug.before_launch = Some(name.clone());
+                    }
+                }
+            }
             self.dirty = true;
         }
     }
@@ -240,14 +323,50 @@ impl Dialog {
                 line: String::new(),
                 directory: ".".into(),
             },
-            Kind::JavaScriptDebug => DraftTarget::JavaScriptDebug(Box::new(BrowserDebug {
-                browser: Browser::Chrome,
-                request: DebugRequest::Launch,
-                url: None,
-                web_root: root.to_owned(),
-                before_launch: None,
-            })),
+            Kind::JavaScriptDebug => {
+                DraftTarget::JavaScriptDebug(BrowserDraft::new(&BrowserDebug {
+                    browser: Browser::Chrome,
+                    request: DebugRequest::Launch,
+                    url: None,
+                    web_root: root.to_owned(),
+                    before_launch: None,
+                }))
+            }
         };
+        self.dirty = true;
+    }
+
+    pub fn before_launch_options(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.kind() != Kind::JavaScriptDebug)
+            .map(|entry| entry.name.as_str())
+    }
+
+    pub fn set_browser_choice(&mut self, choice: Choice, index: usize) {
+        let dependency = if choice == Choice::BeforeLaunch && index > 0 {
+            let Some(name) = self.before_launch_options().nth(index - 1) else {
+                return;
+            };
+            Some(name.to_owned())
+        } else {
+            None
+        };
+        let Some(Draft {
+            target: DraftTarget::JavaScriptDebug(debug),
+            ..
+        }) = self.current_mut()
+        else {
+            return;
+        };
+        match (choice, index) {
+            (Choice::Browser, 0) => debug.browser = Browser::Chrome,
+            (Choice::Browser, 1) => debug.browser = Browser::Edge,
+            (Choice::Request, 0) => debug.attach = false,
+            (Choice::Request, 1) => debug.attach = true,
+            (Choice::BeforeLaunch, _) => debug.before_launch = dependency,
+            _ => return,
+        }
         self.dirty = true;
     }
 
@@ -295,7 +414,17 @@ impl Dialog {
                     Focus::Text(Field::Command),
                     Focus::Text(Field::WorkingDirectory),
                 ]),
-                Kind::JavaScriptDebug => {}
+                Kind::JavaScriptDebug => {
+                    order.extend([
+                        Focus::Text(Field::Url),
+                        Focus::Choice(Choice::Browser),
+                        Focus::Choice(Choice::Request),
+                    ]);
+                    if entry.browser_debug().is_some_and(|debug| debug.attach) {
+                        order.push(Focus::Text(Field::Port));
+                    }
+                    order.push(Focus::Choice(Choice::BeforeLaunch));
+                }
             }
         }
         order.extend([
@@ -327,7 +456,9 @@ impl Dialog {
                     return Err(Invalid::DuplicateName);
                 }
                 let configuration = entry.configuration(root)?;
-                validity(&configuration, packages, root)?;
+                validity(&configuration, packages, root, |name| {
+                    self.before_launch_options().any(|option| option == name)
+                })?;
                 Ok(configuration)
             })
             .collect()
@@ -368,6 +499,103 @@ fn package_target(package: &Package) -> DraftTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn browser_form() -> (Dialog, Vec<Package>, PathBuf) {
+        let (mut form, packages, root) = fixture();
+        form.add(&packages, &root);
+        form.set_text(Field::Name, "dev".into());
+        form.add(&packages, &root);
+        form.set_kind(Kind::JavaScriptDebug, &packages, &root);
+        (form, packages, root)
+    }
+
+    #[test]
+    fn tab_moves_through_the_javascript_debug_fields() {
+        let (mut form, _, _) = browser_form();
+        assert_eq!(form.focus, Focus::Text(Field::Name));
+        for focus in [
+            Focus::Choice(Choice::Type),
+            Focus::Text(Field::Url),
+            Focus::Choice(Choice::Browser),
+            Focus::Choice(Choice::Request),
+            Focus::Choice(Choice::BeforeLaunch),
+            Focus::Button(Button::Cancel),
+            Focus::Button(Button::Apply),
+            Focus::Button(Button::Ok),
+            Focus::Text(Field::Name),
+        ] {
+            form.tab(false);
+            assert_eq!(form.focus, focus);
+        }
+    }
+
+    #[test]
+    fn the_port_field_joins_the_tab_order_only_for_attach() {
+        let (mut form, _, _) = browser_form();
+        form.focus = Focus::Choice(Choice::Request);
+        form.set_browser_choice(Choice::Request, 1);
+        form.tab(false);
+        assert_eq!(form.focus, Focus::Text(Field::Port));
+        form.tab(false);
+        assert_eq!(form.focus, Focus::Choice(Choice::BeforeLaunch));
+        form.set_browser_choice(Choice::Request, 0);
+        form.tab(true);
+        assert_eq!(form.focus, Focus::Choice(Choice::Request));
+    }
+
+    #[test]
+    fn apply_requires_a_url_unless_before_launch_is_set() {
+        let (mut form, packages, root) = browser_form();
+        assert_eq!(form.validate(&packages, &root)[1], Err(Invalid::Url));
+        form.set_browser_choice(Choice::BeforeLaunch, 1);
+        assert!(form.apply(&packages, &root).is_some());
+    }
+
+    #[test]
+    fn renaming_a_referenced_configuration_updates_before_launch() {
+        let (mut form, packages, root) = browser_form();
+        form.set_browser_choice(Choice::BeforeLaunch, 1);
+        form.select(0);
+        form.set_text(Field::Name, "server".into());
+        let configs = form.apply(&packages, &root).unwrap();
+        let Target::JavaScriptDebug(debug) = &configs[1].target else {
+            panic!("expected browser");
+        };
+        assert_eq!(debug.before_launch.as_deref(), Some("server"));
+    }
+
+    #[test]
+    fn removing_a_referenced_configuration_marks_before_launch_invalid() {
+        let (mut form, packages, root) = browser_form();
+        form.set_browser_choice(Choice::BeforeLaunch, 1);
+        form.select(0);
+        form.remove();
+        let debug = form.current().unwrap().browser_debug().unwrap();
+        assert_eq!(debug.before_launch.as_deref(), Some("dev"));
+        assert_eq!(
+            form.validate(&packages, &root)[0],
+            Err(Invalid::BeforeLaunch)
+        );
+    }
+
+    #[test]
+    fn web_root_survives_a_dialog_round_trip() {
+        let (mut form, packages, root) = browser_form();
+        form.set_text(Field::Url, "http://localhost:5173".into());
+        let mut configs = form.apply(&packages, &root).unwrap();
+        let Target::JavaScriptDebug(debug) = &mut configs[1].target else {
+            panic!("expected browser");
+        };
+        debug.web_root = root.join("packages/web");
+        let mut form = Dialog::new(&configs, Some(1), &root);
+        form.set_browser_choice(Choice::Browser, 1);
+        let saved = form.apply(&packages, &root).unwrap();
+        let Target::JavaScriptDebug(debug) = &saved[1].target else {
+            panic!("expected browser");
+        };
+        assert_eq!(debug.browser, Browser::Edge);
+        assert_eq!(debug.web_root, root.join("packages/web"));
+    }
 
     fn fixture() -> (Dialog, Vec<Package>, PathBuf) {
         let root = PathBuf::from("/project");

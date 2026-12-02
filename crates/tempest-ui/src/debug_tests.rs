@@ -11,8 +11,8 @@ use crate::{
 use futures::FutureExt;
 use gpui::{TestAppContext, VisualTestContext};
 use std::{ffi::OsStr, fs, sync::Mutex, time::Duration};
-use tempest_dap::{EndReason, JS_DEBUG_ENV, SessionEvent, SessionId};
-use tempest_run::{RunConfiguration, Target};
+use tempest_dap::{BrowserKind, EndReason, JS_DEBUG_ENV, SessionEvent, SessionId};
+use tempest_run::{Browser, BrowserDebug, DebugRequest, RunConfiguration, Target};
 
 const DEBUGGEE: &str = include_str!("../../../fixtures/node-debuggee/app.js");
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -47,6 +47,121 @@ pub(crate) fn launch(fixture: &Fixture, cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_keystrokes(fixture.window.into(), "shift-f9");
     cx.run_until_parked();
+}
+
+pub(super) fn select_browser(fixture: &Fixture, cx: &mut TestAppContext, browser: BrowserDebug) {
+    fixture.view(cx).update(cx, |view, cx| {
+        view.run_configs.saved[0] = RunConfiguration {
+            name: "Example browser".into(),
+            target: Target::JavaScriptDebug(Box::new(browser)),
+        };
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+pub(super) fn browser_config(fixture: &Fixture) -> BrowserDebug {
+    BrowserDebug {
+        browser: Browser::Chrome,
+        request: DebugRequest::Launch,
+        url: Some("http://localhost:5173/app".into()),
+        web_root: fixture.project.clone(),
+        before_launch: None,
+    }
+}
+
+#[gpui::test]
+fn a_javascript_debug_configuration_builds_a_browser_launch(cx: &mut TestAppContext) {
+    use crate::state::debug::{BrowserLaunch, BrowserLaunchRequest};
+
+    let fixture = node_fixture(cx, true);
+    let mut config = browser_config(&fixture);
+    config.browser = Browser::Edge;
+    config.request = DebugRequest::Attach { port: 9333 };
+    config.web_root = fixture.project.join("web");
+    select_browser(&fixture, cx, config.clone());
+    launch(&fixture, cx);
+    fixture.view(cx).read_with(cx, |view, _| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one browser attach");
+        };
+        assert_eq!(request.name, "Edge — attach :9333");
+        assert_eq!(
+            view.debug
+                .controller
+                .state
+                .session(SessionId::ROOT)
+                .unwrap()
+                .name,
+            request.name,
+        );
+        assert_eq!(
+            request.target,
+            LaunchKind::Browser(BrowserLaunch {
+                browser: BrowserKind::Edge,
+                request: BrowserLaunchRequest::Attach {
+                    port: 9333,
+                    url: config.url
+                },
+                web_root: config.web_root,
+            })
+        );
+    });
+}
+
+#[gpui::test]
+fn run_and_debug_both_start_a_browser_session(cx: &mut TestAppContext) {
+    for run in [true, false] {
+        let fixture = node_fixture(cx, true);
+        select_browser(&fixture, cx, browser_config(&fixture));
+        if run {
+            cx.dispatch_action(fixture.window.into(), crate::actions::RunSelected);
+            cx.run_until_parked();
+        } else {
+            launch(&fixture, cx);
+        }
+        fixture.view(cx).read_with(cx, |view, _| {
+            let [DebugCommand::Launch(request)] = view.debug_commands() else {
+                panic!("expected one browser launch, Run action: {run}");
+            };
+            assert!(matches!(request.target, LaunchKind::Browser(_)));
+            assert_eq!(request.name, "Chrome — localhost:5173");
+            assert!(view.runs.model.entries().is_empty());
+            assert_eq!(view.debug.controller.phase, Phase::Starting);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_missing_browser_shows_the_checked_paths(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    select_browser(&fixture, cx, browser_config(&fixture));
+    fixture.view(cx).update(cx, |view, _| {
+        view.debug.spawn_worker = true;
+        view.debug.adapter_env = Some(fixture.project.join("missing-adapter").into());
+        view.debug.browser_paths = Some([None, None]);
+    });
+    launch(&fixture, cx);
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle,
+        WORKER_TIMEOUT,
+    );
+    view.read_with(cx, |view, _| {
+        let message = view.debug.controller.failure.as_deref().unwrap();
+        assert!(
+            message.starts_with("Google Chrome was not found. Checked: "),
+            "{message}"
+        );
+        for path in
+            tempest_dap::browser_candidates(BrowserKind::Chrome, &std::env::home_dir().unwrap())
+        {
+            assert!(message.contains(path.to_str().unwrap()), "{message}");
+        }
+    });
 }
 
 #[gpui::test]

@@ -139,6 +139,36 @@ pub enum LaunchKind {
         host: String,
         port: u16,
     },
+    Browser(BrowserLaunch),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserLaunch {
+    pub browser: tempest_dap::BrowserKind,
+    pub request: BrowserLaunchRequest,
+    pub web_root: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserLaunchRequest {
+    Launch { url: Option<String> },
+    Attach { port: u16, url: Option<String> },
+}
+
+impl BrowserLaunch {
+    pub fn name(&self) -> String {
+        let browser = match self.browser {
+            tempest_dap::BrowserKind::Chrome => "Chrome",
+            tempest_dap::BrowserKind::Edge => "Edge",
+        };
+        match &self.request {
+            BrowserLaunchRequest::Attach { port, .. } => format!("{browser} — attach :{port}"),
+            BrowserLaunchRequest::Launch { url } => url
+                .as_deref()
+                .and_then(tempest_run::BrowserDebug::url_authority)
+                .map_or_else(|| browser.to_owned(), |host| format!("{browser} — {host}")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -442,6 +472,9 @@ impl DebugController {
         }
         self.launch_id += 1;
         self.state = DebugState::new();
+        if matches!(request.target, LaunchKind::Browser(_)) {
+            self.state.sessions[0].name.clone_from(&request.name);
+        }
         self.console.clear();
         self.selected_thread = None;
         self.all_stopped.clear();
@@ -472,7 +505,7 @@ impl DebugController {
                     Some((host, port)) if self.phase != Phase::Starting => {
                         format!("No Node.js inspector at {host}:{port} ({message})")
                     }
-                    _ => message.clone(),
+                    _ => self.start_failure(message.clone()),
                 }),
                 EndReason::Untrusted => Some("The debug project is no longer trusted".into()),
                 _ => None,
@@ -645,6 +678,7 @@ impl DebugController {
             }
             DebugReply::Started if self.phase == Phase::Starting => self.sync_phase(),
             DebugReply::StartFailed(message) if self.live() => {
+                let message = self.start_failure(message);
                 return self
                     .finish_session(&EndReason::StartFailed(message.clone()), Some(message));
             }
@@ -967,7 +1001,29 @@ impl DebugController {
     }
 
     pub fn attached(&self) -> bool {
-        self.live() && self.attach_target().is_some()
+        self.live() && (self.attach_target().is_some() || self.browser_attach_port().is_some())
+    }
+
+    fn browser_attach_port(&self) -> Option<u16> {
+        match &self.launch.as_ref()?.target {
+            LaunchKind::Browser(BrowserLaunch {
+                request: BrowserLaunchRequest::Attach { port, .. },
+                ..
+            }) => Some(*port),
+            _ => None,
+        }
+    }
+
+    fn start_failure(&self, message: String) -> String {
+        if let Some(port) = self.browser_attach_port()
+            && (message.contains("ECONNREFUSED")
+                || message.to_ascii_lowercase().contains("connection refused"))
+        {
+            return format!(
+                "No browser is listening on 127.0.0.1:{port}. Start Chrome with --remote-debugging-port={port} and a separate --user-data-dir."
+            );
+        }
+        message
     }
 
     pub fn can(&self, action: DebugAction) -> bool {

@@ -8,8 +8,8 @@ use std::{
 
 use gpui::{prelude::*, *};
 use tempest_run::{
-    ConfigurationFile, ConfigurationsError, Detected, Package, RunConfiguration, command_line,
-    detect,
+    Browser, ConfigurationFile, ConfigurationsError, Detected, Package, RunConfiguration,
+    command_line, detect,
 };
 use tempest_text::{Buffer, SelectionSet};
 
@@ -41,7 +41,7 @@ pub(crate) struct Form {
     revision: u64,
     generation: u64,
     scroll: Cell<f32>,
-    anchors: Rc<Cell<[Rect; 3]>>,
+    anchors: Rc<Cell<[Rect; 6]>>,
     pub scene: Option<crate::state::scenes::Step>,
 }
 
@@ -76,6 +76,7 @@ impl Form {
         saved: &[RunConfiguration],
     ) -> bool {
         if let Focus::Text(field) = self.model.focus
+            && field != Field::Port
             && let Some(line) = line.filter(|line| line.composition().is_some())
         {
             let mut preview = self.model.clone();
@@ -322,7 +323,7 @@ impl Foundation {
         let form = self.run_dialog.as_ref().unwrap();
         let row = |(index, label)| Row::choice(label, index);
         let rows = match choice {
-            Choice::Type => ["Script", "Command"]
+            Choice::Type => ["Script", "Command", "JavaScript Debug"]
                 .into_iter()
                 .map(str::to_owned)
                 .enumerate()
@@ -357,6 +358,24 @@ impl Foundation {
                     .map(row)
                     .collect()
             }
+            Choice::Browser => ["Chrome", "Edge"]
+                .into_iter()
+                .map(str::to_owned)
+                .enumerate()
+                .map(row)
+                .collect(),
+            Choice::Request => ["Launch", "Attach"]
+                .into_iter()
+                .map(str::to_owned)
+                .enumerate()
+                .map(row)
+                .collect(),
+            Choice::BeforeLaunch => std::iter::once("None")
+                .chain(form.model.before_launch_options())
+                .map(str::to_owned)
+                .enumerate()
+                .map(row)
+                .collect(),
         };
         if !rows.is_empty() {
             self.open_choice_menu(rows, form.anchors.get()[choice as usize], cx);
@@ -377,10 +396,11 @@ impl Foundation {
         self.change_run_dialog(
             |model, packages, root| match choice {
                 Choice::Type => model.set_kind(
-                    if index == 0 {
-                        Kind::Script
-                    } else {
-                        Kind::Command
+                    match index {
+                        0 => Kind::Script,
+                        1 => Kind::Command,
+                        2 => Kind::JavaScriptDebug,
+                        _ => return,
                     },
                     packages,
                     root,
@@ -391,6 +411,9 @@ impl Foundation {
                     }
                 }
                 Choice::Script => model.set_script(index, packages),
+                Choice::Browser | Choice::Request | Choice::BeforeLaunch => {
+                    model.set_browser_choice(choice, index)
+                }
             },
             window,
             cx,
@@ -646,7 +669,67 @@ impl Foundation {
                             cx,
                         ));
                 }
-                Kind::JavaScriptDebug => {}
+                Kind::JavaScriptDebug => {
+                    let debug = entry.browser_debug().unwrap();
+                    let browser = match debug.browser {
+                        Browser::Chrome => "Chrome",
+                        Browser::Edge => "Edge",
+                    };
+                    let column = |field| div().flex_1().min_w(length(s.space.step_0)).child(field);
+                    fields = fields
+                        .child(self.run_dialog_field(
+                            Field::Url,
+                            "URL",
+                            "http://localhost:5173",
+                            invalid,
+                            a,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(length(s.space.step_2))
+                                .child(column(self.run_dialog_choice(
+                                    Choice::Browser,
+                                    "Browser",
+                                    browser.into(),
+                                    None,
+                                    a,
+                                    cx,
+                                )))
+                                .child(column(self.run_dialog_choice(
+                                    Choice::Request,
+                                    "Request",
+                                    if debug.attach { "Attach" } else { "Launch" }.into(),
+                                    None,
+                                    a,
+                                    cx,
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(length(s.space.step_2))
+                                .when(debug.attach, |row| {
+                                    row.child(column(self.run_dialog_field(
+                                        Field::Port,
+                                        "Port",
+                                        "9222",
+                                        invalid,
+                                        a,
+                                        cx,
+                                    )))
+                                })
+                                .child(column(self.run_dialog_choice(
+                                    Choice::BeforeLaunch,
+                                    "Before launch",
+                                    debug.before_launch.as_deref().unwrap_or("None").into(),
+                                    invalid.filter(|invalid| *invalid == Invalid::BeforeLaunch),
+                                    a,
+                                    cx,
+                                ))),
+                        );
+                }
             }
         }
         let can_save = form.can_save() && self.run_configs.load_error.is_none();
@@ -896,6 +979,8 @@ impl Foundation {
                 (Field::Name, Invalid::Name | Invalid::DuplicateName)
                     | (Field::Command, Invalid::Command)
                     | (Field::WorkingDirectory, Invalid::WorkingDirectory)
+                    | (Field::Url, Invalid::Url)
+                    | (Field::Port, Invalid::Port)
             )
         });
         let s = &a.scales;
@@ -903,6 +988,8 @@ impl Foundation {
             Field::Name => "run-dialog-name",
             Field::Command => "run-dialog-command",
             Field::WorkingDirectory => "run-dialog-directory",
+            Field::Url => "run-dialog-url",
+            Field::Port => "run-dialog-port",
         };
         let mut control = field_control(focused, invalid, a)
             .id(id)
@@ -1000,7 +1087,12 @@ impl Foundation {
         let s = &a.scales;
         let control = field_control(form.model.focus == Focus::Choice(choice), invalid, a)
             .id(("run-dialog-choice", choice as usize))
-            .debug_selector(move || format!("run-dialog-choice-{}", choice as usize))
+            .debug_selector(move || match choice {
+                Choice::Browser => "run-dialog-browser".into(),
+                Choice::Request => "run-dialog-request".into(),
+                Choice::BeforeLaunch => "run-dialog-before-launch".into(),
+                _ => format!("run-dialog-choice-{}", choice as usize),
+            })
             .relative()
             .cursor_pointer()
             .justify_between()

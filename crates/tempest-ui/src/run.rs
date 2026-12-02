@@ -155,12 +155,16 @@ impl Foundation {
         let Some(root) = self.canonical_file_operation_root.as_deref() else {
             return Some(Invalid::WorkingDirectory);
         };
-        validity(entry, &self.run_config_packages, root)
-            .err()
-            .or_else(|| {
-                matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
-                    .then_some(Invalid::WorkingDirectory)
+        validity(entry, &self.run_config_packages, root, |name| {
+            self.run_configs.saved.iter().any(|entry| {
+                entry.name == name && !matches!(entry.target, Target::JavaScriptDebug(_))
             })
+        })
+        .err()
+        .or_else(|| {
+            matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
+                .then_some(Invalid::WorkingDirectory)
+        })
     }
 
     pub(crate) fn recheck_run_selection(&mut self) {
@@ -193,6 +197,7 @@ impl Foundation {
         }
         if let Some(entry) = self.run_configs.selected().cloned() {
             if matches!(entry.target, Target::JavaScriptDebug(_)) {
+                self.clear_menu(cx);
                 self.debug_selected(window, cx);
                 return;
             }

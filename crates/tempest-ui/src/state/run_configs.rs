@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
-use tempest_run::{Package, RunConfiguration, Target};
+use tempest_run::{BrowserDebug, DebugRequest, Package, RunConfiguration, Target};
 
 use super::label::single_line;
 
@@ -115,6 +115,9 @@ pub enum Invalid {
     Script,
     Command,
     WorkingDirectory,
+    Url,
+    Port,
+    BeforeLaunch,
 }
 
 impl Invalid {
@@ -126,6 +129,9 @@ impl Invalid {
             Self::Script => "Select a script from this package",
             Self::Command => "Command line is required",
             Self::WorkingDirectory => "Enter a working directory inside the project",
+            Self::Url => BrowserDebug::URL_ERROR,
+            Self::Port => BrowserDebug::PORT_ERROR,
+            Self::BeforeLaunch => "Select a Script or Command configuration",
         }
     }
 }
@@ -134,6 +140,7 @@ pub fn validity(
     entry: &RunConfiguration,
     packages: &[Package],
     root: &Path,
+    before_launch_exists: impl FnOnce(&str) -> bool,
 ) -> Result<(), Invalid> {
     if entry.name.trim().is_empty() || entry.name != single_line(&entry.name) {
         return Err(Invalid::Name);
@@ -159,7 +166,24 @@ pub fn validity(
             }
             contained(root, cwd).ok_or(Invalid::WorkingDirectory)?;
         }
-        Target::JavaScriptDebug(_) => {}
+        Target::JavaScriptDebug(debug) => {
+            if debug
+                .before_launch
+                .as_deref()
+                .is_some_and(|name| !before_launch_exists(name))
+            {
+                return Err(Invalid::BeforeLaunch);
+            }
+            if match debug.url.as_deref() {
+                Some(url) => BrowserDebug::url_authority(url).is_none(),
+                None => debug.request == DebugRequest::Launch && debug.before_launch.is_none(),
+            } {
+                return Err(Invalid::Url);
+            }
+            if debug.request == (DebugRequest::Attach { port: 0 }) {
+                return Err(Invalid::Port);
+            }
+        }
     }
     Ok(())
 }
@@ -199,7 +223,10 @@ mod tests {
             name: None,
             scripts: vec![],
         };
-        assert_eq!(validity(&entry, &[package], root), Err(Invalid::Script));
+        assert_eq!(
+            validity(&entry, &[package], root, |_| false),
+            Err(Invalid::Script)
+        );
     }
 
     #[test]
@@ -212,7 +239,10 @@ mod tests {
                 cwd: root.into(),
             },
         };
-        assert_eq!(validity(&entry, &[], root), Err(Invalid::Command));
+        assert_eq!(
+            validity(&entry, &[], root, |_| false),
+            Err(Invalid::Command)
+        );
     }
 
     #[cfg(unix)]
@@ -230,7 +260,10 @@ mod tests {
                 cwd,
             },
         };
-        assert_eq!(validity(&entry, &[], &root), Err(Invalid::WorkingDirectory));
+        assert_eq!(
+            validity(&entry, &[], &root, |_| false),
+            Err(Invalid::WorkingDirectory)
+        );
     }
 
     #[test]
