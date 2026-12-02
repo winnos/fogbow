@@ -49,12 +49,14 @@ pub struct Options<'a> {
     pub kind: Kind,
     pub destination: Option<&'a str>,
     pub types: &'a HashMap<usize, String>,
+    pub trusted: bool,
 }
 
 #[derive(Debug)]
 pub struct Extraction {
     pub props: Vec<Prop>,
     syntax: react::Extraction,
+    tree: TreeSnapshot,
     occupied: HashSet<String>,
     typescript: bool,
     dependencies: file::Dependencies,
@@ -177,6 +179,7 @@ impl Extraction {
             props,
             dependencies: file::Dependencies::read(tree, before, &syntax),
             syntax,
+            tree: tree.clone(),
             occupied,
             typescript: path.extension().is_some_and(|ext| ext == "tsx"),
         })
@@ -228,6 +231,7 @@ impl Extraction {
             kind,
             destination,
             types,
+            trusted,
         } = options;
         self.validate_name(name)?;
         let before = sources
@@ -277,7 +281,29 @@ impl Extraction {
             Change::new(self.syntax.selection.range.clone(), replacement),
         ];
         if !creates.is_empty() {
-            changes.extend_from_slice(self.dependencies.source_import_removals());
+            let compiler = tempest_resolve::compiler_options(root, path, trusted);
+            let automatic = compiler.jsx.as_deref().is_some_and(|jsx| {
+                jsx.eq_ignore_ascii_case("react-jsx") || jsx.eq_ignore_ascii_case("react-jsxdev")
+            });
+            // The replacement component tag still uses the project's JSX factories.
+            let keep_bindings = if automatic {
+                Vec::new()
+            } else {
+                [
+                    Some(compiler.jsx_factory.as_deref().unwrap_or("React")),
+                    compiler.jsx_fragment_factory.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|factory| factory.split('.').next().unwrap().trim())
+                .collect()
+            };
+            changes.extend(react::moved_import_removals(
+                &self.tree,
+                before,
+                &self.syntax,
+                &keep_bindings,
+            ));
         }
         let mut plan = resolve_byte_files_with(
             [(path.to_owned(), Some(version))],

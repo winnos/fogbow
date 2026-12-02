@@ -515,6 +515,7 @@ impl Foundation {
         let session = self.refactor_gen.extract_component.take().unwrap();
         let destination = session.separate.then(|| session.path_text());
         let sources = self.refactor_sources();
+        let trusted = self.server_trust() == Some(true);
         self.close_popup(window, cx);
         let generation = self.popup_generation;
         let target = session.target.clone();
@@ -527,6 +528,7 @@ impl Foundation {
                     kind: session.kind,
                     destination: destination.as_deref(),
                     types: &session.types,
+                    trusted,
                 },
                 &sources,
                 &session.root,

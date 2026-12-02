@@ -232,6 +232,7 @@ pub fn moved_import_removals(
     tree: &TreeSnapshot,
     buffer: &Buffer,
     extraction: &Extraction,
+    keep_bindings: &[&str],
 ) -> Vec<Change> {
     use std::collections::HashSet;
 
@@ -280,7 +281,8 @@ pub fn moved_import_removals(
         let range = local.byte_range();
         moved.contains(&range) && !kept.contains(&range) && {
             let name = text(buffer, local);
-            !jsdoc_names.contains(&name)
+            !keep_bindings.contains(&name.as_str())
+                && !jsdoc_names.contains(&name)
                 && crate::top_level::local_export(tree, buffer, &name).is_none()
         }
     };

@@ -18,7 +18,7 @@ pub struct SyntaxState {
 }
 
 /// An immutable published tree. Its parser remains owned by the background job.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct TreeSnapshot(pub(crate) Tree, pub(crate) RegionCache);
 
 impl TreeSnapshot {

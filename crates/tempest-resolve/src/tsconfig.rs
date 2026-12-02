@@ -23,9 +23,12 @@ pub(crate) struct Options {
     coverage: Coverage,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompilerOptions {
     pub no_implicit_override: Option<bool>,
+    pub jsx: Option<String>,
+    pub jsx_factory: Option<String>,
+    pub jsx_fragment_factory: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -142,6 +145,15 @@ impl Options {
             .compiler
             .no_implicit_override
             .or(self.compiler.no_implicit_override);
+        self.compiler.jsx = other.compiler.jsx.or(self.compiler.jsx.take());
+        self.compiler.jsx_factory = other
+            .compiler
+            .jsx_factory
+            .or(self.compiler.jsx_factory.take());
+        self.compiler.jsx_fragment_factory = other
+            .compiler
+            .jsx_fragment_factory
+            .or(self.compiler.jsx_fragment_factory.take());
         self.coverage.files = other.coverage.files.or(self.coverage.files.take());
         self.coverage.include = other.coverage.include.or(self.coverage.include.take());
         self.coverage.exclude = other.coverage.exclude.or(self.coverage.exclude.take());
@@ -433,11 +445,19 @@ impl Loader<'_> {
                     _ => None,
                 })
             };
+            let text = |name| {
+                compiler
+                    .get_string(name)
+                    .map(|entry| entry.value.to_string())
+            };
             options.overlay(Options {
                 paths,
                 base_url,
                 compiler: CompilerOptions {
                     no_implicit_override: boolean("noImplicitOverride"),
+                    jsx: text("jsx"),
+                    jsx_factory: text("jsxFactory"),
+                    jsx_fragment_factory: text("jsxFragmentFactory"),
                 },
                 coverage: Coverage::default(),
             });

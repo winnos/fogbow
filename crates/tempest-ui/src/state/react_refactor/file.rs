@@ -9,7 +9,7 @@ use tempest_syntax::{
     scope::{Binding, free_type_identifiers},
     top_level::static_imports,
 };
-use tempest_text::{Buffer, Change};
+use tempest_text::Buffer;
 
 use crate::state::move_symbol::{Excludes, validate_new_path};
 
@@ -22,7 +22,6 @@ pub(super) struct Dependencies {
     local_type: Option<String>,
     relative_extension: Option<String>,
     selection_imports: Vec<(std::ops::Range<usize>, String)>,
-    source_import_removals: Vec<Change>,
 }
 
 impl Dependencies {
@@ -84,7 +83,6 @@ impl Dependencies {
             local_type,
             relative_extension,
             selection_imports,
-            source_import_removals: react::moved_import_removals(tree, before, syntax),
         }
     }
 
@@ -185,10 +183,6 @@ impl Dependencies {
                     .map(|specifier| (range.clone(), quoted(&specifier)))
             })
             .collect()
-    }
-
-    pub(super) fn source_import_removals(&self) -> &[Change] {
-        &self.source_import_removals
     }
 
     pub(super) fn import_path(&self, from: &Path, to: &Path) -> Result<String, String> {
@@ -325,7 +319,99 @@ fn module_path(from: &Path, to: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{
+        documents::Documents,
+        react_refactor::{Kind, Options},
+        refactor::{Application, Sources},
+    };
+    use tempest_project::open_file;
     use tempest_syntax::{SyntaxState, language_for_path};
+
+    #[test]
+    fn separate_extraction_keeps_factories_used_implicitly_by_source_jsx() {
+        let selected = "<React.Fragment><b /></React.Fragment>";
+        let text = format!(
+            "import * as React from 'react';\nexport function View() {{ return <div>{selected}</div>; }}"
+        );
+        for (config, keep_react) in [
+            (Some(r#"{"compilerOptions":{"jsx":"react"}}"#), true),
+            (None, true),
+            (Some("{"), true),
+            (Some(r#"{"compilerOptions":{"jsx":"react-jsx"}}"#), false),
+            (Some(r#"{"compilerOptions":{"jsx":"react-jsxdev"}}"#), false),
+        ] {
+            let actual = extract_separately(&text, selected, config);
+            assert!(actual.contains("<Part"), "{actual}");
+            assert_eq!(
+                actual.contains("import * as React from 'react';"),
+                keep_react,
+                "{config:?}: {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn separate_extraction_keeps_configured_factory_and_fragment_bindings() {
+        let selected = "<Group><Fragments.Widget />{h}</Group>";
+        let text = format!(
+            "import {{ h, Group }} from './ui';\nimport * as Fragments from './fragment';\n\
+             export function View() {{ return <>{selected}</>; }}"
+        );
+        let actual = extract_separately(
+            &text,
+            selected,
+            Some(
+                r#"{"compilerOptions":{"jsx":"react","jsxFactory":"h","jsxFragmentFactory":"Fragments.make"}}"#,
+            ),
+        );
+        assert!(actual.contains("import { h"), "{actual}");
+        assert!(actual.contains("import * as Fragments"), "{actual}");
+        assert!(!actual.contains("Group"), "{actual}");
+    }
+
+    fn extract_separately(text: &str, selected: &str, config: Option<&str>) -> String {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let source = root.join("view.tsx");
+        std::fs::write(&source, text).unwrap();
+        if let Some(config) = config {
+            std::fs::write(root.join("tsconfig.json"), config).unwrap();
+        }
+        let mut documents = Documents::default();
+        let id = documents.request_open(source.clone(), None).unwrap().id;
+        documents.complete_open(id, Ok(open_file(&source).unwrap()));
+        let doc = documents.get(id).unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let tree = SyntaxState::new(language_for_path(&source).unwrap(), buffer)
+            .unwrap()
+            .snapshot();
+        let start = text.find(selected).unwrap();
+        let extraction =
+            Extraction::prepare(&source, &tree, buffer, start..start + selected.len()).unwrap();
+        let plan = extraction
+            .plan(
+                &source,
+                doc.version,
+                Options {
+                    name: "Part",
+                    kind: Kind::Functional,
+                    destination: Some("Part.tsx"),
+                    types: &HashMap::new(),
+                    trusted: true,
+                },
+                &Sources::capture(&documents, |_| None),
+                &root,
+            )
+            .unwrap();
+        let _history = Application::apply(plan, &mut documents, std::time::Duration::ZERO).unwrap();
+        documents
+            .get(id)
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize()
+    }
 
     #[test]
     fn moved_bindings_keep_aliases_and_module_endings() {
