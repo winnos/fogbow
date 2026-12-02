@@ -191,6 +191,8 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
         GitScene::Annotate | GitScene::AnnotateHover => {
             tempest_ui::prepare_git_annotate_fixture(directory)
         }
+        GitScene::InlineAuthor => tempest_ui::prepare_git_annotate_fixture(directory),
+        GitScene::VersionControlSettings => Ok(directory.to_owned()),
     }
 }
 

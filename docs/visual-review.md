@@ -1799,3 +1799,12 @@ Re-capture the full non-perf scene set in both Squall themes with
 | `git-annotate-hover` | Squall Light | The card shows the short commit ID, author, date, subject and full message. | pending-manager |
 
 The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as the last Git row.
+
+### Inline author and Version Control settings
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-inline-author` | Squall Dark | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
+| `git-inline-author` | Squall Light | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
+| `settings-version-control` | Squall Dark | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
+| `settings-version-control` | Squall Light | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |

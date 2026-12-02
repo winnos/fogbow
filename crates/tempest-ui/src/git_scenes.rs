@@ -84,6 +84,11 @@ impl Foundation {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
+            GitScene::InlineAuthor => {
+                self.open_project(fixture.to_owned(), cx);
+                self.begin_folder_trust(trust_directory.to_owned(), cx);
+            }
+            GitScene::VersionControlSettings => {}
         }
     }
 
@@ -94,6 +99,16 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind == GitScene::VersionControlSettings {
+            if self.settings_dialog.is_none() {
+                self.open_settings_dialog(
+                    crate::state::settings_dialog::Page::VersionControl,
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
         if matches!(
             kind,
             GitScene::CloneDialog | GitScene::CloneProgress | GitScene::CloneInvalid
@@ -144,6 +159,17 @@ impl Foundation {
         }
         if matches!(kind, GitScene::Annotate | GitScene::AnnotateHover) {
             self.advance_annotate_scene(kind, fixture, cx);
+            return;
+        }
+        if kind == GitScene::InlineAuthor {
+            if !self.settings.git_annotate_inline_author {
+                self.settings.git_annotate_inline_author = true;
+                cx.notify();
+            }
+            let path = fixture.join("src/cache.ts");
+            if self.documents.active().is_none_or(|doc| doc.path != path) {
+                self.open_document(path, cx);
+            }
             return;
         }
         if kind == GitScene::SyncProgress {
@@ -445,6 +471,15 @@ impl Foundation {
             GitScene::StashDropConfirm => self.stash_list_scene_ready()
                 && self.dialog.as_ref().is_some_and(Dialog::is_stash_drop),
             GitScene::Annotate | GitScene::AnnotateHover => self.annotations_scene_ready(kind),
+            GitScene::InlineAuthor => self.documents.active().is_some_and(|doc| {
+                doc.annotate.read.is_none()
+                    && doc.buffer.as_ref().is_some_and(|buffer| {
+                        self.inline_author_hint(doc.id, buffer, doc.version, &doc.selections).is_some()
+                    })
+            }),
+            GitScene::VersionControlSettings => self.settings_dialog.as_ref().is_some_and(|dialog| {
+                dialog.page == crate::state::settings_dialog::Page::VersionControl
+            }),
         }
     }
 

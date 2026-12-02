@@ -2540,6 +2540,7 @@ impl Element for EditorElement {
                                 }
                             }
                         }
+                        self.paint_inline_author(layout, text_bounds, a, window, cx);
                         if self.focused && self.caret_visible {
                             let virtual_carets = column::VirtualCarets::new(
                                 column::block_for_element(self, cx),

@@ -67,15 +67,24 @@ impl Foundation {
         let head = repo.head.oid.clone();
         let session_repo = Arc::clone(&session.repo);
         let active = self.documents.active;
+        let inline = self.settings.git_annotate_inline_author;
         let mut requests = Vec::new();
         for doc in &mut self.documents.tabs {
-            if !doc.annotate.on {
+            if !(doc.annotate.on || (inline && Some(doc.id) == active)) {
+                if doc.annotate.source.is_some() {
+                    let generation = doc.annotate.generation;
+                    doc.annotate = Default::default();
+                    doc.annotate.generation = generation;
+                }
                 continue;
             }
             let allowed = crate::analysis::document_allows(Passive::GitBlame, doc);
             let Some(path) = doc.key().map(|key| key.path().to_owned()) else {
                 continue;
             };
+            if !doc.annotate.on && !path.starts_with(session_repo.worktree()) {
+                continue;
+            }
             let Some(buffer) = doc.buffer.as_ref() else {
                 continue;
             };
@@ -200,6 +209,34 @@ impl Foundation {
         self.apply_log_filters(Default::default(), cx);
         self.show_git_tab(Tab::Log, window, cx);
         self.select_git_log_commit(oid, cx);
+    }
+
+    pub(crate) fn inline_author_hint(
+        &self,
+        id: DocumentId,
+        buffer: &Buffer,
+        version: u64,
+        selections: &SelectionSet,
+    ) -> Option<(usize, String)> {
+        if !self.settings.git_annotate_inline_author
+            || !matches!(self.git.state.repo, Repo::Ready(_))
+        {
+            return None;
+        }
+        let doc = self.documents.active().filter(|doc| doc.id == id)?;
+        let annotations = doc.annotate.ready()?;
+        let line = buffer.byte_to_line(selections.selections[0].head);
+        let text = annotate::inline_hint(
+            annotations,
+            line,
+            version,
+            selections
+                .selections
+                .iter()
+                .any(|selection| !selection.is_empty()),
+            self.power_save(),
+        )?;
+        Some((line, text))
     }
 
     pub(crate) fn hover_annotation(
@@ -383,6 +420,73 @@ pub(super) fn anchor(rect: Bounds<Pixels>) -> Rect {
 }
 
 impl EditorElement {
+    pub(super) fn paint_inline_author(
+        &self,
+        layout: &Layout,
+        text_bounds: Bounds<Pixels>,
+        a: &ThemeAdapter,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !self.primary || self.usages.preview.is_some() || self.marked.is_some() {
+            return;
+        }
+        let Some((line, text)) = self.owner.read(cx).inline_author_hint(
+            self.document,
+            &self.buffer,
+            self.version.0,
+            &self.selections,
+        ) else {
+            return;
+        };
+        let Some(row) = layout
+            .rows
+            .iter()
+            .find(|row| row.index == line && row.ends_line)
+        else {
+            return;
+        };
+        let right = if let Some(header) = &row.header {
+            f32::from(header.placeholder.right())
+        } else {
+            let Some(part) = row.parts.last().filter(|part| part.source.end == row.len) else {
+                return;
+            };
+            row.inlays
+                .last()
+                .map_or(0., inlays::Pill::right)
+                .max(part.x + f32::from(part.text.width()))
+        };
+        let v = self.viewport.borrow();
+        let origin = text_bounds.origin
+            + point(
+                length(right - v.x),
+                length(layout.top + row.display as f32 * layout.line_height - v.y),
+            );
+        if origin.x >= text_bounds.right() {
+            return;
+        }
+        use crate::state::inlay_hints::{Bias, Hint};
+        let hint = Hint {
+            byte: row.start + row.len,
+            label: text.into(),
+            kind: tempest_lsp::inlay_hints::Kind::Other,
+            bias: Bias::Before,
+            pad_left: true,
+            pad_right: false,
+        };
+        inlays::paint(
+            &[inlays::Pill::new(&hint, hint.byte, 0., a, window, false)],
+            origin,
+            layout.line_height,
+            a,
+            window,
+            cx,
+        );
+        #[cfg(test)]
+        crate::annotate_tests::observe_inline_author(line, &hint.label);
+    }
+
     pub(super) fn paint_annotations(
         &self,
         strip: Bounds<Pixels>,

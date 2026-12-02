@@ -110,12 +110,11 @@ impl AnnotateState {
     }
 
     pub(crate) fn wants_blame(&self, source: &Source, allowed: bool) -> bool {
-        self.on
-            && (self.explicit || (allowed && (self.retry || self.source.as_ref() != Some(source))))
+        self.explicit || (allowed && (self.retry || self.source.as_ref() != Some(source)))
     }
 
     pub(crate) fn edited(&mut self, records: &[AppliedTransaction], version: u64) {
-        if !self.on {
+        if self.source.is_none() {
             return;
         }
         self.clear_hover();
@@ -131,7 +130,7 @@ impl AnnotateState {
     }
 
     pub(crate) fn adopt(&mut self, live_version: u64, rows: Annotations) -> bool {
-        if !self.on || rows.version != live_version {
+        if rows.version != live_version {
             return false;
         }
         self.lane = Lane::Ready(Rc::new(rows));
@@ -220,6 +219,25 @@ pub fn row_text(commit: &BlameCommit, author_chars: usize) -> String {
     format!("{} {}{ellipsis}", date(commit), &author[..author_end])
 }
 
+pub fn inline_hint(
+    annotations: &Annotations,
+    line: usize,
+    version: u64,
+    has_selection: bool,
+    power_save: bool,
+) -> Option<String> {
+    if has_selection || power_save || annotations.version != version {
+        return None;
+    }
+    let (commit, _) = annotations.commit(line)?;
+    if commit.uncommitted {
+        return None;
+    }
+    let author = super::label::single_line(&commit.author_name);
+    let subject = super::label::single_line(&commit.summary);
+    Some(format!("{author} · {} · {subject}", date(commit)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +316,45 @@ mod tests {
         carry_rows(&mut lines, &[record]);
         assert_eq!(buffer.to_string(), "fine\nthird");
         assert_eq!(lines, [UNCOMMITTED, 3]);
+    }
+
+    fn inline_rows() -> Annotations {
+        Annotations {
+            version: 4,
+            lines: vec![0, 1, UNCOMMITTED],
+            commits: vec![
+                BlameCommit {
+                    author_name: "An Nguyen".into(),
+                    author_tz: "+0700".into(),
+                    summary: "Configure the cache".into(),
+                    ..Default::default()
+                },
+                BlameCommit {
+                    uncommitted: true,
+                    ..Default::default()
+                },
+            ],
+            ages: vec![1, 0],
+        }
+    }
+
+    #[test]
+    fn the_inline_hint_shows_on_the_caret_line_only_without_a_selection() {
+        let rows = inline_rows();
+        assert_eq!(
+            inline_hint(&rows, 0, 4, false, false).as_deref(),
+            Some("An Nguyen · 1970-01-01 · Configure the cache")
+        );
+        assert!(inline_hint(&rows, 0, 4, true, false).is_none());
+        assert!(inline_hint(&rows, 3, 4, false, false).is_none());
+    }
+
+    #[test]
+    fn the_inline_hint_is_hidden_in_power_save_on_uncommitted_lines_and_when_blame_is_stale() {
+        let rows = inline_rows();
+        assert!(inline_hint(&rows, 0, 4, false, true).is_none());
+        assert!(inline_hint(&rows, 1, 4, false, false).is_none());
+        assert!(inline_hint(&rows, 2, 4, false, false).is_none());
+        assert!(inline_hint(&rows, 0, 5, false, false).is_none());
     }
 }

@@ -85,6 +85,7 @@ use their defaults. For example:
 | `codeStyle.spaceInsideBrackets` | `false` | Boolean. Add spaces inside nonempty brackets. |
 | `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
+| `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

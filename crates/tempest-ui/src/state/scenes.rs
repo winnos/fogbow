@@ -139,6 +139,8 @@ pub enum GitScene {
     StashDropConfirm,
     Annotate,
     AnnotateHover,
+    InlineAuthor,
+    VersionControlSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3380,6 +3382,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::AnnotateHover)],
     },
+    Scene {
+        name: "git-inline-author",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::InlineAuthor)],
+    },
+    Scene {
+        name: "settings-version-control",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::VersionControlSettings)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4219,6 +4233,20 @@ fn annotate_scenes_are_registered() {
     for (name, kind) in [
         ("git-annotate", GitScene::Annotate),
         ("git-annotate-hover", GitScene::AnnotateHover),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn inline_author_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-inline-author", GitScene::InlineAuthor),
+        ("settings-version-control", GitScene::VersionControlSettings),
     ] {
         let scene = find(name).unwrap();
         assert!(!scene.tree_required);

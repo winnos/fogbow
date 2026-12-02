@@ -25,7 +25,7 @@ pub(super) struct Pill {
 }
 
 impl Pill {
-    fn new(
+    pub(super) fn new(
         hint: &Hint,
         anchor: usize,
         x: f32,
@@ -78,7 +78,7 @@ impl Pill {
         f32::from(self.label.width()) + 2. * self.pad
     }
 
-    fn right(&self) -> f32 {
+    pub(super) fn right(&self) -> f32 {
         self.x + self.left_gap + self.fill_width() + self.right_gap
     }
 }

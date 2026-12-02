@@ -29,6 +29,7 @@ struct Paint {
     bounds: Option<(Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>, GutterLanes)>,
     gutter: BTreeMap<usize, Gutter>,
     cells: Vec<(usize, Bounds<Pixels>, bool, bool)>,
+    inline_author: Vec<(usize, String)>,
 }
 
 thread_local! {
@@ -66,6 +67,14 @@ pub(crate) fn observe_cell(line: usize, bounds: Bounds<Pixels>, sticky: bool, co
     PAINT.with_borrow_mut(|observed| {
         if let Some(observed) = observed {
             observed.cells.push((line, bounds, sticky, continuation));
+        }
+    });
+}
+
+pub(crate) fn observe_inline_author(line: usize, text: &str) {
+    PAINT.with_borrow_mut(|observed| {
+        if let Some(observed) = observed {
+            observed.inline_author.push((line, text.to_owned()));
         }
     });
 }
@@ -679,6 +688,126 @@ fn the_annotate_scenes_reach_ready(cx: &mut TestAppContext) {
                 assert!(work.visual.debug_bounds("annotate-hover").is_some());
             }
             work.toggle();
+        }
+    }
+}
+
+#[gpui::test]
+fn opening_a_file_runs_no_blame_while_the_setting_is_off(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("cache.ts", "export {};\n");
+    let mut work = Workbench::new(&fixture, cx);
+    work.update(|view, _, _| view.git.before_blame = Some(Box::new(|| {})));
+    work.open(&fixture.root.join("cache.ts"));
+    work.read(|view| {
+        assert!(view.git.before_blame.is_some());
+        let state = &view.documents.active().unwrap().annotate;
+        assert!(state.read.is_none());
+        assert!(state.ready().is_none());
+    });
+    assert!(work.paint().inline_author.is_empty());
+}
+
+#[gpui::test]
+fn the_setting_runs_blame_for_the_active_file_but_not_in_power_save(cx: &mut TestAppContext) {
+    let (fixture, mut work) = opened(cx, "// Cache\nexport {};\n");
+    fixture.commit_file("retry.ts", "export {};\n");
+    work.status();
+    work.update(|view, _, cx| {
+        view.set_power_save(true, cx);
+        view.git.before_blame = Some(Box::new(|| {}));
+        let mut settings = view.settings.clone();
+        settings.git_annotate_inline_author = true;
+        view.apply_settings(Ok(settings), cx);
+    });
+    assert!(work.paint().inline_author.is_empty());
+    work.read(|view| assert!(view.git.before_blame.is_some()));
+
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    work.paint();
+    let paint = work.paint();
+    assert!(paint.cells.is_empty());
+    assert_eq!(
+        paint.inline_author,
+        [(0, "Tempest Test · 2025-01-01 · cache.ts".into())]
+    );
+    work.read(|view| assert!(view.git.before_blame.is_none()));
+
+    work.visual.simulate_keystrokes("down");
+    assert_eq!(work.paint().inline_author[0].0, 1);
+    work.visual.simulate_keystrokes("shift-right");
+    assert!(work.paint().inline_author.is_empty());
+
+    work.open(&fixture.root.join("retry.ts"));
+    assert_eq!(
+        work.paint().inline_author,
+        [(0, "Tempest Test · 2025-01-01 · retry.ts".into())]
+    );
+    work.read(|view| {
+        let previous = view
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.path.ends_with("cache.ts"))
+            .unwrap();
+        assert!(previous.annotate.read.is_none());
+        assert!(previous.annotate.ready().is_none());
+    });
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    assert!(work.paint().inline_author.is_empty());
+}
+
+#[gpui::test]
+fn the_inline_author_and_settings_scenes_reach_ready(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let root = crate::prepare_git_annotate_fixture(directory.path()).unwrap();
+    fixture.trust(&root);
+    let mut work = Workbench::new(&fixture, cx);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        work.visual
+            .update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        for kind in [GitScene::VersionControlSettings, GitScene::InlineAuthor] {
+            work.update(|view, window, cx| {
+                view.lsp_environment.path = fixture.path_env.clone();
+                view.arrange_git_scene(kind, &root, &fixture.support, window, cx);
+            });
+            work.visual.run_until_parked();
+            work.status();
+            for _ in 0..12 {
+                work.update(|view, window, cx| view.advance_git_scene(kind, &root, window, cx));
+                work.paint();
+                if work.read(|view| view.git_scene_ready(kind)) {
+                    break;
+                }
+            }
+            assert!(
+                work.read(|view| view.git_scene_ready(kind)),
+                "{kind:?} in {appearance:?}"
+            );
+            match kind {
+                GitScene::VersionControlSettings => {
+                    assert!(
+                        work.visual
+                            .debug_bounds("settings-version-control-page")
+                            .is_some()
+                    );
+                    work.visual.simulate_keystrokes("escape");
+                }
+                GitScene::InlineAuthor => {
+                    assert!(work.read(|view| view.active_syntax_ready()));
+                    let paint = work.paint();
+                    assert!(paint.cells.is_empty());
+                    assert_eq!(
+                        paint.inline_author,
+                        [(
+                            0,
+                            "An Nguyen · 2024-01-15 · Configure cache capacity".into()
+                        )]
+                    );
+                }
+                _ => unreachable!(),
+            }
         }
     }
 }

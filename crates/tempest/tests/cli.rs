@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let inline_author_scenes = b"git-inline-author\nsettings-version-control\n";
+    assert!(output.stdout.ends_with(inline_author_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - inline_author_scenes.len());
+
     let annotate_scenes = b"git-annotate\ngit-annotate-hover\n";
     assert!(output.stdout.ends_with(annotate_scenes));
     output
