@@ -281,9 +281,10 @@ pub async fn inherited_methods(
         .iter()
         .map(|parameter| parameter.name.text.clone())
         .collect::<Vec<_>>();
-    let context = dependencies::Context {
+    let mut context = dependencies::Context {
         derived: &derived,
         type_parameters: type_parameters.iter().map(String::as_str).collect(),
+        nonrelative_bases: HashMap::new(),
     };
     let import_at = tempest_syntax::top_level::import_insertion(&derived.tree, &derived.buffer);
     let mut seen_names = root
@@ -322,6 +323,7 @@ pub async fn inherited_methods(
                     })
                     .collect::<Vec<_>>();
                 for base in bases {
+                    context.record_base_import(&parent.base.source, heritage, &base.source);
                     if visited.insert((base.source.path.clone(), base.shape.range.start)) {
                         let mut substitutions = Substitutions::new();
                         for (index, parameter) in base.shape.type_parameters.iter().enumerate() {

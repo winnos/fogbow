@@ -99,7 +99,9 @@ fn with_typescript_named_project(
     let path = root.join(name);
     fs::write(&path, source).unwrap();
     for (name, contents) in additional_files {
-        fs::write(root.join(name), contents).unwrap();
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
     }
     with_started_typescript(fixture, &root, &path, "typescript", exercise);
 }
@@ -240,6 +242,74 @@ fn override_disables_a_default_shadowed_in_the_derived_module() {
                 .reason
                 .as_deref()
                 .is_some_and(|reason| reason.contains("fallback"))
+        );
+    });
+}
+
+#[test]
+fn override_imports_library_signature_types_from_the_existing_package_specifier() {
+    const CHILD: &str = "import { LitElement } from 'lit';\nclass Child extends LitElement {}";
+    let library = [
+        (
+            "node_modules/lit/package.json",
+            r#"{"name":"lit","types":"index.d.ts"}"#,
+        ),
+        (
+            "node_modules/lit/index.d.ts",
+            "export { LitElement, PropertyValues } from '@lit/reactive-element';",
+        ),
+        (
+            "node_modules/@lit/reactive-element/package.json",
+            r#"{"name":"@lit/reactive-element","types":"development/reactive-element.d.ts"}"#,
+        ),
+        (
+            "node_modules/@lit/reactive-element/development/reactive-element.d.ts",
+            "export type PropertyValues = Map<string, unknown>;\nexport declare class LitElement { updated(changed: PropertyValues): void; }",
+        ),
+    ];
+    with_typescript_project(CHILD, &library, false, async |client, documents| {
+        let doc = documents.active().unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let source = Arc::new(Source::parse(doc.path.clone(), buffer.snapshot()).unwrap());
+        let shape = source.declaration(CHILD.find("Child").unwrap()).unwrap();
+        let methods = inherited_methods(
+            Base {
+                source,
+                shape: shape.clone(),
+            },
+            true,
+            false,
+            async |source, heritage| {
+                let Answer::Definitions(definitions) =
+                    client.request(definition_query(source, heritage)).await?
+                else {
+                    panic!("Expected definitions");
+                };
+                Ok(read_definitions(definitions, &HashMap::new()))
+            },
+        )
+        .await
+        .unwrap();
+        let mut output = buffer.snapshot();
+        let mut selections = doc.selections.clone();
+        generate_overrides(
+            buffer,
+            &selections,
+            &shape,
+            tempest_ui::state::documents::Indentation {
+                size: 4,
+                tab_width: 4,
+                insert_spaces: true,
+            },
+            &methods,
+        )
+        .unwrap()
+        .apply(&mut output, &mut selections)
+        .unwrap();
+        let text = output.serialize();
+        assert!(
+            text.contains("import type { PropertyValues } from \"lit\";"),
+            "{text}"
         );
     });
 }

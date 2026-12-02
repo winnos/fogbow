@@ -88,9 +88,31 @@ impl Source {
 pub(super) struct Context<'a> {
     pub derived: &'a Source,
     pub type_parameters: Vec<&'a str>,
+    pub nonrelative_bases: HashMap<PathBuf, Option<String>>,
 }
 
 impl Context<'_> {
+    pub fn record_base_import(
+        &mut self,
+        parent: &Source,
+        heritage: &tempest_syntax::class_shape::Heritage,
+        base: &Source,
+    ) {
+        let expression = parent.text(heritage.expression.clone());
+        let local = expression.split('.').next().unwrap_or_default().trim();
+        if let Some(ModuleBinding::Import(import)) = parent.bindings().get(local)
+            && !matches!(
+                Path::new(&import.specifier).components().next(),
+                Some(std::path::Component::CurDir | std::path::Component::ParentDir)
+            )
+        {
+            let existing = self.nonrelative_bases.entry(base.path.clone()).or_default();
+            if parent.path == self.derived.path {
+                *existing = Some(import.specifier.clone());
+            }
+        }
+    }
+
     pub fn type_imports(
         &self,
         source: &Source,
@@ -215,7 +237,8 @@ impl Context<'_> {
         if value && type_only {
             return Err(unavailable());
         }
-        let specifier = module_specifier(self.derived, source)
+        let specifier = self
+            .module_specifier(source)
             .ok_or_else(|| format!("Cannot import {name} from the base module"))?;
         let list = if export == "default" {
             name.to_owned()
@@ -258,6 +281,13 @@ impl Context<'_> {
             _ => false,
         }
     }
+
+    fn module_specifier(&self, source: &Source) -> Option<String> {
+        if let Some(specifier) = self.nonrelative_bases.get(&source.path) {
+            return specifier.clone();
+        }
+        module_specifier(self.derived, source)
+    }
 }
 
 fn is_type_import(prefix: &str) -> bool {
@@ -270,6 +300,20 @@ fn module_specifier(derived: &Source, source: &Source) -> Option<String> {
         tempest_resolve::probe_relative(&derived.path, specifier).as_ref() == Some(&source.path)
     }) {
         return Some(existing.clone());
+    }
+    let package_root = |path: &Path| {
+        path.ancestors()
+            .skip(1)
+            .find(|directory| directory.join("package.json").is_file())
+            .map(Path::to_owned)
+    };
+    if source
+        .path
+        .components()
+        .any(|part| part.as_os_str() == "node_modules")
+        || package_root(&derived.path) != package_root(&source.path)
+    {
+        return None;
     }
     let from = derived.path.parent()?;
     let common = from
