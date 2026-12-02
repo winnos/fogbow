@@ -1076,6 +1076,7 @@ impl Foundation {
                             this.ensure_active_tab_visible();
                             this.sync_language_server(cx);
                             this.refresh_file_parent(&path, None, cx);
+                            this.invalidate_bookmarks_window_files();
                             if kept_dirty {
                                 this.file_operation_notice(
                                     "Item moved to Trash",

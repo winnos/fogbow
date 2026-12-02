@@ -26,6 +26,7 @@ pub(crate) enum Owned {
         grid: Box<crate::state::bookmark_picker::Grid>,
     },
     ShowBookmarks(Vec<tempest_bookmarks::Bookmark>),
+    BookmarkDescription(tempest_bookmarks::BookmarkId),
 }
 
 impl Foundation {
@@ -97,6 +98,9 @@ impl Foundation {
                 self.bookmark_mnemonic_key(&event.keystroke, window, cx)
             }
             Some(Owned::ShowBookmarks(_)) => self.show_bookmarks_key(&event.keystroke, window, cx),
+            Some(Owned::BookmarkDescription(id)) => {
+                self.bookmark_description_key(*id, key, window, cx)
+            }
             None => false,
         }
     }
@@ -134,6 +138,14 @@ impl Foundation {
                 Some(self.render_bookmark_mnemonic(grid, a, window, cx))
             }
             Owned::ShowBookmarks(_) => Some(self.render_show_bookmarks(a, window, cx)),
+            Owned::BookmarkDescription(_) => Some(self.render_line_popup(
+                "bookmark-description",
+                "Edit Bookmark Description",
+                "Description",
+                a,
+                window,
+                cx,
+            )),
         }
     }
 

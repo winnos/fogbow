@@ -488,6 +488,9 @@ impl Foundation {
         if crate::dock_panels::console_key(self, key, cx) {
             return true;
         }
+        if self.bookmarks_window_key(event, window, cx) {
+            return true;
+        }
         if key.key == "escape" && key.modifiers == Modifiers::default() {
             self.focus_editor(window, cx);
             window.notify_text_input_changed(&self.focus_handle);

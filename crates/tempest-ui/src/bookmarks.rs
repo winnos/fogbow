@@ -1,4 +1,7 @@
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use gpui::{Context, Div, Stateful, prelude::*};
 use tempest_bookmarks::{BookmarkError, BookmarkStore, Mnemonic, NewBookmark, Target};
@@ -21,10 +24,18 @@ pub(crate) fn register(
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
     el.when(
-        ActionId::ToggleBookmark.spec().enabled(context, true),
+        ActionId::ToggleBookmark.spec().enabled(context, true)
+            || (context.bookmark_file_target
+                && !context.dialog_open
+                && !context.popup_open
+                && !context.text_field_target),
         |el| {
             el.on_action(cx.listener(|this, _: &actions::ToggleBookmark, _, cx| {
-                this.toggle_line_bookmark(cx);
+                if let Some(path) = this.file_bookmark_target(cx) {
+                    this.toggle_file_bookmark(&path, cx);
+                } else {
+                    this.toggle_line_bookmark(cx);
+                }
             }))
         },
     )
@@ -33,6 +44,7 @@ pub(crate) fn register(
 impl Foundation {
     pub(crate) fn open_bookmarks(&mut self, root: &Path) {
         self.bookmark_discards.clear();
+        self.bookmarks_window = Default::default();
         self.bookmarks = self.config_directory.as_deref().and_then(|directory| {
             match BookmarkStore::open(directory, root) {
                 Ok(store) => Some(store),
@@ -43,6 +55,54 @@ impl Foundation {
             }
         });
         self.reconcile_open_bookmarks();
+    }
+
+    pub(crate) fn file_bookmark_target(&self, cx: &gpui::App) -> Option<PathBuf> {
+        self.bookmarks.as_ref()?;
+        if let Some(target) = &self.menu_target {
+            return (!target.folder
+                && !self
+                    .project
+                    .as_ref()?
+                    .read(cx)
+                    .is_ignored(&target.path, false))
+            .then(|| target.path.clone());
+        }
+        self.selected_tree_file(cx)
+    }
+
+    fn toggle_file_bookmark(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.menu_target.is_some() {
+            self.clear_menu(cx);
+        }
+        let Some(store) = &mut self.bookmarks else {
+            return;
+        };
+        let existing = store
+            .in_file(path)
+            .into_iter()
+            .find(|mark| mark.target == Target::File);
+        let result = match existing {
+            Some(mark) => store.remove(mark.id),
+            None => store
+                .add(NewBookmark {
+                    path,
+                    target: Target::File,
+                    text: None,
+                    mnemonic: None,
+                    description: "",
+                    replace: false,
+                })
+                .map(drop),
+        };
+        if let Err(error) = &result {
+            self.replace_dialog(Some(Dialog::notice(
+                "Could not toggle bookmark".into(),
+                error.to_string(),
+            )));
+        }
+        self.handle_bookmark_result(result);
+        cx.notify();
     }
 
     pub(crate) fn bookmark_target(&self) -> Option<DocumentId> {
@@ -294,7 +354,7 @@ impl Foundation {
         }
     }
 
-    fn handle_bookmark_result(&mut self, result: Result<(), BookmarkError>) {
+    pub(crate) fn handle_bookmark_result(&mut self, result: Result<(), BookmarkError>) {
         if let Err(error) = result {
             // A failed mutation adopts the persisted active set before returning this error.
             if matches!(error, BookmarkError::ActiveSetChanged) {

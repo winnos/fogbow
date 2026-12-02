@@ -319,6 +319,16 @@ impl Foundation {
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         let mut rows = crate::state::menu::tree_rows(request.folder, request.expanded);
+        if let Some(row) = rows
+            .last_mut()
+            .filter(|row| row.action == Some(ActionId::ToggleBookmark))
+        {
+            row.enabled = self.bookmarks.is_some()
+                && !self
+                    .project
+                    .as_ref()
+                    .is_some_and(|tree| tree.read(cx).is_ignored(&request.path, false));
+        }
         rows.extend(crate::state::history_run_menu::tree_extra(
             &context,
             file_name,

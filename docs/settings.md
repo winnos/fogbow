@@ -542,6 +542,7 @@ expanded when recent projects are available.
 | `JumpToBookmark7` | Jump to Bookmark 7 | `ctrl-7` | Built |
 | `JumpToBookmark8` | Jump to Bookmark 8 | `ctrl-8` | Built |
 | `JumpToBookmark9` | Jump to Bookmark 9 | `ctrl-9` | Built |
+| `Bookmarks` | Bookmarks | `cmd-2` | Built |
 
 <!-- /actions -->
 
@@ -999,3 +1000,9 @@ macOS can claim ⌃digit for **Switch to Desktop N**. To use that digit in
 Tempest, change the shortcut in **System Settings → Keyboard → Keyboard
 Shortcuts → Mission Control** or rebind the corresponding bookmark action in
 `keymap.json`.
+
+### Bookmarks tool window
+
+Press ⌘2 to open or focus Bookmarks. In the panel, Enter opens the selected
+bookmark, Delete removes it, and F2 or ⇧F6 edits the description. Escape
+returns focus to the editor. In the Project tree, F3 toggles a file bookmark.

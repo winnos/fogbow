@@ -213,3 +213,4 @@ pub mod vcs_operations;
 
 pub(crate) mod bookmark_picker;
 pub(crate) mod bookmarks;
+pub(crate) mod bookmarks_window;

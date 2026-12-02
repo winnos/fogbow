@@ -202,6 +202,7 @@ pub struct ActionContext {
     pub git_history_selection: bool,
     pub stash_dialog_text: bool,
     pub bookmarks_available: bool,
+    pub bookmark_file_target: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;

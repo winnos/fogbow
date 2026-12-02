@@ -1871,3 +1871,14 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `bookmarks-mnemonic-picker` | Squall Light | The grid shows keys 0–9 and A–Z. Used cells show relative locations, and A is selected. | pending-manager |
 | `bookmarks-popup` | Squall Dark | The list shows the 3 and A bookmarks with relative locations and descriptions. The current row has full-width selection. | pending-manager |
 | `bookmarks-popup` | Squall Light | The list shows the 3 and A bookmarks with relative locations and descriptions. The current row has full-width selection. | pending-manager |
+
+### Bookmarks tool window
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `bookmarks-window` | Squall Dark | The left dock shows file groups, line and file bookmarks, mnemonic badges and full-width selection. | pending-manager |
+| `bookmarks-window` | Squall Light | The left dock shows file groups, line and file bookmarks, mnemonic badges and full-width selection. | pending-manager |
+| `bookmarks-window-empty` | Squall Dark | The left dock shows Bookmarks and the empty message. | pending-manager |
+| `bookmarks-window-empty` | Squall Light | The left dock shows Bookmarks and the empty message. | pending-manager |
+| `bookmarks-description-telex` | Squall Dark | The description field shows the underlined Telex mark over the open Bookmarks panel. | pending-manager |
+| `bookmarks-description-telex` | Squall Light | The description field shows the underlined Telex mark over the open Bookmarks panel. | pending-manager |

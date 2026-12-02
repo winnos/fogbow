@@ -1,12 +1,14 @@
 use std::path::Path;
 
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 use tempest_bookmarks::{Mnemonic, NewBookmark, Target};
 
 use crate::{
     foundation::Foundation,
     owned_popup::Owned,
-    state::{actions::ActionId, documents::Document, scenes::NavWorkbenchScene},
+    state::{
+        actions::ActionId, dock::ToolWindowId, documents::Document, scenes::NavWorkbenchScene,
+    },
 };
 
 const BOOKMARKS_FILE: &str = "src/nav-workbench/bookmarks.ts";
@@ -25,6 +27,12 @@ impl Foundation {
             NavWorkbenchScene::BookmarksGutter => self.arrange_bookmarks_gutter(window, cx),
             NavWorkbenchScene::BookmarksMnemonicPicker | NavWorkbenchScene::BookmarksPopup => {
                 self.arrange_bookmark_popup_scene(kind, window, cx);
+            }
+            NavWorkbenchScene::BookmarksWindow | NavWorkbenchScene::BookmarksDescriptionTelex => {
+                self.arrange_bookmarks_window_scene(kind, window, cx);
+            }
+            NavWorkbenchScene::BookmarksWindowEmpty => {
+                self.show_tool_window(ToolWindowId::Bookmarks, window, cx);
             }
         }
     }
@@ -64,6 +72,15 @@ impl Foundation {
                 self.owned_popup(),
                 Some(Owned::ShowBookmarks(bookmarks)) if bookmarks.len() == BOOKMARK_ROWS.len()
             ),
+            NavWorkbenchScene::BookmarksWindow => self.bookmarks_window_scene_ready(5),
+            NavWorkbenchScene::BookmarksWindowEmpty => self.bookmarks_window_scene_ready(0),
+            NavWorkbenchScene::BookmarksDescriptionTelex => {
+                self.bookmarks_window_scene_ready(5)
+                    && matches!(self.owned_popup(), Some(Owned::BookmarkDescription(_)))
+                    && self
+                        .input_composition()
+                        .is_some_and(|mark| mark.text == "tiếng")
+            }
         }
     }
 
@@ -162,6 +179,75 @@ impl Foundation {
             self.open_bookmark_mnemonic(window, cx);
         } else {
             self.open_show_bookmarks(window, cx);
+        }
+    }
+
+    fn bookmarks_window_scene_ready(&self, rows: usize) -> bool {
+        self.dock.showing(ToolWindowId::Bookmarks)
+            && self.bookmarks_window.files_current
+            && self.bookmarks_window.model.tree.len() == rows
+    }
+
+    fn arrange_bookmarks_window_scene(
+        &mut self,
+        kind: NavWorkbenchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.bookmarks_gutter_document() else {
+            if let Some(root) = &self.project_root {
+                self.open_document(root.join(BOOKMARKS_FILE), cx);
+            }
+            return;
+        };
+        let Some(buffer) = &doc.buffer else { return };
+        if !self.active_syntax_ready() {
+            return;
+        }
+        if !self.dock.showing(ToolWindowId::Bookmarks) {
+            let document = doc.id;
+            let text = buffer.to_string();
+            let Some(store) = self.bookmarks.as_mut() else {
+                return;
+            };
+            for ((row, description), key) in BOOKMARK_ROWS.into_iter().zip(BOOKMARK_MNEMONICS) {
+                store
+                    .add(NewBookmark {
+                        path: Path::new(BOOKMARKS_FILE),
+                        target: Target::Line(row),
+                        text: Some(&text),
+                        mnemonic: Mnemonic::new(key),
+                        description,
+                        replace: false,
+                    })
+                    .expect("add the Bookmarks window scene line");
+            }
+            store
+                .add(NewBookmark {
+                    path: Path::new("README.md"),
+                    target: Target::File,
+                    text: None,
+                    mnemonic: None,
+                    description: "Fixture notes",
+                    replace: false,
+                })
+                .expect("add the Bookmarks window scene file");
+            self.reconcile_document_bookmarks(document);
+            self.show_tool_window(ToolWindowId::Bookmarks, window, cx);
+            self.sync_bookmarks_window(cx);
+            self.bookmarks_window.model.tree.move_selection(1);
+        }
+        if kind == NavWorkbenchScene::BookmarksDescriptionTelex && self.owned_popup().is_none() {
+            let mark = self
+                .bookmarks
+                .as_ref()
+                .unwrap()
+                .by_mnemonic(Mnemonic::new('3').unwrap())
+                .unwrap();
+            let (id, len) = (mark.id, mark.description.encode_utf16().count());
+            self.open_bookmark_description(id, window, cx);
+            self.replace_and_mark_text_in_range(Some(0..len), "tiếng", None, window, cx);
+            self.hold_scene_caret(cx);
         }
     }
 }

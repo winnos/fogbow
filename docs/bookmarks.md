@@ -121,3 +121,19 @@ to the last line, and is marked `Approximate`.
 Line bookmarks appear in the gutter just after the fold chevrons. Hover over a
 bookmark with a description to read it. Press F3 or choose **Toggle Bookmark**
 from the editor context menu to add or remove the bookmark on the caret line.
+
+## Bookmarks tool window
+
+Press ⌘2 or choose **View → Tool Windows → Bookmarks**. The left dock groups
+bookmarks by project-relative path. Use ↑ and ↓ to select a row, and ← and →
+to collapse or expand a group. Press Enter to open a bookmark or toggle a file
+group. Press Delete to remove the selected bookmark, or F2 or ⇧F6 to edit
+its description. Escape returns focus to the editor.
+
+Select a file in the Project tree and press F3 or choose **Toggle Bookmark**
+from its context menu to add or remove a whole-file bookmark. Line bookmarks
+without a description show the trimmed source line.
+
+A bookmark whose file was moved to Trash stays in the list and shows
+**file not found**. Trying to jump to it shows a status message. Restore the
+file to use the bookmark again, or select the bookmark and press Delete.

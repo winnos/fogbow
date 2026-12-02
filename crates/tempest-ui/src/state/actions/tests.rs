@@ -422,6 +422,7 @@ fn enabled_rule_table() {
         PasteFromHistory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        Bookmarks,
     ]
     .into_iter()
     .collect();
@@ -468,6 +469,7 @@ fn enabled_rule_table() {
         RecentLocations,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        Bookmarks,
     ]
     .into_iter()
     .collect();
@@ -1791,6 +1793,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         JumpToBookmark7,
         JumpToBookmark8,
         JumpToBookmark9,
+        Bookmarks,
     ]
     .into_iter()
     .collect();

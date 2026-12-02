@@ -253,7 +253,7 @@ impl Foundation {
         }
     }
 
-    fn bookmark_by_id(&self, id: BookmarkId) -> Option<&Bookmark> {
+    pub(crate) fn bookmark_by_id(&self, id: BookmarkId) -> Option<&Bookmark> {
         self.bookmarks
             .as_ref()?
             .bookmarks()

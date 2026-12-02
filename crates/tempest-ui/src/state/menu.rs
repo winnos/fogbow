@@ -151,7 +151,7 @@ pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
     let a = |id| Row::action(id, &c, true);
     let mut new = a(New);
     new.children = vec![a(NewFile), a(NewFolder)];
-    vec![
+    let mut rows = vec![
         a(if folder {
             if expanded { Collapse } else { Expand }
         } else {
@@ -168,7 +168,11 @@ pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
         a(MoveFile),
         a(CopyFile),
         a(MoveToTrash),
-    ]
+    ];
+    if !folder {
+        rows.push(a(ToggleBookmark));
+    }
+    rows
 }
 pub fn relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
     path.strip_prefix(root).ok().map(Path::to_owned)
@@ -642,7 +646,7 @@ mod tests {
             let rows = tree_rows(dir, expanded);
             assert_eq!(
                 rows.iter().map(|r| r.action).collect::<Vec<_>>(),
-                vec![
+                [
                     Some(first),
                     None,
                     Some(ActionId::New),
@@ -656,6 +660,9 @@ mod tests {
                     Some(ActionId::CopyFile),
                     Some(ActionId::MoveToTrash)
                 ]
+                .into_iter()
+                .chain((!dir).then_some(Some(ActionId::ToggleBookmark)))
+                .collect::<Vec<_>>()
             );
             assert_eq!(rows.iter().filter(|r| r.enabled).count(), 9);
             assert_eq!(

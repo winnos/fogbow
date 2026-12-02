@@ -3439,6 +3439,33 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::BookmarksPopup),
         ],
     },
+    Scene {
+        name: "bookmarks-window",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksWindow),
+        ],
+    },
+    Scene {
+        name: "bookmarks-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksWindowEmpty),
+        ],
+    },
+    Scene {
+        name: "bookmarks-description-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksDescriptionTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4323,4 +4350,7 @@ pub enum NavWorkbenchScene {
     BookmarksGutter,
     BookmarksMnemonicPicker,
     BookmarksPopup,
+    BookmarksWindow,
+    BookmarksWindowEmpty,
+    BookmarksDescriptionTelex,
 }

@@ -3312,4 +3312,80 @@ mod tests {
             visual.update(|window, _| window.remove_window());
         }
     }
+
+    #[gpui::test]
+    fn bookmarks_window_scenes_paint_without_arranging_the_project_tree(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        for (name, kind, target) in [
+            (
+                "bookmarks-window",
+                NavWorkbenchScene::BookmarksWindow,
+                "bookmarks-window",
+            ),
+            (
+                "bookmarks-window-empty",
+                NavWorkbenchScene::BookmarksWindowEmpty,
+                "bookmarks-window-empty",
+            ),
+            (
+                "bookmarks-description-telex",
+                NavWorkbenchScene::BookmarksDescriptionTelex,
+                "bookmark-description-card",
+            ),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::NavWorkbench(kind)]);
+            assert!(!scene.tree_required);
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let owner = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let ready = (0..12).any(|_| {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    owner.update(cx, |view, cx| {
+                        advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                    })
+                })
+            });
+            assert!(ready, "{name} did not reach readiness");
+            assert!(
+                visual.debug_bounds(target).is_some(),
+                "{name} did not paint {target}"
+            );
+            if kind == NavWorkbenchScene::BookmarksWindow {
+                assert!(
+                    visual
+                        .debug_bounds("bookmarks-detail-Fixture notes")
+                        .is_some()
+                );
+            }
+            assert!(visual.debug_bounds("project-region").is_none());
+            visual.update(|window, _| window.remove_window());
+        }
+    }
 }

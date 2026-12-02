@@ -306,6 +306,7 @@ macro_rules! action_table {
             JumpToBookmark7, "JumpToBookmark7", "Jump to Bookmark 7", None, key("7", CTRL), 6, Some(bookmarks_available), false;
             JumpToBookmark8, "JumpToBookmark8", "Jump to Bookmark 8", None, key("8", CTRL), 6, Some(bookmarks_available), false;
             JumpToBookmark9, "JumpToBookmark9", "Jump to Bookmark 9", None, key("9", CTRL), 6, Some(bookmarks_available), false;
+            Bookmarks, "Bookmarks", "Bookmarks", None, key("2", CMD), 6, Some(always), true;
         }
     };
 }

@@ -20,6 +20,7 @@ pub enum ToolWindowId {
     Structure,
     CallHierarchy,
     Git,
+    Bookmarks,
 }
 
 pub struct ToolWindowSpec {
@@ -128,6 +129,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Git",
         target: "dock-tab-git",
         empty: "No Git repository",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Bookmarks,
+        action: ActionId::Bookmarks,
+        title: "Bookmarks",
+        target: "dock-tab-bookmarks",
+        empty: "No bookmarks",
     },
 ];
 
@@ -238,6 +246,7 @@ const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
     (ToolWindowId::Project, Side::Left),
     (ToolWindowId::NpmScripts, Side::Right),
     (ToolWindowId::Structure, Side::Left),
+    (ToolWindowId::Bookmarks, Side::Left),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -700,7 +709,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 14);
+        assert_eq!(TOOL_WINDOWS.len(), 15);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {
@@ -825,6 +834,8 @@ mod tests {
         let mut focus = FocusState::default();
         docks.move_to(ToolWindowId::Project, Side::Right, &mut focus, |_| true);
         docks.move_to(ToolWindowId::Structure, Side::Right, &mut focus, |_| true);
+        assert!(docks.showing(ToolWindowId::Bookmarks));
+        docks.move_to(ToolWindowId::Bookmarks, Side::Right, &mut focus, |_| true);
         assert!(!docks.visible_on(Side::Left));
         assert_eq!(docks.active_on(Side::Left), None);
     }

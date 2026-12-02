@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let bookmarks_window_scenes =
+        b"bookmarks-window\nbookmarks-window-empty\nbookmarks-description-telex\n";
+    assert!(output.stdout.ends_with(bookmarks_window_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - bookmarks_window_scenes.len());
     let nav_workbench_scenes = b"bookmarks-gutter\nbookmarks-mnemonic-picker\nbookmarks-popup\n";
     assert!(output.stdout.ends_with(nav_workbench_scenes));
     output

@@ -11,6 +11,8 @@ pub(crate) fn empty_panel(id: ToolWindowId, a: &ThemeAdapter) -> AnyElement {
         .debug_selector(move || {
             if id == ToolWindowId::Project {
                 "project-empty"
+            } else if id == ToolWindowId::Bookmarks {
+                "bookmarks-window-empty"
             } else {
                 "dock-empty"
             }
@@ -90,6 +92,7 @@ pub(crate) fn panel(
         ToolWindowId::CallHierarchy => view.call_hierarchy_view(a, cx),
         ToolWindowId::Structure => view.structure_view(a, cx),
         ToolWindowId::Git => view.git_window_view(a, cx),
+        ToolWindowId::Bookmarks => view.bookmarks_window_view(a, cx),
     }
 }
 
@@ -112,6 +115,7 @@ pub(crate) fn deactivate(
         ToolWindowId::CallHierarchy => {}
         ToolWindowId::Structure => {}
         ToolWindowId::Git => {}
+        ToolWindowId::Bookmarks => {}
     }
 }
 
@@ -127,6 +131,7 @@ pub(crate) fn console_key(
     {
         Some(ToolWindowId::Run) => view.runs.model.current(),
         Some(ToolWindowId::Services) => view.selected_service(),
+        Some(ToolWindowId::Bookmarks) => None,
         Some(
             ToolWindowId::Terminal
             | ToolWindowId::NpmScripts
