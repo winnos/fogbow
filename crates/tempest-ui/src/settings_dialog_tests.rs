@@ -2,7 +2,7 @@ use crate::{
     actions,
     refactor_test_support::{Workbench, with_server},
     state::{dialog::Choice, settings, settings_dialog::Page},
-    theme_adapter::length,
+    theme_adapter::{ThemeAdapter, length},
 };
 use gpui::{TestAppContext, size};
 
@@ -627,10 +627,12 @@ fn trailing_commas_are_marked_as_not_applied_by_typescript(cx: &mut TestAppConte
     assert_eq!(row.value, "All");
     assert_eq!(row.source, "Tempest settings");
     assert_eq!(row.note, Some("Not applied by the TypeScript formatter"));
-    assert!(
-        work.bounds("Not applied by the TypeScript formatter")
-            .is_some()
-    );
+    let label = work.bounds("Trailing commas").unwrap();
+    let note = work
+        .bounds("Not applied by the TypeScript formatter")
+        .unwrap();
+    let indent = work.read(|_, cx| cx.global::<ThemeAdapter>().scales.metric.tree_indent);
+    assert_eq!(note.left(), label.left() + length(indent));
 }
 
 #[gpui::test]

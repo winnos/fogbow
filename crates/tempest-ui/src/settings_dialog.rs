@@ -622,9 +622,11 @@ impl Foundation {
                             .child(style_columns(row.label, row.value, row.source, a))
                             .children(row.note.map(|note| {
                                 div()
-                                    .debug_selector(move || note.into())
-                                    .text_color(muted)
-                                    .child(note)
+                                    .pl(length(s.metric.tree_indent))
+                                    .text_color(color(c.text_muted))
+                                    .text_size(length(s.typography.ui_xs.size))
+                                    .line_height(length(s.typography.ui_xs.line))
+                                    .child(div().debug_selector(move || note.into()).child(note))
                             }))
                     })),
             )
