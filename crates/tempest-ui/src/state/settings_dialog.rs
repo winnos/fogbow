@@ -9,6 +9,7 @@ pub enum Page {
     TypeScriptServer,
     CodeStyle,
     VersionControl,
+    PostfixTemplates,
     WebLanguages,
 }
 
@@ -17,6 +18,7 @@ pub(crate) enum Group {
     Editor,
     Languages,
     VersionControl,
+    Completion,
 }
 
 pub struct SettingsDialog {
@@ -30,6 +32,9 @@ pub struct SettingsDialog {
     pub(crate) memory_scroll: Cell<f32>,
     pub(crate) inline_author_error: Option<String>,
     version_control_expanded: bool,
+    completion_expanded: bool,
+    pub(crate) postfix_selected: usize,
+    pub(crate) postfix_error: Option<String>,
     pub(crate) tailwind_error: Option<String>,
 }
 
@@ -56,6 +61,9 @@ impl SettingsDialog {
             memory_scroll: Cell::default(),
             inline_author_error: None,
             version_control_expanded: true,
+            completion_expanded: true,
+            postfix_selected: 0,
+            postfix_error: None,
             tailwind_error: None,
         }
     }
@@ -89,6 +97,7 @@ impl SettingsDialog {
             Group::Editor => self.editor_expanded,
             Group::Languages => self.languages_expanded,
             Group::VersionControl => self.version_control_expanded,
+            Group::Completion => self.completion_expanded,
         }
     }
 
@@ -97,6 +106,7 @@ impl SettingsDialog {
             Group::Editor => &mut self.editor_expanded,
             Group::Languages => &mut self.languages_expanded,
             Group::VersionControl => &mut self.version_control_expanded,
+            Group::Completion => &mut self.completion_expanded,
         };
         *expanded = !*expanded;
     }

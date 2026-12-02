@@ -163,12 +163,20 @@ impl RefactorPreview {
     }
 
     fn toggle(&mut self) {
-        if !self.working
-            && !self.refresh_blocked
+        if self.can_toggle()
             && let Some(&index) = self.rows.get(self.cursor)
         {
             self.model.borrow_mut().toggle(index);
         }
+    }
+
+    fn can_toggle(&self) -> bool {
+        !self.working
+            && !self.refresh_blocked
+            && !self
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin.atomic_preview)
     }
 
     pub(crate) fn measurement_scroll(&self) -> &UniformListScrollHandle {
@@ -527,7 +535,7 @@ fn preview_row(
     let c = &a.theme.color;
     let s = &a.scales;
     let active = panel.cursor == index;
-    let toggle_enabled = !panel.working && !panel.refresh_blocked;
+    let toggle_enabled = panel.can_toggle();
     let check = model.included(row).map(|checked| match row {
         Row::File(file) if checked && model.file_has_exclusions(file) => Check::Partial,
         _ if checked => Check::On,
@@ -570,6 +578,11 @@ fn preview_row(
             ),
             FsOp::Rename { from, to } => (
                 format!("{} → {}", display_path(view, from), display_path(view, to)),
+                c.text_primary,
+                None,
+            ),
+            FsOp::Delete { path } => (
+                format!("Move {} to Trash", display_path(view, path)),
                 c.text_primary,
                 None,
             ),
@@ -699,6 +712,7 @@ impl RefactorPreview {
                 Some(Row::Conflict(conflict)) => model.conflict(conflict).map(|c| c.reason.clone()),
                 Some(Row::Operation(op)) => model.operation(op).map(|op| match op {
                     FsOp::Create { path } => format!("Create {}", display_path(view, path)),
+                    FsOp::Delete { path } => format!("Move {} to Trash", display_path(view, path)),
                     FsOp::Rename { from, to } => format!(
                         "Rename {} to {}",
                         display_path(view, from),
@@ -821,3 +835,15 @@ fn snippet(chars: impl Iterator<Item = char>) -> String {
 #[cfg(test)]
 #[path = "refactor_preview_tests.rs"]
 mod refactor_preview_tests;
+
+#[cfg(test)]
+impl RefactorPreview {
+    pub(crate) fn test_model(&self) -> std::cell::Ref<'_, Preview> {
+        self.model.borrow()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_display_path(view: &Foundation, path: &Path) -> String {
+    display_path(view, path)
+}

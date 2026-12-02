@@ -38,6 +38,7 @@ pub enum TreeScene {
     Main,
     Stress,
     LongName,
+    ReactSource(&'static str),
     Web(&'static str),
 }
 #[derive(Default)]
@@ -800,6 +801,14 @@ impl ProjectTree {
                 self.scroll
                     .scroll_to_item(self.state.len() / 2, ScrollStrategy::Top);
                 self.scene_ready = true;
+            }
+            Some(TreeScene::ReactSource(source)) => {
+                if self.expand_path("src", cx)
+                    && let Some(key) = self.state.key_for_path(&self.root.join(source))
+                {
+                    self.state.select(key);
+                    self.scene_ready = true;
+                }
             }
             None => (),
             Some(TreeScene::Web(file)) => {

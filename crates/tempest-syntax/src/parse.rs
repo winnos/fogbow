@@ -19,7 +19,7 @@ pub struct SyntaxState {
 }
 
 /// An immutable published tree. Its parser remains owned by the background job.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct TreeSnapshot(
     pub(crate) Tree,
     pub(crate) RegionCache,
@@ -209,7 +209,7 @@ pub fn parser_bytes_read() -> usize {
     BYTES_READ.with(std::cell::Cell::get)
 }
 
-fn parse_buffer(parser: &mut Parser, buffer: &Buffer, old_tree: Option<&Tree>) -> Tree {
+pub(crate) fn parse_buffer(parser: &mut Parser, buffer: &Buffer, old_tree: Option<&Tree>) -> Tree {
     // Retain borrowed rope chunks, not a flattened document. Tree-sitter may
     // request a byte inside a UTF-8 codepoint, so slice bytes rather than str.
     let mut offset = 0;

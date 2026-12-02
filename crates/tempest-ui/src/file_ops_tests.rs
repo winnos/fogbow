@@ -718,7 +718,7 @@ fn trashing_a_clean_open_file_closes_its_tab_without_asking(cx: &mut TestAppCont
     let mut work = Workbench::new(temp.path(), cx);
     let trash = work.redirect_trash();
     work.open(&file);
-    work.tree_menu(&file, "up enter");
+    work.tree_menu(&file, "up up enter");
     work.read(|view, _| {
         assert!(view.dialog.is_none() && view.documents.tabs.is_empty());
         assert_eq!(view.documents.recent.keys().count(), 0);
@@ -789,7 +789,7 @@ fn trashing_dirty_files_asks_once_and_never_offers_save(cx: &mut TestAppContext)
     work.open(&file);
     work.dirty();
     for keys in ["enter", "tab escape"] {
-        work.tree_menu(&file, "up enter");
+        work.tree_menu(&file, "up up enter");
         work.read(|view, _| {
             let dialog = view.dialog.as_ref().unwrap();
             assert_eq!(
@@ -808,7 +808,7 @@ fn trashing_dirty_files_asks_once_and_never_offers_save(cx: &mut TestAppContext)
             assert!(view.dialog.is_none() && view.documents.active().unwrap().dirty)
         });
     }
-    work.tree_menu(&file, "up enter");
+    work.tree_menu(&file, "up up enter");
     work.keys("tab enter");
     work.read(|view, _| assert!(view.dialog.is_none() && view.documents.tabs.is_empty()));
     assert!(!file.exists());
@@ -827,8 +827,9 @@ fn a_replaced_dialog_does_not_answer_the_trash_prompt(cx: &mut TestAppContext) {
     let _trash = work.redirect_trash();
     work.open(&file);
     work.dirty();
-    work.tree_menu(&file, "up enter");
+    work.tree_menu(&file, "up up enter");
     work.update(|view, _, cx| {
+        assert!(view.pending_trash.is_some());
         view.dialog = Some(Dialog::notice(
             "Save failed".into(),
             "Test replacement".into(),
@@ -1062,7 +1063,7 @@ fn a_failed_trash_keeps_the_dirty_tab_and_lets_it_save(cx: &mut TestAppContext) 
     fs::write(trash.path().join("dirty.ts"), "older").unwrap();
     let id = work.open(&file);
     work.dirty();
-    work.tree_menu(&file, "up enter");
+    work.tree_menu(&file, "up up enter");
     work.keys("tab enter");
     work.read(|view, _| {
         assert_eq!(
@@ -1095,7 +1096,7 @@ fn an_item_deleted_before_the_trash_is_confirmed_keeps_the_unsaved_tab(cx: &mut 
     let trash = work.redirect_trash();
     let id = work.open(&file);
     work.dirty();
-    work.tree_menu(&file, "up enter");
+    work.tree_menu(&file, "up up enter");
     work.read(|view, _| assert!(view.pending_trash.is_some()));
     fs::remove_file(&file).unwrap();
     work.keys("tab enter");

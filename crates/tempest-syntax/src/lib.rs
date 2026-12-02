@@ -430,7 +430,22 @@ mod config_identity {
     }
 }
 
+pub mod surround;
 pub mod syntax_errors;
+
+pub mod postfix;
+
+pub mod class_shape;
+
+pub mod scope;
+
+pub mod call_sites;
+
+pub mod removal;
+
+pub mod module_refs;
+
+pub mod react;
 
 const CSS_SERVERS: &[ServerDefinition] = &[ServerDefinition {
     id: "vscode-css-language-server",

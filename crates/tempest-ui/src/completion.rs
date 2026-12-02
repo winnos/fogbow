@@ -419,6 +419,7 @@ impl Foundation {
     }
 
     pub(crate) fn close_completion(&mut self) {
+        self.cancel_postfix_completion();
         let pending = self
             .completion_ui
             .resolving
@@ -512,6 +513,9 @@ impl Foundation {
     }
 
     pub(crate) fn sync_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.postfix_scene_list_visible() {
+            return;
+        }
         self.sync_snippet();
         if std::mem::take(&mut self.completion_ui.dismiss_empty)
             && let Some(id) = self.documents.active
@@ -681,6 +685,11 @@ impl Foundation {
                 self.completion_ui.rank_key = None;
             }
         }
+        self.sync_postfix_completion(
+            self.completion_ui
+                .rank_key
+                .filter(|_| self.completion_ui.rank.is_none()),
+        );
         if composing {
             let doc = self.documents.get_mut(id).unwrap();
             doc.completion.clear_note();
@@ -688,7 +697,7 @@ impl Foundation {
                 .completion
                 .showing
                 .as_ref()
-                .is_some_and(|list| list.payload.is_empty())
+                .is_some_and(|list| list.payload.is_empty() && !list.postfix_pending)
             {
                 self.close_completion();
             }
@@ -745,6 +754,7 @@ impl Foundation {
         if let Some(list) = doc.completion.showing.as_mut() {
             let old_query = list.query.clone();
             let empty_changed = list.payload.is_empty()
+                && !list.postfix_pending
                 && previous
                     .as_ref()
                     .is_some_and(|p| p.version != current.version || p.anchor != current.anchor);
@@ -945,6 +955,9 @@ impl Foundation {
             index: row.item,
         };
         let changed = self.completion_ui.selected != Some(identity);
+        let postfix = list
+            .postfix_start
+            .is_some_and(|start| identity.index as usize >= start);
         let can_resolve =
             !json && self.completion_can_resolve(current.document.unwrap(), list, identity.index);
         let inline = json || (list.origin_at(identity.index).is_some() && !can_resolve);
@@ -978,6 +991,9 @@ impl Foundation {
                     }),
                 ));
             }
+            return;
+        }
+        if postfix {
             return;
         }
         let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
@@ -1132,6 +1148,7 @@ impl Foundation {
         let tailwind = tailwind.map(|target| target.send(current.version, query()));
         let doc = self.documents.get_mut(id).unwrap();
         let request = doc.completion.begin(&current, start, caret, manual);
+        let postfix = crate::postfix::Input::capture(doc, &request);
         let list_id = doc.completion.next_list_id();
         doc.completion.clear_note();
         self.completion_ui.timer = None;
@@ -1149,7 +1166,7 @@ impl Foundation {
                 |answer| !answer.items.is_empty(),
             )
             .await;
-            let answer = if primary.is_some() || tailwind.is_some() {
+            let mut answer = if primary.is_some() || tailwind.is_some() {
                 crate::measurement::record(|m| {
                     m.completion_reply(list_id, crate::measurement::now())
                 });
@@ -1170,6 +1187,7 @@ impl Foundation {
                 None
             };
             let _ = this.update(cx, |this, cx| {
+                this.stage_postfix(postfix, request.clone(), &mut answer, cx);
                 this.completion_ui.answer = Some((request.ticket, answer));
                 cx.notify();
             });
@@ -1306,15 +1324,16 @@ pub(crate) fn kind_glyph(kind: u32) -> (&'static str, &'static str) {
 impl Foundation {
     pub(crate) fn accept_completion(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.accept_completion_with_statement(false, cx)
+        self.accept_completion_with_statement(false, window, cx)
     }
 
     fn accept_completion_with_statement(
         &mut self,
         complete_statement: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::state::completion_accept::AcceptItem;
@@ -1337,6 +1356,12 @@ impl Foundation {
         let Some(item) = AcceptItem::from_list(list, row.item) else {
             return false;
         };
+        if list
+            .postfix_start
+            .is_some_and(|start| row.item as usize >= start)
+        {
+            return self.accept_postfix(&item, window, cx);
+        }
         let document = doc.id;
         let identity = item.identity;
         let can_resolve = self.json_dialect_for(document).is_none()
@@ -1581,7 +1606,7 @@ impl Foundation {
                     true
                 }
                 ActionId::CompleteStatement => {
-                    self.accept_completion_with_statement(true, cx);
+                    self.accept_completion_with_statement(true, window, cx);
                     true
                 }
                 _ => false,
@@ -1593,11 +1618,14 @@ impl Foundation {
     pub(crate) fn completion_key(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.editor_focused() || self.composition().is_some() {
+        if !self.editor_focused() {
             return false;
+        }
+        if self.composition().is_some() {
+            return self.postfix_composition_key(event, window, cx);
         }
         self.note_empty_completion_key(cx);
         if self.completion_rows() == 0 || event.keystroke.modifiers != Modifiers::default() {

@@ -136,7 +136,11 @@ fn map_position(byte: usize, changes: &[Change], right: bool) -> Option<usize> {
     }
     byte.checked_add_signed(delta)
 }
-fn map_selection(selection: Selection, changes: &[Change], caret_right: bool) -> Option<Selection> {
+pub(crate) fn map_selection(
+    selection: Selection,
+    changes: &[Change],
+    caret_right: bool,
+) -> Option<Selection> {
     let range = selection.range();
     let start = map_position(range.start, changes, !range.is_empty() || caret_right)?;
     let end = if selection.is_empty() {

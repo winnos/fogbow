@@ -124,7 +124,7 @@ fn enclosing_declaration(mut node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-fn preceding_jsdoc<'tree>(node: Node<'tree>, buffer: &Buffer) -> Option<Node<'tree>> {
+pub(crate) fn preceding_jsdoc<'tree>(node: Node<'tree>, buffer: &Buffer) -> Option<Node<'tree>> {
     let comment = node.prev_named_sibling()?;
     let start = comment.start_byte();
     if comment.kind() == "comment"

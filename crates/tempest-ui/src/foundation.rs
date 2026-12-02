@@ -258,6 +258,7 @@ pub struct Foundation {
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
+    pub(crate) refactor_gen: crate::refactor_gen::State,
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
     pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
@@ -499,6 +500,7 @@ impl Foundation {
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
             settings_dialog: None,
+            refactor_gen: crate::refactor_gen::State::default(),
             color_picker: None,
             web_lsp: Default::default(),
             css_definitions: None,
@@ -1906,6 +1908,7 @@ impl Foundation {
         self.git_history_action_context(&mut context);
         context.dialog_open |= self.git.stash.form.is_some();
         context.stash_dialog_text = self.stash_text().is_some();
+        self.refactor_gen_action_context(&mut context);
         self.stylelint_action_context(&mut context);
         self.emmet_action_context(&mut context);
         context
@@ -2191,6 +2194,7 @@ impl Render for Foundation {
             .map(|el| crate::intentions::stylelint_actions::register(el, &context, cx))
             .map(|el| crate::emmet::register(el, &context, cx))
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
+            .map(|el| crate::refactor_gen::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),
@@ -2913,9 +2917,13 @@ impl Render for Foundation {
                         key,
                         event.keystroke.modifiers.platform,
                         event.keystroke.modifiers.shift,
-                    ) && !this.respond_clone_open(choice, window, cx)
-                    {
-                        this.respond_workbench_dialog(choice, cx);
+                    ) {
+                        this.respond_window_dialog(choice, window, cx);
+                    } else if matches!(
+                        this.dialog.as_ref().map(|d| d.kind),
+                        Some(crate::state::dialog::Kind::SafeDelete { .. })
+                    ) {
+                        cx.notify();
                     }
                     cx.stop_propagation();
                     return;
@@ -3227,11 +3235,10 @@ impl Render for Foundation {
                 el.child(crate::dialog::render(
                     dialog,
                     a,
+                    self.safe_delete_importers(a, cx),
                     move |choice, window, cx| {
                         weak.update(cx, |this, cx| {
-                            if !this.respond_clone_open(choice, window, cx) {
-                                this.respond_workbench_dialog(choice, cx);
-                            }
+                            this.respond_window_dialog(choice, window, cx);
                         })
                         .ok();
                     },

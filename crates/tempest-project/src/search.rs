@@ -185,7 +185,27 @@ pub fn search_project_within(
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
-    search_with_limits(request, &LIMITS, directory, overlay, cancelled, sink)
+    search_with_limits(
+        request,
+        &LIMITS,
+        directory,
+        overlay,
+        cancelled,
+        sink,
+        &|_| {},
+    )
+}
+
+/// As with the overlay search, but also reports files skipped while reading.
+/// Both callbacks receive root-relative paths and may run concurrently.
+pub fn search_project_with_skipped_paths(
+    request: &SearchRequest,
+    overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
+    cancelled: &AtomicBool,
+    sink: &(dyn Fn(FileMatches) + Sync),
+    skipped: &(dyn Fn(&Path) + Sync),
+) -> Result<SearchSummary, SearchError> {
+    search_with_limits(request, &LIMITS, None, overlay, cancelled, sink, skipped)
 }
 
 pub(crate) fn search_with_limits(
@@ -195,6 +215,7 @@ pub(crate) fn search_with_limits(
     overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
+    skipped: &(dyn Fn(&Path) + Sync),
 ) -> Result<SearchSummary, SearchError> {
     let Some(query) =
         SearchQuery::new(&request.pattern, request.options).map_err(SearchError::Pattern)?
@@ -268,6 +289,7 @@ pub(crate) fn search_with_limits(
                             FileSkip::TooLarge => &skipped_too_large,
                         }
                         .fetch_add(1, Ordering::Relaxed);
+                        skipped(path);
                         return WalkState::Continue;
                     }
                 };
@@ -511,6 +533,7 @@ mod tests {
                 &|event| {
                     delivered.fetch_add(event.matches.len(), Ordering::Relaxed);
                 },
+                &|_| {},
             )
             .unwrap();
             assert_eq!(delivered.into_inner(), files.min(10));
@@ -566,6 +589,7 @@ mod tests {
             &|event| {
                 assert_eq!(event.path, Path::new("small.txt"));
             },
+            &|_| {},
         )
         .unwrap();
         assert_eq!(summary.skipped_too_large, 1);

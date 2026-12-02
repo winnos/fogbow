@@ -69,6 +69,18 @@ impl Foundation {
                     }
                 }))
             })
+            .when(
+                ActionId::PostfixTemplateSettings
+                    .spec()
+                    .enabled(context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::PostfixTemplateSettings, window, cx| {
+                            this.open_settings_dialog(Page::PostfixTemplates, window, cx);
+                        },
+                    ))
+                },
+            )
             .map(|el| self.register_web_language_actions(el, context, cx))
     }
 
@@ -132,6 +144,11 @@ impl Foundation {
             return false;
         }
         let key = &event.keystroke;
+        if self.settings_dialog.as_ref().unwrap().page == Page::PostfixTemplates
+            && self.settings_postfix_key(key, cx)
+        {
+            return true;
+        }
         let input = self.text_target();
         let marked = input.is_some_and(|input| input.composition().is_some());
         match key.key.as_str() {
@@ -194,6 +211,7 @@ impl Foundation {
             Page::TypeScriptServer => self.typescript_server_page(a, cx),
             Page::CodeStyle => self.code_style_page(a),
             Page::VersionControl => self.version_control_page(a, cx),
+            Page::PostfixTemplates => self.settings_postfix_page(a, cx),
             Page::WebLanguages => self.web_settings_page(a, cx),
         };
         Some(
@@ -260,6 +278,13 @@ impl Foundation {
                                             dialog,
                                             Group::VersionControl,
                                             &[Page::VersionControl],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Completion,
+                                            &[Page::PostfixTemplates],
                                             a,
                                             cx,
                                         )),
@@ -722,6 +747,7 @@ fn settings_group(
         Group::Editor => ("Editor", "settings-editor-group"),
         Group::Languages => ("Languages", "settings-languages-group"),
         Group::VersionControl => ("Version Control", "settings-version-control-group"),
+        Group::Completion => ("Completion", "settings-completion-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
@@ -765,6 +791,7 @@ fn settings_group(
                     Page::CodeStyle => ("Code Style", "settings-code-style"),
                     Page::TypeScriptServer => ("TypeScript Server", "settings-typescript-server"),
                     Page::VersionControl => ("Version Control", "settings-version-control"),
+                    Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
                     Page::WebLanguages => ("Web Languages", "settings-web-languages"),
                 };
                 div()

@@ -229,14 +229,32 @@ pub(crate) fn with_server(
     script: &str,
     test: impl FnOnce(&mut Workbench, &Fixture),
 ) {
+    with_server_capabilities(
+        cx,
+        script,
+        "executeCommandProvider=dict(commands=['_typescript.applyFixAllCodeAction'])",
+        test,
+    );
+}
+
+pub(crate) fn with_server_capabilities(
+    cx: &mut TestAppContext,
+    script: &str,
+    capabilities: &str,
+    test: impl FnOnce(&mut Workbench, &Fixture),
+) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
-    let source = fs::read_to_string(&fixture.server).unwrap()
+    let source = fs::read_to_string(&fixture.server)
+        .unwrap()
         .replace(
             "result=dict(capabilities={})",
-            "result=dict(capabilities=dict(executeCommandProvider=dict(commands=['_typescript.applyFixAllCodeAction'])))",
+            &format!("result=dict(capabilities=dict({capabilities}))"),
         )
-        .replace("    if method == 'shutdown':", &format!("{script}\n    if method == 'shutdown':"));
+        .replace(
+            "    if method == 'shutdown':",
+            &format!("{script}\n    if method == 'shutdown':"),
+        );
     fs::write(&fixture.server, source).unwrap();
     fs::write(fixture.log.with_extension("jsonl.crashed"), "").unwrap();
     let mut work = Workbench::new(&fixture.root, cx);

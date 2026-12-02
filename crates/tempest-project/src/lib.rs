@@ -31,7 +31,8 @@ pub use replace::{
 };
 pub use search::{
     FileFingerprint, FileMatches, PROJECT_MATCH_LIMIT, SearchError, SearchMatch, SearchRequest,
-    SearchSummary, search_project, search_project_with_overlay, search_project_within,
+    SearchSummary, search_project, search_project_with_overlay, search_project_with_skipped_paths,
+    search_project_within,
 };
 
 pub use file::{

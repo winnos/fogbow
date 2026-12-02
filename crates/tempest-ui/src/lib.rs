@@ -489,6 +489,36 @@ mod vcs_operations;
 #[cfg(test)]
 mod vcs_operations_tests;
 
+mod refactor_gen;
+mod refactor_gen_scenes;
+mod surround;
+#[cfg(test)]
+mod surround_tests;
+
+mod postfix;
+
+mod settings_postfix;
+
+mod refactor_gen_perf;
+
+mod generate;
+#[cfg(test)]
+mod generate_tests;
+
+mod introduce_field;
+#[cfg(test)]
+mod introduce_field_tests;
+
+mod change_signature;
+#[cfg(test)]
+mod change_signature_tests;
+
+mod safe_delete;
+
+mod react_refactor;
+#[cfg(test)]
+mod react_refactor_tests;
+
 pub mod web_perf;
 mod web_scenes;
 #[cfg(test)]

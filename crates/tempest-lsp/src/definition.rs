@@ -90,3 +90,73 @@ mod tests {
         assert!(normalize(json!({"unexpected":true})).is_err());
     }
 }
+
+/// Query the TypeScript project for definitions in a file it has already loaded.
+pub async fn request_tsserver(
+    connection: Connection,
+    path: &std::path::Path,
+    position: Position,
+) -> Result<Vec<Location>, Error> {
+    #[derive(Deserialize)]
+    struct TsLocation {
+        file: std::path::PathBuf,
+        start: TsPosition,
+        end: TsPosition,
+    }
+    #[derive(Deserialize)]
+    struct TsPosition {
+        line: usize,
+        offset: usize,
+    }
+    impl TsPosition {
+        fn zero_based(self) -> Option<Position> {
+            Some(Position {
+                line: self.line.checked_sub(1)?,
+                character: self.offset.checked_sub(1)?,
+            })
+        }
+    }
+    const COMMAND: &str = "typescript.tsserverRequest";
+    if !path.is_absolute()
+        || !connection
+            .capabilities
+            .execute_commands
+            .iter()
+            .any(|command| command == COMMAND)
+    {
+        return Err(Error::Unsupported);
+    }
+    let response = connection
+        .router
+        .request(
+            "workspace/executeCommand",
+            json!({"command": COMMAND, "arguments": ["definition", {
+                "file": path,
+                "line": position.line + 1,
+                "offset": position.character + 1,
+            }]}),
+        )
+        .await?;
+    if response["type"] != "response" || response["success"] != true {
+        return Err(Error::Protocol(
+            "Invalid TypeScript definition response".into(),
+        ));
+    }
+    if response["body"].is_null() {
+        return Ok(Vec::new());
+    }
+    let locations: Vec<TsLocation> = serde_json::from_value(response["body"].clone())
+        .map_err(|error| Error::Protocol(format!("Invalid TypeScript definitions: {error}")))?;
+    Ok(locations
+        .into_iter()
+        .filter_map(|location| {
+            Some(Location {
+                uri: crate::sync::path_to_uri(location.file).ok()?,
+                range: Range {
+                    start: location.start.zero_based()?,
+                    end: location.end.zero_based()?,
+                },
+            })
+        })
+        .collect())
+}

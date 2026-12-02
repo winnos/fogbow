@@ -609,7 +609,7 @@ def process_limit(scenario, snippet=False):
         # Allow the full serial web workload on debug builds. The driver
         # still enforces each phase's submission deadline.
         return 180
-    return 180 if scenario == 'perf-completion' else 45
+    return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
 def language_readiness_delayed(stderr, trace):
@@ -866,6 +866,16 @@ EDIT_ASSIST_INFORMATIONAL_ROWS = {
     'move_chooser_filter_keystroke_p95': 10,
 }
 POWER_SAVE_INFORMATIONAL_ROWS = {'power_save_off_keystroke_p95': 10, 'power_save_on_keystroke_p95': 10}
+POSTFIX_INFORMATIONAL_ROWS = dict.fromkeys((
+    'postfix_off_reply_to_popup_p50', 'postfix_off_reply_to_popup_p95',
+    'postfix_on_reply_to_popup_p50', 'postfix_on_reply_to_popup_p95',
+    'postfix_prepare_p50', 'postfix_prepare_p95',
+))
+
+SAFE_DELETE_INFORMATIONAL_ROWS = dict.fromkeys((
+    'safe_delete_dialog_ready_ms', 'safe_delete_scroll_frame_p95',
+))
+
 WEB_INFORMATIONAL_ROWS = {
     'web_css_scroll_frame_p95': None,
     'web_outline_build_ms': None,
@@ -1338,6 +1348,47 @@ def power_save_readings(record):
             raise RuntimeError(f'{name} has an invalid timing')
         values[name] = sorted(samples)[94]
     return values
+
+
+def postfix_readings(record):
+    if record is None:
+        return dict.fromkeys(POSTFIX_INFORMATIONAL_ROWS)
+    workload = record.get('postfix') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-postfix requires a completed workload record')
+    values = {}
+    for field, name in (('off_reply_to_popup', 'off_reply_to_popup'),
+                        ('on_reply_to_popup', 'on_reply_to_popup'),
+                        ('prepared', 'prepare')):
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) != 20:
+            raise RuntimeError(f'postfix {field} requires exactly 20 samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'postfix {field} has an invalid timing')
+        ordered = sorted(samples)
+        values[f'postfix_{name}_p50'] = ordered[9]
+        values[f'postfix_{name}_p95'] = ordered[18]
+    return values
+
+
+def safe_delete_readings(record):
+    if record is None:
+        return dict.fromkeys(SAFE_DELETE_INFORMATIONAL_ROWS)
+    workload = record.get('safe_delete') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-safe-delete requires a completed workload record')
+    if workload.get('usages') != 5000:
+        raise RuntimeError('perf-safe-delete requires 5,000 classified usages')
+    ready = workload.get('dialog_ready_ms')
+    frames = workload.get('scroll_ms')
+    if not search_timing(ready):
+        raise RuntimeError('perf-safe-delete requires a submitted dialog timing')
+    if not isinstance(frames, list) or len(frames) != 32 or not all(map(search_timing, frames)):
+        raise RuntimeError('perf-safe-delete requires exactly 32 valid submitted scroll timings')
+    return {
+        'safe_delete_dialog_ready_ms': ready,
+        'safe_delete_scroll_frame_p95': sorted(frames)[30],
+    }
 
 
 def web_readings(record):
@@ -1828,7 +1879,8 @@ def compare(limits, values, snippet=None):
                             *HISTORY_INFORMATIONAL_ROWS.items(),
                             *EDIT_ASSIST_INFORMATIONAL_ROWS.items(),
                             *POWER_SAVE_INFORMATIONAL_ROWS.items(),
-                            *GIT_LOG_INFORMATIONAL_ROWS.items(),
+                            *GIT_LOG_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items(),
+                            *SAFE_DELETE_INFORMATIONAL_ROWS.items(),
                             *WEB_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
@@ -1855,6 +1907,8 @@ def compare(limits, values, snippet=None):
               or name in HISTORY_INFORMATIONAL_ROWS
               or name in EDIT_ASSIST_INFORMATIONAL_ROWS
               or name in POWER_SAVE_INFORMATIONAL_ROWS
+              or name in POSTFIX_INFORMATIONAL_ROWS
+              or name in SAFE_DELETE_INFORMATIONAL_ROWS
               or name in WEB_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
@@ -1919,7 +1973,8 @@ def arguments():
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
-                                      'perf-large-untracked', 'perf-power-save', 'perf-git-log', 'perf-web'}:
+                                      'perf-large-untracked', 'perf-power-save', 'perf-git-log',
+                                      'perf-postfix', 'perf-safe-delete', 'perf-web'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -2090,6 +2145,8 @@ def run_set(destination, scenarios, identity, window, options):
     large_untracked = None
     power_save = None
     git_log = None
+    postfix = None
+    safe_delete = None
     web = None
     files = []
     memory = {}
@@ -2129,6 +2186,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
                 projects = [('stress', fixture / 'stress')]
+            if scenario == 'perf-safe-delete':
+                projects = [('sample', fixture)]
             if scenario == 'perf-web':
                 projects = [('css', web_fixture)]
             for kind, path in projects:
@@ -2168,6 +2227,8 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-large-untracked': large_untracked = result
                 elif scenario == 'perf-power-save': power_save = result
                 elif scenario == 'perf-git-log': git_log = result
+                elif scenario == 'perf-postfix': postfix = result
+                elif scenario == 'perf-safe-delete': safe_delete = result
                 elif scenario == 'perf-web': web = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -2199,6 +2260,8 @@ def run_set(destination, scenarios, identity, window, options):
     if git_log is not None:
         values.update(git_log_readings(git_log))
     values.update(power_save_readings(power_save))
+    values.update(postfix_readings(postfix))
+    values.update(safe_delete_readings(safe_delete))
     values.update(web_readings(web))
     snippet = None
     if completion is not None:

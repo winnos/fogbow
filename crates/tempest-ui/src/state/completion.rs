@@ -322,6 +322,8 @@ pub struct List {
     pub manual: bool,
     pub displaced: bool,
     pub resolve: HashMap<u32, ResolveState>,
+    pub(crate) postfix_pending: bool,
+    pub(crate) postfix_start: Option<usize>,
     pub(crate) web_origin: Option<WebOrigin>,
     tailwind_origin: Option<WebOrigin>,
     tailwind_count: usize,
@@ -335,6 +337,7 @@ impl List {
             query: self.query.clone(),
             payload: self.payload.clone(),
             prepared: self.prepared.clone(),
+            postfix_start: self.postfix_start,
             tailwind_count: self.tailwind_count,
         }
     }
@@ -373,6 +376,8 @@ impl List {
             manual: request.manual,
             displaced: request.displaced,
             resolve: HashMap::new(),
+            postfix_pending: false,
+            postfix_start: None,
             web_origin: None,
             tailwind_origin: None,
             tailwind_count: 0,
@@ -482,6 +487,7 @@ pub struct Ranking {
     query: String,
     payload: Arc<[ItemPayload]>,
     prepared: Arc<Vec<PreparedCandidate>>,
+    postfix_start: Option<usize>,
     tailwind_count: usize,
 }
 impl Ranking {
@@ -491,6 +497,14 @@ impl Ranking {
             (b.index < self.tailwind_count)
                 .cmp(&(a.index < self.tailwind_count))
                 .then_with(|| b.matched.score.cmp(&a.matched.score))
+                .then_with(|| {
+                    if self.postfix_start.is_some() && !self.query.is_empty() {
+                        let exact = |index: usize| self.payload[index].filter_text == self.query;
+                        exact(b.index).cmp(&exact(a.index))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
                 .then_with(|| {
                     let a = &self.payload[a.index];
                     let b = &self.payload[b.index];
@@ -506,16 +520,29 @@ impl Ranking {
         }
         let rows = matches
             .into_iter()
-            .map(|matched| {
+            .filter_map(|matched| {
                 let payload = &self.payload[matched.index];
-                Row {
+                let postfix = self
+                    .postfix_start
+                    .is_some_and(|start| matched.index >= start);
+                if postfix && !payload.filter_text.starts_with(&self.query) {
+                    return None;
+                }
+                Some(Row {
                     item: matched.index as u32,
                     matched: if payload.filter_text == payload.label {
                         matched.matched.positions
+                    } else if postfix {
+                        matched
+                            .matched
+                            .positions
+                            .into_iter()
+                            .map(|range| range.start + 1..range.end + 1)
+                            .collect()
                     } else {
                         Vec::new()
                     },
-                }
+                })
             })
             .collect();
         Some(RankedView {
@@ -643,7 +670,7 @@ impl Completion {
             return false;
         }
         self.requesting = None;
-        self.showing = if list.payload.is_empty() && !list.manual {
+        self.showing = if list.payload.is_empty() && !list.manual && !list.postfix_pending {
             None
         } else {
             Some(list)

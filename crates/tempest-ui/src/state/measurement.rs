@@ -346,6 +346,15 @@ impl Measurement {
         if let Some(start) = self.completion_requests.remove(&list) {
             self.completion_response_ms.push(at - start);
             self.completion_replies.insert(list, at);
+            if let Some(postfix) = &mut self.postfix {
+                postfix.reply = Some((list, at));
+                postfix.merged = None;
+            }
+        }
+    }
+    pub(crate) fn completion_postfix_merged(&mut self, list: u64, revision: u64) {
+        if let Some(postfix) = &mut self.postfix {
+            postfix.merged = Some((list, revision));
         }
     }
     pub fn completion_resolve_requested(&mut self, identity: (u64, u32), at: f64) {
@@ -403,6 +412,17 @@ impl Measurement {
                 && let Some(received) = self.completion_replies.remove(&list)
             {
                 self.completion_show_ms.push(submitted - received);
+            }
+            if paint.visible
+                && let Some(postfix) = &mut self.postfix
+                && let Some((list, revision)) = postfix.merged
+                && paint.list == Some(list)
+                && paint.revision == Some(revision)
+                && let Some((reply_list, at)) = postfix.reply.take()
+                && reply_list == list
+            {
+                postfix.prepared.push(submitted - at);
+                postfix.merged = None;
             }
             if let Some(identity) = paint.documentation
                 && let Some(received) = self.completion_docs.remove(&identity)
@@ -1917,6 +1937,10 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_log: Option<GitLogReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub postfix: Option<PostfixReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_delete: Option<SafeDeleteReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web: Option<WebReadings>,
 }
 
@@ -2061,6 +2085,34 @@ mod completion_tests {
         assert_eq!(m.completion_show_ms, [3.]);
         assert_eq!(m.completion_doc_show_ms, [2.]);
         assert_eq!(m.completion_accept_ms, [4.]);
+    }
+
+    #[test]
+    fn postfix_preparation_ends_at_the_merged_revisions_submission() {
+        let mut m = Measurement {
+            postfix: Some(PostfixReadings::default()),
+            ..Default::default()
+        };
+        m.completion_request(7, 1.);
+        m.completion_reply(7, 2.);
+        m.completion_postfix_merged(7, 2);
+        paint(&mut m, 1, 3, true);
+        assert_eq!(m.completion_show_ms, [2.]);
+        assert!(m.postfix.as_ref().unwrap().prepared.is_empty());
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(2),
+                item_count: 5,
+                visible: true,
+                documentation: None,
+            },
+            5.,
+        );
+        m.submitted(4.5, 6., None, None);
+        assert_eq!(m.postfix.as_ref().unwrap().prepared, [4.]);
+        assert_eq!(m.completion_show_ms, [2.]);
     }
 }
 impl Measurement {
@@ -2331,6 +2383,9 @@ impl Measurement {
             self.snippet_submitted(draw_start, submitted);
         } else {
             self.completion_submitted(draw_start, submitted);
+        }
+        if let Some(safe_delete) = &mut self.safe_delete {
+            safe_delete.submit(draw_start, submitted);
         }
         self.pending_keys.retain_mut(|key| {
             if key
@@ -4613,6 +4668,20 @@ pub struct PowerSaveReadings {
     paint: Option<(u64, f64)>,
 }
 
+pub const POSTFIX_SAMPLES: usize = 20;
+
+#[derive(Default, Debug, Serialize)]
+pub struct PostfixReadings {
+    pub complete: bool,
+    pub off_reply_to_popup: Vec<f64>,
+    pub on_reply_to_popup: Vec<f64>,
+    pub prepared: Vec<f64>,
+    #[serde(skip)]
+    reply: Option<(u64, f64)>,
+    #[serde(skip)]
+    merged: Option<(u64, u64)>,
+}
+
 impl PowerSaveReadings {
     pub const KEY_SAMPLES: usize = 100;
 
@@ -4841,6 +4910,61 @@ fn git_log_readings_serialize_their_samples() {
             "rss_delta_mb": 42.,
         })
     );
+}
+
+#[derive(Debug, Serialize)]
+pub struct SafeDeleteReadings {
+    pub complete: bool,
+    pub usages: usize,
+    pub dialog_ready_ms: Option<f64>,
+    pub scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    started: f64,
+    #[serde(skip)]
+    modal_painted: Option<f64>,
+    #[serde(skip)]
+    scroll_requested: Option<f64>,
+}
+
+impl SafeDeleteReadings {
+    pub const USAGES: usize = 5_000;
+    pub const SCROLL_SAMPLES: usize = 32;
+
+    pub fn begin(started: f64) -> Self {
+        Self {
+            complete: false,
+            usages: 0,
+            dialog_ready_ms: None,
+            scroll_ms: Vec::with_capacity(Self::SCROLL_SAMPLES),
+            started,
+            modal_painted: None,
+            scroll_requested: None,
+        }
+    }
+
+    pub(crate) fn paint_modal(&mut self, now: f64) {
+        if self.dialog_ready_ms.is_none() {
+            self.modal_painted = Some(now);
+        }
+    }
+
+    pub(crate) fn request_scroll(&mut self, now: f64) {
+        self.scroll_requested = Some(now);
+    }
+
+    fn submit(&mut self, draw_start: f64, presented: f64) {
+        if self
+            .modal_painted
+            .is_some_and(|painted| (draw_start..=presented).contains(&painted))
+        {
+            self.dialog_ready_ms = Some(presented - self.started);
+            self.modal_painted = None;
+        }
+        if self.scroll_requested.is_some_and(|time| time <= draw_start) {
+            self.scroll_ms.push(presented - draw_start);
+            self.scroll_requested = None;
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]

@@ -7226,6 +7226,7 @@ dependencies = [
 name = "tempest-resolve"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "tempest-project",
  "tempest-syntax",
  "tempfile",
@@ -7376,6 +7377,7 @@ dependencies = [
  "tempest-lsp",
  "tempest-process",
  "tempest-project",
+ "tempest-resolve",
  "tempest-run",
  "tempest-runany",
  "tempest-syntax",

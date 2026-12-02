@@ -32,6 +32,16 @@ tooltips show the effective bindings.
 | `InlineSymbol` | ⌥⌘N | Inline a variable when TypeScript offers the edit |
 | `MoveFile` | F6 in Project Tree | Move the selected file or folder |
 | `CopyFile` | F5 in Project Tree | Copy the selected file or folder |
+| `SurroundWith` | ⌥⌘T | Wrap the selection or current line in script files |
+| `Generate` | ⌘N in a script editor | Open the Generate popup |
+| `ImplementMembers` | ⌃I | Choose interface and abstract members to implement |
+| `OverrideMethods` | ⌃O | Choose inherited methods to override |
+| `IntroduceField` | ⌃⌥F | Introduce a class field from an expression |
+| `ChangeSignature` | ⌘F6 | Change a signature and update its callers |
+| `SafeDelete` | ⌘⌦ | Check usages before deleting a declaration or Project tree file |
+| `ExtractComponent` | Unbound | Extract a JSX selection into a React component |
+| `ConvertToFunctionComponent` | Unbound | Convert a supported React class to a function component |
+| `ConvertToClassComponent` | Unbound | Convert a hook-free React function to a class component |
 | `RestartWebLanguageServers` | Unbound | Restart web servers from the status menu or Command Palette (⇧⌘P) |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
@@ -466,6 +476,244 @@ MB on this ladder. If no higher value fits, the notice says the server is alread
 at the largest limit for this Mac. A positive `TEMPEST_TSSERVER_MAX_MEMORY_MB`
 fixes the limit and hides the button. If Tempest cannot save the new limit, the
 notice stays available and its tooltip shows the reason.
+
+## Surround With
+
+In TypeScript, JavaScript, TSX or JSX, press ⌥⌘T or choose **Surround With…**
+from **Edit** or the editor context menu. Type to filter, then use the arrow
+keys and Enter. With an empty filter, press the digit beside a wrapper.
+
+| Key | Wrapper |
+|---|---|
+| 1 | if |
+| 2 | if / else |
+| 3 | try / catch |
+| 4 | try / finally |
+| 5 | for |
+| 6 | Block |
+| 7 | Parentheses |
+| 8 | Template literal |
+| 9 | Region |
+| 0 | JSX element (TSX and JSX) |
+
+Block wrappers and regions use whole lines containing complete statements.
+Place the caret on a statement to wrap its line or select across several
+lines. Block wrappers indent the body using the file’s indentation settings.
+Parentheses and template literals use the exact selection. In JSX children,
+select text or complete child nodes, or place the caret on a child’s line.
+The JSX wrapper selects both tag names for linked editing. Tab moves between
+editable stops. One Undo restores all sites wrapped by the command.
+
+## Postfix completion
+
+In a JavaScript, TypeScript, JSX or TSX file with completion available, type a dot after an expression and start typing a template key. Template rows share the completion popup with language-server suggestions. An exact template key ranks above a longer fuzzy match. A real member with the same key ranks first on a tie.
+
+Press Tab or Enter on a template row to expand it. When several expressions end at the dot, the expression chooser highlights the selected range. Use the arrow keys and Enter to choose. Matching carets expand together when each location supports the chosen template. Each expansion uses that line’s indentation and is undone in one step. Tab moves through editable snippet stops and then to the final caret position.
+
+Statement templates apply to whole expression statements. In other positions, Tempest offers expression templates that fit the syntax. Power Save pauses automatic completion. Invoke completion manually to see templates while Power Save is on. Open **Completion → Postfix Templates** in Settings to enable or disable templates.
+
+| Key | Example |
+|---|---|
+| `.if` | `ready.if` → `if (ready) { … }` |
+| `.not` | `ready.not` → `!ready` |
+| `.for` | `items.for` → `for (const item of items) { … }` |
+| `.forof` | `items.forof` → `for (const item of items) { … }` |
+| `.const` | `result.const` → `const value = result;` |
+| `.let` | `result.let` → `let value = result;` |
+| `.return` | `result.return` → `return result;` |
+| `.log` | `result.log` → `console.log(result);` |
+| `.await` | `request.await` → `await request` in an async function or at module top level |
+| `.par` | `value.par` → `(value)` |
+| `.typeof` | `value.typeof` → `typeof value` |
+| `.notnull` | `user.notnull` → `if (user !== null) { … }` |
+| `.null` | `user.null` → `if (user === null) { … }` |
+| `.undefined` | `user.undefined` → `if (user === undefined) { … }` |
+| `.else` | `ready.else` → `if (!ready) { … }` |
+| `.forin` | `record.forin` → `for (const key in record) { … }` |
+| `.fori` | `items.fori` → `for (let i = 0; i < items.length; i++) { … }` |
+| `.var` | `result.var` → `var value = result;` |
+| `.arg` | `value.arg` → `fn(value)` |
+| `.new` | `Widget.new` → `new Widget()` for an identifier or member expression |
+| `.spread` | `[items.spread]` → `[...items]`. Also works inside arguments and object literals. |
+| `.as` | `value.as` → `value as Type` in TypeScript and TSX |
+| `.switch` | `kind.switch` → `switch (kind) { … }` |
+| `.throw` | `error.throw` → `throw error;` |
+| `.instanceof` | `value.instanceof` → `value instanceof Type` |
+
+## Generate
+
+The Generate popup opens with ⌘N while a writable JavaScript, TypeScript,
+JSX or TSX editor has focus. It is also available from **Edit → Generate…**.
+In the Project tree and tool windows, ⌘N still opens New File.
+
+| Row | Availability and result |
+|---|---|
+| **Constructor** | Uses the checked instance fields. TypeScript fields need annotations. A derived class starts with a `super()` argument stop. The row is disabled when a constructor already exists. |
+| **Getter** and **Setter** | Use the checked fields with an `_` or `#` prefix. The generated name drops the prefix. Readonly fields have no setter. When available, TypeScript supplies the type of an unannotated setter parameter. |
+| **Getter and Setter** | Uses TypeScript's accessor refactoring for each checked field in one workspace edit. A readonly field gets a getter. |
+| **Implement Members** · ⌃I | Uses TypeScript's implement-interface and inherited-abstract-member quick fixes. It can query those fixes without visible diagnostics. The checklist includes only the members supplied by the fixes. |
+| **Override Methods** · ⌃O | Resolves the base declarations with TypeScript and lists inherited instance methods. Already declared, abstract, private and static methods are omitted. Selected methods forward arguments to `super` and preserve protected visibility and overloads in TypeScript. |
+| **Test File…** | Opens an existing counterpart, including a matching `.spec` file or a file in `__tests__`. Otherwise it creates a sibling `<name>.test.<ext>` with a skeleton for the detected runner. The row is disabled when creation needs a runner the project does not declare or install. The row is hidden in test files. |
+
+Use Space to toggle a member, ⌘A to select all enabled members or ⇧⌘A to
+clear the selection. Enter inserts the checked members. Escape returns to
+Generate. Undo applies to the whole insertion. A generated test file is a
+workspace edit. Press ⌘Z and confirm to move it to Trash.
+
+Computed or unresolved base classes cannot list overrides. Server-backed
+rows show a reason when the server is unavailable. Outside a class the
+popup shows Test File… when relevant. When no row applies, it shows
+**Nothing to generate here**.
+
+## Introduce Field
+
+Select an expression inside a JavaScript, JSX, TypeScript or TSX class.
+Press ⌃⌥F or choose **Introduce Field…** from **Refactor → Refactor This…**
+under **More Refactorings**. The command is also in the Refactor menu.
+⌘⌥F opens Replace.
+
+Use ↑ and ↓ to move across option groups and ←, → or Space to change the
+value. Enter applies the edit and selects the new name for linked editing.
+Enter again confirms the rename. Escape closes the options without applying
+or exits linked editing. One ⌘Z restores the file after the edit and rename.
+
+| Option | When it applies |
+|---|---|
+| **Field declaration** | The expression must be available outside the method. A static member introduces a static field here. |
+| **Constructor** | The expression must be available outside the method. This choice is disabled for field initializers. A new constructor in a derived class forwards its arguments to `super` before assigning the field. |
+| **Current method** | The selected occurrences must share a statement block in the current method. TypeScript needs a type from quick info on an identifier or member access. |
+| **This occurrence / All N occurrences** | All matches include expressions with the same syntax and text apart from whitespace in the enclosing class and receiver context. Expressions using method locals or parameters match only in that method. |
+| **Visibility / readonly** | TypeScript defaults to private. Choose protected, public or omit the modifier. The current-method option disables readonly. JavaScript omits both controls. |
+
+The introduced name starts with a unique suggestion. An existing class
+member's name is refused inline while renaming the introduced field.
+
+## Change Signature
+
+Place the caret on a function, method, const arrow function, constructor or
+direct call in a JavaScript, JSX, TypeScript or TSX project. Press ⌘F6 or
+choose **Change Signature…** from the Refactor menu or **More Refactorings**
+in **Refactor This…**.
+
+Edit the name, then add, remove or reorder parameter rows. Use Tab and ⇧Tab
+to move between cells and ⌥↑ or ⌥↓ to move the focused row. TypeScript adds
+type fields and allows changes to the return type. Leave the return type
+empty to keep the existing annotation or inference. Constructor names and
+return types are fixed.
+
+A new parameter needs a default or a value to pass at call sites. Calls
+omit a trailing default and use `undefined` to keep an earlier default
+when a later argument is supplied. The dialog warns when a required
+parameter follows an optional parameter or default. It shows the proposed
+signature below the table. Enter opens the preview and Escape closes the
+dialog. With Gõ Nhanh or Telex active, Enter, Escape and Tab act on the
+composition first.
+
+**Refactor Preview** shows edits to the declaration, its existing JSDoc
+`@param` rows and its callers, including unopened files. Spread arguments,
+`.call` / `.apply` / `.bind`, callable values, dynamic access, tagged templates,
+JSX uses, related overriding or implementing methods and implicit subclass
+constructors appear as conflicts. These sites keep their original text.
+Choose **Do Refactor** and review the conflict confirmation if shown. One
+workspace Undo restores the files together.
+
+The command needs a ready TypeScript server and a declaration in project
+source. It refuses library declarations, overloads, rest parameters and
+destructured or explicit `this` parameters. A truncated reference list
+also stops the refactoring.
+
+## Safe Delete
+
+Place the caret on the name of a JavaScript or TypeScript function, class, single variable
+declaration, type alias, interface, enum, class member or parameter. Press ⌘⌦, choose
+**Refactor → Safe Delete…**, or choose **Safe Delete…** under **More Refactorings** in
+**Refactor This…**. Tempest checks references and removes an unused declaration and its local
+export entries. Removing a parameter uses the Change Signature engine to remove the corresponding
+arguments at call sites. Refactor Preview shows callers that need manual updates.
+
+**Usages detected** shows the usage and file counts. **View Usages** opens the results in the Find
+dock. **Search in comments and strings** is available after code usages are found. Space toggles
+that search. Tab moves through the controls, Enter activates the focused control and Escape
+cancels. Cancel is focused when the dialog opens. **Delete Anyway** applies the edit. One editor
+Undo restores the workspace edit.
+
+In the Project tree, select a JavaScript or TypeScript file and press ⌘⌦ or choose **Safe Delete…**
+from the context menu. Tempest searches project scripts, including open edits, for imports,
+re-exports, literal dynamic imports and `require` calls. It resolves relative module paths and
+configured aliases. The dialog lists importers using project-relative paths. If a check is
+incomplete, Tempest shows the reason and waits for **Delete Anyway** or **Cancel**.
+
+Save pending edits to the selected file before deleting it. Safe Delete moves it to Trash and
+records a Local History snapshot. Press ⌘Z in the Project tree, then confirm to restore the file.
+Undo restores the original Trash item when available and restores the recorded bytes when the
+item is gone. Press ⇧⌘Z in the Project tree and confirm to move the file to Trash again. Use
+**Move to Trash** for folders.
+
+## React refactorings
+
+In a TSX or JSX editor, press ⌃T and choose a command under **More Refactorings**. All three commands show
+their edits in **Refactor Preview**. After Apply, press ⌘Z once to undo the workspace edit.
+Undo also moves a newly extracted file to Trash.
+
+### Extract Component
+
+Select a complete JSX element, fragment or run of sibling JSX children. Choose
+**Extract Component…**, enter a PascalCase name and choose **Functional** or **Class**. The
+new definition goes above the enclosing component. To put it in a separate file, select
+**Create in a separate file** and edit the project-relative path if needed. The new file
+defaults to the source folder and uses the source extension.
+
+The component receives the referenced local variables, parameters, props, state values and
+arrow-property handlers as props. The original JSX key stays on the replacement element.
+TSX prop types come from TypeScript hover when available and use `any` when the type is
+unavailable or incomplete. JSX uses no type annotations.
+
+An incomplete selection, a hook call, an instance method or another unsupported instance
+reference, a written captured value or a nested JSX key can cause a refusal. The name must be
+unused in the file. A non-exported module dependency or a dependency that cannot be imported
+disables extraction to a separate file. That destination must resolve to a new source file
+within the project.
+
+### Convert to Function Component
+
+Place the caret on a class extending `Component` or `React.Component` with a parameterless
+`render()`. The conversion supports:
+
+- Object-literal `state = {…}` or a constructor containing `super(props)` followed by
+  `this.state = {…}`. Each literal state key gets its own `useState`.
+- Calls to `this.setState({ key: value })` using declared state keys and no callback.
+- Arrow-property handlers, which become local constants.
+- `componentDidMount` and `componentWillUnmount`, which share one `useEffect` with an empty
+  dependency array and a cleanup for the unmount body.
+- `static propTypes`, which becomes an assignment after the named component.
+
+The notice names any unsupported class shape or member. Examples include other bases such as
+`PureComponent`, an incomplete or ambient declaration, an `implements` clause, decorators,
+duplicate or modified members outside the supported signatures, and a constructor with extra
+work. Other lifecycle and error-boundary methods, refs, `contextType`, `defaultProps`, ordinary
+instance methods and other fields are outside the allow-list.
+
+The conversion also refuses unsupported instance access such as `this` in a non-arrow
+callback, `super` outside the constructor call and method `arguments`. State needs distinct
+literal keys and reads of individual properties. Direct writes to props, state properties or
+handlers, state initializers reading instance members other than props, and static `propTypes`
+reading `this` are refused. A setter call needs a nonempty object literal and known keys
+without a callback or optional call. An instance member used as a bare JSX tag needs an
+uppercase name.
+
+### Convert to Class Component
+
+Place the caret on a synchronous function or arrow component that renders JSX. Its body moves
+into `render()`, and its single props binding, including an object destructure, is initialized
+from `this.props`. The conversion reuses a suitable React import or imports `Component`.
+
+A call whose name starts with `use` followed by an uppercase letter, such as `useState()` or
+`React.useId()`, refuses conversion and names the hook. Async functions, generators, incomplete
+declarations, multiple parameters, unsupported or reassigned destructured props bindings and
+code that depends on component-scope `this`, `arguments` or `new.target` are also refused.
+
+Run the commands from a writable file in project source. If the source snapshot or syntax is
+unavailable, rerun the action from the active editor.
 
 ## Web languages
 

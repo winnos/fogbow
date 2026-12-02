@@ -211,6 +211,22 @@ pub mod git_dates;
 
 pub mod vcs_operations;
 
+pub mod refactor_gen_scenes;
+pub mod surround;
+
+pub mod postfix;
+
+pub mod generate;
+pub mod override_members;
+
+pub mod introduce_field;
+
+pub mod change_signature;
+
+pub mod safe_delete;
+
+pub mod react_refactor;
+
 pub mod web_scenes;
 
 pub(crate) mod web_lsp;
