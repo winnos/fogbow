@@ -13,8 +13,8 @@ use crate::{
     refactor::Origin,
     state::{
         change_signature::{
-            self, CAPPED, Cell, Column, Form, PROJECT_SOURCE, Rename, Rewrite, definition_source,
-            project_script, source_position,
+            self, CAPPED, CallChecks, Cell, Column, Form, PROJECT_SOURCE, Rename, Rewrite,
+            definition_source, project_script, source_position,
         },
         dialog::Dialog,
         intention_bulb::Target,
@@ -478,27 +478,65 @@ impl Foundation {
                         }
                     };
                     let sources = view.refactor_sources().at_request(&versions, None);
-                    Some(cx.background_spawn(async move {
-                        change_signature::plan_with_renames(
-                            Rewrite {
-                                path: &declaration.path,
-                                version: declaration.version,
-                                before: &declaration.before,
-                                signature: &declaration.signature,
-                                form: &form,
-                            },
-                            references,
-                            implementations,
-                            renames,
-                            &sources,
-                            &root,
-                        )
-                    }))
+                    Some((sources, references, implementations, renames))
                 })
                 .ok()
                 .flatten();
-            let Some(worker) = worker else { return };
-            let plan = worker.await;
+            let Some((sources, references, implementations, renames)) = worker else {
+                return;
+            };
+            let executor = cx.background_executor().clone();
+            let (declaration, form, sources, references, root, mut checks) = executor
+                .spawn(async move {
+                    let checks = CallChecks::prepare(
+                        &Rewrite {
+                            path: &declaration.path,
+                            version: declaration.version,
+                            before: &declaration.before,
+                            signature: &declaration.signature,
+                            form: &form,
+                        },
+                        &references,
+                        &sources,
+                        &root,
+                    );
+                    (declaration, form, sources, references, root, checks)
+                })
+                .await;
+            if let Some(query) = checks.query() {
+                let reply = owner
+                    .update_in(cx, |view, _, _| {
+                        view.signature_entry_is_live(&target, generation)
+                            .then(|| view.intentions_request(&target, query))
+                            .flatten()
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(reply) = reply
+                    && let Ok(answer) = signature_answer(reply).await
+                {
+                    checks.accept(answer);
+                }
+            }
+            let plan = executor
+                .spawn(async move {
+                    change_signature::plan_with_checked_calls(
+                        Rewrite {
+                            path: &declaration.path,
+                            version: declaration.version,
+                            before: &declaration.before,
+                            signature: &declaration.signature,
+                            form: &form,
+                        },
+                        references,
+                        implementations,
+                        renames,
+                        &sources,
+                        &root,
+                        Some(&checks),
+                    )
+                })
+                .await;
             let _ = owner.update_in(cx, |view, _, cx| {
                 if !view.signature_entry_is_live(&target, generation) {
                     return;

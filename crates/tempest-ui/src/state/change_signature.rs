@@ -1,7 +1,7 @@
 //! The Change Signature draft is independent of its input host.
 use std::{
     cell::OnceCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -11,15 +11,15 @@ use tempest_lsp::{
     lifecycle::Encoding,
     workspace_edit::{Operation, WorkspaceEdit},
 };
+use tempest_project::DocumentKey;
 use tempest_syntax::call_sites::{
-    Arguments, Kind, Signature, Site, body_bindings, body_range, call_at,
-    callable_alias_references, forward_default_dependencies, reference_names_callable,
-    signature_at,
+    Arguments, Kind, Signature, Site, body_bindings, body_range, call_at, callable_imports,
+    forward_default_dependencies, reference_names_callable, signature_at,
 };
 use tempest_text::{Buffer, Change};
 
 use crate::state::{
-    lsp::{DefinitionTarget, UsageTarget, workspace_edit_offsets},
+    lsp::{Answer, DefinitionTarget, Query, UsageTarget, workspace_edit_offsets},
     refactor::{Conflict, EditPlan, PlanError, Sources, resolve_byte_files_with},
 };
 
@@ -302,6 +302,125 @@ pub struct Rewrite<'a> {
     pub form: &'a Form,
 }
 
+/// The disk snapshots and callee ranges to verify before using staleable references.
+pub struct CallChecks {
+    declaration: Option<DefinitionTarget>,
+    callers: Vec<(DefinitionTarget, Range<usize>)>,
+    files: HashMap<PathBuf, CheckedFile>,
+}
+
+struct CheckedFile {
+    before: Buffer,
+    verified: HashSet<Range<usize>>,
+}
+
+impl CallChecks {
+    pub fn prepare(
+        rewrite: &Rewrite<'_>,
+        references: &[UsageTarget],
+        sources: &Sources,
+        root: &Path,
+    ) -> Self {
+        let encoding = Encoding::Utf16;
+        let declaration = DocumentKey::new(rewrite.path)
+            .ok()
+            .map(|key| DefinitionTarget {
+                key,
+                encoding,
+                position: source_position(
+                    rewrite.before,
+                    encoding,
+                    rewrite.signature.symbol.start,
+                    rewrite.version.is_none(),
+                ),
+            });
+        let mut checks = Self {
+            declaration,
+            callers: Vec::new(),
+            files: HashMap::new(),
+        };
+        let Ok(root) = root.canonicalize() else {
+            return checks;
+        };
+        let mut files = BTreeMap::<&Path, Vec<_>>::new();
+        for reference in references {
+            let path = reference.key.path();
+            if !sources.is_open(path) && project_script(path, &root) {
+                files.entry(path).or_default().push(reference);
+            }
+        }
+        let name = source_text(rewrite.before, rewrite.signature.symbol.clone());
+        let paths = files.keys().map(|path| (path.to_path_buf(), None));
+        // Planning reports any unreadable or stale sources.
+        let _ = resolve_byte_files_with(paths, Vec::new(), sources, &root, |path, before| {
+            let Some(tree) = super::move_symbol::parse(path, before) else {
+                return Ok(Vec::new());
+            };
+            let imports = callable_imports(&tree, before);
+            let first = checks.callers.len();
+            let mut seen = HashSet::new();
+            for reference in &files[path] {
+                let Some(range) = source_range(before, reference.encoding, reference.range, true)
+                else {
+                    continue;
+                };
+                if (imports.get(&range).is_some_and(|import| import.aliased)
+                    || !reference_names_callable(&tree, before, &range, &name))
+                    && matches!(
+                        call_at(&tree, before, range.clone()),
+                        Site::Call { .. } | Site::New { .. }
+                    )
+                    && seen.insert(range.clone())
+                {
+                    checks.callers.push((
+                        DefinitionTarget {
+                            key: reference.key.clone(),
+                            encoding,
+                            position: source_position(before, encoding, range.start, true),
+                        },
+                        range,
+                    ));
+                }
+            }
+            if checks.callers.len() != first {
+                checks.files.insert(
+                    path.to_owned(),
+                    CheckedFile {
+                        before: before.snapshot(),
+                        verified: HashSet::new(),
+                    },
+                );
+            }
+            Ok(Vec::new())
+        });
+        checks
+    }
+
+    pub fn query(&self) -> Option<Query> {
+        let declaration = self.declaration.clone()?;
+        (!self.callers.is_empty()).then(|| Query::SignatureCallDefinitions {
+            callers: self
+                .callers
+                .iter()
+                .map(|(caller, _)| caller.clone())
+                .collect(),
+            declaration,
+        })
+    }
+
+    pub fn accept(&mut self, answer: Answer) {
+        if let Answer::SignatureCallDefinitions(matches) = answer
+            && matches.len() == self.callers.len()
+        {
+            for ((caller, range), matches) in self.callers.iter().zip(matches) {
+                if matches && let Some(file) = self.files.get_mut(caller.key.path()) {
+                    file.verified.insert(range.clone());
+                }
+            }
+        }
+    }
+}
+
 pub fn plan(
     rewrite: Rewrite<'_>,
     references: Vec<UsageTarget>,
@@ -326,6 +445,26 @@ pub fn plan_with_renames(
     renames: Vec<Rename>,
     sources: &Sources,
     root: &Path,
+) -> Result<EditPlan, String> {
+    plan_with_checked_calls(
+        rewrite,
+        references,
+        implementations,
+        renames,
+        sources,
+        root,
+        None,
+    )
+}
+
+pub fn plan_with_checked_calls(
+    rewrite: Rewrite<'_>,
+    references: Vec<UsageTarget>,
+    implementations: Vec<DefinitionTarget>,
+    renames: Vec<Rename>,
+    sources: &Sources,
+    root: &Path,
+    checks: Option<&CallChecks>,
 ) -> Result<EditPlan, String> {
     rewrite.form.validate().map_err(str::to_owned)?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
@@ -395,7 +534,8 @@ pub fn plan_with_renames(
             return Ok(Vec::new());
         };
         let disk = !sources.is_open(path);
-        let aliases = OnceCell::new();
+        let imports = OnceCell::new();
+        let verified = OnceCell::new();
         let mut sites = Vec::new();
         let mut unsafe_sites = Vec::new();
         let references = files
@@ -410,19 +550,34 @@ pub fn plan_with_renames(
             }
             match call_at(&tree, before, range.clone()) {
                 Site::Call { arguments } | Site::New { arguments } => {
-                    if disk
-                        && !reference_names_callable(&tree, before, &range, &callable_name)
-                        && !aliases
-                            .get_or_init(|| {
-                                callable_alias_references(
-                                    &tree,
-                                    before,
-                                    &callable_name,
-                                    rewrite.signature.default_export,
-                                )
+                    let checked = !disk || {
+                        let imported = imports
+                            .get_or_init(|| callable_imports(&tree, before))
+                            .get(&range);
+                        if imported.is_none_or(|import| !import.aliased)
+                            && reference_names_callable(&tree, before, &range, &callable_name)
+                        {
+                            true
+                        } else if let Some(checks) = checks {
+                            verified
+                                .get_or_init(|| {
+                                    checks.files.get(path).filter(|file| {
+                                        file.before.serialize() == before.serialize()
+                                    })
+                                })
+                                .is_some_and(|file| file.verified.contains(&range))
+                        } else {
+                            imported.is_some_and(|import| {
+                                (import.name == callable_name
+                                    || (import.name == "default"
+                                        && rewrite.signature.default_export))
+                                    && tempest_resolve::probe_relative(path, &import.specifier)
+                                        .as_deref()
+                                        == Some(rewrite.path)
                             })
-                            .contains(&range)
-                    {
+                        }
+                    };
+                    if !checked {
                         let mut conflict = site_conflict(
                             path,
                             before,

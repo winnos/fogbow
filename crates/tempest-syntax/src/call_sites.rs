@@ -1,5 +1,5 @@
 //! Syntax and byte ranges used by Change Signature.
-use std::{collections::HashSet, fmt, ops::Range};
+use std::{collections::HashMap, fmt, ops::Range};
 
 use tempest_text::Buffer;
 use tree_sitter::Node;
@@ -502,13 +502,17 @@ pub fn reference_names_callable(
     })
 }
 
-/// Resolve imported aliases at their use sites, including local shadowing.
-pub fn callable_alias_references(
+/// Module and exported name at an imported callable's use site.
+pub struct CallableImport {
+    pub specifier: String,
+    pub name: String,
+    pub aliased: bool,
+}
+
+pub fn callable_imports(
     tree: &TreeSnapshot,
     buffer: &Buffer,
-    name: &str,
-    default_export: bool,
-) -> HashSet<Range<usize>> {
+) -> HashMap<Range<usize>, CallableImport> {
     let range = tree.0.root_node().byte_range();
     scope::value_references(tree, buffer, range, true)
         .into_iter()
@@ -517,16 +521,47 @@ pub fn callable_alias_references(
                 return None;
             }
             let import = node_at(tree, reference.declaration?.start)?.parent()?;
-            let matches = match import.kind() {
-                "import_clause" => default_export,
-                "import_specifier" => import.child_by_field_name("name").is_some_and(|imported| {
-                    let imported = text(buffer, imported.byte_range());
-                    let imported = imported.trim_matches(['"', '\'']);
-                    imported == name || (imported == "default" && default_export)
-                }),
-                _ => false,
+            let (range, name, aliased) = match import.kind() {
+                "import_clause" => (reference.range, "default".into(), true),
+                "import_specifier" => {
+                    let name = import.child_by_field_name("name")?;
+                    let name = text(buffer, name.byte_range())
+                        .trim_matches(['"', '\''])
+                        .to_owned();
+                    let aliased =
+                        name == "default" || import.child_by_field_name("alias").is_some();
+                    (reference.range, name, aliased)
+                }
+                "namespace_import" => {
+                    let object = node_at(tree, reference.range.start)?;
+                    let member = object.parent()?;
+                    if member.kind() != "member_expression"
+                        || member.child_by_field_name("object") != Some(object)
+                    {
+                        return None;
+                    }
+                    let property = member.child_by_field_name("property")?;
+                    (
+                        property.byte_range(),
+                        text(buffer, property.byte_range()),
+                        true,
+                    )
+                }
+                _ => return None,
             };
-            matches.then_some(reference.range)
+            let statement = std::iter::successors(Some(import), Node::parent)
+                .find(|node| node.kind() == "import_statement")?;
+            let source = statement.child_by_field_name("source")?;
+            let specifier = text(buffer, source.byte_range());
+            let specifier = specifier.get(1..specifier.len().checked_sub(1)?)?;
+            Some((
+                range,
+                CallableImport {
+                    specifier: specifier.to_owned(),
+                    name,
+                    aliased,
+                },
+            ))
         })
         .collect()
 }

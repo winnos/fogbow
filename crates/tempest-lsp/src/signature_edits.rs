@@ -13,6 +13,31 @@ use crate::{
 };
 
 const COMMAND: &str = "typescript.tsserverRequest";
+// The syntax server may only know open files.
+const SEMANTIC_SERVER: u8 = 0;
+
+/// Refresh project files on disk before resolving references gathered earlier.
+pub async fn refresh_projects(connection: &Connection) -> Result<(), Error> {
+    if !connection
+        .capabilities
+        .execute_commands
+        .iter()
+        .any(|command| command == COMMAND)
+    {
+        return Err(Error::Unsupported);
+    }
+    connection
+        .router
+        .request(
+            "workspace/executeCommand",
+            json!({"command": COMMAND, "arguments": ["reloadProjects", null, {
+                "expectsResult": false,
+                "executionTarget": SEMANTIC_SERVER,
+            }]}),
+        )
+        .await?;
+    Ok(())
+}
 
 async fn request(
     connection: Connection,
@@ -37,7 +62,7 @@ async fn request(
                 "file": path,
                 "line": position.line + 1,
                 "offset": position.character + 1,
-            }]}),
+            }, {"executionTarget": SEMANTIC_SERVER}]}),
         )
         .await?;
     if response["type"] != "response" {
@@ -122,6 +147,21 @@ pub async fn implementations(
     let response = request(connection, "implementation", path, position).await?;
     let spans: Option<Vec<FileSpan>> = serde_json::from_value(response)
         .map_err(|error| Error::Protocol(format!("Invalid TypeScript implementations: {error}")))?;
+    spans
+        .into_iter()
+        .flatten()
+        .map(FileSpan::location)
+        .collect()
+}
+
+pub async fn definitions(
+    connection: Connection,
+    path: &Path,
+    position: Position,
+) -> Result<Vec<Location>, Error> {
+    let body = request(connection, "definition", path, position).await?;
+    let spans: Option<Vec<FileSpan>> = serde_json::from_value(body)
+        .map_err(|error| Error::Protocol(format!("Invalid TypeScript definitions: {error}")))?;
     spans
         .into_iter()
         .flatten()

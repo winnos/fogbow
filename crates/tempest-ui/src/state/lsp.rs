@@ -2,6 +2,7 @@
 use futures::{
     FutureExt,
     future::{Either, select},
+    stream::{self, StreamExt},
 };
 use serde_json::Value;
 use std::{
@@ -473,6 +474,10 @@ pub enum Query {
         operation: SignatureQuery,
     },
     TypeScriptProjectConfigured,
+    SignatureCallDefinitions {
+        callers: Vec<DefinitionTarget>,
+        declaration: DefinitionTarget,
+    },
 }
 
 pub enum SignatureQuery {
@@ -579,6 +584,7 @@ pub enum Answer {
     InlayHints(Vec<InlayHint>),
     Definitions(Vec<Definition>),
     TypeScriptProjectConfigured(bool),
+    SignatureCallDefinitions(Vec<bool>),
 }
 pub enum Event {
     State {
@@ -1750,6 +1756,34 @@ async fn request_at_version(
                     encoding: Encoding::Utf16,
                 },
             }
+        }
+        Query::SignatureCallDefinitions {
+            callers,
+            declaration,
+        } => {
+            tempest_lsp::signature_edits::refresh_projects(&connection).await?;
+            let matches = stream::iter(callers.into_iter().map(|caller| {
+                let connection = connection.clone();
+                let declaration = &declaration;
+                async move {
+                    tempest_lsp::signature_edits::definitions(
+                        connection,
+                        caller.key.path(),
+                        caller.position,
+                    )
+                    .await
+                    .is_ok_and(|locations| {
+                        locations.iter().any(|location| {
+                            location.range.start == declaration.position
+                                && uri_to_key(&location.uri).as_ref().ok() == Some(&declaration.key)
+                        })
+                    })
+                }
+            }))
+            .buffered(16)
+            .collect()
+            .await;
+            Answer::SignatureCallDefinitions(matches)
         }
     })
 }

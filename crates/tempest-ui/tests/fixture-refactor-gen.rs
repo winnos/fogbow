@@ -782,6 +782,124 @@ fn change_signature_reorders_unopened_calls_with_preview_conflicts_and_one_undo(
 }
 
 #[test]
+fn change_signature_blocks_a_retargeted_default_import_in_an_unopened_caller() {
+    check_unopened_signature_alias(None);
+}
+
+#[test]
+fn change_signature_rewrites_unopened_callers_through_renaming_reexports() {
+    check_unopened_signature_alias(Some("work"));
+    check_unopened_signature_alias(Some("default"));
+}
+
+fn check_unopened_signature_alias(reexported_name: Option<&str>) {
+    use tempest_syntax::call_sites::signature_at;
+    use tempest_ui::state::change_signature::{CallChecks, Form, Rewrite, plan_with_checked_calls};
+
+    let barrel = reexported_name.is_some();
+    let source = if reexported_name == Some("work") {
+        "export function work(a: number, b: number) { return a - b; }"
+    } else {
+        "export default function work(a: number, b: number) { return a - b; }"
+    };
+    let caller_text = if barrel {
+        "import { renamed as invoke } from './barrel';\nexport const result = invoke(1, 2);"
+    } else {
+        "import invoke from './account';\nexport const result = invoke(1, 2);"
+    };
+    let reexport = format!(
+        "export {{ {} as renamed }} from './account';",
+        reexported_name.unwrap_or("default")
+    );
+    with_typescript_project(
+        source,
+        &[
+            ("caller.ts", caller_text),
+            ("other.ts", source),
+            ("barrel.ts", &reexport),
+        ],
+        false,
+        async |client, documents| {
+            let before = documents.active().unwrap().buffer.as_ref().unwrap();
+            let path = client.key.path();
+            let tree = SyntaxState::new(language_for_path(path).unwrap(), before)
+                .unwrap()
+                .snapshot();
+            let signature = signature_at(&tree, before, source.find("work").unwrap()).unwrap();
+            let mut form = Form::from_signature(&signature, before, true);
+            form.rows.swap(0, 1);
+            let Answer::References {
+                targets,
+                capped: false,
+                ..
+            } = client
+                .request(Query::References {
+                    byte: signature.symbol.start,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("Expected complete call references");
+            };
+            let caller = client.root.join("caller.ts");
+            assert_eq!(documents.tabs.len(), 1);
+            assert!(
+                targets
+                    .iter()
+                    .any(|site| site.key.path() == caller && site.range.start.line == 1)
+            );
+            if !barrel {
+                fs::write(&caller, caller_text.replace("./account", "./other")).unwrap();
+            }
+            let rewrite = Rewrite {
+                path,
+                version: Some(client.version),
+                before,
+                signature: &signature,
+                form: &form,
+            };
+            let sources = Sources::capture(&documents, |_| None);
+            let mut checks = CallChecks::prepare(&rewrite, &targets, &sources, client.root);
+            let answer = client
+                .request(checks.query().expect("unopened alias definition query"))
+                .await
+                .unwrap();
+            checks.accept(answer);
+            let plan = plan_with_checked_calls(
+                rewrite,
+                targets,
+                Vec::new(),
+                Vec::new(),
+                &sources,
+                client.root,
+                Some(&checks),
+            )
+            .unwrap();
+            assert_eq!(
+                plan.conflicts
+                    .iter()
+                    .any(|conflict| conflict.blocking && conflict.path == caller),
+                !barrel,
+                "{:?}",
+                plan.conflicts
+            );
+            let caller_edit = plan.files.iter().find(|file| file.key.path() == caller);
+            if barrel {
+                assert!(
+                    caller_edit
+                        .unwrap()
+                        .changes
+                        .iter()
+                        .any(|change| change.text() == "2, 1")
+                );
+            } else {
+                assert!(caller_edit.is_none());
+            }
+        },
+    );
+}
+
+#[test]
 fn change_signature_blocks_an_unopened_reference_to_a_replaced_callee() {
     use tempest_syntax::call_sites::signature_at;
     use tempest_ui::state::change_signature::{Form, Rewrite, plan};
