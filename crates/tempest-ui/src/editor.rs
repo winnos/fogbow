@@ -14,6 +14,8 @@ mod inlays;
 
 mod annotate;
 
+mod bookmarks;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -270,6 +272,7 @@ struct DisplayRow {
     continuation: bool,
     slice: Option<Range<usize>>,
     ends_line: bool,
+    bookmark: Option<bookmarks::Mark>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -1175,7 +1178,11 @@ impl Foundation {
     ) -> GutterLanes {
         let change = doc.map_or(0., |doc| self.change_lane_width(doc, a));
         let run = doc.map_or(0., |doc| self.run_lane_width(doc, a));
+        let bookmark = doc
+            .filter(|doc| doc.bookmark_edits.is_some() && !doc.is_diff() && doc.merge().is_none())
+            .map_or(0., |_| a.scales.metric.gutter_bookmark_lane);
         GutterLanes::new(line_count, cell, gutter_metrics(a), run, change)
+            .with_bookmark_lane(bookmark)
     }
 
     fn fold_press_at(
@@ -1193,9 +1200,8 @@ impl Foundation {
             let scales = &a.scales;
             let cell =
                 f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-            let gutter = self
-                .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
-                .width;
+            let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+            let gutter = lanes.width;
             let mut v = doc.viewport.borrow_mut();
             v.sync_segments(
                 (doc.version, self.input.composition_generation),
@@ -1216,7 +1222,7 @@ impl Foundation {
             let y = f32::from(press.y - bounds.origin.y) - scales.space.step_1 + v.y;
             if let Some(wrap) = wrap.as_deref() {
                 return wrap::fold_press(
-                    wrap, buffer, &map, press, y, bounds, gutter, &v, doc, a, window,
+                    wrap, buffer, &map, press, y, bounds, &lanes, &v, doc, a, window,
                 );
             }
             if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
@@ -1226,7 +1232,8 @@ impl Foundation {
             let row = map.to_buffer(display);
             let top = bounds.origin.y + length(scales.space.step_1 + display as f32 * line - v.y);
             let text_left = bounds.origin.x + length(gutter);
-            let in_strip = chevron_strip(text_left, top, a).contains(&press);
+            let in_strip =
+                chevron_strip(bounds.left() + length(lanes.fold.end), top, a).contains(&press);
             if let Some(fold) = map.header(row) {
                 if in_strip {
                     return Some(FoldPress::Unfold(row));
@@ -1796,6 +1803,7 @@ impl Element for EditorElement {
             &buffer_runs,
             &self.buffer,
         );
+        let bookmark_rows = bookmarks::rows(owner, doc, &lanes);
         let rows = row_sources
             .into_iter()
             .map(|source| {
@@ -1940,6 +1948,11 @@ impl Element for EditorElement {
                     });
                 DisplayRow {
                     display,
+                    bookmark: bookmark_rows
+                        .get(&index)
+                        .copied()
+                        .filter(|_| !continuation)
+                        .map(bookmarks::Mark::from),
                     header,
                     hidden_severity,
                     chevron,
@@ -2224,6 +2237,7 @@ impl Element for EditorElement {
         let mut annotation_cells = Vec::new();
         let mut diagnostic_targets = Vec::new();
         let mut breakpoint_tooltips = Vec::new();
+        let mut bookmark_tooltips = Vec::new();
         cx.update_global::<ThemeAdapter, _>(|a, cx| {
             let s = &a.scales;
             let c = &a.theme.color;
@@ -2619,7 +2633,7 @@ impl Element for EditorElement {
                             row.index,
                         );
                     }
-                    let strip = chevron_strip(text_left, y, a);
+                    let strip = chevron_strip(origin.x + length(layout.lanes.fold.end), y, a);
                     if let Some(change) = row
                         .change
                         .as_ref()
@@ -2744,6 +2758,24 @@ impl Element for EditorElement {
                             row.index,
                         );
                     }
+                    if let Some(mark) = &row.bookmark {
+                        let area = bookmarks::paint(
+                            mark,
+                            &layout.lanes,
+                            point(origin.x, y),
+                            layout.line_height,
+                            a,
+                            window,
+                            cx,
+                        );
+                        let anchor = area.intersect(&clip);
+                        if !mark.description.is_empty()
+                            && anchor.size.width > Pixels::ZERO
+                            && anchor.size.height > Pixels::ZERO
+                        {
+                            bookmark_tooltips.push((row.index, mark.description.clone(), anchor));
+                        }
+                    }
                     if let Some(chevron) = row.chevron {
                         chevron.paint(
                             strip,
@@ -2850,6 +2882,13 @@ impl Element for EditorElement {
             });
             drop(v);
         });
+        for (row, description, anchor) in bookmark_tooltips {
+            self.owner.read(cx).tooltips.anchor_bounds(
+                bookmarks::tooltip_id(self.pane, row),
+                crate::state::tooltip::Content::Text(description),
+                anchor,
+            );
+        }
         if self.primary {
             self.owner.update(cx, |this, _| {
                 this.input.bounds = Some((self.document, bounds));
@@ -3020,6 +3059,13 @@ impl Element for EditorElement {
             {
                 return;
             }
+            if lanes
+                .bookmark
+                .contains(&f32::from(event.position.x - bounds.origin.x))
+            {
+                cx.stop_propagation();
+                return;
+            }
             if event.button == MouseButton::Left
                 && let Some(index) = sticky::hit(
                     bounds,
@@ -3077,7 +3123,7 @@ impl Element for EditorElement {
             let within_row =
                 y >= row.display as f32 * line_height && y < (row.display + 1) as f32 * line_height;
             let strip = chevron_strip(
-                bounds.origin.x + length(gutter),
+                bounds.origin.x + length(lanes.fold.end),
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );

@@ -1855,3 +1855,10 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `git-annotate-hover` | Squall Light | The commit card stays readable above the softened strip. | pending-manager |
 | `git-inline-author` | Squall Dark | The caret line still shows the inline author. | pending-manager |
 | `git-inline-author` | Squall Light | The caret line still shows the inline author. | pending-manager |
+
+### Bookmarks
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `bookmarks-gutter` | Squall Dark | Two bookmark marks sit to the right of the fold strip beside the folded function and the visible breakpoint. | pending-manager |
+| `bookmarks-gutter` | Squall Light | Two bookmark marks sit to the right of the fold strip beside the folded function and the visible breakpoint. | pending-manager |

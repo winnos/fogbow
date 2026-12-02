@@ -171,7 +171,7 @@ impl Foundation {
         let display = (y / line).floor() as usize;
         let row = map.to_buffer(display);
         let strip = chevron_strip(
-            bounds.origin.x + length(lanes.width),
+            bounds.origin.x + length(lanes.fold.end),
             bounds.origin.y + length(s.space.step_1 + display as f32 * line - viewport.y),
             a,
         );

@@ -148,7 +148,10 @@
     "annotate.tint-2": "#2D3946",
     "annotate.tint-3": "#26313D",
     "annotate.tint-4": "#202934",
-    "annotate.tint-5": "#1C232C"
+    "annotate.tint-5": "#1C232C",
+    "bookmark.icon": "#F2D04B",
+    "bookmark.badge.background": "#F2D04B",
+    "bookmark.badge.text": "#17140A"
   },
   "syntax": {
     "keyword": {

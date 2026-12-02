@@ -306,5 +306,8 @@
     "settings-dialog.max-width": 1080,
     "settings-dialog.height-ratio": 0.78,
     "settings-dialog.max-height": 780
+    ,
+    "gutter.bookmark-lane": 14,
+    "bookmark.badge.size": 12
   }
 }

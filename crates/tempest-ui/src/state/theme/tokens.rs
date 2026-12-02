@@ -158,6 +158,9 @@ tokens!(Colors {
     annotate_tint_3: Color => "annotate.tint-3",
     annotate_tint_4: Color => "annotate.tint-4",
     annotate_tint_5: Color => "annotate.tint-5",
+    bookmark_icon: Color => "bookmark.icon",
+    bookmark_badge_background: Color => "bookmark.badge.background",
+    bookmark_badge_text: Color => "bookmark.badge.text",
 });
 
 tokens!(Syntax {
@@ -450,6 +453,8 @@ tokens!(Metric {
     settings_dialog_max_width: f32 => "settings-dialog.max-width",
     settings_dialog_height_ratio: f32 => "settings-dialog.height-ratio",
     settings_dialog_max_height: f32 => "settings-dialog.max-height",
+    gutter_bookmark_lane: f32 => "gutter.bookmark-lane",
+    bookmark_badge_size: f32 => "bookmark.badge.size",
 });
 
 tokens!(UiFont {

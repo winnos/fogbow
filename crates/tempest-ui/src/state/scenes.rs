@@ -90,6 +90,7 @@ pub enum Step {
     Assist(AssistScene),
     UntrackedStatusNote,
     Analysis(AnalysisScene),
+    NavWorkbench(NavWorkbenchScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -3408,6 +3409,16 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::VcsOperationsFiltered)],
     },
+    Scene {
+        name: "bookmarks-gutter",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksGutter),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4285,4 +4296,9 @@ fn vcs_operations_scenes_are_registered() {
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Git(kind)]);
         assert_eq!(names().iter().filter(|&&entry| entry == name).count(), 1);
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavWorkbenchScene {
+    BookmarksGutter,
 }

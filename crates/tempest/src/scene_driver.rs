@@ -36,6 +36,7 @@ pub fn start(
     view.update(cx, |view, cx| {
         view.prepare_analysis_scene_driver(analysis_scene, cx)
     });
+    let nav_workbench_scene = nav_workbench_kind(scene);
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -283,6 +284,7 @@ pub fn start(
         });
         let mut assist_ready_frame = None;
         let mut analysis_ready_frame = None;
+        let mut nav_workbench_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -842,6 +844,25 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && analysis_ready;
+            let nav_workbench_ready = nav_workbench_scene.is_none_or(|kind| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                })).unwrap_or(false);
+                if !ready {
+                    nav_workbench_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *nav_workbench_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && nav_workbench_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -1027,6 +1048,7 @@ fn arrange(
             Step::Assist(_) => {}
             Step::UntrackedStatusNote => view.arrange_untracked_status_scene(cx),
             Step::Analysis(_) => {}
+            Step::NavWorkbench(_) => {}
         }
     }
 }
@@ -1387,6 +1409,29 @@ fn advance_analysis_scene(
         view.arrange_analysis_scene(kind, window, cx);
     }
     view.analysis_scene_ready(kind)
+}
+
+fn nav_workbench_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavWorkbenchScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::NavWorkbench(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_nav_workbench_scene(
+    kind: tempest_ui::state::scenes::NavWorkbenchScene,
+    tree_required: bool,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if tree_required && !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.nav_workbench_scene_ready(kind) {
+        view.arrange_nav_workbench_scene(kind, window, cx);
+    }
+    view.nav_workbench_scene_ready(kind)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
@@ -3140,5 +3185,66 @@ mod tests {
             owner,
             gpui::VisualTestContext::from_window(window.into(), cx),
         )
+    }
+
+    #[gpui::test]
+    fn bookmarks_gutter_scene_uses_the_project_tree_and_the_driver_hook(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let scene = find("bookmarks-gutter").unwrap();
+        let kind = NavWorkbenchScene::BookmarksGutter;
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+        assert!(scene.tree_required);
+        let support = tempfile::tempdir().unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let owner = window.root(cx).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                if view.trust_dialog_visible() {
+                    view.answer_folder_trust(false, cx);
+                }
+                assert!(!advance_nav_workbench_scene(
+                    kind,
+                    scene.tree_required,
+                    view,
+                    window,
+                    cx
+                ));
+                assert!(view.open_document_ids().is_empty());
+                arrange(scene, false, view, window, cx);
+            });
+        });
+        for _ in 0..8 {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            if visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                })
+            }) {
+                return;
+            }
+        }
+        panic!("bookmarks gutter driver hook did not reach readiness");
     }
 }

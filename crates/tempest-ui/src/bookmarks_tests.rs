@@ -289,3 +289,83 @@ fn active_set_change_reconciles_all_open_documents_before_retry(cx: &mut TestApp
     );
     assert!(work.read(|view, _| view.dialog.is_some()));
 }
+
+#[gpui::test]
+fn bookmark_gutter_uses_the_tracked_row_and_clicking_it_leaves_the_caret_alone(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::tooltip::Content;
+    use gpui::{Modifiers, MouseButton, point, px};
+    use tempest_bookmarks::NewBookmark;
+
+    let mut work = Workbench::new(cx);
+    let id = work.id();
+    let gutter_width = |view: &Foundation, app: &App| {
+        let doc = view.documents.active().unwrap();
+        view.gutter_lanes(Some(doc), 4, 8., app.global::<ThemeAdapter>())
+            .width
+    };
+    let original_width = work.read(gutter_width);
+    work.update(|view, _, cx| {
+        view.bookmarks
+            .as_mut()
+            .unwrap()
+            .add(NewBookmark {
+                path: Path::new("notes.txt"),
+                target: Target::Line(1),
+                text: Some(SOURCE),
+                mnemonic: None,
+                description: "Review this line",
+                replace: false,
+            })
+            .unwrap();
+        view.reconcile_document_bookmarks(id);
+        cx.notify();
+    });
+    let first = work.read(|view, app| {
+        assert_eq!(
+            gutter_width(view, app) - original_width,
+            app.global::<ThemeAdapter>()
+                .scales
+                .metric
+                .gutter_bookmark_lane,
+        );
+        let pane = view.documents.groups.focused();
+        view.tooltips
+            .bounds_for(&format!("bookmark-{pane:?}-1"))
+            .unwrap()
+    });
+    work.caret(0);
+    work.keys("enter");
+    let moved = work.read(|view, _| {
+        let pane = view.documents.groups.focused();
+        assert!(!view.tooltips.has_target(&format!("bookmark-{pane:?}-1")));
+        let target = format!("bookmark-{pane:?}-2");
+        assert_eq!(
+            view.tooltips.content_for(&target),
+            Some(Content::Text("Review this line".into())),
+        );
+        view.tooltips.bounds_for(&target).unwrap()
+    });
+    assert_eq!(moved.x, first.x);
+    assert!(moved.y > first.y);
+    let position = point(
+        px(moved.x + moved.width / 2.),
+        px(moved.y + moved.height / 2.),
+    );
+    for button in [MouseButton::Left, MouseButton::Right] {
+        work.visual
+            .simulate_mouse_down(position, button, Modifiers::default());
+        work.visual
+            .simulate_mouse_up(position, button, Modifiers::default());
+        work.settle();
+        work.read(|view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!(doc.selections.selections[0].head, 1);
+            assert!(view.menu.is_none());
+        });
+    }
+    work.caret(2);
+    work.keys("f3");
+    assert_eq!(work.read(gutter_width), original_width);
+}

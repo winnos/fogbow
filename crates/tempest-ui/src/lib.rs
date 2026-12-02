@@ -492,3 +492,5 @@ mod vcs_operations_tests;
 mod bookmarks;
 #[cfg(test)]
 mod bookmarks_tests;
+
+mod nav_workbench_scenes;

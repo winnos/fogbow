@@ -115,3 +115,9 @@ prefers more matching neighbours, then the closest row, then the earlier row.
 If the line hash is missing, the bookmark keeps its stored position, clamped
 to the last line, and is marked `Approximate`.
 [Anchor matching](../crates/tempest-bookmarks/src/anchor.rs)
+
+## In the editor
+
+Line bookmarks appear in the gutter just after the fold chevrons. Hover over a
+bookmark with a description to read it. Press F3 or choose **Toggle Bookmark**
+from the editor context menu to add or remove the bookmark on the caret line.
