@@ -234,6 +234,14 @@ fn declare<'tree>(node: Node<'tree>, record: &mut impl FnMut(Node<'tree>, Node<'
     }
 }
 
+pub(crate) fn is_binding_name(node: Node<'_>) -> bool {
+    std::iter::successors(node.parent(), Node::parent).any(|ancestor| {
+        let mut binding = false;
+        declare(ancestor, &mut |name, _, _| binding |= node == name);
+        binding
+    })
+}
+
 fn bindings<'tree>(node: Node<'tree>, record: &mut impl FnMut(Node<'tree>)) {
     let field = match node.kind() {
         "identifier" | "type_identifier" | "shorthand_property_identifier_pattern" => {

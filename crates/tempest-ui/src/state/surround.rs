@@ -93,7 +93,7 @@ impl Targets {
             }
             let expression_position = syntax::expression_position(tree, range.clone());
             lines_outside_markup &= expression_position;
-            if !range.is_empty() && expression_position {
+            if syntax::complete_expression(tree, range.clone()) {
                 expressions.push(Site {
                     range: range.clone(),
                     primary,
@@ -162,9 +162,14 @@ impl Targets {
             .into_iter()
             .zip(Wrapper::TITLES)
             .filter(|(wrapper, _)| *wrapper != Wrapper::Jsx || self.jsx.is_some())
-            .map(|(wrapper, title)| Item {
-                text: title.into(),
-                enabled: !self.sites(wrapper).is_empty(),
+            .map(|(wrapper, title)| {
+                let enabled = !self.sites(wrapper).is_empty();
+                let text = if !enabled && matches!(wrapper, Wrapper::Parens | Wrapper::Template) {
+                    format!("{title} · Select a complete expression")
+                } else {
+                    title.into()
+                };
+                Item { text, enabled }
             })
             .collect()
     }
@@ -621,6 +626,26 @@ mod tests {
             jsx,
         )
         .rows()
+    }
+
+    #[test]
+    fn expression_wrappers_require_a_complete_value_expression() {
+        for (source, selected) in [
+            ("const amount = 1;", "amount"),
+            ("const { amount } = data;", "amount"),
+            ("function amount() {}", "amount"),
+            ("function f(amount: number) {}", "amount"),
+            ("const result: typeof settings.amount = 0;", "settings"),
+            ("consume(amount);", "mount"),
+            ("consume('amount');", "amount"),
+        ] {
+            let items = rows(source, selection(source, selected), false);
+            assert!(!items[6].enabled && !items[7].enabled, "{source}");
+            assert!(items[0].enabled, "{source}");
+        }
+        let source = "consume(amount);";
+        let items = rows(source, selection(source, "amount"), false);
+        assert!(items[6].enabled && items[7].enabled);
     }
 
     #[test]

@@ -203,6 +203,123 @@ pub fn jsx_wrappable(tree: &TreeSnapshot, range: Range<usize>) -> bool {
     })
 }
 
+/// A selection must be one complete expression in a position that accepts a wrapper.
+pub fn complete_expression(tree: &TreeSnapshot, range: Range<usize>) -> bool {
+    if range.is_empty() || !expression_position(tree, range.clone()) {
+        return false;
+    }
+    let Some(first) = tree
+        .0
+        .root_node()
+        .named_descendant_for_byte_range(range.start, range.end)
+    else {
+        return false;
+    };
+    std::iter::successors(Some(first), Node::parent)
+        .take_while(|node| node.byte_range() == range)
+        .any(|node| !node.has_error() && value_expression(node))
+}
+
+fn value_expression(node: Node<'_>) -> bool {
+    if !matches!(
+        node.kind(),
+        "array"
+            | "arrow_function"
+            | "as_expression"
+            | "assignment_expression"
+            | "augmented_assignment_expression"
+            | "await_expression"
+            | "binary_expression"
+            | "call_expression"
+            | "class"
+            | "false"
+            | "function_expression"
+            | "generator_function"
+            | "identifier"
+            | "instantiation_expression"
+            | "jsx_element"
+            | "jsx_self_closing_element"
+            | "member_expression"
+            | "meta_property"
+            | "new_expression"
+            | "non_null_expression"
+            | "null"
+            | "number"
+            | "object"
+            | "parenthesized_expression"
+            | "regex"
+            | "satisfies_expression"
+            | "sequence_expression"
+            | "string"
+            | "subscript_expression"
+            | "template_string"
+            | "ternary_expression"
+            | "this"
+            | "true"
+            | "type_assertion"
+            | "unary_expression"
+            | "undefined"
+            | "update_expression"
+            | "yield_expression"
+    ) {
+        return false;
+    }
+    if crate::scope::is_binding_name(node)
+        || std::iter::successors(node.parent(), Node::parent).any(|parent| {
+            matches!(
+                parent.kind(),
+                "literal_type"
+                    | "nested_type_identifier"
+                    | "type_annotation"
+                    | "type_arguments"
+                    | "type_parameters"
+                    | "type_query"
+            )
+        })
+    {
+        return false;
+    }
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        let field = |name| parent.child_by_field_name(name) == Some(child);
+        match parent.kind() {
+            "assignment_expression" | "augmented_assignment_expression" | "for_in_statement"
+                if field("left") =>
+            {
+                return false;
+            }
+            "update_expression" | "member_expression" if field("argument") || field("property") => {
+                return false;
+            }
+            "if_statement" | "while_statement" | "do_statement" | "switch_statement"
+            | "with_statement"
+                if child == node
+                    && child.kind() == "parenthesized_expression"
+                    && (field("condition") || field("value") || field("object")) =>
+            {
+                return false;
+            }
+            "pair" if field("key") => return false,
+            "method_definition"
+            | "method_signature"
+            | "public_field_definition"
+            | "field_definition"
+                if field("name") || field("property") =>
+            {
+                return false;
+            }
+            "import_statement" | "export_specifier" | "array_pattern" | "object_pattern"
+            | "rest_pattern" => {
+                return false;
+            }
+            "export_statement" if field("source") => return false,
+            "parenthesized_expression" | "as_expression" | "non_null_expression" => child = parent,
+            _ => break,
+        }
+    }
+    true
+}
+
 /// Parentheses and template interpolation in raw JSX would become text.
 pub fn expression_position(tree: &TreeSnapshot, range: Range<usize>) -> bool {
     let Some(mut node) = tree
