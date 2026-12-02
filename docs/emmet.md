@@ -1,9 +1,32 @@
-# Emmet core
+# Emmet
 
 `tempest-emmet` is Tempest's original Rust implementation of HTML, JSX/TSX
-and CSS abbreviation expansion. The editor UI is a later milestone.
+and CSS abbreviation expansion.
 Expansion runs in memory with no filesystem access, network access or folder
 trust requirement. [Public exports](../crates/tempest-emmet/src/lib.rs)
+
+## In the editor
+
+Type an abbreviation and press Tab. Tempest handles linked HTML tag editing,
+completion and the current snippet first, then tries Emmet, then skips an
+auto-inserted closer or indents. With marked IME text, Tab commits the mark.
+An expansion is one Undo step. The caret starts at the first edit point,
+and Tab and Shift+Tab move through the snippet.
+
+| File | Where Tab expands |
+|---|---|
+| HTML | Text outside tags, attributes, comments, scripts and styles. |
+| CSS, SCSS, Less | At a declaration start inside a rule. `m10` inserts `margin: 10px;`. |
+| JSX, TSX | In JSX children, an entire parenthesized expression or a standalone statement starting a line. The head must be a known lowercase HTML tag, `.` or `#`. A declared binding with that name keeps its usual Tab behavior. Common variable names such as `data`, `form` and `object` require JSX children or parentheses. |
+
+Tab skips strings, templates, comments and imports in JSX and TSX.
+The **Web Languages** settings page has **Enable Emmet** (`emmet.enabled`)
+and **Expand Emmet with Tab in JSX and TSX** (`emmet.jsx`). Both default to on.
+
+Choose **Expand Emmet Abbreviation** in the Command Palette to expand in
+any supported file with Emmet enabled. The action bypasses the Tab context
+checks and `emmet.jsx`, and it shows a notice for invalid abbreviations.
+Expansions larger than 15 KiB are skipped.
 
 ## Markup abbreviations
 

@@ -531,6 +531,9 @@ mod config_schemas {
                 SettingType::ImportPathStyle => {
                     json!({"type": "string", "enum": ["shortest", "relative", "non-relative", "project-relative"]})
                 }
+                SettingType::TailwindUnknownClass => {
+                    json!({"type": "string", "enum": ["hint", "off"]})
+                }
                 SettingType::TodoPatterns => json!({
                     "type": "array",
                     "items": {

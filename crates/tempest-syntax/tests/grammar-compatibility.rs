@@ -28,8 +28,23 @@ fn grammars_load_in_tree_sitter_0_27() {
             tree_sitter_json::HIGHLIGHTS_QUERY,
         ),
     ];
+    let web_cases = [
+        ("sample.css", ".card { color: #6699ff; }"),
+        ("sample.scss", "$accent: #6699ff; .card { color: $accent; }"),
+        ("sample.less", "@accent: #6699ff; .card { color: @accent; }"),
+        ("sample.html", r#"<main class="card">Hello</main>"#),
+    ]
+    .map(|(path, source)| {
+        let config = tempest_syntax::language_for_path(path).expect(path);
+        (
+            config.id,
+            config.grammar.clone(),
+            source,
+            config.highlight_query.as_str(),
+        )
+    });
 
-    for (name, language, source, highlights) in cases {
+    for (name, language, source, highlights) in cases.into_iter().chain(web_cases) {
         eprintln!(
             "{name}: grammar ABI {}, runtime ABI {}..={}",
             language.abi_version(),

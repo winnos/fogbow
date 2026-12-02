@@ -153,6 +153,11 @@ tokens!(Colors {
     annotate_age_3: Color => "annotate.age-3",
     annotate_age_4: Color => "annotate.age-4",
     annotate_age_5: Color => "annotate.age-5",
+    editor_swatch_border: Color => "editor.swatch.border",
+    editor_swatch_checker_light: Color => "editor.swatch.checker-light",
+    editor_swatch_checker_dark: Color => "editor.swatch.checker-dark",
+    color_picker_light: Color => "color-picker.light",
+    color_picker_dark: Color => "color-picker.dark",
     annotate_tint_1: Color => "annotate.tint-1",
     annotate_tint_2: Color => "annotate.tint-2",
     annotate_tint_3: Color => "annotate.tint-3",
@@ -462,6 +467,13 @@ tokens!(Metric {
     change_signature_column_default_width: f32 => "change-signature.column.default.width",
     extract_component_width: f32 => "extract-component.width",
     extract_component_label_width: f32 => "extract-component.label.width",
+    color_swatch_size: f32 => "color-swatch.size",
+    color_swatch_gap: f32 => "color-swatch.gap",
+    color_picker_width: f32 => "color-picker.width",
+    color_picker_square: f32 => "color-picker.square",
+    color_picker_strip: f32 => "color-picker.strip",
+    color_picker_thumb: f32 => "color-picker.thumb",
+    color_picker_thumb_ring: f32 => "color-picker.thumb-ring",
     settings_dialog_width_ratio: f32 => "settings-dialog.width-ratio",
     settings_dialog_max_width: f32 => "settings-dialog.max-width",
     settings_dialog_height_ratio: f32 => "settings-dialog.height-ratio",
@@ -549,7 +561,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 87] {
+    pub fn entries(&self) -> [(&'static str, Color); 92] {
         [
             (
                 "editor.snippet-placeholder",
@@ -671,6 +683,17 @@ impl Colors {
             ),
             ("status.power-save", self.status_power_save),
             ("status.memory-warning", self.status_memory_warning),
+            ("editor.swatch.border", self.editor_swatch_border),
+            (
+                "editor.swatch.checker-light",
+                self.editor_swatch_checker_light,
+            ),
+            (
+                "editor.swatch.checker-dark",
+                self.editor_swatch_checker_dark,
+            ),
+            ("color-picker.light", self.color_picker_light),
+            ("color-picker.dark", self.color_picker_dark),
         ]
     }
 }
@@ -686,7 +709,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                87,
+                92,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

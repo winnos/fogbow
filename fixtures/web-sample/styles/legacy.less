@@ -1,0 +1,13 @@
+@brand: #6955c8;
+
+.focus-ring() {
+  outline: 2px solid @brand;
+}
+
+.card {
+  color: @brand;
+
+  &:focus-visible {
+    .focus-ring();
+  }
+}

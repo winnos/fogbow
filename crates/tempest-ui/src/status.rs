@@ -83,6 +83,7 @@ impl Foundation {
             };
             elements.push(label.into_any_element());
         }
+        elements.extend(self.web_server_status(a).map(IntoElement::into_any_element));
         elements
     }
 }

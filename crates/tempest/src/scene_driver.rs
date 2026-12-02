@@ -40,6 +40,10 @@ pub fn start(
     view.update(cx, |view, cx| {
         view.prepare_refactor_gen_scene_driver(refactor_gen_scene, cx)
     });
+    let web_scene = web_kind(scene);
+    if web_scene.is_some() && !scene.name.ends_with("-live") {
+        view.update(cx, |view, _| view.prepare_web_scene_driver());
+    }
     let nav_workbench_scene = nav_workbench_kind(scene);
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
@@ -289,6 +293,7 @@ pub fn start(
         let mut assist_ready_frame = None;
         let mut analysis_ready_frame = None;
         let mut refactor_gen_ready_frame = None;
+        let mut web_ready_frame = None;
         let mut nav_workbench_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
@@ -361,6 +366,10 @@ pub fn start(
                         && view.trust_dialog_visible() {
                         let trusted = kind != tempest_ui::state::scenes::AnalysisScene::CodeStyleUnread;
                         view.answer_folder_trust(trusted, cx);
+                        return false;
+                    }
+                    if web_scene.is_some() && view.trust_dialog_visible() {
+                        view.answer_folder_trust(scene.name.ends_with("-live"), cx);
                         return false;
                     }
                     if nav_workbench_trusted(nav_workbench_scene) && view.trust_dialog_visible() {
@@ -872,6 +881,21 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && refactor_gen_ready;
+            let web_ready = web_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| advance_web_scene(kind, view, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    web_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *web_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
             let nav_workbench_ready = nav_workbench_scene.is_none_or(|kind| {
                 if !foreground || !steps_arranged {
                     return false;
@@ -890,7 +914,7 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
-            let arranged = arranged && nav_workbench_ready;
+            let arranged = arranged && web_ready && nav_workbench_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -937,6 +961,15 @@ pub fn start(
                     let pid = cx.update(|_, cx| view.read(cx).eslint_worker_pid()).ok().flatten()
                         .expect("ESLint worker exited before the ready frame");
                     eprintln!("tempest-scene-eslint-worker pid={pid}");
+                }
+                if matches!(
+                    web_scene,
+                    Some(tempest_ui::state::web_scenes::WebScene::CssCompletionLive
+                        | tempest_ui::state::web_scenes::WebScene::StylelintLive)
+                )
+                    && let Ok(Some(pid)) = cx.update(|_, cx| view.read(cx).stylelint_worker_pid())
+                {
+                    eprintln!("tempest-scene-stylelint-worker pid={pid}");
                 }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
                 if prettier_live {
@@ -1084,6 +1117,7 @@ fn arrange(
             Step::UntrackedStatusNote => view.arrange_untracked_status_scene(cx),
             Step::Analysis(_) => {}
             Step::RefactorGen(_) => {}
+            Step::Web(kind) => view.arrange_tree(tempest_ui::tree::TreeScene::Web(kind.file()), cx),
             Step::NavWorkbench(_) => {}
         }
     }
@@ -1469,6 +1503,32 @@ fn advance_refactor_gen_scene(
         view.arrange_refactor_gen_scene(kind, window, cx);
     }
     view.refactor_gen_scene_ready(kind)
+}
+
+fn web_kind(scene: &Scene) -> Option<tempest_ui::state::web_scenes::WebScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Web(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_web_scene(
+    kind: tempest_ui::state::web_scenes::WebScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if view.web_scene_ready(kind) {
+        if kind == tempest_ui::state::web_scenes::WebScene::CssDefinitionChooser {
+            view.arrange_web_scene(kind, window, cx);
+        }
+        return true;
+    }
+    view.arrange_web_scene(kind, window, cx);
+    view.web_scene_ready(kind)
 }
 
 fn nav_workbench_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavWorkbenchScene> {
@@ -3393,6 +3453,57 @@ mod tests {
                 visual.debug_bounds(selector).is_some(),
                 "{name}: {selector}"
             );
+        }
+    }
+
+    #[gpui::test]
+    fn web_scenes_use_the_project_tree_and_the_driver_hook(cx: &mut gpui::TestAppContext) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/web-sample")
+            .canonicalize()
+            .unwrap();
+        let (owner, mut visual) = analysis_test_window(root, cx);
+        for name in [
+            "web-css-highlight",
+            "web-scss-highlight",
+            "web-less-highlight",
+            "web-html-highlight",
+            "web-color-swatches-css",
+            "web-color-swatches-ts",
+            "web-color-picker",
+            "web-color-picker-alpha",
+            "web-color-picker-telex",
+            "web-html-auto-close",
+            "web-html-tag-rename",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let [Step::ShowShell, Step::MainTree, Step::Web(kind)] = *scene.steps else {
+                panic!("{name} must use the Project tree");
+            };
+            assert!(scene.tree_required);
+            assert_eq!(web_kind(scene), Some(kind));
+
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    view.prepare_web_scene_driver();
+                    assert!(!view.web_scene_ready(kind));
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                if visual.update(|window, cx| {
+                    owner.update(cx, |view, cx| advance_web_scene(kind, view, window, cx))
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{name} did not reach readiness");
+            }
         }
     }
 

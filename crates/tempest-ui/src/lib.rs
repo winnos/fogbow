@@ -519,6 +519,60 @@ mod react_refactor;
 #[cfg(test)]
 mod react_refactor_tests;
 
+pub mod web_perf;
+mod web_scenes;
+#[cfg(test)]
+mod web_scenes_tests;
+
+mod web_lsp;
+mod web_settings_page;
+mod web_status;
+
+mod web_definition;
+#[cfg(test)]
+mod web_definition_tests;
+mod web_outline;
+#[cfg(test)]
+mod web_outline_tests;
+
+mod web_completion;
+#[cfg(test)]
+mod web_completion_tests;
+mod web_hover;
+#[cfg(test)]
+mod web_hover_tests;
+mod web_reformat;
+#[cfg(test)]
+mod web_reformat_tests;
+
+mod color_swatches;
+#[cfg(test)]
+mod color_swatches_tests;
+
+mod color_picker;
+#[cfg(test)]
+mod color_picker_tests;
+
+mod tailwind;
+#[cfg(test)]
+mod tailwind_tests;
+
+mod tailwind_unknown;
+#[cfg(test)]
+mod tailwind_unknown_tests;
+
+mod stylelint;
+#[cfg(test)]
+mod stylelint_tests;
+
+mod html_tags;
+#[cfg(test)]
+mod html_tags_tests;
+
+mod emmet;
+#[cfg(test)]
+mod emmet_tests;
+
 mod bookmarks;
 #[cfg(test)]
 mod bookmarks_tests;

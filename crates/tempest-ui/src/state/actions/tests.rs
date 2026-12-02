@@ -251,6 +251,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         ExtractComponent,
         ConvertToFunctionComponent,
         ConvertToClassComponent,
+        WebLanguageServerMenu,
         JumpToBookmark0,
         JumpToBookmark1,
         JumpToBookmark2,
@@ -429,6 +430,7 @@ fn enabled_rule_table() {
         TypeScriptServerSettings,
         CodeStyleSettings,
         PostfixTemplateSettings,
+        WebLanguageSettings,
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
@@ -479,6 +481,7 @@ fn enabled_rule_table() {
         TypeScriptServerSettings,
         CodeStyleSettings,
         PostfixTemplateSettings,
+        WebLanguageSettings,
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
@@ -1265,6 +1268,26 @@ fn enabled_rule_table() {
                 .chain([SafeDelete])
                 .collect(),
         ),
+        (
+            ActionContext {
+                stylelint_active: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ShowContextActions, StylelintFixAll])
+                .collect(),
+        ),
+        (
+            ActionContext {
+                emmet_document: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ExpandEmmetAbbreviation])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -1431,6 +1454,10 @@ fn enabled_rule_table() {
             ExtractComponent,
             ConvertToFunctionComponent,
             ConvertToClassComponent,
+            WebLanguageServerMenu,
+            RestartWebLanguageServers,
+            StylelintFixAll,
+            ExpandEmmetAbbreviation,
             ToggleBookmark,
             ToggleBookmarkWithMnemonic,
             ShowBookmarks,
@@ -1833,6 +1860,11 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ExtractComponent,
         ConvertToFunctionComponent,
         ConvertToClassComponent,
+        WebLanguageServerMenu,
+        RestartWebLanguageServers,
+        WebLanguageSettings,
+        StylelintFixAll,
+        ExpandEmmetAbbreviation,
         ToggleBookmark,
         ToggleBookmarkWithMnemonic,
         ShowBookmarks,
@@ -1896,7 +1928,12 @@ fn every_default_with_shift_names_a_letter_or_a_named_key() {
 }
 #[test]
 fn no_extra_default_repeats_a_table_shortcut() {
-    let mut keys: HashSet<_> = ACTIONS.iter().filter_map(|s| s.shortcut).collect();
+    let mut keys = HashSet::new();
+    for spec in ACTIONS {
+        if let Some(shortcut) = spec.shortcut {
+            assert!(keys.insert(shortcut), "{:?}: {shortcut:?}", spec.id);
+        }
+    }
     for (_, shortcut) in crate::state::keymap::EXTRA_DEFAULTS {
         assert!(keys.insert(*shortcut), "{shortcut:?}");
     }
@@ -2420,6 +2457,36 @@ fn safe_delete_uses_command_forward_delete_and_allows_an_unavailable_server() {
     assert!(spec.enabled(&context, true));
     context.symbol_rename_active = true;
     assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn the_web_language_actions_are_unbound_and_registered_in_order() {
+    use ActionId::*;
+    let ids = [
+        WebLanguageServerMenu,
+        RestartWebLanguageServers,
+        WebLanguageSettings,
+    ];
+    assert!(
+        ACTIONS
+            .windows(ids.len())
+            .any(|specs| specs.iter().map(|spec| spec.id).eq(ids))
+    );
+    let [menu, restart, settings] = ids.map(|id| id.spec());
+    assert!(
+        ids.into_iter()
+            .all(|id| id.spec().is_built() && id.spec().shortcut.is_none())
+    );
+    assert!(!menu.palette_listable);
+    assert!(restart.palette_listable && settings.palette_listable);
+    let mut context = ActionContext::default();
+    assert!(!menu.enabled(&context, true));
+    assert!(!restart.enabled(&context, true));
+    assert!(settings.enabled(&context, true));
+    context.web_language_document = true;
+    context.web_servers_restartable = true;
+    assert!(menu.enabled(&context, true));
+    assert!(restart.enabled(&context, true));
 }
 
 #[test]

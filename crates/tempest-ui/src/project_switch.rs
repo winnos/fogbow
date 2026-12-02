@@ -323,6 +323,7 @@ impl Foundation {
             || self.close_targets.is_some()
             || self.lsp_restart_running
             || self.quit_started
+            || self.web_language_restart_running()
         {
             return;
         }
@@ -334,6 +335,11 @@ impl Foundation {
             let shutdown = track_shutdown(session, cx);
             cx.background_spawn(shutdown).detach();
         }
+        let web_exits: Vec<_> = self
+            .take_web_language_servers_for_shutdown()
+            .into_iter()
+            .map(|session| track_shutdown(session, cx))
+            .collect();
         let outgoing = cx.weak_entity();
         let environment = self.terminal_environment.clone();
         let replace = move |window: &mut Window, cx: &mut App| {
@@ -388,6 +394,7 @@ impl Foundation {
             .kill_child_processes(cx)
             .into_iter()
             .map(|exit| track_exit(exit, cx))
+            .chain(web_exits)
             .collect();
         self.project_switch_waiting = true;
         if exits.is_empty() {

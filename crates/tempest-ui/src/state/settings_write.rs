@@ -152,6 +152,18 @@ pub(crate) fn edit_inline_author(
     Ok((edited, after))
 }
 
+pub(crate) fn edit_tailwind_unknown_class(
+    source: &str,
+    value: super::tailwind_unknown::Lint,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let key = "tailwind.lint.unknownClass";
+    let value = serde_json::to_string(&value).expect("fixed lint setting");
+    let edited = edit_key(source, key, Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 pub(crate) fn edit_todo_patterns(
     source: &str,
     current: &[super::settings::TodoPattern],
@@ -168,6 +180,28 @@ pub(crate) fn edit_todo_patterns(
     }
     let value = serde_json::to_string(updated).expect("JSON TODO patterns");
     let edited = edit_key(source, "todo.patterns", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn edit_stylelint_enabled(
+    source: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, "stylelint.enabled", Some(enabled.to_string()))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn edit_emmet(
+    source: &str,
+    jsx: bool,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let key = if jsx { "emmet.jsx" } else { "emmet.enabled" };
+    let edited = edit_key(source, key, Some(enabled.to_string()))?;
     let after = load(&before, Some(&edited))?;
     Ok((edited, after))
 }

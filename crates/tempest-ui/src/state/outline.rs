@@ -245,6 +245,7 @@ pub enum Status {
     NotRunning,
     Unavailable,
     Ready,
+    Building,
 }
 
 impl Status {
@@ -255,6 +256,7 @@ impl Status {
             Self::NotRunning => Some("Language server is not running"),
             Self::Unavailable => Some("Structure unavailable"),
             Self::Ready => None,
+            Self::Building => Some("Building outline…"),
         }
     }
 }

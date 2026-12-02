@@ -255,6 +255,54 @@ fn scene_project_root_outlives_the_ready_line() {
 }
 
 #[test]
+fn web_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    let staging = tempfile::tempdir().unwrap();
+    let fixture = staging.path().join("web-sample");
+    fs::create_dir_all(fixture.join("styles")).unwrap();
+    let cases = [
+        ("web-css-highlight", "styles/app.css"),
+        ("web-scss-highlight", "styles/theme.scss"),
+        ("web-less-highlight", "styles/legacy.less"),
+        ("web-html-highlight", "index.html"),
+        ("web-css-diagnostics", "styles/app.css"),
+        ("web-status-css-ready", "styles/app.css"),
+        ("web-status-not-installed", "styles/app.css"),
+        ("web-settings-languages", "styles/app.css"),
+        ("web-stylelint-problems", "styles/app.css"),
+        ("web-stylelint-actions", "styles/app.css"),
+    ];
+    for (_, file) in cases {
+        fs::copy(source.join(file), fixture.join(file)).unwrap();
+    }
+    for (name, file) in cases {
+        let mut scene = Scene::start_fixture(name, &fixture);
+        scene.wait_ready();
+        let path = scene._temp.path().join("web-sample").join(file);
+        let contents = fs::read(fixture.join(file)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), contents, "{name} at ready");
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(fs::read(&path).unwrap(), contents, "{name} after ready");
+        assert!(scene.child.try_wait().unwrap().is_none(), "{name} exited");
+        assert!(
+            !scene.log().contains("tempest-project-tree:"),
+            "{name}\n{}",
+            scene.log()
+        );
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+    }
+}
+
+#[test]
 fn signal_quit_reaps_native_scene_process_groups() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let Some(mut scene) = Scene::start("gutter-breakpoints") else {
@@ -617,4 +665,252 @@ fn debug_console_and_attach_scene_roots_outlive_the_ready_line() {
         assert!(scene.wait_for_exit().success(), "{name} failed to quit");
         assert!(!root.exists(), "{name}: debug fixture survived quit");
     }
+}
+// The existing CSS workload opens a real editor document while leaving the
+// folder untrusted. Put the fixture server on PATH, outside the staged root.
+#[test]
+fn signal_quit_reaps_the_css_language_server_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("web-project");
+    let bin = fixture.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(root.join("perf")).unwrap();
+    fs::write(
+        root.join("perf/large.css"),
+        ".card { color: red; }\n".repeat(1500),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", bin.join("node")).unwrap();
+    let server = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tempest-ui/src/web_lsp/fake-web-server.py")
+        .canonicalize()
+        .unwrap();
+    // Copy the fixture so its external-launch working directory is test-owned.
+    fs::copy(server, bin.join("vscode-css-language-server")).unwrap();
+    let runtime = fixture.path().join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    let log = fixture.path().join("scene.log");
+    let output = File::create(&log).unwrap();
+    let window = SCENE_WINDOW
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let child = Command::new(env!("CARGO_BIN_EXE_tempest"))
+        .arg(root)
+        .env("TEMPEST_SCENE", "perf-web")
+        .env("TEMPEST_MEASURE", "1")
+        .env("TMPDIR", &runtime)
+        .env(
+            "PATH",
+            std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .unwrap(),
+        )
+        .process_group(0)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let mut scene = Scene {
+        child,
+        groups: BTreeSet::new(),
+        log,
+        runtime,
+        _temp: fixture,
+        _window: window,
+    };
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let group = loop {
+        let opened = fs::read_dir(&bin).unwrap().find_map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let pid = name
+                .to_str()?
+                .strip_prefix("web-lsp-")?
+                .strip_suffix(".jsonl")?;
+            let messages = fs::read_to_string(entry.path()).unwrap();
+            (messages.contains("\"textDocument/didOpen\"") && messages.contains("perf/large.css"))
+                .then(|| pid.parse::<i32>().unwrap())
+        });
+        if let Some(group) = opened {
+            break group;
+        }
+        assert!(
+            scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "CSS server did not open the native editor document\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    scene.record_groups();
+    assert!(scene.groups.contains(&group));
+    assert_eq!(unsafe { libc::getpgid(group) }, group);
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "{status}\n{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "CSS server group {group} survived SIGTERM"
+    );
+}
+
+#[test]
+fn pinned_css_language_server_completion_scene_settles_and_sigterm_reaps_it() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    assert!(
+        sample
+            .join("node_modules/.bin/vscode-css-language-server")
+            .is_file(),
+        "Run fixtures/web-sample/prepare.sh first"
+    );
+    let mut scene = Scene::start_fixture("web-css-completion-live", &sample);
+    scene.wait_ready();
+    scene.record_groups();
+    let css_group = scene
+        .groups
+        .iter()
+        .copied()
+        .find(|group| {
+            let process = Command::new("/bin/ps")
+                .args(["-p", &group.to_string(), "-o", "command="])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&process.stdout).contains("vscode-css-language-server")
+        })
+        .expect("the ready scene has a live CSS server process group");
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(css_group),
+        "CSS group {css_group} survived SIGTERM"
+    );
+}
+
+#[test]
+fn signal_quit_reaps_the_tailwind_secondary_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    assert!(
+        sample
+            .join("node_modules/.bin/vscode-css-language-server")
+            .is_file(),
+        "Run fixtures/web-sample/prepare.sh first"
+    );
+    let staging = tempfile::tempdir().unwrap();
+    let root = staging.path().join("tailwind");
+    assert!(
+        Command::new("/bin/cp")
+            .arg("-R")
+            .arg(&sample)
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fake =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tempest-ui/src/web_lsp/fake-web-server.py");
+    fs::copy(
+        fake,
+        root.join("node_modules/.bin/tailwindcss-language-server"),
+    )
+    .unwrap();
+    fs::write(root.join("tailwind.config.js"), "module.exports = {};").unwrap();
+
+    let mut scene = Scene::start_fixture("web-css-completion-live", &root);
+    scene.wait_ready();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let group = loop {
+        scene.record_groups();
+        let group = scene.groups.iter().copied().find(|group| {
+            let output = Command::new("/bin/ps")
+                .args(["-p", &group.to_string(), "-o", "command="])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).contains("tailwindcss-language-server")
+        });
+        if let Some(group) = group {
+            break group;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Tailwind did not start\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "Tailwind group {group} survived SIGTERM"
+    );
+}
+
+#[test]
+fn signal_quit_reaps_the_stylelint_worker_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    assert!(
+        fixture.join("node_modules/.bin/stylelint").is_file()
+            && fixture.join(".stylelintrc.json").is_file()
+            && fixture.join("styles/app.css").is_file(),
+        "Stylelint fixture is missing: run fixtures/web-sample/prepare.sh"
+    );
+    let mut scene = Scene::start_fixture("web-stylelint-live", &fixture);
+    scene.wait_ready();
+    let pid = scene
+        .log()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("tempest-scene-stylelint-worker pid=")?
+                .parse::<i32>()
+                .ok()
+        })
+        .expect("live scene must report the Stylelint worker PID");
+    let group = unsafe { libc::getpgid(pid) };
+    assert_eq!(group, pid, "Stylelint must lead its own process group");
+    scene.record_groups();
+    assert!(
+        scene.groups.contains(&group),
+        "Stylelint must belong to this app instance"
+    );
+    // A stopped worker cannot exit on app EOF alone.
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "SIGTERM: {status}\n{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "Stylelint process group {group} survived"
+    );
 }

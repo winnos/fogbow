@@ -605,6 +605,10 @@ def process_limit(scenario, snippet=False):
         return 125
     if scenario == 'perf-git-log':
         return 120
+    if scenario == 'perf-web':
+        # Allow the full serial web workload on debug builds. The driver
+        # still enforces each phase's submission deadline.
+        return 180
     return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
@@ -882,6 +886,19 @@ SAFE_DELETE_INFORMATIONAL_ROWS = dict.fromkeys((
     'safe_delete_dialog_ready_ms', 'safe_delete_scroll_frame_p95',
 ))
 
+WEB_INFORMATIONAL_ROWS = {
+    'web_css_scroll_frame_p95': None,
+    'web_outline_build_ms': None,
+    'web_structure_scroll_frame_p95': None,
+    'web_stylesheet_index_cold_build_ms': None,
+    'web_swatch_scroll_frame_p95': 10,
+    'web_swatch_keystroke_p95': 10,
+    'web_picker_drag_frame_p95': None,
+    'web_tailwind_completion_filter_p95': 50,
+    'web_tailwind_completion_scroll_frame_p95': None,
+    'web_tag_keystroke_p95': 10,
+    'web_emmet_tab_p95': None,
+}
 
 def fold_readings(record):
     if record is None:
@@ -1204,12 +1221,16 @@ def inlay_readings(record):
     if record is None:
         return dict.fromkeys(INLAY_INFORMATIONAL_ROWS)
     workload = record.get('inlay') if isinstance(record, dict) else None
+    return inline_readings(workload, 'inlay', 'perf-inlay')
+
+
+def inline_readings(workload, prefix, scenario, *, swatches=False):
     if not isinstance(workload, dict) or workload.get('complete') is not True:
-        raise RuntimeError('perf-inlay requires a completed workload record')
+        raise RuntimeError(f'{scenario} requires a completed workload record')
     values = {}
     for name, phase, minimum in [
-        ('inlay_scroll_frame_p95', 'scroll', 300),
-        ('inlay_keystroke_p95', 'keystrokes', 100),
+        (f'{prefix}_scroll_frame_p95', 'scroll', 300),
+        (f'{prefix}_keystroke_p95', 'keystrokes', 100),
     ]:
         samples = workload.get(phase)
         if not isinstance(samples, list) or len(samples) < minimum:
@@ -1222,7 +1243,8 @@ def inlay_readings(record):
             shaped = sample.get('shaped_labels')
             ms = sample.get('ms')
             if (type(visible) is not int or visible <= 0 or type(shaped) is not int
-                    or not 0 <= shaped <= visible or not search_timing(ms)):
+                    or not 0 <= shaped <= visible or (swatches and shaped != 0)
+                    or not search_timing(ms)):
                 raise RuntimeError(f'{name} has an invalid sample')
             timings.append(ms)
         values[name] = sorted(timings)[(len(timings) * 95 + 99) // 100 - 1]
@@ -1377,6 +1399,73 @@ def safe_delete_readings(record):
         'safe_delete_dialog_ready_ms': ready,
         'safe_delete_scroll_frame_p95': sorted(frames)[30],
     }
+
+
+def web_readings(record):
+    if record is None:
+        return dict.fromkeys(WEB_INFORMATIONAL_ROWS)
+    files = record.get('files', [])
+    if not any(Path(file['path']).parts[-2:] == ('perf', 'large.css')
+               and search_timing(file.get('coloured')) for file in files):
+        raise RuntimeError('perf-web requires a submitted highlighted frame for perf/large.css')
+    samples = record.get('scroll_samples')
+    name = 'web_css_scroll_frame_p95'
+    if not isinstance(samples, list) or len(samples) < 300:
+        raise RuntimeError(f'{name} requires at least 300 submitted scroll frames')
+    if not all(map(search_timing, samples)):
+        raise RuntimeError(f'{name} has invalid submission timings')
+    readings = {name: sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]}
+    web = record.get('web')
+    if not isinstance(web, dict) or web.get('structure_rows') != 20000:
+        raise RuntimeError('perf-web requires a Structure list with 20,000 rows')
+    if not search_timing(web.get('outline_build_ms')):
+        raise RuntimeError('perf-web requires a measured outline build')
+    scroll = web.get('structure_scroll_frames')
+    if not isinstance(scroll, list) or len(scroll) < 300 or not all(map(search_timing, scroll)):
+        raise RuntimeError('perf-web requires at least 300 valid submitted Structure scroll frames')
+    if web.get('cold_index_copies') != 3 or not search_timing(web.get('cold_index_build_ms')):
+        raise RuntimeError('perf-web requires a cold index build on three fixture copies')
+    readings['web_outline_build_ms'] = web['outline_build_ms']
+    readings['web_structure_scroll_frame_p95'] = sorted(scroll)[(len(scroll) * 95 + 99) // 100 - 1]
+    readings['web_stylesheet_index_cold_build_ms'] = web['cold_index_build_ms']
+    readings.update(inline_readings(web.get('swatches'), 'web_swatch', 'perf-web', swatches=True))
+    drag = web.get('picker_drag_frames')
+    if not isinstance(drag, list) or len(drag) < 300:
+        raise RuntimeError('perf-web requires at least 300 submitted picker drag frames')
+    if not all(isinstance(frame, dict) and search_timing(frame.get('ms'))
+               and type(frame.get('edits')) is int and frame['edits'] == 1 for frame in drag):
+        raise RuntimeError('perf-web requires valid drag timings and one picker edit per frame')
+    timings = sorted(frame['ms'] for frame in drag)
+    readings['web_picker_drag_frame_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
+    phases = record.get('completion_phases')
+    phase = phases[1] if isinstance(phases, list) and len(phases) == 2 else None
+    if not isinstance(phase, dict) or phase.get('complete') is not True or phase.get('item_count') != 20000:
+        raise RuntimeError('perf-web requires a filtered Tailwind completion list with 20,000 items')
+    samples = phase.get('samples')
+    if not isinstance(samples, list) or len(samples) < 100 or phase.get('popup_visible_frames') != len(samples):
+        raise RuntimeError('perf-web requires at least 100 visible filtered Tailwind completion frames')
+    if not all(isinstance(sample, dict) and search_timing(sample.get('ms'))
+               and type(sample.get('revision')) is int for sample in samples):
+        raise RuntimeError('perf-web requires valid Tailwind filter timings and revisions')
+    revisions = [sample['revision'] for sample in samples]
+    if revisions != phase.get('expected_revisions') or any(a >= b for a, b in zip(revisions, revisions[1:])):
+        raise RuntimeError('perf-web requires a distinct submitted frame for each Tailwind filter revision')
+    timings = sorted(sample['ms'] for sample in samples)
+    readings['web_tailwind_completion_filter_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
+    scroll = web.get('tailwind_completion_scroll_frames')
+    if not isinstance(scroll, list) or len(scroll) < 300 or not all(map(search_timing, scroll)):
+        raise RuntimeError('perf-web requires at least 300 submitted Tailwind completion scroll frames')
+    timings = sorted(scroll)
+    readings['web_tailwind_completion_scroll_frame_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
+    tags = web.get('tag_keystrokes')
+    if not isinstance(tags, list) or len(tags) != 100 or not all(map(search_timing, tags)):
+        raise RuntimeError('perf-web requires 100 valid submitted HTML tag keystrokes')
+    readings['web_tag_keystroke_p95'] = sorted(tags)[94]
+    tabs = web.get('emmet_tabs')
+    if not isinstance(tabs, list) or len(tabs) != 100 or not all(map(search_timing, tabs)):
+        raise RuntimeError('perf-web requires 100 valid submitted Emmet Tabs')
+    readings['web_emmet_tab_p95'] = sorted(tabs)[94]
+    return readings
 
 
 def test_tree_readings(record):
@@ -1802,7 +1891,8 @@ def compare(limits, values, snippet=None):
                             *EDIT_ASSIST_INFORMATIONAL_ROWS.items(),
                             *POWER_SAVE_INFORMATIONAL_ROWS.items(),
                             *GIT_LOG_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items(),
-                            *SAFE_DELETE_INFORMATIONAL_ROWS.items()]:
+                            *SAFE_DELETE_INFORMATIONAL_ROWS.items(),
+                            *WEB_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             unit = {'log_rss_delta_mb': 'MB', 'todo_tree_rss_delta_mb': 'MB',
@@ -1832,7 +1922,8 @@ def compare(limits, values, snippet=None):
               or name in EDIT_ASSIST_INFORMATIONAL_ROWS
               or name in POWER_SAVE_INFORMATIONAL_ROWS
               or name in POSTFIX_INFORMATIONAL_ROWS
-              or name in SAFE_DELETE_INFORMATIONAL_ROWS) and name in values:
+              or name in SAFE_DELETE_INFORMATIONAL_ROWS
+              or name in WEB_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1897,7 +1988,7 @@ def arguments():
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
                                       'perf-large-untracked', 'perf-power-save', 'perf-git-log',
-                                      'perf-postfix', 'perf-safe-delete'}:
+                                      'perf-postfix', 'perf-safe-delete', 'perf-web'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -2034,7 +2125,7 @@ def run_set(destination, scenarios, identity, window, options):
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
-        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-todo-tree'} for scenario in scenarios)
+        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', 'perf-todo-tree'} for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
             raise NotRun('fixture', f'large fixture is missing: {LARGE}')
@@ -2048,6 +2139,9 @@ def run_set(destination, scenarios, identity, window, options):
         verify_large_untracked_manifest(LARGE_UNTRACKED)
     if 'perf-git-log' in scenarios:
         verify_large_log(LARGE_LOG)
+    web_source = ROOT / 'fixtures' / 'web-sample'
+    if 'perf-web' in scenarios and not (web_source / 'perf/large.css').is_file():
+        raise NotRun('fixture', 'Run fixtures/web-sample/prepare.sh first')
     if options.snippet_only:
         result = run_snippet_invocation(destination, identity, window, display)
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -2070,12 +2164,19 @@ def run_set(destination, scenarios, identity, window, options):
     git_log = None
     postfix = None
     safe_delete = None
+    web = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
         fixture = Path(copy, 'ts-sample')
         if needs_typescript:
             shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        if 'perf-web' in scenarios:
+            web_fixture = shutil.copytree(web_source, Path(copy, 'web-sample'),
+                                          symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+            for copy_number in range(1, 4):
+                shutil.copyfile(web_fixture / 'perf/large.css',
+                                web_fixture / f'perf/copy-{copy_number}.css')
         if options.diagnostic:
             diagnostic = run_diagnostic(destination, fixture, identity, window, options, display)
             if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -2106,6 +2207,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('stress', fixture / 'stress')]
             if scenario == 'perf-safe-delete':
                 projects = [('sample', fixture)]
+            if scenario == 'perf-web':
+                projects = [('css', web_fixture)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2146,6 +2249,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-git-log': git_log = result
                 elif scenario == 'perf-postfix': postfix = result
                 elif scenario == 'perf-safe-delete': safe_delete = result
+                elif scenario == 'perf-web': web = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2179,6 +2283,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(power_save_readings(power_save))
     values.update(postfix_readings(postfix))
     values.update(safe_delete_readings(safe_delete))
+    values.update(web_readings(web))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

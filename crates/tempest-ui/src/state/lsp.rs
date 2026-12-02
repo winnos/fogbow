@@ -66,6 +66,13 @@ pub enum Command {
         key: DocumentKey,
         style: Arc<tempest_lsp::configuration::Style>,
     },
+    WatchedFiles(Vec<serde_json::Value>),
+    ConfigureWeb(serde_json::Value),
+    Resync {
+        key: DocumentKey,
+        buffer: Buffer,
+        version: u64,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -677,6 +684,12 @@ pub struct Session {
     finished: oneshot::Receiver<()>,
     shutdown: oneshot::Sender<()>,
 }
+
+enum Launch {
+    TypeScript(Option<PathBuf>),
+    Web(tempest_lsp::web::ServerKind),
+}
+
 impl Session {
     pub fn start(
         root: PathBuf,
@@ -691,6 +704,15 @@ impl Session {
         environment: Environment,
         tsdk: Option<PathBuf>,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::spawn(root, trusted, environment, Launch::TypeScript(tsdk))
+    }
+
+    fn spawn(
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+        launch: Launch,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (commands, rx) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::unbounded_channel();
         let (done, finished) = oneshot::channel();
@@ -701,7 +723,7 @@ impl Session {
                 .build();
             match result {
                 Ok(runtime) => {
-                    runtime.block_on(run(root, trusted, environment, tsdk, rx, events, quit))
+                    runtime.block_on(run(root, trusted, environment, launch, rx, events, quit))
                 }
                 Err(error) => {
                     let _ = events.send(Event::Error(error.to_string()));
@@ -725,6 +747,15 @@ impl Session {
         drop(self.commands);
         let _ = self.shutdown.send(());
         let _ = self.finished.await;
+    }
+
+    pub(crate) fn start_web(
+        kind: tempest_lsp::web::ServerKind,
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::spawn(root, trusted, environment, Launch::Web(kind))
     }
 }
 fn trace(path: Option<PathBuf>) -> std::io::Result<Option<TraceSink>> {
@@ -754,7 +785,7 @@ async fn run(
     root: PathBuf,
     trusted: bool,
     mut environment: Environment,
-    tsdk: Option<PathBuf>,
+    launch: Launch,
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
     quit: oneshot::Receiver<()>,
@@ -766,7 +797,22 @@ async fn run(
             return;
         }
     };
-    let mut options = Options::new(root.clone(), uri);
+    let (discovery, mut options, warning) = match launch {
+        Launch::TypeScript(tsdk) => {
+            let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
+                &root,
+                trusted,
+                &environment.path,
+                tsdk.as_deref(),
+            );
+            (discovery, Options::new(root, uri), warning)
+        }
+        Launch::Web(kind) => {
+            let discovery = tempest_lsp::web::discover(kind, &root, trusted, &environment.path);
+            let options = tempest_lsp::web::options(kind, root, uri, trusted);
+            (discovery, options, None)
+        }
+    };
     options.memory_limit_mb = environment.memory_mb;
     options.path = environment.path.clone();
     match trace(environment.log.take()) {
@@ -785,12 +831,6 @@ async fn run(
             sink(record);
         }
     }));
-    let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
-        &root,
-        trusted,
-        &environment.path,
-        tsdk.as_deref(),
-    );
     if let Some(warning) = warning {
         let _ = events.send(Event::TsdkWarning(warning));
     }
@@ -824,6 +864,7 @@ async fn sync_documents(
     let request_timeout = environment.request_timeout;
     let mut style_sync = super::style_sync::StyleSync::default();
     let mut last_memory = None;
+    let mut web_settings = None;
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
     let mut diagnostics = HashMap::<DocumentKey, Vec<Diagnostic>>::new();
@@ -884,6 +925,20 @@ async fn sync_documents(
                                 result = Err(error);
                                 documents.disconnected();
                             }
+                        }
+                        versions.insert(key.clone(), version);
+                        diagnostics.remove(&key);
+                        acknowledge(&documents, &key, version);
+                        result
+                    }
+                    Command::Resync {
+                        key,
+                        buffer,
+                        version,
+                    } => {
+                        let result = documents.resync(&key, buffer).await.map(|_| ());
+                        if result.is_err() {
+                            documents.disconnected();
                         }
                         versions.insert(key.clone(), version);
                         diagnostics.remove(&key);
@@ -1079,6 +1134,19 @@ async fn sync_documents(
                         Ok(())
                     }
                     Command::Save(key) => documents.save(&key).await,
+                    Command::WatchedFiles(changes) => {
+                        if let Some(connection) = documents.connection() {
+                            connection
+                                .router
+                                .notify(
+                                    "workspace/didChangeWatchedFiles",
+                                    serde_json::json!({"changes": changes}),
+                                )
+                                .await
+                        } else {
+                            Ok(())
+                        }
+                    }
                     Command::Close(key) => {
                         style_sync.closed(&key);
                         apply_commands.refuse(|pending| pending.owner.key == key);
@@ -1095,6 +1163,14 @@ async fn sync_documents(
                     Command::Configure(preferences) => {
                         let connection = current_connection(&documents, server);
                         style_sync.configure(connection.as_ref(), preferences).await
+                    }
+                    Command::ConfigureWeb(settings) => {
+                        let settings = web_settings.insert(settings);
+                        if let Some(connection) = current_connection(&documents, server) {
+                            tempest_lsp::web::configure(&connection, settings).await
+                        } else {
+                            Ok(())
+                        }
                     }
                     Command::Style { key, style } => {
                         style_sync.set(key, style);
@@ -1114,7 +1190,14 @@ async fn sync_documents(
                             if let Some(current) =
                                 server.connection().filter(|c| c.generation == *generation)
                             {
-                                match documents.ready(current.clone()).await {
+                                let ready = async {
+                                    if let Some(settings) = &web_settings {
+                                        tempest_lsp::web::configure(&current, settings).await?;
+                                    }
+                                    documents.ready(current.clone()).await
+                                }
+                                .await;
+                                match ready {
                                     Ok(()) => {
                                         connection = Some(current);
                                         for (key, local) in &versions {

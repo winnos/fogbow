@@ -37,6 +37,7 @@ tempest-format = { path = "../tempest-format" }
 tempest-json = { path = "../tempest-json" }
 globset = "=0.4.21"
 tempest-resolve = { path = "../tempest-resolve" }
+tempest-emmet = { path = "../tempest-emmet" }
 tempest-bookmarks = { path = "../tempest-bookmarks" }
 tempest-todo = { path = "../tempest-todo" }
 

@@ -18,6 +18,9 @@ pub(crate) enum SettingWrite {
     ServerMemory,
     InlineAuthor,
     Postfix,
+    TailwindUnknownClass,
+    StylelintEnabled,
+    Emmet,
     Setting(&'static str),
 }
 
@@ -117,6 +120,12 @@ impl Foundation {
                             "Finish saving the settings tab before changing the inline author hint.".into(),
                         SettingWrite::Postfix =>
                             "Finish saving the settings tab before changing postfix templates.".into(),
+                        SettingWrite::TailwindUnknownClass =>
+                            "Finish saving the settings tab before changing Tailwind hints.".into(),
+                        SettingWrite::StylelintEnabled =>
+                            "Finish saving the settings tab before changing Stylelint.".into(),
+                        SettingWrite::Emmet =>
+                            "Finish saving the settings tab before changing Emmet.".into(),
                         SettingWrite::Setting(name) =>
                             format!("Finish saving the settings tab before changing {name}."),
                     },
@@ -166,6 +175,18 @@ impl Foundation {
                     SettingWrite::Postfix => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Toggle the template again to use the current settings.".to_owned()
+                    }
+                    SettingWrite::TailwindUnknownClass => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Tailwind hints again to use the current settings.".to_owned()
+                    }
+                    SettingWrite::StylelintEnabled => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Stylelint again to use the current settings.".to_owned()
+                    }
+                    SettingWrite::Emmet => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle Emmet again to use the current settings.".to_owned()
                     }
                     SettingWrite::Setting(name) => {
                         self.apply_settings(read_settings(&directory), cx);

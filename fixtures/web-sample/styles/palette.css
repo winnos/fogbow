@@ -1,0 +1,12 @@
+.palette {
+  --short: #369;
+  --short-alpha: #3698;
+  --full: #6699ff;
+  --full-alpha: #6699ff80;
+  --rgb: rgb(24 60 120);
+  --rgba: rgba(20, 40, 60, 0.5);
+  --hsl: hsl(210deg 50% 40%);
+  --hsla: hsla(30, 100%, 50%, 50%);
+  --named: rebeccapurple;
+  --clear: transparent;
+}

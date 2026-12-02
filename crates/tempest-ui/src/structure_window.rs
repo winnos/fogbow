@@ -283,12 +283,10 @@ impl Foundation {
     fn structure_rows_match(&self, stamp: Stamp) -> bool {
         self.documents.active == Some(stamp.document)
             && self.lsp_epoch == stamp.epoch
-            && (self.outline.measurement_owns(stamp.document)
-                || self
-                    .lsp_status
-                    .connection
-                    .as_ref()
-                    .is_some_and(|connection| connection.generation == stamp.generation))
+            && self
+                .active_outline()
+                .1
+                .is_some_and(|outline| outline.generation == stamp.generation)
     }
 
     pub(crate) fn structure_window_key(
@@ -443,6 +441,7 @@ impl Foundation {
                         )
                     }),
             )
+            .children(stamp.and_then(|_| self.web_structure_paint(rows)))
             .when(self.structure_tree_focused(), |view| {
                 view.child(self.structure_tree_input(cx))
             })

@@ -1,6 +1,7 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
+    marker::PhantomData,
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -11,13 +12,19 @@ use std::{
 
 use tempest_process::{ChildPid, SpawnStdin, Spec, spawn_clean};
 
-use super::{WireReply, worker_log};
+use super::WireReply;
 
 const CHUNK: usize = 8192;
 const MAX_LINE: usize = 64 * 1024 * 1024;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(250);
 
-pub(super) struct Transport {
+pub(crate) trait Reply: serde::de::DeserializeOwned {
+    const TOOL: &str;
+
+    fn id(&self) -> u64;
+}
+
+pub(crate) struct Transport<R: Reply = WireReply> {
     child: Option<ChildPid>,
     exit_watch: Option<OwnedFd>,
     stdin: Option<File>,
@@ -25,10 +32,11 @@ pub(super) struct Transport {
     stderr: Option<File>,
     line: Vec<u8>,
     stderr_tail: Vec<u8>,
+    reply: PhantomData<R>,
 }
 
-impl Transport {
-    pub(super) fn spawn(spec: &Spec) -> io::Result<Self> {
+impl<R: Reply> Transport<R> {
+    pub(crate) fn spawn(spec: &Spec) -> io::Result<Self> {
         let child = spawn_clean(spec, SpawnStdin::Piped)?;
         let mut transport = Self {
             child: Some(child.pid),
@@ -38,6 +46,7 @@ impl Transport {
             stderr: Some(File::from(child.stderr)),
             line: Vec::new(),
             stderr_tail: Vec::new(),
+            reply: PhantomData,
         };
         for pipe in [&transport.stdin, &transport.stdout, &transport.stderr]
             .into_iter()
@@ -49,21 +58,21 @@ impl Transport {
         Ok(transport)
     }
 
-    pub(super) fn pid(&self) -> u32 {
+    pub(crate) fn pid(&self) -> u32 {
         self.child.as_ref().expect("unreaped worker").id()
     }
 
-    pub(super) fn exited(&self) -> io::Result<bool> {
+    pub(crate) fn exited(&self) -> io::Result<bool> {
         self.child.as_ref().expect("unreaped worker").has_exited()
     }
 
-    pub(super) fn poll(
+    pub(crate) fn poll(
         &mut self,
         wake: &mut UnixStream,
         send: &mut &[u8],
         expected: Option<u64>,
         wait: Option<Duration>,
-    ) -> io::Result<Option<WireReply>> {
+    ) -> io::Result<Option<R>> {
         if self.exit_watch.is_none() && self.exited()? {
             return Ok(None);
         }
@@ -104,7 +113,7 @@ impl Transport {
                 self.stdout = None;
                 Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    "ESLint closed stdout",
+                    format!("{} closed stdout", R::TOOL),
                 ))
             }
             Ok(size) => self.read_lines(&chunk[..size], expected),
@@ -112,18 +121,21 @@ impl Transport {
         }
     }
 
-    fn read_lines(&mut self, chunk: &[u8], expected: Option<u64>) -> io::Result<Option<WireReply>> {
+    fn read_lines(&mut self, chunk: &[u8], expected: Option<u64>) -> io::Result<Option<R>> {
         let mut reply = None;
         let mut unexpected = 0;
         for part in chunk.split_inclusive(|byte| *byte == b'\n') {
             if self.line.len() + part.len() > MAX_LINE {
-                return Err(io::Error::other("ESLint response exceeds the stdout limit"));
+                return Err(io::Error::other(format!(
+                    "{} response exceeds the stdout limit",
+                    R::TOOL
+                )));
             }
             self.line.extend_from_slice(part);
             if part.ends_with(b"\n") {
                 if self.line != b"\n" {
-                    match serde_json::from_slice::<WireReply>(&self.line) {
-                        Ok(message) if Some(message.id) == expected => reply = Some(message),
+                    match serde_json::from_slice::<R>(&self.line) {
+                        Ok(message) if Some(message.id()) == expected => reply = Some(message),
                         _ => unexpected += 1,
                     }
                 }
@@ -131,7 +143,7 @@ impl Transport {
             }
         }
         if unexpected > 0 {
-            worker_log(format_args!("skipped {unexpected} unexpected stdout lines"));
+            Self::log(format_args!("skipped {unexpected} unexpected stdout lines"));
         }
         Ok(reply)
     }
@@ -155,7 +167,7 @@ impl Transport {
         }
     }
 
-    pub(super) fn finish(&mut self, wake: &mut UnixStream, graceful: bool) -> Option<ExitStatus> {
+    pub(crate) fn finish(&mut self, wake: &mut UnixStream, graceful: bool) -> Option<ExitStatus> {
         self.stdin = None;
         if graceful {
             let started = Instant::now();
@@ -176,10 +188,18 @@ impl Transport {
                 .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
                 .collect();
             if !tail.is_empty() {
-                worker_log(format_args!("worker stderr tail: {tail}"));
+                Self::log(format_args!("worker stderr tail: {tail}"));
             }
         }
         status
+    }
+
+    fn log(message: std::fmt::Arguments<'_>) {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tempest-{}: {message}",
+            R::TOOL.to_ascii_lowercase()
+        );
     }
 
     fn kill_and_reap(&mut self) -> Option<ExitStatus> {
@@ -189,20 +209,20 @@ impl Transport {
         match child.wait() {
             Ok(status) => Some(status),
             Err(error) => {
-                worker_log(format_args!("could not reap worker: {error}"));
+                Self::log(format_args!("could not reap worker: {error}"));
                 None
             }
         }
     }
 }
 
-impl Drop for Transport {
+impl<R: Reply> Drop for Transport<R> {
     fn drop(&mut self) {
         self.kill_and_reap();
     }
 }
 
-pub(super) fn wait_for_wake(wake: &mut UnixStream) -> io::Result<()> {
+pub(crate) fn wait_for_wake(wake: &mut UnixStream) -> io::Result<()> {
     let mut fd = poll_fd(Some(wake), libc::POLLIN);
     poll_ready(std::slice::from_mut(&mut fd), None)?;
     if fd.revents != 0 {

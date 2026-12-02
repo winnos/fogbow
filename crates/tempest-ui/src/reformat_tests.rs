@@ -736,10 +736,22 @@ fn unsupported_languages_never_reach_the_formatter(cx: &mut TestAppContext) {
         open(work, "a.ts", SOURCE);
         ready(work);
         response(fixture, assignments());
-        for (name, text) in [
-            ("style.css", "a{color:red}\n"),
-            ("notes.md", "#  Title\n"),
-            ("data.yaml", "a:   1\n"),
+        for (name, text, reason) in [
+            (
+                "style.css",
+                "a{color:red}\n",
+                "The web language server cannot format this file",
+            ),
+            (
+                "notes.md",
+                "#  Title\n",
+                "The TypeScript server cannot format this file",
+            ),
+            (
+                "data.yaml",
+                "a:   1\n",
+                "The TypeScript server cannot format this file",
+            ),
         ] {
             let id = open(work, name, text);
             assert!(
@@ -753,7 +765,7 @@ fn unsupported_languages_never_reach_the_formatter(cx: &mut TestAppContext) {
             work.keys("alt-cmd-l");
             assert_eq!(
                 reformat_and_collect(work, id),
-                Err("Unavailable(\"The TypeScript server cannot format this file\")".into())
+                Err(format!("Unavailable({reason:?})"))
             );
             assert_eq!(work.text(id), text);
         }

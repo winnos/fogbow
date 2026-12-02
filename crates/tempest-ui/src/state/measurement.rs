@@ -1941,6 +1941,8 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safe_delete: Option<SafeDeleteReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub todo_tree: Option<TodoTreeReadings>,
 }
 
@@ -2252,6 +2254,30 @@ impl Measurement {
         if let Some(run) = &mut self.inlay {
             run.painted(target, at);
         }
+        if let Target::Document(id, _, _) = target
+            && let Some(run) = self.web.as_mut().and_then(|web| web.swatches.as_mut())
+            && id == run.document
+        {
+            run.painted(target, at);
+        }
+        if let Target::Document(id, version, _) = target
+            && let Some((document, revision, _, paint)) = self
+                .web
+                .as_mut()
+                .and_then(|web| web.pending_tag_key.as_mut())
+            && (id, version) == (*document, *revision)
+        {
+            *paint = Some(at);
+        }
+        if let Target::Document(id, version, _) = target
+            && let Some((document, revision, _, paint)) = self
+                .web
+                .as_mut()
+                .and_then(|web| web.pending_emmet_tab.as_mut())
+            && (id, version) == (*document, *revision)
+        {
+            *paint = Some(at);
+        }
         if let Some(run) = &mut self.power_save {
             run.painted(target, at);
         }
@@ -2523,6 +2549,9 @@ impl Measurement {
                 }
                 self.previous_scroll_signal = Some(signal);
             }
+        }
+        if let Some(web) = &mut self.web {
+            web.submitted(draw_start, submitted);
         }
         if let Some(refactor) = &mut self.refactor {
             refactor.submitted(draw_start, submitted);
@@ -4941,6 +4970,166 @@ impl SafeDeleteReadings {
             self.scroll_requested = None;
         }
     }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct WebReadings {
+    pub outline_build_ms: Option<f64>,
+    pub structure_rows: usize,
+    pub structure_scroll_frames: Vec<f64>,
+    pub cold_index_build_ms: Option<f64>,
+    pub cold_index_copies: usize,
+    #[serde(skip)]
+    pub scrolling: bool,
+    #[serde(skip)]
+    pub pending_structure: Option<(f64, f32)>,
+    #[serde(skip)]
+    last_structure_offset: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swatches: Option<InlayReadings>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub picker_drag_frames: Vec<PickerDragFrame>,
+    #[serde(skip)]
+    pub picker_drag_pending: Option<(u64, usize, Option<f64>)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tailwind_completion_scroll_frames: Vec<f64>,
+    #[serde(skip)]
+    pub scrolling_tailwind: bool,
+    #[serde(skip)]
+    pub pending_tailwind_scroll: Option<(f64, f32)>,
+    #[serde(skip)]
+    last_tailwind_scroll_offset: f32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tag_keystrokes: Vec<f64>,
+    #[serde(skip)]
+    pub(crate) pending_tag_key: Option<(u64, u64, f64, Option<f64>)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub emmet_tabs: Vec<f64>,
+    #[serde(skip)]
+    pub(crate) pending_emmet_tab: Option<(u64, u64, f64, Option<f64>)>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PickerDragFrame {
+    ms: f64,
+    edits: usize,
+}
+
+impl WebReadings {
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        if let Some((_, _, key, Some(painted))) = self.pending_tag_key
+            && (started..=submitted).contains(&painted)
+        {
+            self.tag_keystrokes.push(submitted - key);
+            self.pending_tag_key = None;
+        }
+        if let Some((_, _, key, Some(painted))) = self.pending_emmet_tab
+            && (started..=submitted).contains(&painted)
+        {
+            self.emmet_tabs.push(submitted - key);
+            self.pending_emmet_tab = None;
+        }
+        if let Some((_, edits, Some(painted))) = self.picker_drag_pending
+            && (started..=submitted).contains(&painted)
+        {
+            self.picker_drag_frames.push(PickerDragFrame {
+                ms: submitted - started,
+                edits,
+            });
+            self.picker_drag_pending = None;
+        }
+        if let Some(swatches) = &mut self.swatches {
+            swatches.submitted(started, submitted);
+        }
+        if let Some((painted, offset)) = self.pending_tailwind_scroll.take() {
+            if painted > submitted {
+                self.pending_tailwind_scroll = Some((painted, offset));
+            } else if painted >= started && offset != self.last_tailwind_scroll_offset {
+                self.last_tailwind_scroll_offset = offset;
+                self.tailwind_completion_scroll_frames
+                    .push(submitted - started);
+            }
+        }
+        let Some((painted, offset)) = self.pending_structure.take() else {
+            return;
+        };
+        if painted > submitted {
+            self.pending_structure = Some((painted, offset));
+        } else if painted >= started && offset != self.last_structure_offset {
+            self.last_structure_offset = offset;
+            self.structure_scroll_frames.push(submitted - started);
+        }
+    }
+}
+
+#[test]
+fn web_structure_scroll_requires_movement_in_a_submitted_frame() {
+    let mut m = Measurement {
+        web: Some(WebReadings::default()),
+        ..Measurement::default()
+    };
+    for (drawn, presented, paint) in [
+        (1., 3., Some((0., -20.))),
+        (4., 7., Some((6., -40.))),
+        (8., 10., Some((9., -40.))),
+        (11., 12., Some((11.5, -60.))),
+    ] {
+        m.web.as_mut().unwrap().pending_structure = paint;
+        m.submitted(drawn, presented, None, None);
+    }
+    assert_eq!(m.web.unwrap().structure_scroll_frames, [3., 1.]);
+}
+
+#[test]
+fn web_swatch_layout_survives_the_structure_filter_paint() {
+    let mut swatches = InlayReadings::new(7);
+    swatches.request_key(2, 1.);
+    swatches.layout(InlayViewport {
+        first_row: 10,
+        rows: 20,
+        visible_hints: 80,
+        shaped_labels: 0,
+    });
+    let mut m = Measurement {
+        web: Some(WebReadings {
+            swatches: Some(swatches),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    m.edit_painted(
+        Target::LineInput {
+            session: 0,
+            revision: 1,
+            generation: 0,
+        },
+        3.,
+    );
+    m.edit_painted(Target::Document(7, 2, 0), 4.);
+    m.submitted(2., 5., None, None);
+    let samples = m.web.unwrap().swatches.unwrap().keystrokes;
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].ms, 4.);
+    assert_eq!(samples[0].visible_hints, 80);
+}
+
+#[test]
+fn html_tag_keystrokes_require_a_submitted_frame_of_the_expected_edit() {
+    let mut measurement = Measurement {
+        web: Some(WebReadings {
+            pending_tag_key: Some((1, 2, 1., None)),
+            ..WebReadings::default()
+        }),
+        ..Measurement::default()
+    };
+    measurement.edit_painted(Target::Document(9, 2, 0), 3.);
+    measurement.edit_painted(Target::Document(1, 1, 0), 3.5);
+    measurement.submitted(2., 4., None, None);
+    assert!(measurement.web.as_ref().unwrap().tag_keystrokes.is_empty());
+    measurement.edit_painted(Target::Document(1, 2, 0), 6.);
+    measurement.submitted(5., 7., None, None);
+    measurement.submitted(8., 9., None, None);
+    assert_eq!(measurement.web.unwrap().tag_keystrokes, [6.]);
 }
 
 #[derive(Debug, Default, Serialize)]

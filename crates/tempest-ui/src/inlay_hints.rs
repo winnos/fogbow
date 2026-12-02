@@ -72,7 +72,10 @@ impl Foundation {
         doc: &Document,
         preview: Option<&AppliedTransaction>,
     ) -> Snapshot {
-        let snapshot = doc.inlay_hints.snapshot();
+        let snapshot = doc
+            .inlay_hints
+            .snapshot()
+            .with_swatches(&doc.syntax.swatches.snapshot);
         match preview {
             Some(record) => snapshot.composed(record),
             None => snapshot,
@@ -167,6 +170,7 @@ impl Foundation {
         rows: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) {
+        self.record_perf_swatch_viewport(document, rows);
         if self.inlay.perf_document == Some(document) {
             self.perf_inlay_layout(document, rows, cx);
             return;

@@ -39,6 +39,7 @@ pub enum DocumentEdit<'a> {
     ColumnJoined(&'a Transaction, &'a mut Option<UndoGroupToken>),
     ColumnPadding(&'a Transaction, &'a mut Option<UndoGroupToken>),
     CancelColumnPadding(UndoGroupToken),
+    CancelJoined(UndoGroupToken),
 }
 impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
     fn from(tx: &'a Transaction) -> Self {
@@ -94,6 +95,8 @@ pub struct Document {
     pub(crate) typescript_diagnostics_revision: u64,
     pub(crate) code_style: Option<std::sync::Arc<super::code_style::CodeStyle>>,
     pub annotate: super::annotate::AnnotateState,
+    pub(crate) web_edits: Option<Vec<AppliedTransaction>>,
+    pub(crate) tag_edit: Option<super::html_tags::TagEdit>,
 }
 pub struct Indentation {
     pub size: usize,
@@ -227,7 +230,10 @@ impl Document {
         let mut edit = edit.into();
         let replay = matches!(
             edit,
-            DocumentEdit::Undo | DocumentEdit::Redo | DocumentEdit::CancelColumnPadding(_)
+            DocumentEdit::Undo
+                | DocumentEdit::Redo
+                | DocumentEdit::CancelColumnPadding(_)
+                | DocumentEdit::CancelJoined(_)
         );
         let merge = self.merge();
         if merge.is_some_and(|merge| merge.exiting) {
@@ -299,6 +305,10 @@ impl Document {
                     vec![record]
                 }),
             DocumentEdit::CancelColumnPadding(token) => {
+                self.history
+                    .cancel_joined(token, buffer, &mut self.selections)
+            }
+            DocumentEdit::CancelJoined(token) => {
                 self.history
                     .cancel_joined(token, buffer, &mut self.selections)
             }
@@ -375,7 +385,10 @@ impl Document {
                     });
                 }
             }
-            if let Some(pending) = &mut self.lsp_edits {
+            for pending in [&mut self.lsp_edits, &mut self.web_edits]
+                .into_iter()
+                .flatten()
+            {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
                 // An ending-only edit still advances the version of the document.
                 if text_changes == 0 {
@@ -538,6 +551,11 @@ impl Documents {
         {
             self.prepare_document(id);
         }
+        if active != self.active
+            && let Some(doc) = self.active.and_then(|id| self.get_mut(id))
+        {
+            doc.tag_edit = None;
+        }
         if let Some(id) = remove {
             self.prepare_document(id);
             if let Some(index) = self.index_of(id) {
@@ -659,6 +677,8 @@ impl Documents {
             typescript_diagnostics_revision: 0,
             code_style: None,
             annotate: Default::default(),
+            web_edits: None,
+            tag_edit: None,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

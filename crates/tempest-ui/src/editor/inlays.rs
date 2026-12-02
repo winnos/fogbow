@@ -9,7 +9,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{App, Bounds, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill, point, size};
-use tempest_syntax::Span;
+use tempest_syntax::{Span, color::Literal};
 use tempest_text::Buffer;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,8 +20,27 @@ pub(super) struct Pill {
     x: f32,
     left_gap: f32,
     right_gap: f32,
-    pad: f32,
-    label: ShapedLine,
+    content: Content,
+}
+
+#[derive(Clone)]
+enum Content {
+    Label { pad: f32, text: Box<ShapedLine> },
+    Swatch { literal: Literal, size: f32 },
+}
+
+enum Inline<'a> {
+    Hint(&'a Hint),
+    Swatch(&'a Literal),
+}
+
+impl Inline<'_> {
+    fn byte(&self) -> usize {
+        match self {
+            Self::Hint(hint) => hint.byte,
+            Self::Swatch(literal) => literal.range.start,
+        }
+    }
 }
 
 impl Pill {
@@ -69,17 +88,49 @@ impl Pill {
             } else {
                 0.
             },
-            pad: metric.inlay_hint_pad_x,
-            label,
+            content: Content::Label {
+                pad: metric.inlay_hint_pad_x,
+                text: Box::new(label),
+            },
+        }
+    }
+
+    fn swatch(literal: &Literal, anchor: usize, x: f32, a: &ThemeAdapter) -> Self {
+        let metric = &a.scales.metric;
+        Self {
+            anchor,
+            bias: Bias::Before,
+            x,
+            left_gap: 0.,
+            right_gap: metric.color_swatch_gap * fold_zoom(a),
+            content: Content::Swatch {
+                literal: literal.clone(),
+                size: (metric.color_swatch_size * fold_zoom(a))
+                    .min(a.scales.typography.code_md.line),
+            },
         }
     }
 
     fn fill_width(&self) -> f32 {
-        f32::from(self.label.width()) + 2. * self.pad
+        match &self.content {
+            Content::Label { pad, text } => f32::from(text.width()) + 2. * pad,
+            Content::Swatch { size, .. } => *size,
+        }
     }
 
     pub(super) fn right(&self) -> f32 {
         self.x + self.left_gap + self.fill_width() + self.right_gap
+    }
+
+    fn bounds(&self, origin: Point<Pixels>, line_height: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            origin
+                + point(
+                    length(self.x + self.left_gap),
+                    length((line_height - height) / 2.),
+                ),
+            size(length(self.fill_width()), length(height)),
+        )
     }
 }
 
@@ -135,23 +186,38 @@ fn build_row(
         return None;
     }
     let len = line.len_bytes() - usize::from(index + 1 < buffer.line_count());
-    let hints = v.inlays.on_row(start..=start + len);
-    let hints = match limit {
-        Some(limit) => &hints[..hints.partition_point(|hint| hint.byte - start < limit)],
-        None => hints,
+    let end = match limit {
+        Some(0) => return None,
+        Some(limit) => start + (limit - 1).min(len),
+        None => start + len,
     };
-    if hints.is_empty() {
+    let hints = v.inlays.on_row(start..=end);
+    let swatches = v.inlays.swatches(start..=end);
+    if hints.is_empty() && swatches.is_empty() {
         return None;
     }
 
     let source = line.to_string();
     let source = source.trim_end_matches('\n');
-    let mut groups = hints
-        .chunk_by(|a, b| a.byte == b.byte)
-        .map(|group| (group[0].byte - start, group))
-        .filter(|(anchor, _)| source.is_char_boundary(*anchor))
+    let mut hints = hints.iter().peekable();
+    let mut swatches = swatches
+        .iter()
+        .filter(|literal| limit.is_none_or(|limit| literal.range.end <= start + limit))
         .peekable();
-    groups.peek()?;
+    let mut inlines = std::iter::from_fn(|| {
+        if swatches.peek().is_none_or(|literal| {
+            hints
+                .peek()
+                .is_some_and(|hint| hint.byte <= literal.range.start)
+        }) {
+            hints.next().map(Inline::Hint)
+        } else {
+            swatches.next().map(Inline::Swatch)
+        }
+    })
+    .filter(|item| source.is_char_boundary(item.byte() - start))
+    .peekable();
+    inlines.peek()?;
 
     let mut parts = Vec::new();
     let mut pills = Vec::new();
@@ -160,7 +226,9 @@ fn build_row(
     let mut x = 0.;
     // Keep the final text piece even when empty, so a hit past an end-of-row
     // pill still resolves to the source line end.
-    for (anchor, group) in groups.chain([(len, &[][..])]) {
+    loop {
+        let last = inlines.peek().is_none();
+        let anchor = inlines.peek().map_or(len, |item| item.byte() - start);
         let piece = &source[cursor..anchor];
         let (text, tabs) = expand_tabs_at(piece, column, v.tab_width);
         column += piece.chars().count() + tabs.last().map_or(0, |&(_, extra)| extra);
@@ -183,12 +251,18 @@ fn build_row(
             tabs,
         });
         x += width;
-        for hint in group {
-            let pill = Pill::new(hint, anchor, x, a, window, measure);
+        while let Some(item) = inlines.next_if(|item| item.byte() == start + anchor) {
+            let pill = match item {
+                Inline::Hint(hint) => Pill::new(hint, anchor, x, a, window, measure),
+                Inline::Swatch(literal) => Pill::swatch(literal, anchor, x, a),
+            };
             x = pill.right();
             pills.push(pill);
         }
         cursor = anchor;
+        if last {
+            break;
+        }
     }
 
     Some(Built {
@@ -290,6 +364,34 @@ pub(super) fn hit_test(
     Some(hit_test_part(part, x))
 }
 
+/// Hit-test in text-row coordinates, after resolving the row and subtracting the
+/// editor's text origin. The returned bounds use the same coordinate space.
+pub(super) fn swatch_at(
+    v: &Viewport,
+    buffer: &Buffer,
+    index: usize,
+    position: Point<Pixels>,
+    map: &DisplayMap,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> Option<(Literal, Bounds<Pixels>)> {
+    if v.wrap.is_some() {
+        return None;
+    }
+    let start = buffer.line_to_byte(index);
+    let line_height = a.scales.typography.code_md.line;
+    let built = geometry_row(v, buffer, index, start, map, a, window)?;
+    built.pills.iter().find_map(|pill| {
+        let Content::Swatch { literal, size } = &pill.content else {
+            return None;
+        };
+        let bounds = pill.bounds(point(length(0.), length(0.)), line_height, *size);
+        bounds
+            .contains(&position)
+            .then(|| (literal.clone(), bounds))
+    })
+}
+
 pub(super) fn paint(
     pills: &[Pill],
     origin: Point<Pixels>,
@@ -302,17 +404,23 @@ pub(super) fn paint(
         return;
     }
     let height = (a.scales.typography.code_sm.line * fold_zoom(a)).min(line_height);
-    let y = origin.y + length((line_height - height) / 2.);
     let background = color(a.theme.color.editor_inlay_hint_background);
     for pill in pills {
-        let x = origin.x + length(pill.x + pill.left_gap);
-        let bounds = Bounds::new(point(x, y), size(length(pill.fill_width()), length(height)));
+        let (pad, label) = match &pill.content {
+            Content::Label { pad, text } => (*pad, text),
+            Content::Swatch { literal, size } => {
+                let bounds = pill.bounds(origin, line_height, *size);
+                crate::color_swatches::paint(bounds, literal.rgba, a, window);
+                continue;
+            }
+        };
+        let bounds = pill.bounds(origin, line_height, height);
         let radius =
             length(a.scales.radius.full).min(bounds.size.width.min(bounds.size.height) / 2.);
         window.paint_quad(fill(bounds, background).corner_radii(radius));
-        pill.label
+        label
             .paint(
-                point(x + length(pill.pad), y),
+                bounds.origin + point(length(pad), length(0.)),
                 length(height),
                 TextAlign::Left,
                 None,
@@ -580,7 +688,7 @@ mod tests {
         tab_width: usize,
     ) -> Row {
         let inlays = owner.read_with(visual, |view, _| {
-            view.documents.active().unwrap().inlay_hints.snapshot()
+            view.inlay_snapshot(view.documents.active().unwrap(), None)
         });
         visual.update(|window, app| {
             let buffer = Buffer::new(source);
@@ -1252,5 +1360,176 @@ mod tests {
         select(&owner, &mut visual, Selection::caret(8));
         draw(&mut visual);
         assert!(caret(&mut visual).bounds.origin.x > pill(&mut visual).bounds.right());
+    }
+
+    fn set_swatches(doc: &mut crate::state::documents::Document) {
+        use crate::state::color_swatches::Swatches;
+        use tempest_syntax::{SyntaxState, language_for_path};
+
+        let buffer = doc.buffer.as_ref().unwrap();
+        let language = language_for_path(&doc.path).unwrap();
+        let syntax = SyntaxState::new(language, buffer).unwrap();
+        doc.syntax.swatches.snapshot = Swatches::scan(
+            &syntax.snapshot(),
+            buffer,
+            language.id,
+            &[0..buffer.len_bytes()],
+        );
+    }
+
+    fn swatch_bounds(visual: &mut VisualTestContext) -> Vec<Bounds<gpui::ScaledPixels>> {
+        visual.update(|window, app| {
+            crate::color_swatches::painted_bounds(window, app.global::<ThemeAdapter>())
+        })
+    }
+
+    #[gpui::test]
+    fn swatch_at_returns_only_the_square_and_keeps_caret_geometry(cx: &mut TestAppContext) {
+        let source = "const tiêng =\t'#369';";
+        let (_temp, owner, mut visual) = setup(cx, source.as_bytes());
+        let anchor = source.find('#').unwrap();
+        owner.update(&mut visual, |view, cx| {
+            set_swatches(
+                view.documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap(),
+            );
+            cx.notify();
+        });
+        set_hints(
+            &owner,
+            &mut visual,
+            [
+                hint(anchor, tempest_lsp::inlay_hints::Kind::Parameter, "value:"),
+                hint(anchor, tempest_lsp::inlay_hints::Kind::Type, ": string"),
+            ],
+        );
+        let built = hinted_row(&owner, &mut visual, source, 4);
+        for byte in source
+            .char_indices()
+            .map(|(byte, _)| byte)
+            .chain([source.len()])
+        {
+            assert_eq!(built.hit_test(built.x_for_byte(byte)), byte);
+        }
+        let [after, before, swatch] = &built.inlays[..] else {
+            panic!("two hints and a swatch")
+        };
+        assert_eq!(built.x_for_byte(anchor), after.right());
+        assert_eq!(before.right(), swatch.x);
+        let inlays = owner.read_with(&visual, |view, _| {
+            view.inlay_snapshot(view.documents.active().unwrap(), None)
+        });
+        visual.update(|window, app| {
+            use super::{DisplayMap, length, swatch_at};
+            let a = app.global::<ThemeAdapter>();
+            let line = a.scales.typography.code_md.line;
+            let viewport = Viewport {
+                inlays,
+                tab_width: 4,
+                ..Default::default()
+            };
+            let buffer = Buffer::new(source);
+            let map = DisplayMap::default();
+            let hit = |p| swatch_at(&viewport, &buffer, 0, p, &map, a, window);
+            let origin = point(length(0.), length(0.));
+            let square = swatch.bounds(origin, line, swatch.fill_width());
+            let (literal, bounds) = hit(square.center()).unwrap();
+            assert_eq!(literal.range, anchor..anchor + 4);
+            assert_eq!(bounds, square);
+            assert!(hit(square.origin).is_some());
+            assert!(
+                hit(point(square.right(), square.center().y)).is_none(),
+                "right gap"
+            );
+            assert!(
+                hit(point(square.center().x, square.bottom())).is_none(),
+                "line below the square"
+            );
+            assert!(
+                hit(before.bounds(origin, line, swatch.fill_width()).center()).is_none(),
+                "hint"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn marked_text_moves_the_swatch_and_preserves_ime_hit_testing(cx: &mut TestAppContext) {
+        let source = "const x = '#3698';";
+        let (_temp, owner, mut visual) = setup(cx, source.as_bytes());
+        owner.update(&mut visual, |view, cx| {
+            set_swatches(
+                view.documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap(),
+            );
+            cx.notify();
+        });
+        let anchor = source.find('#').unwrap();
+        select(&owner, &mut visual, Selection::caret(6));
+        draw(&mut visual);
+        let before = swatch_bounds(&mut visual)[0];
+        assert_eq!(point_index(&owner, &mut visual, before.center()), anchor);
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.replace_and_mark_text_in_range(None, "tiế😀", None, window, cx);
+            });
+        });
+        draw(&mut visual);
+        let after = swatch_bounds(&mut visual)[0];
+        assert!(after.origin.x > before.origin.x);
+        assert_eq!(point_index(&owner, &mut visual, after.center()), anchor + 5);
+    }
+
+    #[gpui::test]
+    fn swatches_obey_wrap_long_line_and_fold_limits(cx: &mut TestAppContext) {
+        let text = format!(
+            "const a = '#abc'; const b = `RGB(1\n 2 3)`; const hidden = '#f00';\nconst long = '#fed';{}\nconst c = '#123';",
+            " ".repeat(LONG_LINE_BYTES)
+        );
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        owner.update(&mut visual, |view, cx| {
+            set_swatches(
+                view.documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap(),
+            );
+            cx.notify();
+        });
+        draw(&mut visual);
+        assert_eq!(
+            swatch_bounds(&mut visual).len(),
+            4,
+            "over-long row is skipped"
+        );
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            fold(doc, 0, 1);
+            cx.notify();
+        });
+        draw(&mut visual);
+        assert_eq!(
+            swatch_bounds(&mut visual).len(),
+            2,
+            "the header swatch renders and both literals touching the hidden row are skipped"
+        );
+        owner.update(&mut visual, |view, cx| {
+            view.settings.soft_wrap = true;
+            cx.notify();
+        });
+        draw(&mut visual);
+        assert!(owner.read_with(&visual, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .viewport
+                .borrow()
+                .wrap
+                .is_some()
+        }));
+        assert!(swatch_bounds(&mut visual).is_empty(), "soft wrap is active");
     }
 }

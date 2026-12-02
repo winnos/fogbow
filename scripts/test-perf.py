@@ -705,6 +705,13 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         fixture = self.root / 'fixtures/ts-sample'
         fixture.mkdir(parents=True)
         (fixture / 'a.ts').touch()
+        nav_workbench = fixture / 'src/nav-workbench'
+        nav_workbench.mkdir(parents=True)
+        (nav_workbench / 'bookmarks.ts').touch()
+        for name in ('web-sample', 'tailwind-v4'):
+            web = self.root / 'fixtures' / name
+            (web / 'node_modules').mkdir(parents=True)
+            (web / 'index.html').touch()
         eslint = self.root / 'fixtures/eslint-flat'
         eslint.mkdir()
         (eslint / 'flat.js').touch()
@@ -714,6 +721,8 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
             'shell': 1440, 'header-narrow': 640, 'header-overflow-menu': 640,
             'welcome': 1440, 'welcome-search': 1440, 'welcome-empty': 1440,
             'quality-worker-live': 1440, 'quality-prettier-live': 1440,
+            'web-css-highlight': 1440, 'web-stylelint-live': 1440,
+            'web-tailwind-completion': 1440, 'bookmarks-gutter': 1440,
         }
         scene = None
         appearance = None
@@ -756,6 +765,14 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                     self.assertEqual((project / 'prettier.ts').read_text(), 'let a=1;\n')
                     self.assertTrue((project / 'node_modules/.bin/node').stat().st_mode & 0o111)
                     self.assertTrue((project / 'node_modules/.bin/prettier').stat().st_mode & 0o111)
+                elif scene.startswith('web-'):
+                    self.assertEqual(project.name, 'tailwind-v4' if scene.startswith('web-tailwind-')
+                                     else 'web-sample')
+                    self.assertTrue((project / 'index.html').is_file())
+                    self.assertEqual((project / 'node_modules').is_dir(), scene.endswith('-live'))
+                elif scene == 'bookmarks-gutter':
+                    self.assertEqual(project.name, 'ts-sample')
+                    self.assertTrue((project / 'src/nav-workbench/bookmarks.ts').is_file())
                 elif project is not None:
                     self.assertEqual(project.name, 'ts-sample')
                     self.assertTrue((project / 'a.ts').is_file())
@@ -769,7 +786,9 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                 self.patch.object(shots.subprocess, 'run', side_effect=capture), \
                 self.patch.object(shots.shutil, 'copytree', wraps=shots.shutil.copytree) as copytree:
             shots.main()
-        self.assertEqual(copytree.call_count, 8)
+        fixture_copies = [call for call in copytree.call_args_list
+                          if Path(call.args[0]).parent == self.root / 'fixtures']
+        self.assertEqual(len(fixture_copies), 16)
         for scene, width in expected_widths.items():
             for appearance in ['dark', 'light']:
                 path = self.root / f'target/shots/selected/{scene}-{appearance}.capture.json'
@@ -2992,6 +3011,157 @@ class SafeDeleteTests(unittest.TestCase):
         self.assertEqual(perf.safe_delete_readings(None), {
             'safe_delete_dialog_ready_ms': None, 'safe_delete_scroll_frame_p95': None,
         })
+
+
+class WebTests(unittest.TestCase):
+    def record(self):
+        return {
+            'files': [{'path': '/tmp/Dự án thử/web-sample/perf/large.css', 'coloured': 12}],
+            'scroll_samples': list(range(300, 0, -1)),
+            'completion_phases': [{}, {
+                'item_count': 20000,
+                'complete': True,
+                'popup_visible_frames': 100,
+                'expected_revisions': list(range(1, 101)),
+                'samples': [{'revision': revision, 'ms': revision} for revision in range(1, 101)],
+            }],
+            'web': {
+                'structure_rows': 20000,
+                'outline_build_ms': 17,
+                'structure_scroll_frames': list(range(1, 301)),
+                'cold_index_build_ms': 43,
+                'cold_index_copies': 3,
+                'swatches': {
+                    'complete': True,
+                    'scroll': [{'ms': ms, 'visible_hints': 4, 'shaped_labels': 0}
+                               for ms in range(1, 301)],
+                    'keystrokes': [{'ms': ms, 'visible_hints': 4, 'shaped_labels': 0}
+                                   for ms in range(1, 101)],
+                },
+                'picker_drag_frames': [{'ms': ms, 'edits': 1} for ms in range(1, 301)],
+                'tailwind_completion_scroll_frames': list(range(1, 301)),
+                'tag_keystrokes': list(range(1, 101)),
+                'emmet_tabs': list(range(100, 0, -1)),
+            },
+        }
+
+    def test_opt_in(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-web', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'web', 'perf-web']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-web'])
+
+    def test_scroll_reading_is_informational(self):
+        values = perf.web_readings(self.record())
+        self.assertEqual(values, {
+            'web_css_scroll_frame_p95': 285,
+            'web_outline_build_ms': 17,
+            'web_structure_scroll_frame_p95': 285,
+            'web_stylesheet_index_cold_build_ms': 43,
+            'web_swatch_scroll_frame_p95': 285,
+            'web_swatch_keystroke_p95': 95,
+            'web_picker_drag_frame_p95': 285,
+            'web_tailwind_completion_filter_p95': 95,
+            'web_tailwind_completion_scroll_frame_p95': 285,
+            'web_tag_keystroke_p95': 95,
+            'web_emmet_tab_p95': 95,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed)
+        self.assertIn('web_css_scroll_frame_p95 | informational | 285.000 ms | informational', rows)
+        self.assertIn('web_swatch_keystroke_p95 | informational | 95.000 ms | informational; above report threshold 10 ms', rows)
+
+    def test_omitted_workload_is_unmeasured(self):
+        rows, missed = perf.compare({}, perf.web_readings(None))
+        self.assertFalse(missed)
+        self.assertIn('web_css_scroll_frame_p95 | informational | n/a | NOT MEASURED', rows)
+
+    def test_tailwind_measurement_requires_filter_revisions_and_scrolled_frames(self):
+        record = self.record()
+        record['completion_phases'][1]['samples'][1]['revision'] = 1
+        with self.assertRaisesRegex(RuntimeError, 'distinct submitted frame'):
+            perf.web_readings(record)
+        record = self.record()
+        record['web']['tailwind_completion_scroll_frames'].pop()
+        with self.assertRaisesRegex(RuntimeError, '300 submitted Tailwind completion scroll frames'):
+            perf.web_readings(record)
+
+    def test_requires_100_valid_submitted_html_tag_keystrokes(self):
+        for tags in [list(range(1, 100)), [1] * 99 + [float('nan')]]:
+            record = self.record()
+            record['web']['tag_keystrokes'] = tags
+            with self.assertRaisesRegex(RuntimeError, '100 valid submitted HTML tag keystrokes'):
+                perf.web_readings(record)
+
+    def test_requires_100_valid_submitted_emmet_tabs(self):
+        for tabs in [list(range(1, 100)), [1] * 99 + [float('nan')]]:
+            record = self.record()
+            record['web']['emmet_tabs'] = tabs
+            with self.assertRaisesRegex(RuntimeError, '100 valid submitted Emmet Tabs'):
+                perf.web_readings(record)
+
+    def test_requires_the_highlighted_css_file_and_valid_submissions(self):
+        record = self.record()
+        record['files'][0]['path'] = '/tmp/perf/large.html'
+        with self.assertRaisesRegex(RuntimeError, 'highlighted frame'):
+            perf.web_readings(record)
+        record = self.record()
+        record['files'][0]['coloured'] = None
+        with self.assertRaisesRegex(RuntimeError, 'highlighted frame'):
+            perf.web_readings(record)
+        record = self.record()
+        record['scroll_samples'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'at least 300'):
+            perf.web_readings(record)
+        record = self.record()
+        record['scroll_samples'][-1] = float('nan')
+        with self.assertRaisesRegex(RuntimeError, 'invalid submission timings'):
+            perf.web_readings(record)
+
+    def test_requires_all_structure_and_cold_index_readings(self):
+        for field, value, message in [
+            ('structure_rows', 19999, 'Structure list with 20,000 rows'),
+            ('outline_build_ms', None, 'measured outline build'),
+            ('structure_scroll_frames', [1] * 299, '300 valid submitted Structure'),
+            ('structure_scroll_frames', [1] * 299 + [float('nan')], 'valid submitted Structure'),
+            ('cold_index_copies', 2, 'three fixture copies'),
+            ('cold_index_build_ms', float('nan'), 'cold index build'),
+        ]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['web'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.web_readings(record)
+
+    def test_requires_submitted_swatches_without_shaped_labels(self):
+        for phase, count in [('scroll', 300), ('keystrokes', 100)]:
+            with self.subTest(phase=phase):
+                record = self.record()
+                samples = record['web']['swatches'][phase]
+                samples.pop()
+                with self.assertRaisesRegex(RuntimeError, f'at least {count} samples'):
+                    perf.web_readings(record)
+                samples.append({'ms': 1, 'visible_hints': 0, 'shaped_labels': 0})
+                with self.assertRaisesRegex(RuntimeError, 'invalid sample'):
+                    perf.web_readings(record)
+                samples[-1].update(visible_hints=4, shaped_labels=1)
+                with self.assertRaisesRegex(RuntimeError, 'invalid sample'):
+                    perf.web_readings(record)
+
+    def test_requires_submitted_drag_timings_and_one_edit_per_frame(self):
+        record = self.record()
+        frames = record['web']['picker_drag_frames']
+        frames.pop()
+        with self.assertRaisesRegex(RuntimeError, 'at least 300 submitted picker drag frames'):
+            perf.web_readings(record)
+        frames.append({'ms': 1, 'edits': 2})
+        with self.assertRaisesRegex(RuntimeError, 'one picker edit per frame'):
+            perf.web_readings(record)
+        frames[-1].update(ms=float('nan'), edits=1)
+        with self.assertRaisesRegex(RuntimeError, 'valid drag timings'):
+            perf.web_readings(record)
 
 
 if __name__ == '__main__':

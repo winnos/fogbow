@@ -1705,3 +1705,210 @@ open('sleep-child', 'w').write(str(child.pid))
         server.shutdown().await;
     });
 }
+
+// Keep the existing TypeScript launch tests on the default launch options.
+fn launch_command(found: &Found, root: &Path, path: &std::ffi::OsStr) -> io::Result<Command> {
+    let mut options = options(root);
+    options.path = path.into();
+    super::launch_command(found, &options)
+}
+
+#[test]
+fn web_css_session() {
+    check_web_requests(
+        Some(crate::web::ServerKind::Css),
+        json!({"provideFormatter": true}),
+        json!({"css": {"validate": true}, "scss": {"validate": true}, "less": {"validate": true}}),
+        ["scss", "css.validate", "less", "unknown"],
+        json!([{"validate": true}, true, {"validate": true}, null, null]),
+    );
+}
+
+#[test]
+fn web_html_session() {
+    check_web_requests(
+        Some(crate::web::ServerKind::Html),
+        json!({"provideFormatter": true}),
+        json!({"html": {"validate": {"styles": true, "scripts": true}}, "css": {"validate": true}}),
+        ["html", "css", "javascript", "unknown"],
+        json!([{"validate": {"styles": true, "scripts": true}}, {"validate": true}, null, null, null]),
+    );
+}
+
+#[test]
+fn web_tailwind_session() {
+    let tailwind = json!({"classAttributes": ["class", "className", "ngClass", "class:list"]});
+    let editor = json!({"tabSize": 2});
+    check_web_requests(
+        Some(crate::web::ServerKind::Tailwind),
+        json!({}),
+        json!({"tailwindCSS": tailwind, "editor": editor}),
+        ["editor", "tailwindCSS", "editor.tabSize", "unknown"],
+        json!([editor, tailwind, 2, null, null]),
+    );
+}
+
+#[test]
+fn web_requests_remain_unhandled_in_a_typescript_session() {
+    check_web_requests(
+        None,
+        json!({"maxTsServerMemory": 4096, "supportsMoveToFileCodeAction": true}),
+        crate::inlay_hints::configuration(&Default::default())["settings"].clone(),
+        ["typescript", "javascript", "editor", "unknown"],
+        Value::Null,
+    );
+}
+
+fn check_web_requests(
+    kind: Option<crate::web::ServerKind>,
+    initialization_options: Value,
+    settings: Value,
+    sections: [&str; 4],
+    configuration_reply: Value,
+) {
+    run(async move {
+        let root = tempfile::tempdir().unwrap();
+        let peer = process_peer(root.path(), "silent", false);
+        let source = process_peer_source(root.path());
+        let script = std::fs::read_to_string(&source).unwrap().replace(
+            "    elif method == 'test/crash':",
+            r#"    elif method == 'test/webRequests':
+        send({'jsonrpc':'2.0','id':'configuration','method':'workspace/configuration','params':message['params']})
+        send({'jsonrpc':'2.0','id':'register','method':'client/registerCapability','params':{'registrations':[{'id':'hover','method':'textDocument/hover'}]}})
+        send({'jsonrpc':'2.0','id':'unregister','method':'client/unregisterCapability','params':{'unregisterations':[{'id':'hover','method':'textDocument/hover'}]}})
+    elif message.get('id') == 'unregister':
+        send({'jsonrpc':'2.0','method':'test/webReplies'})
+    elif method == 'test/crash':"#,
+        );
+        std::fs::write(source, script).unwrap();
+        let options = kind.map_or_else(
+            || options(root.path()),
+            |kind| crate::web::options(kind, root.path().into(), "file:///test".into(), true),
+        );
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), options);
+        ready(&mut events, server.id(), 1).await;
+        let connection = server.connection().unwrap();
+        let mut items: Vec<_> = sections
+            .into_iter()
+            .map(|section| json!({"scopeUri": "file:///test/document", "section": section}))
+            .collect();
+        items.push(json!({"scopeUri": "file:///test/document"}));
+        connection
+            .router
+            .notify("test/webRequests", json!({"items": items}))
+            .await
+            .unwrap();
+        loop {
+            match events.recv().await.unwrap() {
+                Event::Notification { method, .. } if method == "test/webReplies" => break,
+                Event::State { state, .. } => panic!("fake server changed state: {state:?}"),
+                _ => (),
+            }
+        }
+        assert!(!server.connection().unwrap().capabilities.hover);
+        server.shutdown().await;
+        let messages = received(root.path());
+        let mut client = capabilities::client();
+        if kind.is_some() {
+            client["workspace"]["configuration"] = json!(true);
+            assert_eq!(
+                messages[0]["params"]["workspaceFolders"][0]["uri"],
+                "file:///test"
+            );
+        }
+        assert_eq!(messages[0]["params"]["capabilities"], client);
+        assert_eq!(
+            messages[0]["params"]["initializationOptions"],
+            initialization_options
+        );
+        assert_eq!(messages[1]["method"], "initialized");
+        assert_eq!(messages[2]["method"], "workspace/didChangeConfiguration");
+        assert_eq!(messages[2]["params"], json!({"settings": settings}));
+        for (id, result) in [
+            ("configuration", configuration_reply),
+            ("register", Value::Null),
+            ("unregister", Value::Null),
+        ] {
+            let reply = messages.iter().find(|message| message["id"] == id).unwrap();
+            if kind.is_some() {
+                assert_eq!(
+                    *reply,
+                    json!({"jsonrpc": "2.0", "id": id, "result": result})
+                );
+            } else {
+                assert_eq!(reply["error"]["code"], -32601);
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn web_external_launch_uses_external_node_and_rechecks_the_script() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    run(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let external = temp.path().join("external");
+        for dir in [&root, &external] {
+            fs::create_dir(dir).unwrap();
+        }
+        symlink("/bin/sh", external.join("node")).unwrap();
+        let project_node = root.join("node");
+        fs::write(&project_node, "#!/bin/sh\nexit 42\n").unwrap();
+        fs::set_permissions(project_node, fs::Permissions::from_mode(0o755)).unwrap();
+        let script = external.join("vscode-css-language-server");
+        fs::write(&script, "printf '%s\\n' \"$PWD\" \"$PATH\" \"$1\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut options = crate::web::options(
+            crate::web::ServerKind::Css,
+            root.clone(),
+            "file:///test".into(),
+            false,
+        );
+        options.path = std::env::join_paths([&root, &external]).unwrap();
+        let Discovery::Found(found) =
+            crate::web::discover(crate::web::ServerKind::Css, &root, false, &options.path)
+        else {
+            panic!("external CSS language server was not discovered");
+        };
+        let mut command = super::launch_command(&found, &options).unwrap();
+        let command_env: std::collections::HashMap<_, _> = command.as_std().get_envs().collect();
+        for variable in ["NODE_OPTIONS", "NODE_PATH"] {
+            assert_eq!(command_env.get(std::ffi::OsStr::new(variable)), Some(&None));
+        }
+        let output = command.output().await.unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let external = external.canonicalize().unwrap();
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            [
+                external.to_str().unwrap(),
+                external.to_str().unwrap(),
+                "--stdio"
+            ]
+        );
+
+        let swapped_script = root.join("vscode-css-language-server");
+        fs::rename(&script, &swapped_script).unwrap();
+        symlink(swapped_script, &script).unwrap();
+        assert_eq!(
+            super::launch_command(&found, &options)
+                .unwrap_err()
+                .to_string(),
+            "Language server is inside untrusted folder"
+        );
+        options.path = root.into_os_string();
+        assert_eq!(
+            super::launch_command(&found, &options)
+                .unwrap_err()
+                .to_string(),
+            "No external Node.js on PATH"
+        );
+    });
+}

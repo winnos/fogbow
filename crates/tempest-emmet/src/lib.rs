@@ -1,12 +1,14 @@
 //! Emmet abbreviation expansion for HTML, JSX, and CSS.
 
 mod css;
+mod extract;
 mod markup;
 mod parse;
 mod snippet;
 
 use std::{error::Error, fmt};
 
+pub use extract::abbreviation_before;
 pub use snippet::Expansion;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

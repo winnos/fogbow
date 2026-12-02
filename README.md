@@ -52,6 +52,8 @@ that project (`npm install --save-dev typescript-language-server@6.1.0 typescrip
 or put an existing external installation's `node_modules/.bin` on PATH before
 launching Tempest. Tempest does not install a server itself.
 
+See [CSS and HTML language servers](docs/language-features.md#css-and-html-language-servers) for web language server setup.
+
 ## Tempest.app
 
 ```sh

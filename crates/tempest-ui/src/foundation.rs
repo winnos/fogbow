@@ -259,6 +259,9 @@ pub struct Foundation {
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
     pub(crate) refactor_gen: crate::refactor_gen::State,
+    pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
+    pub(crate) web_lsp: crate::web_lsp::Host,
+    pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
     pub(crate) bookmarks: Option<tempest_bookmarks::BookmarkStore>,
     pub(crate) bookmark_discards: std::collections::HashMap<PathBuf, Task<()>>,
     pub(crate) bookmark_notice: Option<(PathBuf, String, Task<()>)>,
@@ -311,6 +314,11 @@ impl Foundation {
             if let Some(session) = this.take_language_server_for_shutdown() {
                 exits.push(Box::pin(session.shutdown()));
             }
+            exits.extend(
+                this.take_web_language_servers_for_shutdown()
+                    .into_iter()
+                    .map(|session| Box::pin(session.shutdown()) as _),
+            );
             crate::project_switch::block_on_exits(exits, crate::project_switch::EXIT_LIMIT);
             async {}
         });
@@ -501,6 +509,9 @@ impl Foundation {
             code_style: Default::default(),
             settings_dialog: None,
             refactor_gen: crate::refactor_gen::State::default(),
+            color_picker: None,
+            web_lsp: Default::default(),
+            css_definitions: None,
             bookmarks: None,
             bookmark_discards: Default::default(),
             bookmark_notice: None,
@@ -686,13 +697,23 @@ impl Foundation {
         match result {
             Ok(settings) => {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
+                let tailwind_lint_changed =
+                    settings.tailwind_unknown_class != self.settings.tailwind_unknown_class;
                 let todo_patterns_changed = settings.todo_patterns != self.settings.todo_patterns;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 crate::clipboard_history::apply_settings(&settings, cx);
                 if self.code_style_settings_changed(&settings) {
                     self.code_style.invalidate_settings();
                 }
+                let stylelint_changed =
+                    settings.stylelint_enabled != self.settings.stylelint_enabled;
                 self.settings = settings;
+                if stylelint_changed {
+                    self.sync_stylelint(cx);
+                }
+                if tailwind_lint_changed {
+                    self.sync_tailwind_unknown_classes(cx);
+                }
                 crate::analysis::set_menu_check(
                     ActionId::ToggleNavigationBar,
                     self.settings.navigation_bar_enabled,
@@ -908,6 +929,7 @@ impl Foundation {
         )
         .detach();
         self.attach_history_events(&project, cx);
+        self.attach_tailwind_watcher(&project, cx);
         self.reset_git_project();
         cx.subscribe(
             &project,
@@ -917,6 +939,15 @@ impl Foundation {
                         this.eslint_config_changed(cx);
                     }
                     this.code_style_config_changed(*event, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &project,
+            |this, project, _: &crate::stylelint::ConfigChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.stylelint_config_changed(cx);
                 }
             },
         )
@@ -1464,9 +1495,16 @@ impl Foundation {
         if self.git.stash.form.is_some() {
             return self.stash_text();
         }
+        if self.color_picker_focused() {
+            return self
+                .color_picker
+                .as_ref()
+                .map(|picker| &picker.session.input);
+        }
         crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
     }
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        let color_picker_focused = self.color_picker_focused();
         if self.settings_dialog.is_some() {
             let dialog = self.settings_dialog.as_mut()?;
             if dialog.page == crate::state::settings_dialog::Page::Todo {
@@ -1529,6 +1567,12 @@ impl Foundation {
             return (self.dialog.is_none()
                 && form.model.focus == crate::state::stash::FormFocus::Message)
                 .then_some(&mut form.model.message);
+        }
+        if color_picker_focused {
+            return self
+                .color_picker
+                .as_mut()
+                .map(|picker| &mut picker.session.input);
         }
         crate::state::find::line_target_mut(
             &mut self.line_input,
@@ -1613,6 +1657,7 @@ impl Foundation {
     }
     pub(crate) fn editor_focused(&self) -> bool {
         self.line_input.is_none()
+            && !self.color_picker_active()
             && !self.rename.dialog_open()
             && self.move_dialog.is_none()
             && self.intentions.is_none()
@@ -1845,6 +1890,9 @@ impl Foundation {
             highlight_covered: self.highlighting_document().is_some(),
             highlighting_status_hidden: self.analysis_status.hidden,
             server_out_of_memory: self.next_server_memory_limit().is_some(),
+            web_language_document: self.active_web_server_kind().is_some(),
+            web_servers_restartable: self.web_servers_restartable(),
+            local_definition: self.local_definition_available(),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
@@ -1922,6 +1970,7 @@ impl Foundation {
         self.problems_window_action_context(&mut context);
         self.eslint_action_context(&mut context);
         self.reformat_action_context(&mut context);
+        self.web_language_action_context(&mut context);
         self.save_actions_action_context(&mut context);
         if self.breakpoint_popover_focused() {
             context.can_toggle_breakpoint = false;
@@ -1937,6 +1986,8 @@ impl Foundation {
         context.dialog_open |= self.git.stash.form.is_some();
         context.stash_dialog_text = self.stash_text().is_some();
         self.refactor_gen_action_context(&mut context);
+        self.stylelint_action_context(&mut context);
+        self.emmet_action_context(&mut context);
         context.bookmark_target = self.bookmark_target().is_some();
         context.bookmarks_available = self.bookmarks.is_some();
         context
@@ -2007,6 +2058,7 @@ impl Foundation {
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_color_picker();
         self.sync_analysis(cx);
         self.sync_syntax_errors();
         self.show_pending_git_trust(cx);
@@ -2080,6 +2132,7 @@ impl Render for Foundation {
         self.sync_intention_bulb(cx);
         self.sync_project_errors(cx);
         self.sync_eslint(cx);
+        self.sync_stylelint(cx);
         self.sync_problems_window();
         self.sync_save_actions();
         self.sync_outline(cx);
@@ -2224,6 +2277,8 @@ impl Render for Foundation {
             .map(|el| crate::paste_history::register(el, &context, cx))
             .map(|el| crate::analysis::register(el, &context, cx))
             .map(|el| crate::analysis_status::register(el, &context, cx))
+            .map(|el| crate::intentions::stylelint_actions::register(el, &context, cx))
+            .map(|el| crate::emmet::register(el, &context, cx))
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
             .map(|el| crate::refactor_gen::register(el, &context, cx))
             .when(
@@ -2870,6 +2925,9 @@ impl Render for Foundation {
                     popup.query_dragging = false;
                 }
             }))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.dismiss_color_picker_at(event.position, window, cx);
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button != Some(MouseButton::Left)
                     && let Some(popup) = &mut this.popup
@@ -2953,6 +3011,10 @@ impl Render for Foundation {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.drain_pending_accept(cx);
+                if this.color_picker_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let hover_was_shown =
                     this.diagnostic_hover_visible() || this.signature.showing.is_some();
                 this.tooltips.hide_on_input();
@@ -3120,7 +3182,11 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                if this.completion_key(event, window, cx) {
+                if this.html_tag_key(event, window, cx) || this.completion_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.emmet_composing_tab(event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -3299,6 +3365,7 @@ impl Render for Foundation {
             .children(self.render_annotation_hover(a))
             .children(self.render_type_info(a, window, cx))
             .children(self.render_quick_definition(a, window, cx))
+            .children(self.render_color_picker(a, cx))
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))

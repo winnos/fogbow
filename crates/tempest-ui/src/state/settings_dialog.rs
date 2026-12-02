@@ -10,6 +10,16 @@ pub enum Page {
     CodeStyle,
     VersionControl,
     PostfixTemplates,
+    WebLanguages,
+    Todo,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Group {
+    Editor,
+    Languages,
+    VersionControl,
+    Completion,
     Todo,
 }
 
@@ -58,6 +68,7 @@ pub struct SettingsDialog {
     completion_expanded: bool,
     pub(crate) postfix_selected: usize,
     pub(crate) postfix_error: Option<String>,
+    pub(crate) tailwind_error: Option<String>,
     todo_expanded: bool,
     pub(crate) todo_input: LineInput,
     pub(crate) todo_scroll: Cell<f32>,
@@ -90,6 +101,7 @@ impl SettingsDialog {
             completion_expanded: true,
             postfix_selected: 0,
             postfix_error: None,
+            tailwind_error: None,
             todo_expanded: true,
             todo_input: LineInput::default(),
             todo_scroll: Cell::default(),
@@ -121,23 +133,23 @@ impl SettingsDialog {
             .ok_or(INVALID_MEMORY)
     }
 
-    pub(crate) fn group_expanded(&self, page: Page) -> bool {
-        match page {
-            Page::CodeStyle => self.editor_expanded,
-            Page::TypeScriptServer => self.languages_expanded,
-            Page::VersionControl => self.version_control_expanded,
-            Page::PostfixTemplates => self.completion_expanded,
-            Page::Todo => self.todo_expanded,
+    pub(crate) fn group_expanded(&self, group: Group) -> bool {
+        match group {
+            Group::Editor => self.editor_expanded,
+            Group::Languages => self.languages_expanded,
+            Group::VersionControl => self.version_control_expanded,
+            Group::Completion => self.completion_expanded,
+            Group::Todo => self.todo_expanded,
         }
     }
 
-    pub(crate) fn toggle_group(&mut self, page: Page) {
-        let expanded = match page {
-            Page::CodeStyle => &mut self.editor_expanded,
-            Page::TypeScriptServer => &mut self.languages_expanded,
-            Page::VersionControl => &mut self.version_control_expanded,
-            Page::PostfixTemplates => &mut self.completion_expanded,
-            Page::Todo => &mut self.todo_expanded,
+    pub(crate) fn toggle_group(&mut self, group: Group) {
+        let expanded = match group {
+            Group::Editor => &mut self.editor_expanded,
+            Group::Languages => &mut self.languages_expanded,
+            Group::VersionControl => &mut self.version_control_expanded,
+            Group::Completion => &mut self.completion_expanded,
+            Group::Todo => &mut self.todo_expanded,
         };
         *expanded = !*expanded;
     }

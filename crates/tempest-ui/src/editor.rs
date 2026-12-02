@@ -2137,7 +2137,7 @@ impl Element for EditorElement {
             .read(cx)
             .documents
             .get(self.document)
-            .and_then(|doc| doc.snippet.as_ref())
+            .and_then(|doc| doc.snippet.as_ref().or_else(|| doc.tag_mirror()))
         {
             let snippets = session.paint_ranges_in_runs(
                 runs.iter().map(|run| run.bytes.clone()),
@@ -3309,6 +3309,19 @@ impl Element for EditorElement {
                     return;
                 }
                 this.commit_composition();
+                if this.open_color_picker_at(
+                    byte,
+                    x,
+                    row,
+                    row_top,
+                    event,
+                    bounds,
+                    &painted_buffer,
+                    window,
+                    cx,
+                ) {
+                    return;
+                }
                 this.select_at(byte, event.modifiers.shift, event.click_count == 2, cx);
                 this.record_wrap_hit(row, byte);
                 window.notify_text_input_changed(&this.focus_handle);
@@ -5096,5 +5109,58 @@ pub(crate) mod display_tests {
                 format!("{}tiếng{}", &TEXT[..byte], &TEXT[byte..])
             );
         }
+    }
+}
+
+impl Foundation {
+    fn open_color_picker_at(
+        &mut self,
+        byte: usize,
+        x: f32,
+        row: &DisplayRow,
+        row_top: Pixels,
+        event: &MouseDownEvent,
+        editor: Bounds<Pixels>,
+        painted_buffer: &Buffer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.button != MouseButton::Left
+            || event.modifiers != Modifiers::default()
+            || row.inlays.is_empty()
+        {
+            return false;
+        }
+        let Some((range, anchor)) = (|| {
+            let doc = self.documents.active()?;
+            let map = self.visible_display_map(None)?;
+            let local = point(length(x), event.position.y - row_top);
+            let (literal, square) = inlays::swatch_at(
+                &doc.viewport.borrow(),
+                painted_buffer,
+                row.index,
+                local,
+                &map,
+                cx.global::<ThemeAdapter>(),
+                window,
+            )?;
+            let range = byte..byte + literal.range.len();
+            let painted = painted_buffer.slice(literal.range).ok()?;
+            let current = doc.buffer.as_ref()?.slice(range.clone()).ok()?;
+            if !painted
+                .chunks()
+                .flat_map(str::bytes)
+                .eq(current.chunks().flat_map(str::bytes))
+            {
+                return None;
+            }
+            Some((
+                range,
+                Bounds::new(event.position - local + square.origin, square.size),
+            ))
+        })() else {
+            return false;
+        };
+        self.open_color_picker(range, anchor, editor, window, cx)
     }
 }

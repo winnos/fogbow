@@ -203,6 +203,13 @@ pub struct ActionContext {
     pub stash_dialog_text: bool,
 
     pub script_document: bool,
+    pub web_language_document: bool,
+    pub web_servers_restartable: bool,
+    pub local_definition: bool,
+    pub can_web_complete: bool,
+    pub can_web_hover: bool,
+    pub stylelint_active: bool,
+    pub emmet_document: bool,
     pub bookmarks_available: bool,
     pub bookmark_file_target: bool,
 }
@@ -266,7 +273,8 @@ impl ActionSpec {
                         ActionId::NextRecentTab | ActionId::PreviousRecentTab
                     )))
             && handler_present
-            && self.enabled_rule.is_some_and(|rule| rule(context))
+            && (self.enabled_rule.is_some_and(|rule| rule(context))
+                || self.id == ActionId::GoToDefinition && context.local_definition)
     }
 
     pub fn effective_tooltip_shortcut(&self, keymap: &super::keymap::Keymap) -> Option<String> {
@@ -384,13 +392,13 @@ fn signature_command(c: &ActionContext) -> bool {
 }
 fn completion_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || (c.server_ready && c.can_complete))
+        && (c.json_schema || c.can_web_complete || (c.server_ready && c.can_complete))
         && !c.read_only
         && !c.large_file
 }
 fn hover_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || (c.server_ready && c.can_hover))
+        && (c.json_schema || c.can_web_hover || (c.server_ready && c.can_hover))
         && c.selection_count == 1
         && !c.large_file
 }
@@ -834,6 +842,18 @@ fn script_refactor(c: &ActionContext) -> bool {
 
 fn safe_delete(c: &ActionContext) -> bool {
     (text_command(c) && c.script_document && !c.symbol_rename_active) || c.tree_item_selected
+}
+
+fn show_context_actions(c: &ActionContext) -> bool {
+    code_action(c) || text_plain(c) && c.document_writable && c.stylelint_active
+}
+
+fn stylelint_fix(c: &ActionContext) -> bool {
+    text_command(c) && c.document_writable && c.stylelint_active
+}
+
+fn expand_emmet(c: &ActionContext) -> bool {
+    text_plain(c) && c.document_writable && c.emmet_document
 }
 
 fn bookmark_target(c: &ActionContext) -> bool {

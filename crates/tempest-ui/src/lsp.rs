@@ -32,6 +32,7 @@ impl Foundation {
         let Some(trusted) = self.server_trust() else {
             return;
         };
+        self.sync_web_language_servers(trusted, cx);
         if self.lsp_session.is_none() {
             if !self
                 .documents
@@ -213,12 +214,15 @@ impl Foundation {
         }
     }
     pub(crate) fn language_server_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        self.tailwind_unknown_input_saved(id, cx);
         self.sync_language_server(cx);
+        self.sync_web_document_for_action(id, cx);
         if let Some(key) = self.lsp_attached.get(&id)
             && let Some(session) = &self.lsp_session
         {
             session.send(Command::Save(key.clone()));
         }
+        self.notify_web_document_saved(id);
     }
     /// Stop accepting sync work before the quit path awaits graceful shutdown.
     pub fn take_language_server_for_shutdown(&mut self) -> Option<Session> {

@@ -2,6 +2,7 @@
 
 ```sh
 fixtures/ts-sample/prepare.sh
+fixtures/web-sample/prepare.sh
 cargo build --workspace
 cargo test --workspace
 scripts/test-native-watch.sh   # FSEvents delivery tests; slow on a loaded host
