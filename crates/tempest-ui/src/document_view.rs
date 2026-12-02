@@ -244,12 +244,13 @@ impl Foundation {
         self.sync_language_server(cx);
         if let CloseDecision::Ask(id) = self.documents.request_close(id) {
             let doc = self.documents.get(id).unwrap();
-            let path = doc
-                .path
-                .strip_prefix(self.project_root.as_ref().unwrap_or(&doc.path))
-                .unwrap_or(&doc.path)
-                .to_string_lossy()
-                .into_owned();
+            let path = self.scratch_label(&doc.path).unwrap_or_else(|| {
+                doc.path
+                    .strip_prefix(self.project_root.as_ref().unwrap_or(&doc.path))
+                    .unwrap_or(&doc.path)
+                    .to_string_lossy()
+                    .into_owned()
+            });
             self.dialog = Some(Dialog::dirty(id, &doc.name(), path));
             self.tooltips.hide_on_input();
         }
@@ -621,6 +622,9 @@ impl Foundation {
     }
     fn document_path(&self, id: DocumentId) -> String {
         let doc = self.documents.get(id).expect("open document");
+        if let Some(label) = self.scratch_label(&doc.path) {
+            return label;
+        }
         self.project_root
             .as_ref()
             .and_then(|root| doc.path.strip_prefix(root).ok())

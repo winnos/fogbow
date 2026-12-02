@@ -261,7 +261,7 @@ mod tests {
             PathBuf::from("/opt/code/old"),
         ];
         let file = rows(MENUS[1].rows, &Keymap::default(), &recent, &[]);
-        let MenuItem::Submenu(menu) = &file[2] else {
+        let MenuItem::Submenu(menu) = &file[3] else {
             panic!("expected Open Recent submenu");
         };
         assert_eq!(menu.name.as_ref(), "Open Recent");
@@ -302,7 +302,7 @@ mod tests {
             .map(|i| PathBuf::from(format!("/opt/code/project-{i}")))
             .collect();
         let file = rows(MENUS[1].rows, &Keymap::default(), &recent, &[]);
-        let MenuItem::Submenu(menu) = &file[2] else {
+        let MenuItem::Submenu(menu) = &file[3] else {
             panic!("expected Open Recent submenu");
         };
         let paths = menu.items.iter().map(|row| {
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn open_recent_is_disabled_when_the_list_is_empty() {
         let file = rows(MENUS[1].rows, &Keymap::default(), &[], &[]);
-        let MenuItem::Submenu(menu) = &file[2] else {
+        let MenuItem::Submenu(menu) = &file[3] else {
             panic!("expected Open Recent submenu");
         };
         assert_eq!(menu.name.as_ref(), "Open Recent");

@@ -916,6 +916,7 @@ fn enabled_rule_table() {
                 .chain([TogglePowerSave])
                 .chain([TypeScriptServerMenu])
                 .chain([JumpToNavigationBar])
+                .chain([NewScratchFile])
                 .collect(),
         ),
         (
@@ -1229,6 +1230,7 @@ fn enabled_rule_table() {
                 .chain([DebugAttach, TogglePowerSave, RefreshProjectErrors])
                 .chain([TypeScriptServerMenu])
                 .chain([JumpToNavigationBar])
+                .chain([NewScratchFile])
                 .collect(),
         ),
         (
@@ -1411,6 +1413,7 @@ fn enabled_rule_table() {
             JumpToBookmark8,
             JumpToBookmark9,
             JumpToNavigationBar,
+            NewScratchFile,
         ]))
         .copied()
         .collect()
@@ -1804,6 +1807,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         TodoWindow,
         ToggleNavigationBar,
         JumpToNavigationBar,
+        NewScratchFile,
     ]
     .into_iter()
     .collect();
@@ -2314,4 +2318,18 @@ fn bookmark_actions_follow_workbench_focus() {
         assert!(!id.spec().enabled(&terminal, true));
         assert!(!id.spec().palette_listable);
     }
+}
+
+#[test]
+fn new_scratch_file_requires_an_open_project() {
+    let action = ActionId::NewScratchFile.spec();
+    assert!(!action.enabled(&ActionContext::default(), true));
+    assert!(action.enabled(
+        &ActionContext {
+            has_project: true,
+            ..ActionContext::default()
+        },
+        true,
+    ));
+    assert_eq!(action.shortcut.unwrap().text(), "⇧⌘N");
 }

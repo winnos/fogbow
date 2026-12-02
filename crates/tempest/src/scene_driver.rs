@@ -1429,6 +1429,7 @@ fn nav_workbench_trusted(kind: Option<tempest_ui::state::scenes::NavWorkbenchSce
         kind,
         Some(NavigationBar | NavigationBarDropdown | NavigationBarFilterTelex)
             | Some(NavigationBarFocused)
+            | Some(ScratchEditor)
     )
 }
 
@@ -3573,5 +3574,25 @@ mod tests {
         }
         assert!(!nav_workbench_trusted(Some(TodoWindow)));
         assert!(!nav_workbench_trusted(None));
+    }
+
+    #[test]
+    fn scratch_scenes_use_the_project_tree_and_trust_the_editor() {
+        use tempest_ui::state::scenes::{NavWorkbenchScene::*, find};
+
+        for (name, kind) in [
+            ("scratch-language-picker", ScratchLanguagePicker),
+            ("scratch-language-picker-telex", ScratchLanguagePickerTelex),
+            ("scratch-editor", ScratchEditor),
+        ] {
+            let scene = find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+            assert_eq!(nav_workbench_trusted(Some(kind)), kind == ScratchEditor);
+        }
     }
 }

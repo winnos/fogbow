@@ -18,6 +18,7 @@ pub(crate) enum Target {
         version: u64,
         generation: u64,
     },
+    Scratches(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +106,20 @@ pub(crate) fn crumbs(
     crumbs
 }
 
+pub(crate) fn scratch_crumbs(root: &Path, file: &Path) -> Option<Vec<Crumb>> {
+    let name = super::scratch::relative(root, file)?;
+    Some(vec![
+        Crumb {
+            label: super::scratch::NAME.into(),
+            target: Target::Scratches(root.into()),
+        },
+        Crumb {
+            label: single_line(&name.to_string_lossy()),
+            target: Target::File(file.into()),
+        },
+    ])
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
     pub path: PathBuf,
@@ -123,6 +138,10 @@ impl Folder {
                 selected: Some(path.clone()),
             }),
             Target::Symbol { .. } => None,
+            Target::Scratches(path) => Some(Self {
+                path: path.clone(),
+                selected: None,
+            }),
         }
     }
 

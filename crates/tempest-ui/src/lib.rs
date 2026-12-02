@@ -510,3 +510,7 @@ mod todo_window_tests;
 mod navigation_bar;
 #[cfg(test)]
 mod navigation_bar_tests;
+
+mod scratch;
+#[cfg(test)]
+mod scratch_tests;

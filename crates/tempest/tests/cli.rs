@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let scratch_scenes =
+        b"scratch-language-picker\nscratch-language-picker-telex\nscratch-editor\n";
+    assert!(output.stdout.ends_with(scratch_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - scratch_scenes.len());
     let keyboard_scene = b"navigation-bar-focused\n";
     assert!(output.stdout.ends_with(keyboard_scene));
     output

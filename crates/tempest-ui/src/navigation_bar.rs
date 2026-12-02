@@ -117,8 +117,14 @@ impl Foundation {
             .active()
             .filter(|doc| doc.view.is_none())
             .map(|doc| doc.key().map_or(doc.path.as_path(), |key| key.path()));
-        let mut crumbs =
-            navigation_bar::crumbs(root, self.canonical_file_operation_root.as_deref(), file);
+        let mut crumbs = self
+            .scratches_root
+            .as_deref()
+            .zip(file)
+            .and_then(|(root, file)| navigation_bar::scratch_crumbs(root, file))
+            .unwrap_or_else(|| {
+                navigation_bar::crumbs(root, self.canonical_file_operation_root.as_deref(), file)
+            });
         if matches!(
             crumbs.last().map(|crumb| &crumb.target),
             Some(Target::File(_))
@@ -296,6 +302,11 @@ impl Foundation {
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup.as_mut().unwrap().state = Popup::indexing(max);
         let read = cx.background_executor().spawn(async move {
+            if relative.is_absolute() {
+                let mut entries = tempest_project::list_dir(folder)?;
+                entries.retain(|entry| !entry.is_dir);
+                return Ok(Arc::new(entries));
+            }
             let entries = match listing {
                 Some(entries) => entries,
                 None => Arc::new(tempest_project::list_dir(folder)?),
@@ -487,7 +498,9 @@ impl Foundation {
                     self.navigate_outline_byte(byte, true, window, cx);
                 }
             }
-            Target::Project => unreachable!("the project crumb lists its children"),
+            Target::Project | Target::Scratches(_) => {
+                unreachable!("root crumbs list their children")
+            }
         }
     }
 

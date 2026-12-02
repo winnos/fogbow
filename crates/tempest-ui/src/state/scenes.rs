@@ -3582,6 +3582,36 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::NavigationBarFocused),
         ],
     },
+    Scene {
+        name: "scratch-language-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchLanguagePicker),
+        ],
+    },
+    Scene {
+        name: "scratch-language-picker-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchLanguagePickerTelex),
+        ],
+    },
+    Scene {
+        name: "scratch-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchEditor),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4480,6 +4510,9 @@ pub enum NavWorkbenchScene {
     NavigationBarDropdown,
     NavigationBarFilterTelex,
     NavigationBarFocused,
+    ScratchLanguagePicker,
+    ScratchLanguagePickerTelex,
+    ScratchEditor,
 }
 
 #[cfg(test)]

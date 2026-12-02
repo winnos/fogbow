@@ -548,6 +548,7 @@ expanded when recent projects are available.
 | `TodoWindow` | TODO | Unbound | Built |
 | `ToggleNavigationBar` | Navigation Bar | Unbound | Built |
 | `JumpToNavigationBar` | Jump to Navigation Bar | `alt-home` | Built |
+| `NewScratchFile` | New Scratch File… | `shift-cmd-n` | Built |
 
 <!-- /actions -->
 
@@ -1044,3 +1045,19 @@ shortcut for the Navigation Bar, add this entry to the `keymap.json` array.
 ```json
 {"key":"cmd-up","action":"JumpToNavigationBar"}
 ```
+
+## Scratch files
+
+With a project open, press ⇧⌘N or choose **File → New Scratch File…**. Type to
+filter the installed languages or choose **Plain Text**. Press Enter or click
+to create and open the file.
+
+Tempest saves scratch files in `~/Library/Application Support/Tempest/scratches/`.
+It uses the first available name for the chosen extension, such as `scratch.ts`,
+`scratch_1.ts`, or `scratch_2.ts`. Pickers and project diagnostics display paths
+such as `Scratches/scratch.ts`.
+
+In a trusted project, TypeScript and JavaScript scratch files use the existing
+project server for completion and diagnostics. Imports from the project's
+packages do not resolve from the scratch directory. Scratch saves are outside
+the project's Local History.

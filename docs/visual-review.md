@@ -1924,3 +1924,14 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | --- | --- | --- | --- |
 | `navigation-bar-focused` | Squall Dark | The current file crumb has the focus highlight. The project, folder and symbol crumbs remain visible. | pending-manager |
 | `navigation-bar-focused` | Squall Light | The current file crumb has the focus highlight. The project, folder and symbol crumbs remain visible. | pending-manager |
+
+### Scratch files
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `scratch-language-picker` | Squall Dark | The language filter and supported file extensions are visible. The active row uses the selection fill. | pending-manager |
+| `scratch-language-picker` | Squall Light | The language filter and supported file extensions are visible. The active row uses the selection fill. | pending-manager |
+| `scratch-language-picker-telex` | Squall Dark | The underlined mark stays visible in the filter when there are no matching languages. | pending-manager |
+| `scratch-language-picker-telex` | Squall Light | The underlined mark stays visible in the filter when there are no matching languages. | pending-manager |
+| `scratch-editor` | Squall Dark | The TypeScript scratch has syntax highlighting, a diagnostic and a `map` completion. The Navigation Bar starts with Scratches. | pending-manager |
+| `scratch-editor` | Squall Light | The TypeScript scratch has syntax highlighting, a diagnostic and a `map` completion. The Navigation Bar starts with Scratches. | pending-manager |

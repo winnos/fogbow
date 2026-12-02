@@ -215,4 +215,5 @@ pub(crate) mod bookmark_picker;
 pub(crate) mod bookmarks;
 pub(crate) mod bookmarks_window;
 pub(crate) mod navigation_bar;
+pub mod scratch;
 pub(crate) mod todo;

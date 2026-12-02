@@ -264,6 +264,8 @@ pub struct Foundation {
     pub(crate) bookmarks_window: crate::bookmarks_window::Panel,
     pub(crate) todo_window: crate::todo_window::Panel,
     pub(crate) navigation_bar: crate::navigation_bar::NavigationBar,
+    pub(crate) scratches_root: Option<PathBuf>,
+    pub(crate) scratch_create: Option<Task<()>>,
 }
 
 impl Foundation {
@@ -503,6 +505,8 @@ impl Foundation {
             bookmarks_window: Default::default(),
             todo_window: Default::default(),
             navigation_bar: Default::default(),
+            scratches_root: None,
+            scratch_create: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -537,6 +541,7 @@ impl Foundation {
         let mut view = Self::new(window, cx);
         view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::new(&directory));
         view.config_directory = Some(directory.clone());
+        view.scratches_root = Some(crate::state::scratch::directory(&directory));
         let identities = cx
             .background_executor()
             .spawn(async move { tempest_syntax::CommentConfigPaths::resolve(&directory) });
@@ -2778,6 +2783,16 @@ impl Render for Foundation {
                             this.jump_to_navigation_bar(window, cx);
                         },
                     ))
+                },
+            )
+            .when(
+                ActionId::NewScratchFile.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::NewScratchFile, window, cx| {
+                            this.open_scratch_language_picker(window, cx);
+                        }),
+                    )
                 },
             )
             .when(measuring, |el| {

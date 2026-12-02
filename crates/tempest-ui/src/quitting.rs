@@ -72,7 +72,10 @@ impl Foundation {
                             "{}: The file is read-only or still loading or saving.",
                             self.documents
                                 .get(id)
-                                .map(|doc| doc.path.display().to_string())
+                                .map(|doc| {
+                                    self.scratch_label(&doc.path)
+                                        .unwrap_or_else(|| doc.path.display().to_string())
+                                })
                                 .unwrap_or_default()
                         ),
                     ));

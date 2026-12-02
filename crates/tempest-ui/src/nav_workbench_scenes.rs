@@ -18,6 +18,8 @@ const BREAKPOINT_ROW: usize = 6;
 const BOOKMARK_MNEMONICS: [char; 2] = ['3', 'A'];
 const TODO_FILE: &str = "src/nav-workbench/todo-a.ts";
 const TODO_SCENE_PATTERN: &str = r"\bNOTE\b";
+const SCRATCH_MARK: &str = "tiếng";
+const SCRATCH_SOURCE: &str = "const count: number = \"three\";\n\nconst doubled = [1, 2, 3].ma";
 
 impl Foundation {
     pub fn arrange_nav_workbench_scene(
@@ -58,6 +60,20 @@ impl Foundation {
                     self.hold_scene_caret(cx);
                 }
             }
+            NavWorkbenchScene::ScratchLanguagePicker
+            | NavWorkbenchScene::ScratchLanguagePickerTelex => {
+                if !matches!(self.owned_popup(), Some(Owned::ScratchLanguage)) {
+                    self.open_scratch_language_picker(window, cx);
+                }
+                if kind == NavWorkbenchScene::ScratchLanguagePickerTelex
+                    && self.input_composition().is_none()
+                {
+                    self.replace_and_mark_text_in_range(None, SCRATCH_MARK, None, window, cx);
+                    self.sync_owned_popup(cx);
+                }
+                self.hold_scene_caret(cx);
+            }
+            NavWorkbenchScene::ScratchEditor => self.arrange_scratch_editor_scene(window, cx),
         }
     }
 
@@ -122,6 +138,68 @@ impl Foundation {
                     && self
                         .focused_navigation_crumb(crumbs.len())
                         .is_some_and(|index| matches!(crumbs[index].target, Target::File(_)))
+            }
+            NavWorkbenchScene::ScratchLanguagePicker
+            | NavWorkbenchScene::ScratchLanguagePickerTelex => {
+                matches!(self.owned_popup(), Some(Owned::ScratchLanguage))
+                    && self.popup.as_ref().is_some_and(|popup| {
+                        popup.state.items.len() == crate::state::scratch::languages().len()
+                            && (kind != NavWorkbenchScene::ScratchLanguagePickerTelex
+                                || popup.state.query() == SCRATCH_MARK
+                                    && self.input_composition().is_some())
+                    })
+            }
+            NavWorkbenchScene::ScratchEditor => {
+                self.documents_ready()
+                    && self.active_syntax_ready()
+                    && self.language_server_settled()
+                    && self.scratch_editor_scene_document().is_some_and(|doc| {
+                        doc.diagnostics
+                            .entries
+                            .iter()
+                            .any(|entry| entry.code.as_deref() == Some("2322"))
+                            && doc.completion.showing.as_ref().is_some_and(|list| {
+                                list.view
+                                    .iter()
+                                    .any(|row| list.payload[row.item as usize].label == "map")
+                            })
+                    })
+                    && self.completion_ui.bounds.get().width > 0.
+            }
+        }
+    }
+
+    fn scratch_editor_scene_document(&self) -> Option<&Document> {
+        let root = self.scratches_root.as_deref()?;
+        self.documents.active().filter(|doc| {
+            doc.path.extension().is_some_and(|ext| ext == "ts")
+                && crate::state::scratch::relative(root, &doc.path).is_some()
+        })
+    }
+
+    fn arrange_scratch_editor_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = self.scratch_editor_scene_document() {
+            let Some(buffer) = &doc.buffer else { return };
+            if buffer.is_empty() {
+                self.settings.navigation_bar_enabled = true;
+                self.focus_editor(window, cx);
+                self.replace_text_in_range(None, SCRATCH_SOURCE, window, cx);
+            } else if self.language_server_settled()
+                && !doc.diagnostics.entries.is_empty()
+                && doc.completion.showing.is_none()
+                && doc.completion.requesting.is_none()
+            {
+                self.trigger_completion(cx);
+            }
+            self.hold_scene_caret(cx);
+        } else if self.scratch_create.is_none() && self.documents_ready() {
+            self.open_scratch_language_picker(window, cx);
+            if matches!(self.owned_popup(), Some(Owned::ScratchLanguage))
+                && let Some(index) = crate::state::scratch::languages()
+                    .iter()
+                    .position(|language| language.extension == "ts")
+            {
+                self.choose_scratch_language(index, window, cx);
             }
         }
     }

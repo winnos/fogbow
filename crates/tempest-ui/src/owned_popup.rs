@@ -28,6 +28,7 @@ pub(crate) enum Owned {
     ShowBookmarks(Vec<tempest_bookmarks::Bookmark>),
     BookmarkDescription(tempest_bookmarks::BookmarkId),
     NavigationBar,
+    ScratchLanguage,
 }
 
 impl Foundation {
@@ -87,6 +88,9 @@ impl Foundation {
             if matches!(self.owned_popup(), Some(Owned::NavigationBar)) {
                 self.sync_navigation_filter();
             }
+            if matches!(self.owned_popup(), Some(Owned::ScratchLanguage)) {
+                self.sync_owned_popup(cx);
+            }
             return true;
         }
         match self.owned_popup() {
@@ -106,6 +110,7 @@ impl Foundation {
                 self.bookmark_description_key(*id, key, window, cx)
             }
             Some(Owned::NavigationBar) => self.navigation_bar_key(&event.keystroke, window, cx),
+            Some(Owned::ScratchLanguage) => self.picker_key(key, window, cx),
             None => false,
         }
     }
@@ -153,6 +158,7 @@ impl Foundation {
                 cx,
             )),
             Owned::NavigationBar => Some(self.render_navigation_dropdown(a, window, cx)),
+            Owned::ScratchLanguage => self.render_picker_popup(a, window, cx),
         }
     }
 
