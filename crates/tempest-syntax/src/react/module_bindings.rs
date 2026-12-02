@@ -26,6 +26,15 @@ pub struct Import {
     pub(super) type_only: bool,
 }
 
+impl Import {
+    pub fn exported_name(&self) -> Option<&str> {
+        self.imported.as_deref().or_else(|| {
+            (self.prefix.ends_with(" from ") && !self.prefix.contains(" * as "))
+                .then_some("default")
+        })
+    }
+}
+
 pub fn module_bindings(tree: &TreeSnapshot, buffer: &Buffer) -> HashMap<String, ModuleBinding> {
     let mut bindings = HashMap::new();
     let root = tree.0.root_node();

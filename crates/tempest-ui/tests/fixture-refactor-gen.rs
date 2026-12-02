@@ -204,6 +204,47 @@ fn with_started_typescript(
 }
 
 #[test]
+fn override_disables_a_default_shadowed_in_the_derived_module() {
+    const CHILD: &str =
+        "import { Base } from './base';\nconst fallback = 99;\nclass Child extends Base {}";
+    const BASE: &str = "export const fallback = 1;\nexport class Base { f(value: number = fallback) { return value; } }";
+    with_typescript_project(CHILD, &[("base.ts", BASE)], false, async |client, _| {
+        let source = Arc::new(
+            Source::parse(
+                client.key.path().to_owned(),
+                tempest_text::Buffer::new(CHILD),
+            )
+            .unwrap(),
+        );
+        let shape = source.declaration(CHILD.find("Child").unwrap()).unwrap();
+        let methods = inherited_methods(
+            Base { source, shape },
+            true,
+            false,
+            async |source, heritage| {
+                let Answer::Definitions(definitions) =
+                    client.request(definition_query(source, heritage)).await?
+                else {
+                    panic!("Expected definitions");
+                };
+                Ok(read_definitions(definitions, &HashMap::new()))
+            },
+        )
+        .await
+        .unwrap();
+        let [method] = methods.as_slice() else {
+            panic!("Expected one method")
+        };
+        assert!(
+            method
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("fallback"))
+        );
+    });
+}
+
+#[test]
 fn override_members_follows_a_three_level_chain_with_an_unopened_middle_class() {
     const SOURCE: &str = r#"import { Middle } from "./middle";
 type User = { name: string };

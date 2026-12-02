@@ -14,7 +14,7 @@ mod conversion;
 pub use conversion::{ClassConversion, to_class, to_function};
 
 mod module_bindings;
-pub use module_bindings::{ModuleBinding, module_bindings, moved_import_removals};
+pub use module_bindings::{Import, ModuleBinding, module_bindings, moved_import_removals};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Refusal(pub String);

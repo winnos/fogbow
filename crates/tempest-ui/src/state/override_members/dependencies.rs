@@ -170,18 +170,20 @@ impl Context<'_> {
         scoped_local: bool,
         imports: &mut Imports,
     ) -> Result<(), String> {
-        if source.path == self.derived.path
-            || self.derived.bindings().get(name).is_some_and(|binding| {
-                !value
-                    || match binding {
-                        ModuleBinding::Export { type_only, .. } => !type_only,
-                        ModuleBinding::Import(import) => !is_type_import(&import.prefix),
-                        ModuleBinding::Private => true,
-                    }
-            })
-            || (!value && self.type_parameters.contains(&name))
-        {
+        if source.path == self.derived.path || (!value && self.type_parameters.contains(&name)) {
             return Ok(());
+        }
+        if let Some(binding) = self.derived.bindings().get(name) {
+            if !value
+                || matches!(binding, ModuleBinding::Import(import)
+                    if !is_type_import(&import.prefix)
+                        && self.imports_base_value(source, name, import))
+            {
+                return Ok(());
+            }
+            return Err(format!(
+                "Cannot reuse the derived file's binding for {name} in the override"
+            ));
         }
         let unavailable = || format!("{name} is not exported by the base module");
         let (export, type_only) = match source.bindings().get(name) {
@@ -229,6 +231,32 @@ impl Context<'_> {
             name,
             &format!("import{qualifier} {list} from {specifier};\n"),
         )
+    }
+
+    fn imports_base_value(
+        &self,
+        source: &Source,
+        name: &str,
+        derived_import: &tempest_syntax::react::Import,
+    ) -> bool {
+        let Some(derived_module) =
+            tempest_resolve::probe_relative(&self.derived.path, &derived_import.specifier)
+        else {
+            return false;
+        };
+        match source.bindings().get(name) {
+            Some(ModuleBinding::Export {
+                name,
+                type_only: false,
+            }) => derived_module == source.path && derived_import.exported_name() == Some(name),
+            Some(ModuleBinding::Import(base_import)) => {
+                tempest_resolve::probe_relative(&source.path, &base_import.specifier).as_ref()
+                    == Some(&derived_module)
+                    && derived_import.exported_name().is_some()
+                    && derived_import.exported_name() == base_import.exported_name()
+            }
+            _ => false,
+        }
     }
 }
 
