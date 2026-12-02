@@ -1794,3 +1794,16 @@ the candidate window follows the active field.
 | `safe-delete-symbol-dialog` | Squall Light | **Usages detected** shows two uses in one file, the comments and strings checkbox and the three decisions. Cancel has the focus ring. | pending-manager |
 | `safe-delete-file-dialog` | Squall Dark | The selected Project file and its importer use project-relative paths. The importer row shows the line and module specifier. | pending-manager |
 | `safe-delete-file-dialog` | Squall Light | The selected Project file and its importer use project-relative paths. The importer row shows the line and module specifier. | pending-manager |
+
+## React refactorings
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `extract-component-dialog` | Squall Dark | The centered form shows the selected JSX, a proposed name, the component kind and the project-relative destination. | pending-manager |
+| `extract-component-dialog` | Squall Light | The centered form shows the selected JSX, a proposed name, the component kind and the project-relative destination. | pending-manager |
+| `extract-component-telex` | Squall Dark | The name field shows the native Vietnamese mark and its underline. | pending-manager |
+| `extract-component-telex` | Squall Light | The name field shows the native Vietnamese mark and its underline. | pending-manager |
+| `react-convert-preview` | Squall Dark | Refactor Preview shows the relative counter path, the original class and the proposed function with its hook and handler. | pending-manager |
+| `react-convert-preview` | Squall Light | Refactor Preview shows the relative counter path, the original class and the proposed function with its hook and handler. | pending-manager |
+| `react-convert-refused` | Squall Dark | The notice names the unsupported componentDidUpdate lifecycle. The original timer class is still in the editor. | pending-manager |
+| `react-convert-refused` | Squall Light | The notice names the unsupported componentDidUpdate lifecycle. The original timer class is still in the editor. | pending-manager |

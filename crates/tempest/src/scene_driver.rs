@@ -937,6 +937,7 @@ fn arrange(
 ) {
     use tempest_ui::state::scenes::Step;
     let root = || std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+    let react_source = refactor_gen_kind(scene).and_then(|kind| kind.react_source());
     for step in scene.steps {
         if features_main(scene) && base_step(step) == overlays {
             continue;
@@ -1012,6 +1013,12 @@ fn arrange(
             }
             Step::ToggleProject => view.toggle_project(window, cx),
             Step::ShowShell => view.show_shell(cx),
+            Step::MainTree if react_source.is_some() => {
+                view.arrange_tree(
+                    tempest_ui::tree::TreeScene::ReactSource(react_source.unwrap()),
+                    cx,
+                );
+            }
             Step::MainTree => view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx),
             Step::StressTree => view.arrange_tree(tempest_ui::tree::TreeScene::Stress, cx),
             Step::LongNameTree => view.arrange_tree(tempest_ui::tree::TreeScene::LongName, cx),
@@ -3184,7 +3191,7 @@ mod tests {
             .iter()
             .filter(|scene| refactor_gen_kind(scene).is_some())
             .collect();
-        assert_eq!(scenes.len(), 16);
+        assert_eq!(scenes.len(), 20);
         for scene in &scenes {
             assert!(scene.tree_required);
             assert!(!features_main(scene));
@@ -3229,5 +3236,80 @@ mod tests {
             visual.run_until_parked();
         }
         panic!("refactor-gen hook did not reach readiness");
+    }
+    #[gpui::test]
+    fn refactor_gen_react_scenes_reach_driver_readiness_on_the_copied_root(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .canonicalize()
+            .unwrap();
+        let sample = fixtures.join("react-sample");
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        for folder in ["src", "types"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            for entry in std::fs::read_dir(sample.join(folder)).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), root.join(folder).join(entry.file_name())).unwrap();
+            }
+        }
+        std::fs::copy(sample.join("tsconfig.json"), root.join("tsconfig.json")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            fixtures.join("ts-sample/node_modules"),
+            root.join("node_modules"),
+        )
+        .unwrap();
+
+        for (name, selector) in [
+            ("extract-component-dialog", "extract-component-dialog"),
+            ("extract-component-telex", "extract-component-dialog"),
+            ("react-convert-preview", "refactor-preview"),
+            ("react-convert-refused", "dialog-body"),
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let kind = refactor_gen_kind(scene).unwrap();
+            assert!(root.join(kind.react_source().unwrap()).is_file(), "{name}");
+            let (owner, mut visual) = analysis_test_window(root.clone(), cx);
+            let trust = tempfile::tempdir().unwrap();
+            visual.update(|_, cx| {
+                owner.update(cx, |view, cx| {
+                    view.prepare_refactor_gen_scene_driver(Some(kind), cx);
+                    view.begin_folder_trust(trust.path().to_owned(), cx);
+                });
+            });
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    assert!(view.trust_dialog_visible(), "{name}");
+                    view.answer_folder_trust(false, cx);
+                    assert_eq!(view.server_trust(), Some(false), "{name}");
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            visual.run_until_parked();
+            let mut ready = false;
+            for _ in 0..8 {
+                ready = visual.update(|window, cx| {
+                    owner.update(cx, |view, cx| {
+                        advance_refactor_gen_scene(kind, view, window, cx)
+                    })
+                });
+                visual.run_until_parked();
+                visual.executor().advance_clock(Duration::from_millis(400));
+                visual.update(|window, cx| window.simulate_next_frame(cx));
+                visual.run_until_parked();
+                if ready {
+                    break;
+                }
+            }
+            assert!(ready, "{name}");
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "{name}: {selector}"
+            );
+        }
     }
 }

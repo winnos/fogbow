@@ -533,6 +533,8 @@ expanded when recent projects are available.
 | `ChangeSignature` | Change Signature… | `cmd-f6` | Built |
 | `SafeDelete` | Safe Delete… | `cmd-delete` | Built |
 | `ExtractComponent` | Extract Component… | Unbound | Built |
+| `ConvertToFunctionComponent` | Convert to Function Component | Unbound | Built |
+| `ConvertToClassComponent` | Convert to Class Component | Unbound | Built |
 
 <!-- /actions -->
 

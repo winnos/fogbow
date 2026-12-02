@@ -125,6 +125,10 @@ impl Foundation {
             self.arrange_safe_delete_scene(scene == RefactorGenScene::SafeDeleteFile, window, cx);
             return;
         }
+        if scene.react_source().is_some() {
+            self.arrange_react_scene(scene, window, cx);
+            return;
+        }
         let selected = match scene {
             RefactorGenScene::SurroundPopupTs => "console.log(\"Reading:\", celsius)",
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
@@ -143,6 +147,10 @@ impl Foundation {
             | RefactorGenScene::ChangeSignatureTelex
             | RefactorGenScene::ChangeSignaturePreview => unreachable!(),
             RefactorGenScene::SafeDeleteSymbol | RefactorGenScene::SafeDeleteFile => unreachable!(),
+            RefactorGenScene::ExtractComponentDialog
+            | RefactorGenScene::ExtractComponentTelex
+            | RefactorGenScene::ReactConvertPreview
+            | RefactorGenScene::ReactConvertRefused => unreachable!(),
         };
         let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
         let start = buffer
@@ -219,10 +227,35 @@ impl Foundation {
                         matches!(dialog.kind, crate::state::dialog::Kind::SafeDelete { .. })
                     })
                 }
+                RefactorGenScene::ExtractComponentDialog
+                | RefactorGenScene::ExtractComponentTelex => {
+                    self.owned_popup() == Some(&Owned::ExtractComponent)
+                        && self.input.line_bounds.is_some()
+                        && (scene != RefactorGenScene::ExtractComponentTelex
+                            || self.input_composition().is_some())
+                }
+                RefactorGenScene::ReactConvertPreview => {
+                    self.refactor
+                        .preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.can_apply())
+                        && self
+                            .dock
+                            .showing(crate::state::dock::ToolWindowId::RefactorPreview)
+                }
+                RefactorGenScene::ReactConvertRefused => {
+                    self.dialog.as_ref().is_some_and(|dialog| {
+                        dialog.title == crate::state::react_refactor::Conversion::ToFunction.title()
+                            && dialog.body.contains("lifecycle method componentDidUpdate")
+                    })
+                }
             }
     }
 
     fn refactor_gen_scene_path(&self, scene: RefactorGenScene) -> Option<std::path::PathBuf> {
+        if let Some(source) = scene.react_source() {
+            return Some(self.canonical_file_operation_root.as_ref()?.join(source));
+        }
         let name = match scene {
             RefactorGenScene::SurroundPopupTs => "surround.ts",
             RefactorGenScene::SurroundPopupTsx | RefactorGenScene::SurroundJsxLinked => {
@@ -242,6 +275,10 @@ impl Foundation {
             RefactorGenScene::SafeDeleteSymbol | RefactorGenScene::SafeDeleteFile => {
                 "legacy-report.ts"
             }
+            RefactorGenScene::ExtractComponentDialog
+            | RefactorGenScene::ExtractComponentTelex
+            | RefactorGenScene::ReactConvertPreview
+            | RefactorGenScene::ReactConvertRefused => unreachable!(),
         };
         Some(
             self.canonical_file_operation_root
@@ -249,6 +286,50 @@ impl Foundation {
                 .join("src/refactor-gen")
                 .join(name),
         )
+    }
+
+    fn arrange_react_scene(
+        &mut self,
+        scene: RefactorGenScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::react_refactor::Conversion;
+
+        let source = self
+            .documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .serialize();
+        let selected = match scene {
+            RefactorGenScene::ExtractComponentDialog | RefactorGenScene::ExtractComponentTelex => {
+                "<section onClick={showScore}><Badge label={initials} /><span>{props.score}</span></section>"
+            }
+            RefactorGenScene::ReactConvertPreview => "Counter",
+            RefactorGenScene::ReactConvertRefused => "LegacyTimer",
+            _ => unreachable!(),
+        };
+        let byte = source.find(selected).expect("React scene caret");
+        self.focus_editor(window, cx);
+        self.select_at(byte, false, false, cx);
+        if matches!(
+            scene,
+            RefactorGenScene::ExtractComponentDialog | RefactorGenScene::ExtractComponentTelex
+        ) {
+            self.select_at(byte + selected.len(), true, false, cx);
+            self.seed_extract_component_scene(
+                scene == RefactorGenScene::ExtractComponentTelex,
+                window,
+                cx,
+            );
+        } else {
+            self.convert_react_component(Conversion::ToFunction, window, cx);
+        }
+        self.document_scene_ready = true;
+        self.hold_scene_caret(cx);
     }
 
     fn arrange_postfix_scene(
@@ -486,6 +567,19 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::copy(fixture.join(file), path).unwrap();
         }
+        let react_fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/react-sample");
+        let react_root = tempfile::tempdir().unwrap();
+        for file in [
+            "src/profile-card.tsx",
+            "src/badge.jsx",
+            "src/counter.tsx",
+            "src/legacy-timer.tsx",
+        ] {
+            let path = react_root.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy(react_fixture.join(file), path).unwrap();
+        }
         let mut count = 0;
         for scene in SCENES {
             let [Step::ShowShell, Step::MainTree, Step::RefactorGen(kind)] = *scene.steps else {
@@ -493,13 +587,22 @@ mod tests {
             };
             count += 1;
             for appearance in [Appearance::Dark, Appearance::Light] {
-                let mut work = Workbench::new(root.path(), cx);
+                let project = if kind.react_source().is_some() {
+                    react_root.path()
+                } else {
+                    root.path()
+                };
+                let mut work = Workbench::new(project, cx);
                 let trust = tempfile::tempdir().unwrap();
                 work.update(|view, _, cx| {
                     cx.set_global(ThemeAdapter::new(appearance));
                     view.prepare_refactor_gen_scene_driver(Some(kind), cx);
                     view.begin_folder_trust(trust.path().to_owned(), cx);
-                    view.arrange_tree(crate::tree::TreeScene::Main, cx);
+                    let tree = kind.react_source().map_or(
+                        crate::tree::TreeScene::Main,
+                        crate::tree::TreeScene::ReactSource,
+                    );
+                    view.arrange_tree(tree, cx);
                 });
                 work.settle();
                 work.update(|view, _, cx| view.answer_folder_trust(true, cx));
@@ -582,6 +685,25 @@ mod tests {
                             assert_eq!(model.plan().files.len(), 2);
                             assert_eq!(model.rows().iter().filter(|row| matches!(row, Row::Conflict(_))).count(), 2);
                         }
+                        RefactorGenScene::ExtractComponentDialog => {
+                            let session = view.refactor_gen.extract_component.as_ref().unwrap();
+                            assert!(session.separate);
+                            assert_eq!(session.path_text(), "src/ScorePanel.tsx");
+                        }
+                        RefactorGenScene::ExtractComponentTelex => {
+                            assert!(view.line_input.as_ref().unwrap().text().contains("Điểm"));
+                        }
+                        RefactorGenScene::ReactConvertPreview => {
+                            let model = view.refactor.preview.as_ref().unwrap().test_model();
+                            let plan = model.plan();
+                            assert_eq!(plan.files.len(), 1);
+                            assert!(plan.files[0].key.path().ends_with("src/counter.tsx"));
+                            assert!(plan.files[0].changes.iter().any(|change| change.text().contains("function Counter")));
+                        }
+                        RefactorGenScene::ReactConvertRefused => {
+                            assert!(view.refactor.preview.is_none());
+                            assert!(view.dialog.as_ref().unwrap().body.contains("componentDidUpdate"));
+                        }
                         _ => {}
                     }
                 });
@@ -604,6 +726,10 @@ mod tests {
                     RefactorGenScene::ChangeSignaturePreview => Some("refactor-preview"),
                     RefactorGenScene::SafeDeleteSymbol => Some("safe-delete-text-occurrences"),
                     RefactorGenScene::SafeDeleteFile => Some("safe-delete-importers"),
+                    RefactorGenScene::ExtractComponentDialog
+                    | RefactorGenScene::ExtractComponentTelex => Some("extract-component-dialog"),
+                    RefactorGenScene::ReactConvertPreview => Some("refactor-preview"),
+                    RefactorGenScene::ReactConvertRefused => Some("dialog-body"),
                 } {
                     assert!(
                         work.bounds(selector).is_some(),
@@ -613,6 +739,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 16);
+        assert_eq!(count, 20);
     }
 }

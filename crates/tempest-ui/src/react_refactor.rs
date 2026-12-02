@@ -230,31 +230,88 @@ impl Foundation {
                 match result {
                     Ok(extraction) => {
                         let separate_reason = extraction.separate_file_reason(&types);
-                        view.refactor_gen.extract_component = Some(Session {
-                            target,
-                            extraction,
-                            name: String::new(),
-                            kind: Kind::Functional,
-                            field: Field::Name,
-                            root,
-                            types,
-                            separate: false,
-                            path: None,
-                            separate_reason,
-                        });
-                        view.open_owned_popup(
-                            Owned::ExtractComponent,
-                            Popup::input_only(),
+                        view.show_extract_component(
+                            Session {
+                                target,
+                                extraction,
+                                name: String::new(),
+                                kind: Kind::Functional,
+                                field: Field::Name,
+                                root,
+                                types,
+                                separate: false,
+                                path: None,
+                                separate_reason,
+                            },
                             window,
                             cx,
                         );
-                        view.load_extract_component_field(window, cx);
                     }
                     Err(reason) => view.extract_component_notice(reason, cx),
                 }
             });
         })
         .detach();
+    }
+
+    fn show_extract_component(
+        &mut self,
+        session: Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refactor_gen.extract_component = Some(session);
+        self.open_owned_popup(Owned::ExtractComponent, Popup::input_only(), window, cx);
+        self.load_extract_component_field(window, cx);
+    }
+
+    pub(crate) fn seed_extract_component_scene(
+        &mut self,
+        compose: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.documents.active().expect("React scene document");
+        let target = Target {
+            key: doc.key().expect("React scene file key").clone(),
+            document: doc.id,
+            version: doc.version,
+            epoch: self.lsp_epoch,
+            generation: 0,
+            selection: doc.selections.selections[0],
+        };
+        let root = self
+            .canonical_file_operation_root
+            .clone()
+            .expect("React scene root");
+        let extraction = Extraction::prepare(
+            target.key.path(),
+            doc.syntax.tree(target.version).expect("React scene syntax"),
+            doc.buffer.as_ref().expect("React scene buffer"),
+            target.selection.range(),
+        )
+        .expect("React scene selection");
+        let types = HashMap::new();
+        let separate_reason = extraction.separate_file_reason(&types);
+        self.show_extract_component(
+            Session {
+                target,
+                extraction,
+                name: "ScorePanel".into(),
+                kind: Kind::Functional,
+                field: Field::Name,
+                root,
+                types,
+                separate: !compose && separate_reason.is_none(),
+                path: None,
+                separate_reason,
+            },
+            window,
+            cx,
+        );
+        if compose {
+            self.replace_and_mark_text_in_range(Some(0..10), "Điểm", None, window, cx);
+        }
     }
 
     fn extract_component_target_is_live(&self, target: &Target, generation: u64) -> bool {

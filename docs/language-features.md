@@ -39,6 +39,9 @@ tooltips show the effective bindings.
 | `IntroduceField` | ⌃⌥F | Introduce a class field from an expression |
 | `ChangeSignature` | ⌘F6 | Change a signature and update its callers |
 | `SafeDelete` | ⌘⌦ | Check usages before deleting a declaration or Project tree file |
+| `ExtractComponent` | Unbound | Extract a JSX selection into a React component |
+| `ConvertToFunctionComponent` | Unbound | Convert a supported React class to a function component |
+| `ConvertToClassComponent` | Unbound | Convert a hook-free React function to a class component |
 
 Rest the pointer on a symbol to show its documentation. Diagnostics appear
 first in the same card, followed by documentation when it arrives. Markdown
@@ -644,3 +647,69 @@ records a Local History snapshot. Press ⌘Z in the Project tree, then confirm t
 Undo restores the original Trash item when available and restores the recorded bytes when the
 item is gone. Press ⇧⌘Z in the Project tree and confirm to move the file to Trash again. Use
 **Move to Trash** for folders.
+
+## React refactorings
+
+In a TSX or JSX editor, press ⌃T and choose a command under **More Refactorings**. All three commands show
+their edits in **Refactor Preview**. After Apply, press ⌘Z once to undo the workspace edit.
+Undo also moves a newly extracted file to Trash.
+
+### Extract Component
+
+Select a complete JSX element, fragment or run of sibling JSX children. Choose
+**Extract Component…**, enter a PascalCase name and choose **Functional** or **Class**. The
+new definition goes above the enclosing component. To put it in a separate file, select
+**Create in a separate file** and edit the project-relative path if needed. The new file
+defaults to the source folder and uses the source extension.
+
+The component receives the referenced local variables, parameters, props, state values and
+arrow-property handlers as props. The original JSX key stays on the replacement element.
+TSX prop types come from TypeScript hover when available and use `any` when the type is
+unavailable or incomplete. JSX uses no type annotations.
+
+An incomplete selection, a hook call, an instance method or another unsupported instance
+reference, a written captured value or a nested JSX key can cause a refusal. The name must be
+unused in the file. A non-exported module dependency or a dependency that cannot be imported
+disables extraction to a separate file. That destination must resolve to a new source file
+within the project.
+
+### Convert to Function Component
+
+Place the caret on a class extending `Component` or `React.Component` with a parameterless
+`render()`. The conversion supports:
+
+- Object-literal `state = {…}` or a constructor containing `super(props)` followed by
+  `this.state = {…}`. Each literal state key gets its own `useState`.
+- Calls to `this.setState({ key: value })` using declared state keys and no callback.
+- Arrow-property handlers, which become local constants.
+- `componentDidMount` and `componentWillUnmount`, which share one `useEffect` with an empty
+  dependency array and a cleanup for the unmount body.
+- `static propTypes`, which becomes an assignment after the named component.
+
+The notice names any unsupported class shape or member. Examples include other bases such as
+`PureComponent`, an incomplete or ambient declaration, an `implements` clause, decorators,
+duplicate or modified members outside the supported signatures, and a constructor with extra
+work. Other lifecycle and error-boundary methods, refs, `contextType`, `defaultProps`, ordinary
+instance methods and other fields are outside the allow-list.
+
+The conversion also refuses unsupported instance access such as `this` in a non-arrow
+callback, `super` outside the constructor call and method `arguments`. State needs distinct
+literal keys and reads of individual properties. Direct writes to props, state properties or
+handlers, state initializers reading instance members other than props, and static `propTypes`
+reading `this` are refused. A setter call needs a nonempty object literal and known keys
+without a callback or optional call. An instance member used as a bare JSX tag needs an
+uppercase name.
+
+### Convert to Class Component
+
+Place the caret on a synchronous function or arrow component that renders JSX. Its body moves
+into `render()`, and its single props binding, including an object destructure, is initialized
+from `this.props`. The conversion reuses a suitable React import or imports `Component`.
+
+A call whose name starts with `use` followed by an uppercase letter, such as `useState()` or
+`React.useId()`, refuses conversion and names the hook. Async functions, generators, incomplete
+declarations, multiple parameters, unsupported or reassigned destructured props bindings and
+code that depends on component-scope `this`, `arguments` or `new.target` are also refused.
+
+Run the commands from a writable file in project source. If the source snapshot or syntax is
+unavailable, rerun the action from the active editor.
