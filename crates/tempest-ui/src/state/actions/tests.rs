@@ -1136,6 +1136,7 @@ fn enabled_rule_table() {
             live.iter()
                 .copied()
                 .chain([MoveFile, CopyFile, OpenInOtherSplit])
+                .chain([SafeDelete])
                 .collect(),
         ),
         (

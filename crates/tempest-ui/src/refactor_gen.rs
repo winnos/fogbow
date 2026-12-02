@@ -31,6 +31,8 @@ pub(crate) struct State {
     pub(crate) signature: Option<crate::change_signature::Session>,
     pub(crate) safe_delete: Option<crate::safe_delete::Session>,
     pub(crate) safe_delete_request: Option<Task<()>>,
+    pub(crate) safe_delete_file: Option<crate::safe_delete::FileSession>,
+    pub(crate) safe_delete_scan: Option<crate::safe_delete::FileScan>,
 }
 
 pub(crate) fn script_language(path: &Path) -> Option<&'static tempest_syntax::LanguageConfig> {
@@ -111,8 +113,8 @@ pub(crate) fn register(
         },
     )
     .when(ActionId::SafeDelete.spec().enabled(context, true), |el| {
-        el.on_action(cx.listener(|this, _: &actions::SafeDelete, _, cx| {
-            this.open_safe_delete_symbol(cx);
+        el.on_action(cx.listener(|this, _: &actions::SafeDelete, window, cx| {
+            this.open_safe_delete(window, cx);
         }))
     })
 }

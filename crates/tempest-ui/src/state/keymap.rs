@@ -215,6 +215,7 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     FIND_REPLACE_ALL,
     contextual_with(ActionId::OpenInOtherSplit, "enter", SHIFT, "ProjectTree"),
     contextual(ActionId::Generate, "n", "Tempest"),
+    contextual_with(ActionId::SafeDelete, "delete", CMD, "ProjectTree"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[

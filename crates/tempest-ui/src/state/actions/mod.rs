@@ -816,5 +816,5 @@ fn script_refactor(c: &ActionContext) -> bool {
 }
 
 fn safe_delete(c: &ActionContext) -> bool {
-    text_command(c) && c.script_document && !c.symbol_rename_active
+    (text_command(c) && c.script_document && !c.symbol_rename_active) || c.tree_item_selected
 }

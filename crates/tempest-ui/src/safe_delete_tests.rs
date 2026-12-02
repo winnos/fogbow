@@ -202,3 +202,125 @@ fn dialog_keys_cancel_act_on_focused_button_and_toggle_the_checkbox() {
     dialog.key("tab", false, false);
     assert_eq!(dialog.key("enter", false, false), Some(Choice::ViewUsages));
 }
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn file_from_project_tree_lists_importers_and_undo_requires_confirmation(cx: &mut TestAppContext) {
+    use crate::state::{focus::FocusRegion, trust::FolderTrust};
+    use std::os::unix::fs::symlink;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("real");
+    let alias = temporary.path().join("linked");
+    let root = parent.join("project");
+    fs::create_dir_all(&root).unwrap();
+    symlink(&parent, &alias).unwrap();
+    let shown = alias.join("project");
+    let support = temporary.path().join("support");
+    tempest_project::TrustStore::load(&support)
+        .trust(&root)
+        .unwrap();
+    fs::write(root.join("report.ts"), "export const report = 1;\n").unwrap();
+    fs::write(
+        root.join("report-user.ts"),
+        "export { report } from './report';\n",
+    )
+    .unwrap();
+
+    let mut work = Workbench::new(&shown, cx);
+    let selected = shown.join("report.ts");
+    let id = work.open(&selected.canonicalize().unwrap());
+    work.until("Project tree did not list the selected file", |work| {
+        work.read(|view, cx| {
+            view.project
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .state
+                .key_for_path(&selected)
+                .is_some()
+        })
+    });
+    work.update(|view, window, cx| {
+        view.folder_trust = Some(FolderTrust::load(shown.clone(), support));
+        view.lsp_shutdown_started = true;
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            let key = tree.state.key_for_path(&selected).unwrap();
+            tree.state.select(key);
+            cx.notify();
+        });
+        view.focus_region(FocusRegion::Tree, window, cx);
+    });
+
+    work.keys("cmd-delete");
+    wait_for_usage_dialog(&mut work);
+    work.read(|view, _| {
+        let dialog = view.dialog.as_ref().unwrap();
+        assert_eq!(dialog.path.as_deref(), Some("report.ts"));
+        assert_eq!(dialog.body, "1 usage in 1 file.");
+        assert_eq!(
+            dialog
+                .buttons
+                .iter()
+                .map(|button| button.choice)
+                .collect::<Vec<_>>(),
+            [Choice::DeleteAnyway, Choice::Cancel]
+        );
+    });
+    assert!(work.bounds("safe-delete-importers").is_some());
+    assert!(selected.exists());
+    work.keys("shift-tab enter");
+    work.until("confirmed file deletion did not finish", |work| {
+        !selected.exists() && work.read(|view, _| !view.file_operation)
+    });
+    work.read(|view, _| assert!(view.documents.get(id).is_none()));
+
+    work.keys("cmd-z");
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "Undo Safe Delete (1 file)?"
+        )
+    });
+    assert!(!selected.exists());
+    work.keys("tab enter");
+    work.until("confirmed workspace Undo did not restore the file", |_| {
+        selected.exists()
+    });
+    assert_eq!(
+        fs::read_to_string(&selected).unwrap(),
+        "export const report = 1;\n"
+    );
+    work.keys("cmd-shift-z");
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "Redo Safe Delete (1 file)?"
+        )
+    });
+    assert!(selected.exists());
+    work.keys("tab enter");
+    work.until("confirmed workspace Redo did not trash the file", |_| {
+        !selected.exists()
+    });
+    work.keys("cmd-z tab enter");
+    work.until("the file was not restored after testing Redo", |_| {
+        selected.exists()
+    });
+}
+
+#[gpui::test]
+fn file_unknown_leaves_disk_intact_until_explicit_confirmation(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = work.write("unknown.ts", "export const value = 1;");
+    work.update(|view, _, cx| view.open_safe_delete_file(path.clone(), cx));
+    wait_for_usage_dialog(&mut work);
+    work.read(|view, _| {
+        let dialog = view.dialog.as_ref().unwrap();
+        assert!(dialog.body.starts_with("Usages could not be checked:"));
+    });
+    work.keys("enter");
+    assert!(path.exists());
+    work.read(|view, _| assert!(view.dialog.is_none()));
+}

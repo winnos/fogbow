@@ -3093,6 +3093,7 @@ impl Render for Foundation {
                 el.child(crate::dialog::render(
                     dialog,
                     a,
+                    self.safe_delete_importers(a, cx),
                     move |choice, window, cx| {
                         weak.update(cx, |this, cx| {
                             this.respond_window_dialog(choice, window, cx);

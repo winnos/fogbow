@@ -74,6 +74,7 @@ impl Foundation {
         if self.dialog.is_some() || self.file_operation {
             return;
         }
+        self.refactor_gen.safe_delete_scan = None;
         self.flush_pending_command(cx);
         self.break_edit_run();
         self.sync_language_server(cx);
@@ -269,6 +270,7 @@ impl Foundation {
                 .display()
                 .to_string();
             let body = symbol_message(&session, false);
+            self.refactor_gen.safe_delete_file = None;
             self.refactor_gen.safe_delete = Some(session);
             self.replace_dialog(Some(Dialog::usages_detected(path, body, confirm)));
             self.tooltips.hide_on_input();
@@ -306,10 +308,19 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(kind @ Kind::SafeDelete { .. }) = self.dialog.as_ref().map(|dialog| dialog.kind)
-        else {
+        let Some(Kind::SafeDelete { .. }) = self.dialog.as_ref().map(|dialog| dialog.kind) else {
             return false;
         };
+        if let Some(file) = self.refactor_gen.safe_delete_file.take() {
+            self.replace_dialog(None);
+            if choice == Choice::DeleteAnyway
+                && self.canonical_file_operation_root.as_deref() == Some(file.root.as_path())
+            {
+                self.start_refactor(file.plan, Origin::new(TITLE), cx);
+            }
+            cx.notify();
+            return true;
+        }
         let Some(mut session) = self.refactor_gen.safe_delete.take() else {
             self.replace_dialog(None);
             cx.notify();
@@ -355,7 +366,6 @@ impl Foundation {
             }
             _ => self.replace_dialog(None),
         }
-        let _ = kind;
         cx.notify();
         true
     }
@@ -550,5 +560,236 @@ impl Foundation {
                 }
             });
         }));
+    }
+}
+
+pub(crate) struct FileSession {
+    plan: crate::state::refactor::EditPlan,
+    root: PathBuf,
+    importers: Vec<crate::state::safe_delete::Importer>,
+}
+
+pub(crate) struct FileScan {
+    _task: Task<()>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for FileScan {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Foundation {
+    pub(crate) fn open_safe_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::state::{actions::ActionId, focus::FocusRegion};
+
+        if self.dialog.is_some() || self.file_operation {
+            return;
+        }
+        if self.menu_target.is_some() {
+            self.run_menu_action(ActionId::SafeDelete, window, cx);
+        } else if self.focus.owns(FocusRegion::Tree) {
+            if let Some(path) = self.selected_move_source(cx) {
+                self.open_safe_delete_file(path, cx);
+            }
+        } else if self.focus.owns(FocusRegion::Editor) {
+            self.open_safe_delete_symbol(cx);
+        }
+    }
+
+    pub(crate) fn open_safe_delete_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        use tempest_lsp::code_action::EditSource;
+        use tempest_project::TrustStore;
+
+        if self.dialog.is_some() || self.file_operation || path.is_dir() {
+            return;
+        }
+        if crate::refactor_gen::script_language(&path).is_none() {
+            self.safe_delete_notice("Select a JavaScript or TypeScript file.", cx);
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let sources = self.refactor_sources();
+        let overlays = self.safe_delete_overlays();
+        let trust_dir = self
+            .folder_trust
+            .as_ref()
+            .map(|trust| trust.store().directory().to_owned());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let token = cancelled.clone();
+        let work_root = root.clone();
+        let worker = cx.background_executor().spawn(async move {
+            let mut plan =
+                crate::state::refactor::EditPlan::empty(TITLE, EditSource::Inline, &work_root)
+                    .map_err(|error| error.to_string())?;
+            plan.push_delete(&path, &sources)
+                .map_err(|conflict| conflict.reason)?;
+            let result = match trust_dir {
+                Some(dir) => crate::state::safe_delete::file_usages(
+                    &work_root,
+                    &path,
+                    &TrustStore::load(dir),
+                    &overlays,
+                    &token,
+                ),
+                None => (
+                    UsageCheck::Unknown("the project is not trusted".into()),
+                    Vec::new(),
+                ),
+            };
+            Ok::<_, String>((plan, result))
+        });
+        self.refactor_gen.safe_delete_request = None;
+        self.refactor_gen.safe_delete_scan = Some(FileScan {
+            _task: cx.spawn(async move |owner, cx| {
+                let result = worker.await;
+                let _ = owner.update(cx, |view, cx| {
+                    if view.dialog.is_some()
+                        || view.file_operation
+                        || view.canonical_file_operation_root.as_deref() != Some(root.as_path())
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok((plan, (check, importers))) => {
+                            let [crate::state::refactor::FsOp::Delete { path }] =
+                                plan.ops.as_slice()
+                            else {
+                                return;
+                            };
+                            let label = path
+                                .strip_prefix(&root)
+                                .unwrap_or(path)
+                                .display()
+                                .to_string();
+                            view.finish_file_safe_delete(
+                                FileSession {
+                                    plan,
+                                    root,
+                                    importers,
+                                },
+                                label,
+                                check,
+                                cx,
+                            );
+                        }
+                        Err(reason) => view.safe_delete_notice(reason, cx),
+                    }
+                });
+            }),
+            cancelled,
+        });
+    }
+
+    fn finish_file_safe_delete(
+        &mut self,
+        session: FileSession,
+        label: String,
+        check: UsageCheck,
+        cx: &mut Context<Self>,
+    ) {
+        match check {
+            UsageCheck::None => self.start_refactor(session.plan, Origin::new(TITLE), cx),
+            UsageCheck::Found(_) | UsageCheck::Unknown(_) => {
+                let body = match check {
+                    UsageCheck::Found(count) => {
+                        let unique = session
+                            .importers
+                            .iter()
+                            .map(|row| &row.path)
+                            .collect::<HashSet<_>>();
+                        usage_count(count, unique.len())
+                    }
+                    UsageCheck::Unknown(reason) => format!("Usages could not be checked: {reason}"),
+                    UsageCheck::None => unreachable!(),
+                };
+                self.refactor_gen.safe_delete = None;
+                self.refactor_gen.safe_delete_file = Some(session);
+                self.replace_dialog(Some(Dialog::usages_detected(label, body, false)));
+                self.tooltips.hide_on_input();
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn safe_delete_importers(
+        &self,
+        a: &crate::theme_adapter::ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use crate::theme_adapter::{color, length};
+        use gpui::{div, prelude::*, uniform_list};
+        let session = self.refactor_gen.safe_delete_file.as_ref()?;
+        if !self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind, Kind::SafeDelete { .. }))
+            || session.importers.is_empty()
+        {
+            return None;
+        }
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let total = session.importers.len();
+        let rows = total.min(s.metric.picker_max_rows as usize);
+        Some(
+            div()
+                .debug_selector(|| "safe-delete-importers".into())
+                .h(length(rows as f32 * s.metric.picker_row_height))
+                .rounded(length(s.radius.sm))
+                .border(length(s.border.hairline))
+                .border_color(color(c.border_default))
+                .overflow_hidden()
+                .child(
+                    uniform_list(
+                        "safe-delete-importers-list",
+                        total,
+                        cx.processor(|view, visible: std::ops::Range<usize>, _, cx| {
+                            let a = cx.global::<crate::theme_adapter::ThemeAdapter>();
+                            let s = &a.scales;
+                            let c = &a.theme.color;
+                            let files = &view
+                                .refactor_gen
+                                .safe_delete_file
+                                .as_ref()
+                                .unwrap()
+                                .importers;
+                            visible
+                                .filter_map(|index| files.get(index))
+                                .map(|row| {
+                                    div()
+                                        .h(length(s.metric.picker_row_height))
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(length(s.space.step_2))
+                                        .px(length(s.space.step_2))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .truncate()
+                                                .text_color(color(c.text_primary))
+                                                .child(format!(
+                                                    "{}:{}",
+                                                    row.path.display(),
+                                                    row.line
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(color(c.text_muted))
+                                                .child(row.specifier.clone()),
+                                        )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .size_full(),
+                )
+                .into_any_element(),
+        )
     }
 }

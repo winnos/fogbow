@@ -8,6 +8,7 @@ use std::rc::Rc;
 pub fn render(
     dialog: &Dialog,
     a: &ThemeAdapter,
+    content: Option<AnyElement>,
     choose: impl Fn(Choice, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let choose = Rc::new(choose);
@@ -201,6 +202,7 @@ pub fn render(
                         )
                     },
                 )
+                .children(content)
                 .child(
                     div()
                         .mt(length(s.space.step_2))
@@ -299,6 +301,7 @@ mod tests {
             let element = super::render(
                 view.dialog.as_ref().unwrap(),
                 cx.global::<ThemeAdapter>(),
+                None,
                 |_, _, _| {},
             );
             drop(element);

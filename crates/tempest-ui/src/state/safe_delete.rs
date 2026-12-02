@@ -267,3 +267,295 @@ impl ParameterRemoval {
         )
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Importer {
+    pub path: std::path::PathBuf,
+    pub line: usize,
+    pub specifier: String,
+}
+
+pub(crate) fn file_usages(
+    root: &Path,
+    target: &Path,
+    trust: &tempest_project::TrustStore,
+    overlays: &HashMap<DocumentKey, Buffer>,
+    cancelled: &AtomicBool,
+) -> (UsageCheck, Vec<Importer>) {
+    match scan_importers(root, target, trust, overlays, cancelled) {
+        Ok(importers) if importers.is_empty() => (UsageCheck::None, importers),
+        Ok(importers) => (UsageCheck::Found(importers.len()), importers),
+        Err(reason) => (UsageCheck::Unknown(reason), Vec::new()),
+    }
+}
+
+fn scan_importers(
+    root: &Path,
+    target: &Path,
+    trust: &tempest_project::TrustStore,
+    overlays: &HashMap<DocumentKey, Buffer>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<Importer>, String> {
+    use std::sync::atomic::Ordering;
+    use tempest_resolve::{ResolveError, ResolveRequest, probe_relative, resolve};
+
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let target = target.canonicalize().map_err(|error| error.to_string())?;
+    let target_relative = target
+        .strip_prefix(&root)
+        .map_err(|_| "the selected file is outside the project".to_owned())?;
+    if !trust.is_trusted(&root) {
+        return Err("the project is not trusted".into());
+    }
+    let name = target_relative
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| "the file name is unavailable".to_owned())?;
+    let mut terms = vec![regex::escape(name)];
+    if target_relative
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("index."))
+        && let Some(folder) = target_relative
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    {
+        terms.push(regex::escape(folder));
+    }
+    // An exact alias may be spelled without the target's stem.
+    terms.push(r#"\b(?:from|import|require)\b"#.into());
+    let request = search_request(
+        &root,
+        terms.join("|"),
+        SearchOptions {
+            case_sensitive: true,
+            whole_word: false,
+            regex: true,
+        },
+    );
+    let hits = Mutex::new(Vec::new());
+    let summary = search_project_with_overlay(
+        &request,
+        &|path| {
+            overlays
+                .get(&DocumentKey::new(root.join(path)).ok()?)
+                .map(Buffer::snapshot)
+        },
+        cancelled,
+        &|found| hits.lock().unwrap().push(found.path),
+    )
+    .map_err(|error| error.to_string())?;
+    if summary.cancelled || cancelled.load(Ordering::Relaxed) {
+        return Err("the import search was cancelled".into());
+    }
+    if summary.capped {
+        return Err("the import search reached its result limit".into());
+    }
+    if summary.skipped_unreadable + summary.skipped_binary + summary.skipped_too_large != 0 {
+        return Err("some script files could not be searched".into());
+    }
+    let mut importers = Vec::new();
+    let mut hits = hits.into_inner().unwrap();
+    hits.sort_unstable();
+    for relative in hits {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("the import search was cancelled".into());
+        }
+        let importer = root
+            .join(&relative)
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if importer == target {
+            continue;
+        }
+        let buffer = search_buffer(&importer, overlays)?;
+        let tree = crate::state::move_symbol::parse(&importer, &buffer)
+            .ok_or_else(|| format!("could not parse {}", relative.display()))?;
+        for (range, specifier) in tempest_syntax::module_refs::specifiers(&tree, &buffer) {
+            if specifier.contains('\\') {
+                return Err(format!(
+                    "{}: an escaped module path could not be checked",
+                    relative.display()
+                ));
+            }
+            let resolved = if matches!(specifier.as_str(), "." | "..")
+                || specifier.starts_with("./")
+                || specifier.starts_with("../")
+            {
+                probe_relative(&importer, &specifier)
+            } else {
+                match resolve(
+                    &ResolveRequest {
+                        project_root: &root,
+                        importer: &importer,
+                        specifier: &specifier,
+                    },
+                    trust,
+                ) {
+                    Ok(resolved) => Some(resolved.path),
+                    Err(ResolveError::NotFound { unsupported }) if unsupported.is_empty() => None,
+                    Err(error) => return Err(format!("{}: {error}", relative.display())),
+                }
+            };
+            if let Some(resolved) = resolved
+                && resolved.canonicalize().map_err(|error| error.to_string())? == target
+            {
+                importers.push(Importer {
+                    path: relative.clone(),
+                    line: buffer.byte_to_line(range.start) + 1,
+                    specifier,
+                });
+            }
+        }
+    }
+    Ok(importers)
+}
+
+#[cfg(test)]
+mod file_scan_tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+    use tempest_project::TrustStore;
+
+    struct Project {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        trust: TrustStore,
+    }
+
+    impl Project {
+        fn new(trusted: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("project");
+            fs::create_dir(&root).unwrap();
+            let mut trust = TrustStore::load(dir.path().join("trust"));
+            if trusted {
+                trust.trust(&root).unwrap();
+            }
+            Self {
+                _dir: dir,
+                root,
+                trust,
+            }
+        }
+
+        fn write(&self, path: &str, source: &str) -> PathBuf {
+            let path = self.root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, source).unwrap();
+            path
+        }
+
+        fn scan(&self, path: &Path) -> (UsageCheck, Vec<Importer>) {
+            file_usages(
+                &self.root,
+                path,
+                &self.trust,
+                &HashMap::new(),
+                &AtomicBool::new(false),
+            )
+        }
+    }
+
+    #[test]
+    fn file_reports_relative_import_alias_and_reexport_only_for_the_selected_file() {
+        let project = Project::new(true);
+        let target = project.write("lib/report.ts", "export const report = 1;");
+        project.write("duplicate/report.ts", "export const report = 2;");
+        project.write(
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@weekly":["./lib/report"]}}}"#,
+        );
+        project.write("consumer.ts",
+            "import { report } from './lib/report.js';\nexport { report as alias } from '@weekly';\nexport { report as other } from './duplicate/report';\n");
+        project.write("reexport.ts", "export * from './lib/report';");
+        let (check, rows) = project.scan(&target);
+        assert_eq!(check, UsageCheck::Found(3));
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.specifier.as_str())
+                .collect::<Vec<_>>(),
+            ["./lib/report.js", "@weekly", "./lib/report"]
+        );
+    }
+
+    #[test]
+    fn file_finds_an_index_module_imported_by_folder_name() {
+        let project = Project::new(true);
+        let target = project.write("lib/utils/index.ts", "export const value = 1;");
+        project.write("consumer.ts", "export { value } from './lib/utils';");
+        let (check, rows) = project.scan(&target);
+        assert_eq!(check, UsageCheck::Found(1));
+        assert_eq!(rows[0].specifier, "./lib/utils");
+    }
+
+    #[test]
+    fn file_treats_an_untrusted_project_as_unknown() {
+        let project = Project::new(false);
+        let target = project.write("target.ts", "export const value = 1;");
+        project.write("consumer.ts", "export { value } from './target';");
+        assert!(
+            matches!(project.scan(&target), (UsageCheck::Unknown(reason), _) if reason.contains("not trusted"))
+        );
+    }
+
+    #[test]
+    fn file_treats_a_capped_or_cancelled_search_as_unknown() {
+        let project = Project::new(true);
+        let target = project.write("target.ts", "export const value = 1;");
+        let matches = "// target\n".repeat(tempest_project::PROJECT_MATCH_LIMIT + 1);
+        project.write("large.ts", &matches);
+        assert!(
+            matches!(project.scan(&target), (UsageCheck::Unknown(reason), _) if reason.contains("limit"))
+        );
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            file_usages(&project.root, &target, &project.trust, &HashMap::new(), &cancelled),
+            (UsageCheck::Unknown(reason), _) if reason.contains("cancelled")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_canonicalizes_both_paths_and_uses_relative_rows_under_a_symlinked_root() {
+        let project = Project::new(true);
+        project.write("lib/report.ts", "export const value = 1;");
+        project.write("uses/consumer.ts", "export { value } from '../lib/report';");
+        let link = project.root.parent().unwrap().join("link");
+        std::os::unix::fs::symlink(&project.root, &link).unwrap();
+        let (check, rows) = file_usages(
+            &link,
+            &link.join("lib/report.ts"),
+            &project.trust,
+            &HashMap::new(),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(check, UsageCheck::Found(1));
+        assert_eq!(rows[0].path, Path::new("uses/consumer.ts"));
+    }
+
+    #[test]
+    fn file_uses_unsaved_importer_text_and_returns_none_for_an_unrelated_stem() {
+        let project = Project::new(true);
+        let target = project.write("lib/report.ts", "export const value = 1;");
+        project.write("elsewhere/report.ts", "export const value = 2;");
+        let importer = project.write("consumer.ts", "export { value } from './elsewhere/report';");
+        assert_eq!(project.scan(&target).0, UsageCheck::None);
+        let overlays = HashMap::from([(
+            DocumentKey::new(importer).unwrap(),
+            Buffer::new("export { value } from './lib/report';"),
+        )]);
+        assert_eq!(
+            file_usages(
+                &project.root,
+                &target,
+                &project.trust,
+                &overlays,
+                &AtomicBool::new(false)
+            )
+            .0,
+            UsageCheck::Found(1)
+        );
+    }
+}
