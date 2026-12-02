@@ -2,9 +2,11 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
+    fs,
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use tempest_lsp::lifecycle::Encoding;
@@ -19,6 +21,7 @@ use tempest_syntax::{
 use tempest_text::Buffer;
 
 use super::{
+    documents::{DocumentId, Documents},
     file_policy::FILE_THRESHOLDS,
     lsp::{Definition, Query},
 };
@@ -31,13 +34,74 @@ pub struct Source {
     pub path: PathBuf,
     pub buffer: Buffer,
     tree: TreeSnapshot,
+    pub snapshot: Option<BaseSnapshot>,
+}
+
+pub struct OpenSource {
+    pub buffer: Buffer,
+    pub document: DocumentId,
+    pub version: u64,
+    pub modified: SystemTime,
+}
+
+#[derive(Clone)]
+pub struct BaseSnapshot {
+    path: PathBuf,
+    stamp: DiskStamp,
+    open: Option<(DocumentId, u64)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct DiskStamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl DiskStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+        })
+    }
+}
+
+impl BaseSnapshot {
+    pub fn current(&self, documents: &Documents) -> bool {
+        if DiskStamp::read(&self.path).as_ref() != Some(&self.stamp) {
+            return false;
+        }
+        let current = documents
+            .tabs
+            .iter()
+            .find(|doc| !doc.is_diff() && doc.key().is_some_and(|key| key.path() == self.path));
+        match self.open {
+            Some(version) => current.is_some_and(|doc| (doc.id, doc.version) == version),
+            None => current.is_none_or(|doc| !doc.dirty),
+        }
+    }
 }
 
 impl Source {
     pub fn parse(path: PathBuf, buffer: Buffer) -> Option<Self> {
         let language = language_for_path(&path)?;
         let tree = SyntaxState::new(language, &buffer).ok()?.snapshot();
-        Some(Self { path, buffer, tree })
+        Some(Self {
+            path,
+            buffer,
+            tree,
+            snapshot: None,
+        })
     }
 
     pub fn declaration(&self, byte: usize) -> Option<ClassShape> {
@@ -80,7 +144,7 @@ pub fn definition_query(source: &Source, heritage: &Heritage) -> Query {
 
 pub fn read_definitions(
     definitions: Vec<Definition>,
-    open: &HashMap<PathBuf, Buffer>,
+    open: &HashMap<PathBuf, OpenSource>,
 ) -> Vec<Base> {
     let mut parsed = HashMap::<PathBuf, Option<Arc<Source>>>::new();
     definitions
@@ -91,15 +155,34 @@ pub fn read_definitions(
             let source = parsed
                 .entry(path.to_owned())
                 .or_insert_with(|| {
-                    let buffer = open.get(path).map(Buffer::snapshot).or_else(|| {
-                        tempest_project::open_file_with_limit(
+                    let stamp = DiskStamp::read(path)?;
+                    let (buffer, open) = if let Some(doc) = open.get(path) {
+                        if doc.modified != stamp.modified {
+                            return None;
+                        }
+                        (doc.buffer.snapshot(), Some((doc.document, doc.version)))
+                    } else {
+                        let opened = tempest_project::open_file_with_limit(
                             path,
                             FILE_THRESHOLDS.large_file_bytes,
                         )
-                        .ok()
-                        .map(|opened| opened.buffer)
-                    })?;
-                    Source::parse(path.to_owned(), buffer).map(Arc::new)
+                        .ok()?;
+                        if opened.disk.key().path() != path
+                            || opened.disk.known_mtime() != stamp.modified
+                            || opened.size_bytes != stamp.len
+                            || DiskStamp::read(path).as_ref() != Some(&stamp)
+                        {
+                            return None;
+                        }
+                        (opened.buffer, None)
+                    };
+                    let mut source = Source::parse(path.to_owned(), buffer)?;
+                    source.snapshot = Some(BaseSnapshot {
+                        path: path.to_owned(),
+                        stamp,
+                        open,
+                    });
+                    Some(Arc::new(source))
                 })
                 .as_ref()?;
             let shape =

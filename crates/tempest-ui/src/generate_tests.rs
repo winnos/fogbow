@@ -399,6 +399,70 @@ fn override_members_shortcut_inserts_a_forwarder_with_one_undo(cx: &mut TestAppC
     );
 }
 
+fn with_cross_file_override(
+    cx: &mut TestAppContext,
+    base: &str,
+    check: impl FnOnce(&mut Workbench, &str),
+) {
+    use crate::refactor_test_support::with_server_capabilities;
+
+    let script = r#"
+    if method == 'workspace/executeCommand' and message['params']['command'] == 'typescript.tsserverRequest':
+        name, args = message['params']['arguments']
+        assert name == 'definition'
+        file = args['file'].replace('child.ts', 'base.ts')
+        location = dict(file=file, start=dict(line=1, offset=14), end=dict(line=1, offset=18))
+        send(dict(id=message['id'], result=dict(type='response', success=True, body=[location])))
+"#;
+    with_server_capabilities(
+        cx,
+        script,
+        "codeActionProvider=True, executeCommandProvider=dict(commands=['typescript.tsserverRequest'])",
+        |work, _| {
+            let source =
+                "import { Base } from './base';\nclass Child extends Base {\n    value = 0;\n}\n";
+            work.write("base.ts", base);
+            let path = work.write("child.ts", source);
+            work.open(&path);
+            work.until("server did not acknowledge the editor version", |work| {
+                work.read(|view, _| {
+                    let doc = view.documents.active().unwrap();
+                    view.language_server_ready()
+                        && view.lsp_versions.iter().any(|((_, key), (version, _))| {
+                            doc.key() == Some(key) && *version == doc.version
+                        })
+                })
+            });
+            work.update(|view, _, cx| {
+                view.select_at(source.find("value").unwrap(), false, false, cx)
+            });
+            work.settle();
+            work.keys("ctrl-o");
+            work.until("Override Methods did not show its checklist", |work| {
+                work.read(|view, _| view.owned_popup() == Some(&Owned::GenerateMembers))
+            });
+            check(work, source);
+        },
+    );
+}
+
+#[gpui::test]
+fn override_checklist_refuses_insertion_after_the_base_changes(cx: &mut TestAppContext) {
+    with_cross_file_override(cx, "export class Base { run() {} }", |work, source| {
+        let id = work.read(|view, _| view.documents.active().unwrap().id);
+        work.write("base.ts", "export class Base { replacement() {} }");
+        work.keys("enter");
+        work.until("a changed base should produce a refusal", |work| {
+            work.read(|view, _| view.dialog.is_some()) || work.text(id) != source
+        });
+        assert_eq!(work.text(id), source);
+        work.read(|view, _| {
+            let dialog = view.dialog.as_ref().unwrap();
+            assert!(dialog.title.contains("override"));
+        });
+    });
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn generate_test_file_opens_the_created_file_and_undo_trashes_it(cx: &mut TestAppContext) {

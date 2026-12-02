@@ -28,7 +28,9 @@ use crate::{
             test_file::{self, TestFile},
         },
         lsp::{Answer, Command as LspCommand, Query},
-        override_members::{self, Base, Override, Source, UNRESOLVED_BASE},
+        override_members::{
+            self, Base, BaseSnapshot, OpenSource, Override, Source, UNRESOLVED_BASE,
+        },
         popup::{Effect, Item, Popup},
         snippet::SnippetSession,
         test_subject::is_test_path,
@@ -48,6 +50,7 @@ pub(crate) struct Session {
     checklist: Option<Checklist>,
     implementations: Option<Implementations>,
     overrides: Vec<Override>,
+    override_bases: Vec<BaseSnapshot>,
 }
 
 impl Session {
@@ -124,6 +127,7 @@ impl Foundation {
             checklist: None,
             implementations: None,
             overrides: Vec::new(),
+            override_bases: Vec::new(),
         });
         self.show_generate_menu(window, cx);
     }
@@ -364,6 +368,18 @@ impl Foundation {
             return;
         }
         if checklist.command == Command::Override {
+            if session
+                .override_bases
+                .iter()
+                .any(|base| !base.current(&self.documents))
+            {
+                self.generate_failed(
+                    Command::Override,
+                    "A base declaration changed. Open Override Methods again.".into(),
+                    cx,
+                );
+                return;
+            }
             if let Some(transaction) = generate_overrides(
                 doc.buffer.as_ref().unwrap(),
                 &doc.selections,
@@ -624,9 +640,17 @@ impl Foundation {
                 .tabs
                 .iter()
                 .filter_map(|doc| {
+                    if doc.is_diff() {
+                        return None;
+                    }
                     Some((
                         doc.key()?.path().to_owned(),
-                        doc.buffer.as_ref()?.snapshot(),
+                        OpenSource {
+                            buffer: doc.buffer.as_ref()?.snapshot(),
+                            document: doc.id,
+                            version: doc.version,
+                            modified: doc.file.as_ref()?.known_mtime(),
+                        },
                     ))
                 })
                 .collect::<HashMap<_, _>>(),
@@ -641,6 +665,7 @@ impl Foundation {
                 })
                 .await;
             let Some(source) = source else { return };
+            let mut snapshots = HashMap::new();
             let result = override_members::inherited_methods(
                 Base {
                     source: Arc::new(source),
@@ -669,11 +694,19 @@ impl Foundation {
                         return Err(UNRESOLVED_BASE.into());
                     };
                     let open = open.clone();
-                    Ok(executor
+                    let bases = executor
                         .spawn(
                             async move { override_members::read_definitions(definitions, &open) },
                         )
-                        .await)
+                        .await;
+                    for base in &bases {
+                        if let Some(snapshot) = &base.source.snapshot {
+                            snapshots
+                                .entry(base.source.path.clone())
+                                .or_insert_with(|| snapshot.clone());
+                        }
+                    }
+                    Ok(bases)
                 },
             )
             .await;
@@ -687,7 +720,9 @@ impl Foundation {
                             Command::Override,
                             methods.iter().map(|method| method.name.clone()),
                         );
-                        view.refactor_gen.generate.as_mut().unwrap().overrides = methods;
+                        let session = view.refactor_gen.generate.as_mut().unwrap();
+                        session.overrides = methods;
+                        session.override_bases = snapshots.into_values().collect();
                         view.show_generate_checklist(checklist, window, cx);
                     }
                     Err(reason) if reason == UNRESOLVED_BASE => {
