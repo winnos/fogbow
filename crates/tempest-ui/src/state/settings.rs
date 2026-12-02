@@ -183,6 +183,7 @@ settings_schema! {
     code_style_import_path: super::code_style::ImportPathStyle, "codeStyle.importPathStyle", ImportPathStyle, super::code_style::ImportPathStyle::Shortest, None, "Module path preference for auto-imports.";
     git_annotate_inline_author: bool, "git.annotate.inlineAuthor", Boolean, false, None, "Show the author, date and subject of the caret line after its end.";
     todo_patterns: Vec<TodoPattern>, "todo.patterns", TodoPatterns, Vec::new(), None, "Additional regular expressions to match in comments alongside TODO and FIXME.";
+    navigation_bar_enabled: bool, "navigationBar.enabled", Boolean, false, None, "Show the Navigation Bar above the editor area.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -435,6 +436,7 @@ mod tests {
             "codeStyle.importPathStyle",
             "git.annotate.inlineAuthor",
             "todo.patterns",
+            "navigationBar.enabled",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

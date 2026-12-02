@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let navigation_bar_scenes =
+        b"navigation-bar\nnavigation-bar-dropdown\nnavigation-bar-filter-telex\n";
+    assert!(output.stdout.ends_with(navigation_bar_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - navigation_bar_scenes.len());
     let todo_settings_scenes = b"settings-todo\nsettings-todo-telex\nsettings-todo-invalid\n";
     assert!(output.stdout.ends_with(todo_settings_scenes));
     output

@@ -263,6 +263,7 @@ pub struct Foundation {
     pub(crate) bookmark_notice: Option<(PathBuf, String, Task<()>)>,
     pub(crate) bookmarks_window: crate::bookmarks_window::Panel,
     pub(crate) todo_window: crate::todo_window::Panel,
+    pub(crate) navigation_bar: crate::navigation_bar::NavigationBar,
 }
 
 impl Foundation {
@@ -501,6 +502,7 @@ impl Foundation {
             bookmark_notice: None,
             bookmarks_window: Default::default(),
             todo_window: Default::default(),
+            navigation_bar: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -684,6 +686,11 @@ impl Foundation {
                     self.code_style.invalidate_settings();
                 }
                 self.settings = settings;
+                crate::analysis::set_menu_check(
+                    ActionId::ToggleNavigationBar,
+                    self.settings.navigation_bar_enabled,
+                    cx,
+                );
                 self.settings_error = None;
                 if tsdk_changed && self.lsp_session.is_some() {
                     self.lsp_tsdk_restart_pending = true;
@@ -2074,6 +2081,7 @@ impl Render for Foundation {
         self.sync_bookmarks(cx);
         self.sync_bookmarks_window(cx);
         self.sync_todo_window(cx);
+        self.sync_navigation_bar(window, cx);
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
         self.sync_code_style(cx);
@@ -2750,6 +2758,16 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Todo, window, cx);
                 }))
             })
+            .when(
+                ActionId::ToggleNavigationBar.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::ToggleNavigationBar, _, cx| {
+                            this.toggle_navigation_bar(cx);
+                        }),
+                    )
+                },
+            )
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3125,6 +3143,7 @@ impl Render for Foundation {
                     .capture_key_up(|event, _, _| crate::ime::key_up(event))
             })
             .child(self.toolbar(a, window))
+            .children(self.navigation_bar(a, cx))
             .child(self.dock_body(a, window, cx))
             .child(
                 div()

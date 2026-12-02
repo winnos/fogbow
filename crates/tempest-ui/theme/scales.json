@@ -311,5 +311,7 @@
     ,
     "gutter.bookmark-lane": 14,
     "bookmark.badge.size": 12
+    ,
+    "navigation-bar.height": 28
   }
 }

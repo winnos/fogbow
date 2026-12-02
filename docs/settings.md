@@ -87,6 +87,7 @@ use their defaults. For example:
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
 | `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
 | `todo.patterns` | `[]` | Array of additional comment regexes. Each entry has a nonempty `pattern` string and a `caseSensitive` boolean. |
+| `navigationBar.enabled` | `false` | Boolean. Show project, folders, file and symbols above the editor area. **View → Navigation Bar** updates this setting. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -545,6 +546,7 @@ expanded when recent projects are available.
 | `JumpToBookmark9` | Jump to Bookmark 9 | `ctrl-9` | Built |
 | `Bookmarks` | Bookmarks | `cmd-2` | Built |
 | `TodoWindow` | TODO | Unbound | Built |
+| `ToggleNavigationBar` | Navigation Bar | Unbound | Built |
 
 <!-- /actions -->
 

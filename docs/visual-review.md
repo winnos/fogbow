@@ -1906,3 +1906,14 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `settings-todo-telex` | Squall Light | The Add Pattern field shows the underlined Telex composition. | pending-manager |
 | `settings-todo-invalid` | Squall Dark | The invalid expression stays in the field above a readable validation error. | pending-manager |
 | `settings-todo-invalid` | Squall Light | The invalid expression stays in the field above a readable validation error. | pending-manager |
+
+### Navigation Bar
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `navigation-bar` | Squall Dark | The bar above the editor shows the project, folders, file and current symbol. | pending-manager |
+| `navigation-bar` | Squall Light | The bar above the editor shows the project, folders, file and current symbol. | pending-manager |
+| `navigation-bar-dropdown` | Squall Dark | The popup sits below the file crumb and highlights the active file across the full row. | pending-manager |
+| `navigation-bar-dropdown` | Squall Light | The popup sits below the file crumb and highlights the active file across the full row. | pending-manager |
+| `navigation-bar-filter-telex` | Squall Dark | The filter shows the underlined Telex mark and the list responds to the visible query. | pending-manager |
+| `navigation-bar-filter-telex` | Squall Light | The filter shows the underlined Telex mark and the list responds to the visible query. | pending-manager |

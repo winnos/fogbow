@@ -457,6 +457,7 @@ tokens!(Metric {
     settings_dialog_max_height: f32 => "settings-dialog.max-height",
     gutter_bookmark_lane: f32 => "gutter.bookmark-lane",
     bookmark_badge_size: f32 => "bookmark.badge.size",
+    navigation_bar_height: f32 => "navigation-bar.height",
 });
 
 tokens!(UiFont {

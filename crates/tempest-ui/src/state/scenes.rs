@@ -3542,6 +3542,36 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::TodoSettingsInvalid),
         ],
     },
+    Scene {
+        name: "navigation-bar",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBar),
+        ],
+    },
+    Scene {
+        name: "navigation-bar-dropdown",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBarDropdown),
+        ],
+    },
+    Scene {
+        name: "navigation-bar-filter-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBarFilterTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4436,6 +4466,9 @@ pub enum NavWorkbenchScene {
     TodoSettings,
     TodoSettingsTelex,
     TodoSettingsInvalid,
+    NavigationBar,
+    NavigationBarDropdown,
+    NavigationBarFilterTelex,
 }
 
 #[cfg(test)]

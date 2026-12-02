@@ -144,6 +144,14 @@ pub(crate) fn edit_todo_patterns(
     Ok((edited, after))
 }
 
+pub(crate) fn toggle_navigation_bar(source: &str) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let value = (!before.navigation_bar_enabled).to_string();
+    let edited = edit_key(source, "navigationBar.enabled", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

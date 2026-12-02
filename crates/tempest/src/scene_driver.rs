@@ -358,6 +358,10 @@ pub fn start(
                         view.answer_folder_trust(trusted, cx);
                         return false;
                     }
+                    if nav_workbench_trusted(nav_workbench_scene) && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                        return false;
+                    }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene) || nav_scene.is_some() || live_worker_root.is_some(), cx);
                     }
@@ -1416,6 +1420,15 @@ fn nav_workbench_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavWor
         Step::NavWorkbench(kind) => Some(*kind),
         _ => None,
     })
+}
+
+fn nav_workbench_trusted(kind: Option<tempest_ui::state::scenes::NavWorkbenchScene>) -> bool {
+    use tempest_ui::state::scenes::NavWorkbenchScene::*;
+
+    matches!(
+        kind,
+        Some(NavigationBar | NavigationBarDropdown | NavigationBarFilterTelex)
+    )
 }
 
 fn advance_nav_workbench_scene(
@@ -3536,5 +3549,27 @@ mod tests {
             );
             visual.update(|window, _| window.remove_window());
         }
+    }
+
+    #[test]
+    fn navigation_bar_scenes_use_the_project_tree_and_request_trust() {
+        use tempest_ui::state::scenes::{NavWorkbenchScene::*, find};
+
+        for (name, kind) in [
+            ("navigation-bar", NavigationBar),
+            ("navigation-bar-dropdown", NavigationBarDropdown),
+            ("navigation-bar-filter-telex", NavigationBarFilterTelex),
+        ] {
+            let scene = find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+            assert!(nav_workbench_trusted(Some(kind)));
+        }
+        assert!(!nav_workbench_trusted(Some(TodoWindow)));
+        assert!(!nav_workbench_trusted(None));
     }
 }

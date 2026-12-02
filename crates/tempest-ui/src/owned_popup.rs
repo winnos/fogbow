@@ -27,6 +27,7 @@ pub(crate) enum Owned {
     },
     ShowBookmarks(Vec<tempest_bookmarks::Bookmark>),
     BookmarkDescription(tempest_bookmarks::BookmarkId),
+    NavigationBar,
 }
 
 impl Foundation {
@@ -83,6 +84,9 @@ impl Foundation {
             if let Some(Owned::VcsOperations { .. }) = self.owned_popup() {
                 self.sync_vcs_operations();
             }
+            if matches!(self.owned_popup(), Some(Owned::NavigationBar)) {
+                self.sync_navigation_filter();
+            }
             return true;
         }
         match self.owned_popup() {
@@ -101,6 +105,7 @@ impl Foundation {
             Some(Owned::BookmarkDescription(id)) => {
                 self.bookmark_description_key(*id, key, window, cx)
             }
+            Some(Owned::NavigationBar) => self.navigation_bar_key(&event.keystroke, window, cx),
             None => false,
         }
     }
@@ -113,6 +118,7 @@ impl Foundation {
             Some(Owned::LogFilter(_)) => self.sync_log_filter(cx),
             Some(Owned::VcsOperations { .. }) => self.sync_vcs_operations(),
             Some(Owned::BookmarkMnemonic { .. } | Owned::ShowBookmarks(_)) => {}
+            Some(Owned::NavigationBar) => self.sync_navigation_filter(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -146,6 +152,7 @@ impl Foundation {
                 window,
                 cx,
             )),
+            Owned::NavigationBar => Some(self.render_navigation_dropdown(a, window, cx)),
         }
     }
 

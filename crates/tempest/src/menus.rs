@@ -329,6 +329,28 @@ mod tests {
         assert!(menu.items.is_empty());
         assert!(menu.disabled);
     }
+
+    #[test]
+    fn navigation_bar_follows_soft_wrap_and_reflects_its_checkmark() {
+        let view = MENUS.iter().find(|menu| menu.title == "View").unwrap();
+        let keymap = Keymap::default();
+        for checked in [&[][..], &[ActionId::ToggleNavigationBar][..]] {
+            let rows = rows(view.rows, &keymap, &[], checked);
+            let pair = rows.windows(2).find(|pair| {
+                matches!(&pair[0], MenuItem::Action { action, .. } if action.partial_eq(&actions::ToggleSoftWrap))
+            }).unwrap();
+            let MenuItem::Action {
+                action,
+                checked: mark,
+                ..
+            } = &pair[1]
+            else {
+                panic!("expected Navigation Bar after Soft Wrap");
+            };
+            assert!(action.partial_eq(&actions::ToggleNavigationBar));
+            assert_eq!(*mark, !checked.is_empty());
+        }
+    }
 }
 
 #[cfg(test)]

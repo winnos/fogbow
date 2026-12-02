@@ -46,6 +46,11 @@ impl Foundation {
             | NavWorkbenchScene::TodoSettingsInvalid => {
                 self.arrange_todo_settings_scene(kind, window, cx);
             }
+            NavWorkbenchScene::NavigationBar
+            | NavWorkbenchScene::NavigationBarDropdown
+            | NavWorkbenchScene::NavigationBarFilterTelex => {
+                self.arrange_navigation_bar_scene(kind, window, cx);
+            }
         }
     }
 
@@ -100,6 +105,9 @@ impl Foundation {
             NavWorkbenchScene::TodoSettings
             | NavWorkbenchScene::TodoSettingsTelex
             | NavWorkbenchScene::TodoSettingsInvalid => self.todo_settings_scene_ready(kind),
+            NavWorkbenchScene::NavigationBar
+            | NavWorkbenchScene::NavigationBarDropdown
+            | NavWorkbenchScene::NavigationBarFilterTelex => self.navigation_bar_scene_ready(kind),
         }
     }
 
@@ -399,5 +407,86 @@ impl Foundation {
                 }
                 _ => false,
             }
+    }
+}
+
+impl Foundation {
+    fn arrange_navigation_bar_scene(
+        &mut self,
+        kind: NavWorkbenchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::navigation_bar::Target;
+
+        let Some(path) = self
+            .project_root
+            .as_ref()
+            .map(|root| root.join(BOOKMARKS_FILE))
+        else {
+            return;
+        };
+        if !self.settings.navigation_bar_enabled {
+            self.settings.navigation_bar_enabled = true;
+            cx.notify();
+        }
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+        else {
+            self.open_document(path, cx);
+            return;
+        };
+        let Some(buffer) = &doc.buffer else { return };
+        let caret = buffer.line_to_byte(6);
+        if doc.selections.selections[0].head != caret {
+            self.focus_editor(window, cx);
+            self.select_at(caret, false, false, cx);
+            self.hold_scene_caret(cx);
+            return;
+        }
+        if kind == NavWorkbenchScene::NavigationBar
+            || !self.navigation_bar_scene_ready(NavWorkbenchScene::NavigationBar)
+        {
+            return;
+        }
+        if !matches!(self.owned_popup(), Some(Owned::NavigationBar))
+            && let Some(file) = self
+                .navigation_crumbs()
+                .iter()
+                .position(|crumb| matches!(crumb.target, Target::File(_)))
+        {
+            self.open_navigation_crumb(file, window, cx);
+        }
+        if kind == NavWorkbenchScene::NavigationBarFilterTelex
+            && self.navigation_dropdown_ready()
+            && self.input_composition().is_none()
+        {
+            self.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+            self.sync_navigation_filter();
+        }
+        self.hold_scene_caret(cx);
+    }
+
+    fn navigation_bar_scene_ready(&self, kind: NavWorkbenchScene) -> bool {
+        use crate::state::navigation_bar::Target;
+        self.settings.navigation_bar_enabled
+            && self.documents_ready()
+            && self.active_syntax_ready()
+            && self.language_server_settled()
+            && self.bookmarks_gutter_document().is_some_and(|doc| {
+                self.active_outline()
+                    .1
+                    .is_some_and(|outline| outline.version == doc.version)
+            })
+            && self.navigation_crumbs().last().is_some_and(|crumb| {
+                matches!(crumb.target, Target::Symbol { .. }) && crumb.label == "greeting"
+            })
+            && (kind == NavWorkbenchScene::NavigationBar || self.navigation_dropdown_ready())
+            && (kind != NavWorkbenchScene::NavigationBarFilterTelex
+                || self
+                    .input_composition()
+                    .is_some_and(|mark| mark.text == "tiếng"))
     }
 }

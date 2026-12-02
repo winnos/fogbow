@@ -506,3 +506,7 @@ mod bookmarks_window_tests;
 mod todo_window;
 #[cfg(test)]
 mod todo_window_tests;
+
+mod navigation_bar;
+#[cfg(test)]
+mod navigation_bar_tests;
