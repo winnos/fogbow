@@ -360,3 +360,111 @@ pub(crate) fn record_picker_drag_paint(version: u64) {
         }
     });
 }
+
+pub const TAILWIND_ROWS: usize = 20_000;
+
+impl Foundation {
+    pub fn prepare_perf_tailwind_completion(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_color_picker(false, window, cx);
+        self.focus_editor(window, cx);
+        self.web_lsp.seeded_features = true;
+        self.close_completion();
+        let start = self.documents.active().unwrap().selections.selections[0].head;
+        self.edit(
+            tempest_text::EditCommand::Insert("bg-"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+        let version = self.documents.active().unwrap().version;
+        let answer = crate::web_completion::tailwind_scene_answer(
+            version,
+            (0..TAILWIND_ROWS).map(|row| {
+                (
+                    format!("bg-demo-{row:05}"),
+                    [[239, 68, 68], [56, 189, 248], [52, 211, 153]][row % 3],
+                )
+            }),
+        );
+        self.seed_tailwind_completion(answer, None, start, cx);
+    }
+
+    pub(crate) fn tailwind_completion_scroll_paint(
+        &self,
+        count: usize,
+    ) -> Option<impl gpui::IntoElement + use<>> {
+        use gpui::Styled;
+        if count != TAILWIND_ROWS
+            || !measurement::record(|m| m.web.as_ref().is_some_and(|web| web.scrolling_tailwind))
+                .unwrap_or(false)
+        {
+            return None;
+        }
+        let scroll = self.completion_ui.scroll.clone();
+        Some(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let offset = f32::from(scroll.0.borrow().base_handle.offset().y);
+                    measurement::record(|m| {
+                        if let Some(web) = &mut m.web {
+                            web.pending_tailwind_scroll = Some((measurement::now(), offset));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
+pub async fn measure_tailwind_scroll(
+    view: &gpui::Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Result<(), &'static str> {
+    use std::time::{Duration, Instant};
+    measurement::record(|m| m.web.as_mut().unwrap().scrolling_tailwind = true);
+    cx.update(|window, _| scroll_tailwind_frame(window, view.clone(), 1))
+        .map_err(|_| "web perf window closed")?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !tailwind_scroll_complete() {
+        if Instant::now() >= deadline {
+            return Err("fewer than 300 submitted Tailwind completion scroll frames");
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    measurement::record(|m| m.web.as_mut().unwrap().scrolling_tailwind = false);
+    Ok(())
+}
+
+fn tailwind_scroll_complete() -> bool {
+    measurement::record(|m| {
+        m.web
+            .as_ref()
+            .is_some_and(|web| web.tailwind_completion_scroll_frames.len() >= SCROLL_SAMPLES)
+    })
+    .unwrap_or(false)
+}
+
+fn scroll_tailwind_frame(window: &mut gpui::Window, view: gpui::Entity<Foundation>, step: usize) {
+    window.on_next_frame(move |window, cx| {
+        measurement::collect(cx);
+        if !window.is_window_active() || tailwind_scroll_complete() {
+            return;
+        }
+        view.update(cx, |view, cx| {
+            view.completion_ui
+                .scroll
+                .scroll_to_item_strict((step * 37) % TAILWIND_ROWS, gpui::ScrollStrategy::Top);
+            cx.notify();
+        });
+        scroll_tailwind_frame(window, view, step + 1);
+        window.refresh();
+    });
+}

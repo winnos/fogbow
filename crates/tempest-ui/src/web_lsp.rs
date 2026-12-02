@@ -22,6 +22,7 @@ pub(crate) struct Host {
     pub(crate) widget: crate::web_status::Widget,
     pub(crate) scene_status: Option<(ServerKind, State)>,
     pub(crate) seeded_features: bool,
+    pub(crate) tailwind: crate::tailwind::Detection,
 }
 
 struct WebSession {
@@ -81,24 +82,40 @@ fn remove_diagnostics(doc: &mut Document, server: ServerId) {
 
 impl Foundation {
     pub(crate) fn sync_web_language_servers(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        self.sync_tailwind_detection(cx);
         if self.web_language_restart_running() || self.project_switch_waiting {
             return;
         }
         let Some(root) = &self.project_root else {
             return;
         };
+        let canonical_root = self.canonical_file_operation_root.as_deref();
+        let tailwind = self.web_lsp.sessions.contains_key(&ServerKind::Tailwind);
+        let eligible = |doc: &Document, kind| {
+            if kind == ServerKind::Tailwind {
+                (trusted
+                    && doc.key().is_some_and(|key| {
+                        canonical_root.is_some_and(|root| key.path().starts_with(root))
+                    }))
+                .then(|| crate::state::tailwind::language(&doc.path))
+                .flatten()
+            } else {
+                primary(&doc.path)
+                    .filter(|(primary, _)| *primary == kind)
+                    .map(|(_, language)| language)
+            }
+        };
         for (&kind, web) in &mut self.web_lsp.sessions {
             web.attached.retain(|&id, key| {
                 if let Some(doc) = self.documents.get_mut(id) {
                     if doc.web_edits.is_some()
                         && doc.key() == Some(key)
-                        && primary(&doc.path).is_some_and(|(primary, _)| primary == kind)
+                        && eligible(doc, kind).is_some()
                         && doc.mode.language_features_enabled()
                         && doc.valid_utf8
                     {
                         return true;
                     }
-                    doc.web_edits = None;
                     if let Some(server) = web.status.server {
                         remove_diagnostics(doc, server);
                     }
@@ -111,48 +128,117 @@ impl Foundation {
         }
 
         for doc in &mut self.documents.tabs {
-            let Some((kind, language)) = primary(&doc.path) else {
-                continue;
-            };
             let Some(key) = doc.key().cloned() else {
+                doc.web_edits = None;
                 continue;
             };
-            if let Some(web) = self.web_lsp.sessions.get(&kind)
-                && web.attached.contains_key(&doc.id)
-            {
-                if !self.rename.holds(doc.id)
-                    && let Some(pending) = &mut doc.web_edits
-                    && !pending.is_empty()
-                {
-                    web.session.send(Command::Change {
-                        key,
-                        records: std::mem::take(pending),
-                        version: doc.version,
-                    });
-                }
+            if !doc.mode.language_features_enabled() || !doc.valid_utf8 || doc.buffer.is_none() {
+                doc.web_edits = None;
                 continue;
             }
-            let Some(buffer) = doc.server_snapshot() else {
-                continue;
-            };
-            let web = self.web_lsp.sessions.entry(kind).or_insert_with(|| {
-                WebSession::start(
-                    kind,
-                    root.clone(),
-                    trusted,
-                    self.lsp_environment.clone(),
-                    cx,
-                )
-            });
-            web.session.send(Command::Open {
-                key: key.clone(),
-                language: language.into(),
-                buffer,
-                version: doc.version,
-            });
-            web.attached.insert(doc.id, key);
-            doc.web_edits = Some(Vec::new());
+            let kinds = primary(&doc.path)
+                .map(|(kind, _)| kind)
+                .into_iter()
+                .chain(tailwind.then_some(ServerKind::Tailwind));
+            let mut attached = false;
+            for kind in kinds {
+                let Some(language) = eligible(doc, kind) else {
+                    continue;
+                };
+                let web = self.web_lsp.sessions.entry(kind).or_insert_with(|| {
+                    WebSession::start(
+                        kind,
+                        root.clone(),
+                        trusted,
+                        self.lsp_environment.clone(),
+                        cx,
+                    )
+                });
+                if web.attached.contains_key(&doc.id) {
+                    if !self.rename.holds(doc.id)
+                        && let Some(pending) = &doc.web_edits
+                        && !pending.is_empty()
+                    {
+                        web.session.send(Command::Change {
+                            key: key.clone(),
+                            records: pending.clone(),
+                            version: doc.version,
+                        });
+                    }
+                } else if !self.rename.holds(doc.id)
+                    && let Some(buffer) = doc.server_snapshot()
+                {
+                    web.session.send(Command::Open {
+                        key: key.clone(),
+                        language: language.into(),
+                        buffer,
+                        version: doc.version,
+                    });
+                    web.attached.insert(doc.id, key.clone());
+                }
+                attached = true;
+            }
+            if attached {
+                if !self.rename.holds(doc.id) {
+                    doc.web_edits.get_or_insert_with(Vec::new).clear();
+                }
+            } else {
+                doc.web_edits = None;
+            }
         }
+    }
+
+    pub(crate) fn start_detected_tailwind(&mut self, cx: &mut Context<Self>) {
+        let kind = ServerKind::Tailwind;
+        if !self.web_lsp.tailwind.detected
+            || self.server_trust() != Some(true)
+            || self.power_save()
+            || self.web_language_restart_running()
+        {
+            return;
+        }
+        if let Some(root) = self.project_root.clone() {
+            self.web_lsp.sessions.entry(kind).or_insert_with(|| {
+                WebSession::start(kind, root, true, self.lsp_environment.clone(), cx)
+            });
+        }
+    }
+
+    pub(crate) fn notify_tailwind_watched_files(&self, changes: Vec<serde_json::Value>) {
+        if let Some(tailwind) = self.web_lsp.sessions.get(&ServerKind::Tailwind) {
+            tailwind.session.send(Command::WatchedFiles(changes));
+        }
+    }
+
+    pub(crate) fn retire_web_language_server(&mut self, kind: ServerKind, cx: &mut Context<Self>) {
+        let Some(web) = self.web_lsp.sessions.remove(&kind) else {
+            return;
+        };
+        self.web_lsp.restarting.push(kind);
+        if let Some(server) = web.status.server {
+            for doc in &mut self.documents.tabs {
+                remove_diagnostics(doc, server);
+            }
+        }
+        self.close_completion();
+        self.stop_hover_documentation();
+        drop(web.events);
+        let exit = crate::project_switch::track_shutdown(web.session, cx);
+        self.sync_problems_window();
+        cx.spawn(async move |this, cx| {
+            exit.await;
+            let _ = this.update(cx, |this, cx| {
+                this.web_lsp.restarting.retain(|entry| *entry != kind);
+                if this.pending_project.is_none()
+                    && !this.project_switch_waiting
+                    && !this.quit_started
+                {
+                    this.sync_language_server(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn receive_web_language_event(
@@ -161,6 +247,24 @@ impl Foundation {
         event: Event,
         cx: &mut Context<Self>,
     ) {
+        if kind == ServerKind::Tailwind
+            && matches!(&event, Event::State { .. })
+            && self
+                .documents
+                .active()
+                .is_some_and(|doc| crate::state::tailwind::language(&doc.path).is_some())
+        {
+            if !matches!(
+                &event,
+                Event::State {
+                    state: State::Ready { .. },
+                    ..
+                }
+            ) {
+                self.close_completion();
+            }
+            self.stop_hover_documentation();
+        }
         let Some(web) = self.web_lsp.sessions.get_mut(&kind) else {
             return;
         };
@@ -318,8 +422,24 @@ impl Foundation {
         &DocumentKey,
         ServerId,
     )> {
+        let (kind, _) = primary(&self.documents.get(id)?.path)?;
+        self.web_document_server_for(id, kind)
+    }
+
+    pub(crate) fn web_document_server_for(
+        &self,
+        id: DocumentId,
+        kind: ServerKind,
+    ) -> Option<(
+        &Session,
+        &tempest_lsp::lifecycle::Connection,
+        &DocumentKey,
+        ServerId,
+    )> {
+        if kind == ServerKind::Tailwind && self.server_trust() != Some(true) {
+            return None;
+        }
         let doc = self.documents.get(id)?;
-        let (kind, _) = primary(&doc.path)?;
         let web = self.web_lsp.sessions.get(&kind)?;
         let key = doc
             .key()
@@ -341,14 +461,12 @@ impl Foundation {
         &self,
         context: &mut crate::state::actions::ActionContext,
     ) {
-        if let Some((_, connection, _, _)) = self
-            .documents
-            .active
-            .and_then(|id| self.web_document_server(id))
-        {
-            context.can_web_complete =
-                !context.symbol_rename_active && connection.capabilities.completion.is_some();
-            context.can_web_hover = connection.capabilities.hover;
+        if let Some(id) = self.documents.active {
+            context.can_web_complete = !context.symbol_rename_active
+                && (self.web_document_server(id).is_some()
+                    || self.tailwind_document_server(id).is_some())
+                && self.completion_options(id).is_some();
+            context.can_web_hover = self.web_hover_available(id);
         }
     }
 
@@ -356,7 +474,9 @@ impl Foundation {
         if self.web_lsp.seeded_features {
             return Some((0, SCENE_GENERATION));
         }
-        let (_, connection, _, server) = self.web_document_server(id)?;
+        let (_, connection, _, server) = self
+            .web_document_server(id)
+            .or_else(|| self.tailwind_document_server(id))?;
         Some((server.0, connection.generation))
     }
 }

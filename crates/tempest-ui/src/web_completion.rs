@@ -2,14 +2,56 @@
 use crate::{
     foundation::Foundation,
     state::{
-        completion::List,
+        completion::{List, WebOrigin},
         documents::{Document, DocumentId},
-        lsp::Session,
+        lsp::{Answer, Command, ItemPayload, Query, Session},
         web_lsp::primary,
     },
 };
-use tempest_lsp::{capabilities::CompletionOptions, lifecycle::ServerId};
+use tempest_lsp::{
+    capabilities::CompletionOptions, completion::Trigger, hover::MarkupKind, lifecycle::Connection,
+    rpc::Error,
+};
 use tempest_project::DocumentKey;
+use tokio::sync::oneshot;
+
+type Incoming = oneshot::Receiver<Result<Answer, Error>>;
+
+pub(crate) fn tailwind_trigger_only(ch: char) -> bool {
+    matches!(ch, ' ' | '-' | ':' | '/' | '!' | '[' | ']' | '(')
+}
+
+pub(crate) fn completion_swatch(item: &ItemPayload) -> Option<tempest_syntax::color::Rgba> {
+    let doc = item.documentation.as_ref()?;
+    (item.kind == 16 && doc.kind == MarkupKind::PlainText && doc.text.starts_with("#"))
+        .then(|| tempest_syntax::color::parse(&doc.text))
+        .flatten()
+}
+
+pub(crate) struct Target<'a> {
+    session: &'a Session,
+    connection: &'a Connection,
+    key: Option<&'a DocumentKey>,
+    pub(crate) origin: Option<WebOrigin>,
+}
+
+impl Target<'_> {
+    pub(crate) fn send(&self, version: u64, query: Query) -> Incoming {
+        let (reply, incoming) = oneshot::channel();
+        self.session.send(Command::Request {
+            key: self.key.cloned(),
+            version,
+            generation: self.connection.generation,
+            query,
+            reply,
+        });
+        incoming
+    }
+
+    fn completion(&self) -> Option<&CompletionOptions> {
+        self.connection.capabilities.completion.as_ref()
+    }
+}
 
 impl Foundation {
     pub(crate) fn web_completion_available(&self, doc: &Document) -> bool {
@@ -21,60 +63,113 @@ impl Foundation {
     }
 
     pub(crate) fn completion_options(&self, id: DocumentId) -> Option<&CompletionOptions> {
-        if primary(&self.documents.get(id)?.path).is_some() {
-            return self
-                .web_document_server(id)?
-                .1
-                .capabilities
-                .completion
-                .as_ref();
-        }
-        self.lsp_status
-            .connection
-            .as_ref()?
-            .capabilities
-            .completion
-            .as_ref()
+        self.primary_completion_target(id)
+            .and_then(|target| target.connection.capabilities.completion.as_ref())
+            .or_else(|| {
+                self.tailwind_document_server(id)?
+                    .1
+                    .capabilities
+                    .completion
+                    .as_ref()
+            })
     }
 
-    pub(crate) fn completion_can_resolve(&self, id: DocumentId, list: &List) -> bool {
-        if let Some(origin) = list.web_origin {
-            return self
-                .web_document_server(id)
-                .is_some_and(|(_, connection, _, server)| {
-                    server == origin
-                        && connection.generation == list.ticket.generation
-                        && connection
-                            .capabilities
-                            .completion
-                            .as_ref()
-                            .is_some_and(|options| options.resolve)
-                });
+    pub(crate) fn completion_can_resolve(&self, id: DocumentId, list: &List, item: u32) -> bool {
+        self.completion_target(id, list.origin_at(item))
+            .is_some_and(|target| target.completion().is_some_and(|options| options.resolve))
+    }
+
+    fn primary_completion_target(&self, id: DocumentId) -> Option<Target<'_>> {
+        if primary(&self.documents.get(id)?.path).is_some() {
+            let (session, connection, key, server) = self.web_document_server(id)?;
+            return Some(Target {
+                session,
+                connection,
+                key: Some(key),
+                origin: Some((server, connection.generation)),
+            });
         }
-        self.documents
-            .get(id)
-            .is_some_and(|doc| primary(&doc.path).is_none())
-            && self
-                .completion_options(id)
-                .is_some_and(|options| options.resolve)
+        Some(Target {
+            session: self.lsp_session.as_ref()?,
+            connection: self.lsp_status.connection.as_ref()?,
+            key: Some(self.lsp_attached.get(&id)?),
+            origin: None,
+        })
+    }
+
+    fn tailwind_completion_target(&self, id: DocumentId) -> Option<Target<'_>> {
+        let (session, connection, key, server) = self.tailwind_document_server(id)?;
+        Some(Target {
+            session,
+            connection,
+            key: Some(key),
+            origin: Some((server, connection.generation)),
+        })
     }
 
     pub(crate) fn completion_target(
         &self,
         id: DocumentId,
-        origin: Option<ServerId>,
-    ) -> Option<(&Session, Option<DocumentKey>, Option<ServerId>)> {
-        if primary(&self.documents.get(id)?.path).is_some() {
-            let (session, _, key, server) = self.web_document_server(id)?;
-            return origin
-                .is_none_or(|origin| origin == server)
-                .then(|| (session, Some(key.clone()), Some(server)));
-        }
-        origin.is_none().then_some((
-            self.lsp_session.as_ref()?,
-            self.lsp_attached.get(&id).cloned(),
-            None,
+        origin: Option<WebOrigin>,
+    ) -> Option<Target<'_>> {
+        self.primary_completion_target(id)
+            .filter(|target| target.origin == origin)
+            .or_else(|| {
+                self.tailwind_completion_target(id)
+                    .filter(|target| target.origin == origin)
+            })
+    }
+
+    pub(crate) fn tailwind_context(&self, doc: &Document, byte: usize) -> Option<bool> {
+        self.tailwind_document_server(doc.id)?;
+        let language = crate::state::tailwind::language(&doc.path)?;
+        Some(tempest_syntax::structure::tailwind_trigger_context(
+            doc.syntax.tree(doc.version)?,
+            byte,
+            matches!(language, "css" | "less" | "scss"),
         ))
+    }
+
+    pub(crate) fn completion_has_trigger(&self, id: DocumentId, ch: char) -> bool {
+        self.completion_targets(id)
+            .into_iter()
+            .flatten()
+            .any(|target| {
+                target
+                    .completion()
+                    .is_some_and(|options| options.trigger.contains(&ch))
+            })
+    }
+
+    fn completion_targets(&self, id: DocumentId) -> [Option<Target<'_>>; 2] {
+        [
+            self.primary_completion_target(id),
+            self.tailwind_completion_target(id),
+        ]
+    }
+
+    pub(crate) fn completion_routes(
+        &self,
+        id: DocumentId,
+        trigger: Trigger,
+        tailwind_context: bool,
+    ) -> [Option<Target<'_>>; 2] {
+        let [primary, tailwind] = self.completion_targets(id);
+        let supports = |target: &Target, ch| {
+            target
+                .completion()
+                .is_some_and(|options| options.trigger.contains(&ch))
+        };
+        if let Trigger::Character(ch) = trigger {
+            let tailwind = tailwind.filter(|target| supports(target, ch));
+            let primary = primary.filter(|target| {
+                supports(target, ch) && !(tailwind.is_some() && tailwind_trigger_only(ch))
+            });
+            let tailwind = tailwind.filter(|_| tailwind_context || primary.is_some());
+            [primary, tailwind]
+        } else {
+            [primary, tailwind].map(|target| target.filter(|target| target.completion().is_some()))
+        }
     }
 }
 
@@ -117,4 +212,21 @@ pub(crate) fn scene_answer(
         incomplete: false,
         truncated: false,
     }
+}
+
+pub(crate) fn tailwind_scene_answer(
+    version: u64,
+    colors: impl IntoIterator<Item = (String, [u8; 3])>,
+) -> crate::state::lsp::CompletionAnswer {
+    use tempest_lsp::hover::Markup;
+    let mut answer = scene_answer(version, &[], 16);
+    for (label, [r, g, b]) in colors {
+        let mut item = scene_answer(version, &[&label], 16).items.pop().unwrap();
+        item.payload.documentation = Some(Markup {
+            kind: MarkupKind::PlainText,
+            text: format!("#{r:02x}{g:02x}{b:02x}"),
+        });
+        answer.items.push(item);
+    }
+    answer
 }

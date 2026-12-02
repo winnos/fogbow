@@ -360,7 +360,10 @@ impl Foundation {
             self.json_schema_for(key.document)?;
             return Some(key.current(self.lsp_epoch, Some(JSON_GENERATION)));
         }
-        if crate::state::web_lsp::primary(&doc.path).is_some() {
+        if crate::state::web_lsp::primary(&doc.path).is_some()
+            || (self.lsp_status.connection.is_none()
+                && self.tailwind_document_server(doc.id).is_some())
+        {
             let (server, generation) = self.web_feature_identity(doc.id)?;
             return Some(key.current(server, Some(generation)));
         }
@@ -503,6 +506,7 @@ impl Foundation {
             .documents
             .get(key.document)
             .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some())
+            || self.web_hover_available(key.document)
         {
             if self.hover_documentation.requested.as_ref() != Some(&key)
                 && self.web_hover_available(key.document)
@@ -594,48 +598,16 @@ impl Foundation {
             }
             return;
         }
-        if self
-            .documents
-            .get(key.document)
-            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some())
-        {
-            if let Some(incoming) = self.request_web_hover(&key) {
-                let ticket = self.hover_documentation.slot.begin(&current);
-                self.await_hover_answer(
-                    key,
-                    ticket,
-                    async move { hover_answer(incoming.await, invoked) },
-                    cx,
-                );
-            }
-            return;
+        let routes = self.hover_routes(&key);
+        if routes.iter().any(Option::is_some) {
+            let ticket = self.hover_documentation.slot.begin(&current);
+            self.await_hover_answer(
+                key,
+                ticket,
+                crate::web_hover::merge_hover(routes, invoked),
+                cx,
+            );
         }
-        let Some(connection) = &self.lsp_status.connection else {
-            return;
-        };
-        let Some(session) = &self.lsp_session else {
-            return;
-        };
-        let Some(document_key) = self.lsp_attached.get(&key.document).cloned() else {
-            return;
-        };
-        let ticket = self.hover_documentation.slot.begin(&current);
-        let (reply, incoming) = tokio::sync::oneshot::channel();
-        session.send(Command::Request {
-            key: Some(document_key),
-            version: key.version,
-            generation: connection.generation,
-            query: Query::Hover {
-                byte: key.range.start,
-            },
-            reply,
-        });
-        self.await_hover_answer(
-            key,
-            ticket,
-            async move { hover_answer(incoming.await, invoked) },
-            cx,
-        );
     }
 
     pub(crate) fn await_hover_answer(

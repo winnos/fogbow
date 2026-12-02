@@ -58,6 +58,15 @@ impl ProjectWatcher {
     /// batch after registration. Dropping the watcher requests stop.
     pub fn new(
         root: &Path,
+        on_event: impl FnMut(Result<ProjectEvent, WatchError>) + Send + 'static,
+    ) -> Result<Self, WatchError> {
+        Self::with_local_input(root, None, on_event)
+    }
+
+    /// Also report one exact project-relative input omitted by the normal listing.
+    pub fn with_local_input(
+        root: &Path,
+        input: Option<&'static str>,
         mut on_event: impl FnMut(Result<ProjectEvent, WatchError>) + Send + 'static,
     ) -> Result<Self, WatchError> {
         let root = root.to_owned();
@@ -89,7 +98,15 @@ impl ProjectWatcher {
                 match setup {
                     Ok((root, _watcher, matcher, startup)) => {
                         publish(Ok(ProjectEvent::Changes(Vec::new())));
-                        receive(&root, matcher, receiver, &worker_stopped, startup, publish);
+                        receive(
+                            &root,
+                            matcher,
+                            receiver,
+                            &worker_stopped,
+                            startup,
+                            input,
+                            publish,
+                        );
                     }
                     Err(error) => publish(Err(error)),
                 }
@@ -111,9 +128,11 @@ fn receive(
     receiver: Receiver<Message>,
     stopped: &AtomicBool,
     startup: Startup,
+    input: Option<&str>,
     mut publish: impl FnMut(notify::Result<ProjectEvent>),
 ) {
     let mut batch = Batch::default();
+    let mut input_changed = false;
     let mut deadline: Option<Instant> = None;
     let mut batch_started: Option<Instant> = None;
     while !stopped.load(Ordering::Relaxed) {
@@ -126,7 +145,9 @@ fn receive(
         match message {
             Ok(Message::Event(Ok(mut event))) => {
                 filter_startup_replays(&mut event, &startup);
-                if batch.add(root, &matcher, event) {
+                let changed = input.is_some_and(|input| local_input_changed(root, input, &event));
+                input_changed |= changed;
+                if batch.add(root, &matcher, event) || changed {
                     let now = Instant::now();
                     let started = *batch_started.get_or_insert(now);
                     deadline = Some((now + DEBOUNCE).min(started + MAX_LATENCY));
@@ -136,10 +157,49 @@ fn receive(
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
                 std::mem::take(&mut batch).flush(root, &mut matcher, &mut publish);
+                if std::mem::take(&mut input_changed)
+                    && let Some(input) = input
+                {
+                    let kind = if root.join(input).is_file() {
+                        ChangeKind::Changed
+                    } else {
+                        ChangeKind::Removed
+                    };
+                    publish(Ok(ProjectEvent::Changes(vec![ProjectChange {
+                        path: input.into(),
+                        kind,
+                    }])));
+                }
                 deadline = None;
                 batch_started = None;
             }
         }
+    }
+}
+
+fn local_input_changed(root: &Path, input: &str, event: &Event) -> bool {
+    !matches!(event.kind, EventKind::Access(_))
+        && event.paths.iter().any(|path| {
+            path.strip_prefix(root).is_ok_and(|path| {
+                !path.as_os_str().is_empty() && Path::new(input).starts_with(path)
+            })
+        })
+}
+
+#[test]
+fn a_local_input_reacts_to_its_path_and_ancestors_only() {
+    let root = Path::new("/project");
+    let input = "node_modules/.bin/tool";
+    for (path, expected) in [
+        ("node_modules/.bin/tool", true),
+        ("node_modules/.bin", true),
+        ("node_modules", true),
+        ("node_modules/.bin/other", false),
+        ("src/index.html", false),
+        ("", false),
+    ] {
+        let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join(path));
+        assert_eq!(local_input_changed(root, input, &event), expected, "{path}");
     }
 }
 
@@ -614,6 +674,7 @@ mod tests {
                     receiver,
                     &AtomicBool::new(false),
                     startup,
+                    None,
                     |event| publish.send(event).unwrap(),
                 );
             });
@@ -646,6 +707,7 @@ mod tests {
                     receiver,
                     &AtomicBool::new(false),
                     startup,
+                    None,
                     |event| publish.send(event).unwrap(),
                 );
             });
@@ -909,6 +971,7 @@ mod tests {
             receiver,
             &stopped,
             Startup::registered(root, Instant::now(), SystemTime::now()),
+            None,
             |event| {
                 panic!("unexpected callback after drop: {event:?}");
             },
@@ -936,6 +999,7 @@ mod tests {
                     receiver,
                     &AtomicBool::new(false),
                     startup,
+                    None,
                     |event| publish.send(event.unwrap()).unwrap(),
                 );
             });

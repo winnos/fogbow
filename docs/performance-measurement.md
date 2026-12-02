@@ -1780,9 +1780,21 @@ If either result exceeds its matching approved editor target of 10 ms,
 propose a dedicated swatch target. The approved targets remain in
 `scripts/perf-targets.txt`.
 
-The final phase drags the hue control for 300 submitted frames. Each sampled
+The picker phase drags the hue control for 300 submitted frames. Each sampled
 frame paints the updated picker after one live document edit.
 
 | Reading | Measurement | Status |
 |---|---|---|
 | `web_picker_drag_frame_p95` | Draw start to submission during live hue dragging, nearest-rank p95 | Informational |
+
+The Tailwind phase opens the regular completion popup with 20,000 seeded
+colour items. It measures 100 editor keystrokes that filter those items and
+300 submitted frames that move the virtual list.
+
+| Reading | Measurement | Status |
+|---|---|---|
+| `web_tailwind_completion_filter_p95` | Keystroke to submitted filtered list for a new query revision, nearest-rank p95 | Informational |
+| `web_tailwind_completion_scroll_frame_p95` | Draw start to submission for frames with changed list offset, nearest-rank p95 | Informational |
+
+If filter p95 exceeds the existing 50 ms completion target, propose a
+dedicated Tailwind target.

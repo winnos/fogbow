@@ -182,6 +182,9 @@ impl Foundation {
             set_menu_power_save(on, cx);
             self.set_file_watchers_paused(on);
             self.sync_analysis(cx);
+            if !on {
+                self.sync_language_server(cx);
+            }
             cx.notify();
         }
     }

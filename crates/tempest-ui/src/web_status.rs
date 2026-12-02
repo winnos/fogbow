@@ -62,7 +62,11 @@ impl Foundation {
     pub(crate) fn active_web_server_kind(&self) -> Option<ServerKind> {
         self.project_root.as_ref()?;
         let doc = self.documents.active()?;
-        primary(&doc.path).map(|(kind, _)| kind)
+        primary(&doc.path).map(|(kind, _)| kind).or_else(|| {
+            (self.web_server_state(ServerKind::Tailwind).is_some()
+                && crate::state::tailwind::language(&doc.path).is_some())
+            .then_some(ServerKind::Tailwind)
+        })
     }
 
     pub(crate) fn web_server_status_label(&self) -> Option<String> {
@@ -134,14 +138,23 @@ impl Foundation {
         } else {
             server_detail(state)
         };
-        let mut rows = if let Some(reason) = detail.strip_suffix(&format!(". Run `{INSTALL_HINT}`"))
-        {
+        let mut rows = if kind == ServerKind::Tailwind {
+            vec![info_row(format!("{} · {detail}", server_name(kind)))]
+        } else if let Some(reason) = detail.strip_suffix(&format!(". Run `{INSTALL_HINT}`")) {
             vec![info_row(reason.into()), info_row(INSTALL_HINT.into())]
         } else if matches!(state, Some(State::NotFound(_) | State::Stopped(_))) {
             vec![info_row(detail.into())]
         } else {
             vec![info_row(format!("{} · {detail}", server_name(kind)))]
         };
+        if kind != ServerKind::Tailwind
+            && let Some(state) = self.web_server_state(ServerKind::Tailwind)
+        {
+            rows.push(info_row(format!(
+                "Tailwind CSS · {}",
+                server_detail(Some(state))
+            )));
+        }
         rows.extend([
             Row::separator(),
             Row::action(ActionId::RestartWebLanguageServers, &context, true),

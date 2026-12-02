@@ -575,3 +575,20 @@ String edits preserve the surrounding quotes.
 
 Press Enter or click outside to keep the changes. Press Escape to restore the
 original text. One Undo restores the literal after a committed session.
+
+### Tailwind CSS
+
+Install `@tailwindcss/language-server` in the project and trust the folder.
+Tempest detects a v3 `tailwind.config.*` in the root or in a package that
+declares `tailwindcss`. It also detects a v4 `@import "tailwindcss"` near the
+start of an indexed CSS file. Changes to these inputs are checked again on
+resume when Power Save Mode is on.
+
+Tailwind suggestions appear before the primary language server's suggestions
+in HTML, CSS-family and JavaScript or TypeScript files, including JSX and TSX.
+Colour suggestions include a preview square when the server supplies hex
+documentation. Hover shows the generated CSS and Problems lists Tailwind's
+own diagnostics, including conflicts between `@apply` utilities.
+
+Open the Web Language Servers status menu to see the Tailwind connection
+state and restart the web language servers.

@@ -123,8 +123,24 @@ fn web_completion_and_hover_scenes_paint_in_both_themes(cx: &mut TestAppContext)
             (WebScene::CssCompletion, "completion-popup"),
             (WebScene::HtmlCompletion, "completion-popup"),
             (WebScene::CssHover, "hover-documentation"),
+            (WebScene::TailwindCompletion, "completion-swatch-0"),
+            (WebScene::TailwindHover, "hover-documentation"),
+            (
+                WebScene::TailwindApplyDiagnostic,
+                "problems-detail-tailwindcss · cssConflict",
+            ),
         ] {
-            let mut work = Workbench::new(&root, cx);
+            let fixture = if matches!(
+                scene,
+                WebScene::TailwindCompletion
+                    | WebScene::TailwindHover
+                    | WebScene::TailwindApplyDiagnostic
+            ) {
+                root.with_file_name("tailwind-v4")
+            } else {
+                root.clone()
+            };
+            let mut work = Workbench::new(&fixture, cx);
             work.visual.update(|window, cx| {
                 window.activate_window();
                 cx.set_global(ThemeAdapter::new(appearance));

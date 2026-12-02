@@ -498,3 +498,7 @@ mod color_swatches_tests;
 mod color_picker;
 #[cfg(test)]
 mod color_picker_tests;
+
+mod tailwind;
+#[cfg(test)]
+mod tailwind_tests;

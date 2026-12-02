@@ -10,7 +10,7 @@ use crate::{
             ResolvedAnswer,
         },
         json::{JSON_GENERATION, SchemaQuery},
-        lsp::{Additional, Answer, Command, Query},
+        lsp::{Additional, Answer, Query},
         requests::{Current, Ticket},
     },
 };
@@ -477,7 +477,8 @@ impl Foundation {
                 && self.json_schema_for(doc.id).is_some();
         }
         if let Some(doc) = self.documents.active()
-            && crate::state::web_lsp::primary(&doc.path).is_some()
+            && (crate::state::web_lsp::primary(&doc.path).is_some()
+                || self.tailwind_document_server(doc.id).is_some())
         {
             return self.web_completion_available(doc);
         }
@@ -556,10 +557,9 @@ impl Foundation {
         }
         let id = current.document.unwrap();
         let json = self.json_dialect_for(id).is_some();
-        let web = self
-            .documents
-            .active()
-            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some());
+        let doc = self.documents.active().unwrap();
+        let web = crate::state::web_lsp::primary(&doc.path).is_some()
+            || self.tailwind_document_server(doc.id).is_some();
         if json {
             if self.json_schema_for(id).is_none() {
                 self.close_completion();
@@ -716,11 +716,19 @@ impl Foundation {
                 return (matches!(note.last, '"' | ':') || (note.last == ' ' && follows_colon()))
                     .then_some(note.last);
             }
-            self.completion_options(id)
-                .filter(|options| options.trigger.contains(&note.last))
-                .map(|_| note.last)
+            self.completion_has_trigger(id, note.last)
+                .then_some(note.last)
         });
         if let Some(ch) = trigger {
+            if !json
+                && self.tailwind_document_server(id).is_some()
+                && self
+                    .tailwind_context(doc, caret.saturating_sub(ch.len_utf8()))
+                    .is_none()
+            {
+                self.documents.get_mut(id).unwrap().completion.note = note;
+                return;
+            }
             self.close_completion();
             if completion_auto {
                 if self.completion_passive() {
@@ -937,8 +945,9 @@ impl Foundation {
             index: row.item,
         };
         let changed = self.completion_ui.selected != Some(identity);
-        let can_resolve = !json && self.completion_can_resolve(current.document.unwrap(), list);
-        let inline = json || (list.web_origin.is_some() && !can_resolve);
+        let can_resolve =
+            !json && self.completion_can_resolve(current.document.unwrap(), list, identity.index);
+        let inline = json || (list.origin_at(identity.index).is_some() && !can_resolve);
         let documentation = if inline && changed {
             list.payload[identity.index as usize].documentation.clone()
         } else {
@@ -1015,7 +1024,7 @@ impl Foundation {
         let id = current.document.unwrap();
         let doc = self.documents.get_mut(id).unwrap();
         let list = doc.completion.showing.as_mut().unwrap();
-        let origin = list.web_origin;
+        let origin = list.origin_at(identity.index);
         let raw = list.payload[identity.index as usize].raw.clone();
         let main = match &list.ranges[identity.index as usize].main {
             MainEdit::Range(range) => doc.completion.log.map(range.clone(), list.request_version),
@@ -1026,16 +1035,9 @@ impl Foundation {
             .get_mut(&identity.index)
             .unwrap()
             .start(ticket.epoch, ticket.version);
-        let (reply, incoming) = tokio::sync::oneshot::channel();
-        if let Some((session, key, _)) = self.completion_target(id, origin) {
-            session.send(Command::Request {
-                key,
-                version: ticket.version,
-                generation: ticket.generation,
-                query: Query::Resolve { raw, identity },
-                reply,
-            });
-        }
+        let incoming = self
+            .completion_target(id, origin)
+            .map(|target| target.send(ticket.version, Query::Resolve { raw, identity }));
         crate::measurement::record(|m| {
             m.completion_resolve_requested(
                 (identity.list, identity.index),
@@ -1054,7 +1056,11 @@ impl Foundation {
         });
         self.completion_ui.resolve = Some(cx.spawn(async move |this, cx| {
             use tempest_lsp::rpc::Error;
-            let result = match incoming.await {
+            let result = match if let Some(incoming) = incoming {
+                incoming.await
+            } else {
+                Ok(Err(Error::Closed))
+            } {
                 Ok(Ok(Answer::Resolved(answer))) => Ok(answer),
                 Ok(Err(Error::Unsupported)) => Err(ResolveFailure::Unsupported),
                 Err(_) | Ok(Err(Error::Closed)) => Err(ResolveFailure::Closed),
@@ -1079,13 +1085,17 @@ impl Foundation {
     }
 
     fn start_completion(&mut self, trigger: Trigger, manual: bool, cx: &mut Context<Self>) {
+        if self.composition().is_some() {
+            return;
+        }
         self.sync_language_server(cx);
         let Some(current) = self.completion_current() else {
             return;
         };
         let doc = self.documents.active().unwrap();
         let caret = doc.selections.selections[0].head;
-        let web = crate::state::web_lsp::primary(&doc.path).is_some();
+        let tailwind_anchor = self.tailwind_context(doc, caret.saturating_sub(1)) == Some(true);
+        let web = crate::state::web_lsp::primary(&doc.path).is_some() || tailwind_anchor;
         let Some(start) = (if matches!(trigger, Trigger::Character(_)) {
             Some(caret)
         } else {
@@ -1100,9 +1110,18 @@ impl Foundation {
             return;
         }
         let id = doc.id;
-        let Some((_, key, origin)) = self.completion_target(id, None) else {
+        let [primary, tailwind] = self.completion_routes(id, trigger, tailwind_anchor);
+        if primary.is_none() && tailwind.is_none() {
             return;
+        }
+        let query = || Query::Completion {
+            byte: caret,
+            trigger,
         };
+        let primary_origin = primary.as_ref().and_then(|target| target.origin);
+        let tailwind_origin = tailwind.as_ref().and_then(|target| target.origin);
+        let primary = primary.map(|target| target.send(current.version, query()));
+        let tailwind = tailwind.map(|target| target.send(current.version, query()));
         let doc = self.documents.get_mut(id).unwrap();
         let request = doc.completion.begin(&current, start, caret, manual);
         let list_id = doc.completion.next_list_id();
@@ -1110,41 +1129,38 @@ impl Foundation {
         self.completion_ui.timer = None;
         self.completion_ui.due = None;
         self.completion_ui.answer = None;
-        let (reply, incoming) = tokio::sync::oneshot::channel();
         crate::measurement::record(|m| m.completion_request(list_id, crate::measurement::now()));
-        let Some((session, _, _)) = self.completion_target(id, origin) else {
-            return;
-        };
-        session.send(Command::Request {
-            key,
-            version: request.ticket.version,
-            generation: request.ticket.generation,
-            query: Query::Completion {
-                byte: caret,
-                trigger,
-            },
-            reply,
-        });
         self.completion_ui.request = Some(cx.spawn(async move |this, cx| {
-            let answer = match incoming.await {
-                Ok(Ok(Answer::Completion(answer))) => {
-                    crate::measurement::record(|m| {
-                        m.completion_reply(list_id, crate::measurement::now())
-                    });
-                    Some(
-                        cx.background_executor()
-                            .spawn({
-                                let request = request.clone();
-                                async move {
-                                    let mut list = List::prepare(list_id, &request, answer);
-                                    list.web_origin = origin;
-                                    list
-                                }
-                            })
-                            .await,
-                    )
+            async fn batch(
+                incoming: Option<
+                    tokio::sync::oneshot::Receiver<Result<Answer, tempest_lsp::rpc::Error>>,
+                >,
+            ) -> Option<crate::state::lsp::CompletionAnswer> {
+                match incoming?.await {
+                    Ok(Ok(Answer::Completion(answer))) => Some(answer),
+                    _ => None,
                 }
-                _ => None,
+            }
+            let (primary, tailwind) = futures::join!(batch(primary), batch(tailwind));
+            let answer = if primary.is_some() || tailwind.is_some() {
+                crate::measurement::record(|m| {
+                    m.completion_reply(list_id, crate::measurement::now())
+                });
+                let request = request.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        List::with_tailwind(
+                            list_id,
+                            &request,
+                            primary,
+                            primary_origin,
+                            tailwind.zip(tailwind_origin),
+                            tailwind_anchor,
+                        )
+                    })
+                    .await
+            } else {
+                None
             };
             let _ = this.update(cx, |this, cx| {
                 this.completion_ui.answer = Some((request.ticket, answer));
@@ -1162,6 +1178,7 @@ impl Foundation {
             .documents
             .get(id)
             .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some())
+            || (current.generation.is_none() && self.tailwind_document_server(id).is_some())
         {
             let identity = self.web_feature_identity(id);
             current.generation = identity.map(|(_, generation)| generation);
@@ -1316,7 +1333,7 @@ impl Foundation {
         let document = doc.id;
         let identity = item.identity;
         let can_resolve = self.json_dialect_for(document).is_none()
-            && self.completion_can_resolve(document, list);
+            && self.completion_can_resolve(document, list, row.item);
         let mut resolve = list
             .resolve
             .get(&row.item)
@@ -1775,7 +1792,8 @@ impl Foundation {
             .font_family(a.code_family())
             .text_size(length(s.typography.code_sm.size))
             .line_height(length(s.metric.completion_row_height))
-            .child(list_body);
+            .child(list_body)
+            .children(self.tailwind_completion_scroll_paint(count));
         let documentation = self.render_completion_documentation(a, cx);
         Some(
             crate::anchored::CaretOverlays {
@@ -1900,11 +1918,23 @@ impl Foundation {
                 this.accept_completion(window, cx);
             }))
             .child(
-                svg()
-                    .path(format!("icons/{glyph}.svg"))
-                    .size(length(s.metric.completion_kind_icon))
-                    .flex_shrink_0()
-                    .text_color(color(ink)),
+                if let Some(swatch) = crate::web_completion::completion_swatch(item) {
+                    div()
+                        .debug_selector(move || format!("completion-swatch-{row}"))
+                        .size(length(s.metric.completion_kind_icon))
+                        .flex_shrink_0()
+                        .border(length(s.border.hairline))
+                        .border_color(color(c.border_subtle))
+                        .bg(color(crate::state::theme::Color(swatch.to_bytes())))
+                        .into_any_element()
+                } else {
+                    svg()
+                        .path(format!("icons/{glyph}.svg"))
+                        .size(length(s.metric.completion_kind_icon))
+                        .flex_shrink_0()
+                        .text_color(color(ink))
+                        .into_any_element()
+                },
             )
             .child(
                 div()
@@ -2044,6 +2074,35 @@ impl Foundation {
             request.ticket.clone(),
             Some(List::prepare(list_id, &request, answer)),
         ));
+        cx.notify();
+    }
+
+    pub(crate) fn seed_tailwind_completion(
+        &mut self,
+        secondary: crate::state::lsp::CompletionAnswer,
+        primary: Option<crate::state::lsp::CompletionAnswer>,
+        start: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.completion_current().unwrap();
+        let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+        let caret = doc.selections.selections[0].head;
+        let request = doc.completion.begin(&current, start, caret, true);
+        let list = List::with_tailwind(
+            doc.completion.next_list_id(),
+            &request,
+            primary,
+            None,
+            Some((
+                secondary,
+                (
+                    tempest_lsp::lifecycle::ServerId(2),
+                    current.generation.unwrap(),
+                ),
+            )),
+            true,
+        );
+        self.completion_ui.answer = Some((request.ticket, list));
         cx.notify();
     }
 }

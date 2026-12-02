@@ -972,3 +972,25 @@ mod fold_tests {
         );
     }
 }
+/// Whether a Tailwind trigger at this byte is in a string, attribute value or CSS block.
+/// The byte is the just-inserted character or the caret immediately after it.
+pub fn tailwind_trigger_context(tree: &TreeSnapshot, byte: usize, css: bool) -> bool {
+    let root = tree.0.root_node();
+    let Some(mut node) = root.descendant_for_byte_range(byte, byte.saturating_add(1)) else {
+        return false;
+    };
+    loop {
+        match node.kind() {
+            "comment" | "template_substitution" => return false,
+            "string" | "template_string" | "attribute_value" | "quoted_attribute_value" => {
+                return true;
+            }
+            "block" if css => return true,
+            _ => {}
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+}

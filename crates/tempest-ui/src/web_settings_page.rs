@@ -19,8 +19,14 @@ impl Foundation {
             .children(
                 [ServerKind::Css, ServerKind::Html, ServerKind::Tailwind]
                     .into_iter()
-                    .map(|kind| {
+                    .filter_map(|kind| {
                         let state = self.web_server_state(kind);
+                        if kind == ServerKind::Tailwind
+                            && state.is_none()
+                            && !self.web_lsp.seeded_features
+                        {
+                            return None;
+                        }
                         let detail = if state.is_none()
                             && kind != ServerKind::Tailwind
                             && self.project_root.is_some()
@@ -31,7 +37,7 @@ impl Foundation {
                         } else {
                             server_detail(state)
                         };
-                        server_row(server_name(kind), detail, a)
+                        Some(server_row(server_name(kind), detail, a))
                     }),
             )
             .child(server_row("Stylelint", "Not started", a))

@@ -1777,3 +1777,9 @@ the candidate window follows the active field.
 | `web-color-picker-alpha` | Squall Light | The picker sits beside the rgba swatch. The opacity track shows the checkerboard through its translucent end. | pending-manager |
 | `web-color-picker-telex` | Squall Dark | The picker field shows underlined marked text. The editor still shows its original hex literal. | pending-manager |
 | `web-color-picker-telex` | Squall Light | The picker field shows underlined marked text. The editor still shows its original hex literal. | pending-manager |
+| `web-tailwind-completion` | Squall Dark | Tailwind suggestions with colour squares precede the primary group in an HTML class value. | pending-manager |
+| `web-tailwind-completion` | Squall Light | Tailwind suggestions with colour squares precede the primary group in an HTML class value. | pending-manager |
+| `web-tailwind-hover` | Squall Dark | The hover card shows the generated CSS for `bg-red-500/50`. | pending-manager |
+| `web-tailwind-hover` | Squall Light | The hover card shows the generated CSS for `bg-red-500/50`. | pending-manager |
+| `web-tailwind-apply-diagnostic` | Squall Dark | Problems shows a Tailwind diagnostic for conflicting `@apply` utilities. | pending-manager |
+| `web-tailwind-apply-diagnostic` | Squall Light | Problems shows a Tailwind diagnostic for conflicting `@apply` utilities. | pending-manager |

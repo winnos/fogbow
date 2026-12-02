@@ -4721,6 +4721,14 @@ pub struct WebReadings {
     pub picker_drag_frames: Vec<PickerDragFrame>,
     #[serde(skip)]
     pub picker_drag_pending: Option<(u64, usize, Option<f64>)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tailwind_completion_scroll_frames: Vec<f64>,
+    #[serde(skip)]
+    pub scrolling_tailwind: bool,
+    #[serde(skip)]
+    pub pending_tailwind_scroll: Option<(f64, f32)>,
+    #[serde(skip)]
+    last_tailwind_scroll_offset: f32,
 }
 
 #[derive(Debug, Serialize)]
@@ -4742,6 +4750,15 @@ impl WebReadings {
         }
         if let Some(swatches) = &mut self.swatches {
             swatches.submitted(started, submitted);
+        }
+        if let Some((painted, offset)) = self.pending_tailwind_scroll.take() {
+            if painted > submitted {
+                self.pending_tailwind_scroll = Some((painted, offset));
+            } else if painted >= started && offset != self.last_tailwind_scroll_offset {
+                self.last_tailwind_scroll_offset = offset;
+                self.tailwind_completion_scroll_frames
+                    .push(submitted - started);
+            }
         }
         let Some((painted, offset)) = self.pending_structure.take() else {
             return;

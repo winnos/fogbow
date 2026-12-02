@@ -39,13 +39,10 @@ impl Workbench {
                 .unwrap();
         }
         let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web_lsp/fake-web-server.py");
-        for binary in [
-            "vscode-css-language-server",
-            "vscode-html-language-server",
-            "tailwindcss-language-server",
-        ] {
+        for binary in ["vscode-css-language-server", "vscode-html-language-server"] {
             symlink(&fake, root.join("node_modules/.bin").join(binary)).unwrap();
         }
+        fs::copy(&fake, root.join(crate::state::tailwind::SERVER)).unwrap();
         for (file, text) in [
             ("style.css", "a { color: red }\n"),
             ("theme.scss", "$accent: red;\n"),
@@ -334,6 +331,11 @@ fn power_save_holds_diagnostics_without_restarting_the_server(cx: &mut TestAppCo
 #[gpui::test]
 fn web_launch_waits_for_trust_and_reports_a_missing_server(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx, false);
+    fs::write(
+        workbench.fixture.root.join("tailwind.config.js"),
+        "module.exports = {};",
+    )
+    .unwrap();
     workbench.open("style.css", cx);
     wait(cx, |cx| {
         workbench.owner.read_with(cx, |view, _| {
@@ -364,6 +366,9 @@ fn web_launch_waits_for_trust_and_reports_a_missing_server(cx: &mut TestAppConte
                 .starts_with("web-lsp-")
         })
     );
+    workbench.owner.read_with(cx, |view, _| {
+        assert!(view.web_server_state(ServerKind::Tailwind).is_none());
+    });
     cx.quit();
 }
 
@@ -426,22 +431,14 @@ fn quitting_drains_all_web_server_kinds(cx: &mut TestAppContext) {
         workbench.ready(cx);
     }
     workbench.owner.update(cx, |view, cx| {
-        let kind = ServerKind::Tailwind;
-        let session = WebSession::start(
-            kind,
-            view.project_root.clone().unwrap(),
-            true,
-            view.lsp_environment.clone(),
-            cx,
-        );
-        view.web_lsp.sessions.insert(kind, session);
+        enable_tailwind(view, &workbench.fixture.root, cx);
     });
     wait(cx, |cx| {
         workbench.owner.read_with(cx, |view, _| {
-            view.web_lsp.sessions[&ServerKind::Tailwind]
-                .status
-                .connection
-                .is_some()
+            matches!(
+                view.web_server_state(ServerKind::Tailwind),
+                Some(State::Ready { .. })
+            )
         })
     });
     let pids = [ServerKind::Css, ServerKind::Html, ServerKind::Tailwind]
@@ -469,7 +466,19 @@ fn switching_projects_waits_for_web_server_exit(cx: &mut TestAppContext) {
         workbench.open(file, cx);
         workbench.ready(cx);
     }
-    let pids = [ServerKind::Css, ServerKind::Html].map(|kind| workbench.pid(kind, cx));
+    workbench.owner.update(cx, |view, cx| {
+        enable_tailwind(view, &workbench.fixture.root, cx);
+    });
+    wait(cx, |cx| {
+        workbench.owner.read_with(cx, |view, _| {
+            matches!(
+                view.web_server_state(ServerKind::Tailwind),
+                Some(State::Ready { .. })
+            )
+        })
+    });
+    let pids = [ServerKind::Css, ServerKind::Html, ServerKind::Tailwind]
+        .map(|kind| workbench.pid(kind, cx));
     let next = workbench
         .fixture
         .root
@@ -577,4 +586,16 @@ fn a_project_switch_joins_an_in_progress_web_restart(cx: &mut TestAppContext) {
         })
     });
     assert!(!process_group_alive(old));
+}
+
+fn enable_tailwind(view: &mut Foundation, root: &Path, cx: &mut Context<Foundation>) {
+    let path = "tailwind.config.js";
+    fs::write(root.join(path), "module.exports = {};").unwrap();
+    view.tailwind_inputs_changed(
+        &[tempest_project::ProjectChange {
+            path: path.into(),
+            kind: tempest_project::ChangeKind::Changed,
+        }],
+        cx,
+    );
 }

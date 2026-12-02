@@ -65,6 +65,7 @@ pub enum Command {
         key: DocumentKey,
         style: Arc<tempest_lsp::configuration::Style>,
     },
+    WatchedFiles(Vec<serde_json::Value>),
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -1086,6 +1087,19 @@ async fn sync_documents(
                         Ok(())
                     }
                     Command::Save(key) => documents.save(&key).await,
+                    Command::WatchedFiles(changes) => {
+                        if let Some(connection) = documents.connection() {
+                            connection
+                                .router
+                                .notify(
+                                    "workspace/didChangeWatchedFiles",
+                                    serde_json::json!({"changes": changes}),
+                                )
+                                .await
+                        } else {
+                            Ok(())
+                        }
+                    }
                     Command::Close(key) => {
                         style_sync.closed(&key);
                         apply_commands.refuse(|pending| pending.owner.key == key);

@@ -64,6 +64,10 @@ pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> D
         return Discovery::NotFound("Node.js is not on PATH".into());
     }
 
+    if kind == ServerKind::Tailwind {
+        return local_tailwind_server(&root)
+            .map_or_else(|| Discovery::NotFound(kind.missing_reason().into()), found);
+    }
     let name = kind.executable_name();
     if trusted && let Some(command) = executable(&root.join("node_modules/.bin").join(name)) {
         return found(command);
@@ -82,6 +86,13 @@ pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> D
         }
     }
     Discovery::NotFound(reason.into())
+}
+
+/// Resolve the project's installed Tailwind binary, including npm's .bin link.
+pub fn local_tailwind_server(root: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    executable(&root.join("node_modules/.bin/tailwindcss-language-server"))
+        .filter(|path| path.starts_with(root))
 }
 
 fn executable(path: &Path) -> Option<PathBuf> {
@@ -305,5 +316,12 @@ mod tests {
             discover(ServerKind::Tailwind, root.path(), false, path),
             Discovery::NotFound("Tailwind CSS language server requires a trusted folder".into()),
         );
+        let local = root
+            .path()
+            .join("node_modules/.bin/tailwindcss-language-server");
+        fs::remove_file(&local).unwrap();
+        std::os::unix::fs::symlink(external.path().join("tailwindcss-language-server"), &local)
+            .unwrap();
+        assert!(local_tailwind_server(root.path()).is_none());
     }
 }

@@ -857,6 +857,8 @@ WEB_INFORMATIONAL_ROWS = {
     'web_swatch_scroll_frame_p95': 10,
     'web_swatch_keystroke_p95': 10,
     'web_picker_drag_frame_p95': None,
+    'web_tailwind_completion_filter_p95': 50,
+    'web_tailwind_completion_scroll_frame_p95': None,
 }
 
 def fold_readings(record):
@@ -1332,6 +1334,26 @@ def web_readings(record):
         raise RuntimeError('perf-web requires valid drag timings and one picker edit per frame')
     timings = sorted(frame['ms'] for frame in drag)
     readings['web_picker_drag_frame_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
+    phases = record.get('completion_phases')
+    phase = phases[1] if isinstance(phases, list) and len(phases) == 2 else None
+    if not isinstance(phase, dict) or phase.get('complete') is not True or phase.get('item_count') != 20000:
+        raise RuntimeError('perf-web requires a filtered Tailwind completion list with 20,000 items')
+    samples = phase.get('samples')
+    if not isinstance(samples, list) or len(samples) < 100 or phase.get('popup_visible_frames') != len(samples):
+        raise RuntimeError('perf-web requires at least 100 visible filtered Tailwind completion frames')
+    if not all(isinstance(sample, dict) and search_timing(sample.get('ms'))
+               and type(sample.get('revision')) is int for sample in samples):
+        raise RuntimeError('perf-web requires valid Tailwind filter timings and revisions')
+    revisions = [sample['revision'] for sample in samples]
+    if revisions != phase.get('expected_revisions') or any(a >= b for a, b in zip(revisions, revisions[1:])):
+        raise RuntimeError('perf-web requires a distinct submitted frame for each Tailwind filter revision')
+    timings = sorted(sample['ms'] for sample in samples)
+    readings['web_tailwind_completion_filter_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
+    scroll = web.get('tailwind_completion_scroll_frames')
+    if not isinstance(scroll, list) or len(scroll) < 300 or not all(map(search_timing, scroll)):
+        raise RuntimeError('perf-web requires at least 300 submitted Tailwind completion scroll frames')
+    timings = sorted(scroll)
+    readings['web_tailwind_completion_scroll_frame_p95'] = timings[(len(timings) * 95 + 99) // 100 - 1]
     return readings
 
 

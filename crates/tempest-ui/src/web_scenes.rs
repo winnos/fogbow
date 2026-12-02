@@ -15,6 +15,8 @@ use tempest_text::{EditCommand, EditKind};
 
 const CSS_SCENE_SERVER: ServerId = ServerId(1);
 const UNKNOWN_PROPERTY: &str = "tempest-invalid-property";
+const TAILWIND_SCENE_SERVER: ServerId = ServerId(2);
+const CONFLICTING_UTILITY: &str = "p-2";
 
 impl Foundation {
     pub fn prepare_web_scene_driver(&mut self) {
@@ -95,6 +97,20 @@ impl Foundation {
                 WebScene::ColorSwatchesTs => self.web_swatch_scene_ready(3),
                 WebScene::ColorPicker | WebScene::ColorPickerAlpha | WebScene::ColorPickerTelex => {
                     self.color_picker_painted() && self.web_picker_matches(scene)
+                }
+                WebScene::TailwindCompletion => self.json_completion_ready("bg-red-500", false),
+                WebScene::TailwindHover => {
+                    self.arrange_hover_scene_ready(false)
+                        && self.diagnostic_card_bounds.get().width > 0.
+                }
+                WebScene::TailwindApplyDiagnostic => {
+                    self.problems_window_showing()
+                        && self.documents.active().is_some_and(|doc| {
+                            doc.diagnostics
+                                .entries
+                                .iter()
+                                .any(|entry| entry.server == TAILWIND_SCENE_SERVER)
+                        })
                 }
                 _ => true,
             }
@@ -282,6 +298,19 @@ impl Foundation {
             WebScene::CssHover if !self.diagnostic_hover.shown() => {
                 self.arrange_web_hover_scene(cx);
             }
+            WebScene::TailwindCompletion => self.arrange_tailwind_completion_scene(window, cx),
+            WebScene::TailwindHover if !self.diagnostic_hover.shown() => {
+                self.arrange_tailwind_hover_scene(cx);
+            }
+            WebScene::TailwindApplyDiagnostic if self.web_lsp.scene_status.is_none() => {
+                self.web_lsp.scene_status = Some((ServerKind::Tailwind, ready()));
+                self.seed_tailwind_apply_diagnostic(cx);
+                if !self.problems_window_showing() {
+                    self.toggle_tool_window(ToolWindowId::Problems, window, cx);
+                }
+                self.sync_problems_window();
+                self.hold_scene_caret(cx);
+            }
             _ => {}
         }
     }
@@ -319,6 +348,131 @@ impl Foundation {
                     code: Some("unknownProperties".into()),
                     source: Some("css".into()),
                     message: format!("Unknown property: '{UNKNOWN_PROPERTY}'"),
+                    tags: Vec::new(),
+                    data: None,
+                }],
+            },
+            doc.version,
+            doc.buffer.as_ref().unwrap().snapshot(),
+            Encoding::Utf8,
+        );
+    }
+}
+
+impl Foundation {
+    fn arrange_tailwind_completion_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::web_completion::{scene_answer, tailwind_scene_answer};
+        let doc = self.documents.active().unwrap();
+        if doc.completion.showing.is_some() || doc.completion.requesting.is_some() {
+            return;
+        }
+        let Some(start) = doc
+            .buffer
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .find("bg-red-500/50")
+        else {
+            return;
+        };
+        self.focus_editor(window, cx);
+        self.select_at(start, false, false, cx);
+        self.select_at(start + "bg-red-500/50".len(), true, false, cx);
+        self.edit(EditCommand::Insert("bg-"), EditKind::Isolated, cx);
+        self.hold_scene_caret(cx);
+        let version = self.documents.active().unwrap().version;
+        self.seed_tailwind_completion(
+            tailwind_scene_answer(
+                version,
+                [
+                    ("bg-red-500", [251, 44, 54]),
+                    ("bg-orange-500", [255, 105, 0]),
+                    ("bg-sky-500", [0, 166, 244]),
+                    ("bg-emerald-500", [0, 188, 125]),
+                ]
+                .map(|(label, color)| (label.to_owned(), color)),
+            ),
+            Some(scene_answer(version, &["bg-color"], 10)),
+            start + "bg-".len(),
+            cx,
+        );
+    }
+
+    fn arrange_tailwind_hover_scene(&mut self, cx: &mut Context<Self>) {
+        use crate::state::{hover::WordKey, lsp::HoverAnswer};
+        use tempest_lsp::hover::{Markup, MarkupKind};
+        let doc = self.documents.active().unwrap();
+        let Some(byte) = doc
+            .buffer
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .find("bg-red-500/50")
+            .map(|byte| byte + 3)
+        else {
+            return;
+        };
+        self.select_at(byte, false, false, cx);
+        let doc = self.documents.active().unwrap();
+        let key = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range: byte..byte,
+            selections: doc.selections.clone(),
+        };
+        let current = self.hover_current(&key).unwrap();
+        self.diagnostic_hover.show_at_caret(
+            None,
+            Some(key.clone()),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        let ticket = self.hover_documentation.slot.begin(&current);
+        self.await_hover_answer(key, ticket, async {
+            Some(HoverAnswer {
+                contents: vec![Markup {
+                    kind: MarkupKind::Code("css".into()),
+                    text: ".bg-red-500\\/50 {\n  background-color: color-mix(in oklab, var(--color-red-500) 50%, transparent);\n}".into(),
+                }],
+                range: None,
+            })
+        }, cx);
+        self.hold_scene_caret(cx);
+    }
+
+    fn seed_tailwind_apply_diagnostic(&mut self, cx: &mut Context<Self>) {
+        let buffer = self.documents.active().unwrap().buffer.as_ref().unwrap();
+        let end = buffer.len_bytes();
+        let line = buffer.byte_to_utf8_position(end).row + 1;
+        self.select_at(end, false, false, cx);
+        self.edit(
+            EditCommand::Insert("\n.card { @apply p-2 p-4; }\n"),
+            EditKind::Isolated,
+            cx,
+        );
+        self.select_at(0, false, false, cx);
+        let doc = self.documents.active().unwrap();
+        let key = doc.key().unwrap().clone();
+        self.receive_diagnostics(
+            key.clone(),
+            Batch {
+                server: TAILWIND_SCENE_SERVER,
+                uri: key_to_uri(&key).unwrap(),
+                version: None,
+                diagnostics: vec![Diagnostic {
+                    range: Range {
+                        start: Position {
+                            line,
+                            character: 15,
+                        },
+                        end: Position {
+                            line,
+                            character: 15 + CONFLICTING_UTILITY.len(),
+                        },
+                    },
+                    severity: Some(2),
+                    code: Some("cssConflict".into()),
+                    source: Some("tailwindcss".into()),
+                    message: "'p-2' applies the same CSS properties as 'p-4'.".into(),
                     tags: Vec::new(),
                     data: None,
                 }],

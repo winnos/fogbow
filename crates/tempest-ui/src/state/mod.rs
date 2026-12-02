@@ -207,3 +207,5 @@ pub mod css_definitions;
 pub(crate) mod color_swatches;
 
 pub(crate) mod color_picker;
+
+pub(crate) mod tailwind;

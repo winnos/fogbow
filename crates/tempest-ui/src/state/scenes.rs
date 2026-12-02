@@ -3479,6 +3479,36 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::ColorPickerTelex),
         ],
     },
+    Scene {
+        name: "web-tailwind-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::TailwindCompletion),
+        ],
+    },
+    Scene {
+        name: "web-tailwind-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::TailwindHover),
+        ],
+    },
+    Scene {
+        name: "web-tailwind-apply-diagnostic",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Web(super::web_scenes::WebScene::TailwindApplyDiagnostic),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

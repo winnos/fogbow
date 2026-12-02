@@ -5080,6 +5080,7 @@ fn run_web<'a>(
             .unwrap_or_else(|reason| fail(reason));
         measure_web_swatch_keys(view, cx).await;
         measure_web_picker_drag(view, cx).await;
+        measure_web_tailwind_completion(view, cx).await;
         cx.update(|_, cx| cx.quit()).expect("web perf shutdown");
     })
 }
@@ -5190,6 +5191,55 @@ async fn measure_web_picker_drag(view: &Entity<Foundation>, cx: &mut gpui::Async
         )
         .await;
     }
+}
+
+async fn measure_web_tailwind_completion(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    use tempest_ui::web_perf::{TAILWIND_ROWS, measure_tailwind_scroll};
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.prepare_perf_tailwind_completion(window, cx)
+        });
+    })
+    .expect("Tailwind completion window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(10),
+        |view| {
+            view.completion_state()
+                .is_some_and(|state| state.visible && state.item_count == TAILWIND_ROWS)
+        },
+        "a submitted Tailwind completion list of 20,000 colour items",
+    )
+    .await;
+    for key in 0..100 {
+        cx.update(|window, _| completion_frame(window, view.clone(), 1, key))
+            .expect("Tailwind completion filter window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                measurement::record(|m| m.completion_phases[1].samples.len() > key).unwrap_or(false)
+            },
+            "a filtered Tailwind completion frame",
+        )
+        .await;
+    }
+    if !measurement::record(|m| {
+        m.completion_phase = None;
+        m.finish_completion_phase(1) && m.completion_phases[1].item_count == TAILWIND_ROWS
+    })
+    .unwrap_or(false)
+    {
+        fail("100 valid submitted filter frames for the 20,000-row Tailwind list");
+    }
+    measure_tailwind_scroll(view, cx)
+        .await
+        .unwrap_or_else(|reason| fail(reason));
 }
 
 #[test]

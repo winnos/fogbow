@@ -2732,6 +2732,13 @@ class WebTests(unittest.TestCase):
         return {
             'files': [{'path': '/tmp/Dự án thử/web-sample/perf/large.css', 'coloured': 12}],
             'scroll_samples': list(range(300, 0, -1)),
+            'completion_phases': [{}, {
+                'item_count': 20000,
+                'complete': True,
+                'popup_visible_frames': 100,
+                'expected_revisions': list(range(1, 101)),
+                'samples': [{'revision': revision, 'ms': revision} for revision in range(1, 101)],
+            }],
             'web': {
                 'structure_rows': 20000,
                 'outline_build_ms': 17,
@@ -2746,6 +2753,7 @@ class WebTests(unittest.TestCase):
                                    for ms in range(1, 101)],
                 },
                 'picker_drag_frames': [{'ms': ms, 'edits': 1} for ms in range(1, 301)],
+                'tailwind_completion_scroll_frames': list(range(1, 301)),
             },
         }
 
@@ -2767,6 +2775,8 @@ class WebTests(unittest.TestCase):
             'web_swatch_scroll_frame_p95': 285,
             'web_swatch_keystroke_p95': 95,
             'web_picker_drag_frame_p95': 285,
+            'web_tailwind_completion_filter_p95': 95,
+            'web_tailwind_completion_scroll_frame_p95': 285,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
@@ -2777,6 +2787,16 @@ class WebTests(unittest.TestCase):
         rows, missed = perf.compare({}, perf.web_readings(None))
         self.assertFalse(missed)
         self.assertIn('web_css_scroll_frame_p95 | informational | n/a | NOT MEASURED', rows)
+
+    def test_tailwind_measurement_requires_filter_revisions_and_scrolled_frames(self):
+        record = self.record()
+        record['completion_phases'][1]['samples'][1]['revision'] = 1
+        with self.assertRaisesRegex(RuntimeError, 'distinct submitted frame'):
+            perf.web_readings(record)
+        record = self.record()
+        record['web']['tailwind_completion_scroll_frames'].pop()
+        with self.assertRaisesRegex(RuntimeError, '300 submitted Tailwind completion scroll frames'):
+            perf.web_readings(record)
 
     def test_requires_the_highlighted_css_file_and_valid_submissions(self):
         record = self.record()

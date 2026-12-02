@@ -20,6 +20,9 @@ pub enum WebScene {
     ColorPicker,
     ColorPickerAlpha,
     ColorPickerTelex,
+    TailwindCompletion,
+    TailwindHover,
+    TailwindApplyDiagnostic,
 }
 
 impl WebScene {
@@ -43,6 +46,8 @@ impl WebScene {
             Self::ColorPicker | Self::ColorPickerAlpha | Self::ColorPickerTelex => {
                 "styles/palette.css"
             }
+            Self::TailwindCompletion | Self::TailwindHover => "src/index.html",
+            Self::TailwindApplyDiagnostic => "src/app.css",
         }
     }
 

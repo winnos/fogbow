@@ -106,6 +106,9 @@ pub(crate) struct PackageManifestChanged;
 pub(crate) struct ProjectFilesChanged(pub Arc<[tempest_project::ProjectChange]>);
 impl EventEmitter<ProjectFilesChanged> for ProjectTree {}
 
+pub(crate) struct TailwindInputsRescan;
+impl EventEmitter<TailwindInputsRescan> for ProjectTree {}
+
 impl EventEmitter<StyleConfigChanged> for ProjectTree {}
 
 #[derive(Clone, Copy, Default)]
@@ -344,11 +347,15 @@ impl ProjectTree {
             return;
         }
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
-        match ProjectWatcher::new(&self.root, move |event| {
-            #[cfg(test)]
-            probe.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let _ = sender.unbounded_send(event);
-        }) {
+        match ProjectWatcher::with_local_input(
+            &self.root,
+            Some(crate::state::tailwind::SERVER),
+            move |event| {
+                #[cfg(test)]
+                probe.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = sender.unbounded_send(event);
+            },
+        ) {
             Ok(watcher) => self.watcher = Some(watcher),
             Err(error) => {
                 eprintln!("tempest-project-tree: could not start watcher: {error}");
@@ -372,7 +379,19 @@ impl ProjectTree {
         event: Result<ProjectEvent, WatchError>,
         cx: &mut Context<Self>,
     ) {
+        if let Ok(ProjectEvent::Changes(changes)) = &event
+            && let [change] = changes.as_slice()
+            && change.path == Path::new(crate::state::tailwind::SERVER)
+        {
+            cx.emit(crate::tailwind::LocalTailwindInstallChanged(change.clone()));
+            return;
+        }
         // A rescan and the watcher's ready signal carry no changed paths.
+        if matches!(&event, Ok(ProjectEvent::Rescan))
+            || matches!(&event, Ok(ProjectEvent::Changes(changes)) if changes.is_empty())
+        {
+            cx.emit(TailwindInputsRescan);
+        }
         if let Ok(ProjectEvent::Changes(changes)) = &event
             && !changes.is_empty()
         {

@@ -297,6 +297,8 @@ pub struct RankedView {
     pub revision: u64,
     pub rows: Vec<Row>,
 }
+pub(crate) type WebOrigin = (tempest_lsp::lifecycle::ServerId, u64);
+
 #[derive(Clone)]
 pub struct List {
     pub id: u64,
@@ -320,7 +322,10 @@ pub struct List {
     pub manual: bool,
     pub displaced: bool,
     pub resolve: HashMap<u32, ResolveState>,
-    pub(crate) web_origin: Option<tempest_lsp::lifecycle::ServerId>,
+    pub(crate) web_origin: Option<WebOrigin>,
+    tailwind_origin: Option<WebOrigin>,
+    tailwind_count: usize,
+    pub(crate) tailwind_anchor: bool,
 }
 impl List {
     pub fn ranking(&self) -> Ranking {
@@ -330,6 +335,7 @@ impl List {
             query: self.query.clone(),
             payload: self.payload.clone(),
             prepared: self.prepared.clone(),
+            tailwind_count: self.tailwind_count,
         }
     }
     /// Run this preparation, and rank(), on the caller's background executor.
@@ -368,11 +374,18 @@ impl List {
             displaced: request.displaced,
             resolve: HashMap::new(),
             web_origin: None,
+            tailwind_origin: None,
+            tailwind_count: 0,
+            tailwind_anchor: false,
         }
     }
     pub fn set_query(&mut self, buffer: &Buffer, caret: usize) -> bool {
-        let Some(query) = query_with(buffer, self.word_start, caret, self.web_origin.is_some())
-        else {
+        let Some(query) = query_with(
+            buffer,
+            self.word_start,
+            caret,
+            self.web_origin.is_some() || self.tailwind_anchor,
+        ) else {
             return false;
         };
         if query != self.query {
@@ -388,10 +401,17 @@ impl List {
         if ranked.list != self.id || ranked.revision != self.query_revision {
             return false;
         }
+        let tailwind_first = ranked
+            .rows
+            .first()
+            .is_some_and(|row| (row.item as usize) < self.tailwind_count);
         self.selected = ranked
             .rows
             .iter()
-            .position(|row| self.payload[row.item as usize].preselect)
+            .position(|row| {
+                self.payload[row.item as usize].preselect
+                    && (!tailwind_first || (row.item as usize) < self.tailwind_count)
+            })
             .unwrap_or(0);
         self.view = ranked.rows;
         self.widest = self.measure_widest_row();
@@ -414,6 +434,47 @@ impl List {
             })
             .map(|row| row.item)
     }
+
+    /// Adopt the two replies at their shared document version. The prefix is
+    /// kept as one group through filtering and carries its own resolve target.
+    pub(crate) fn with_tailwind(
+        id: u64,
+        request: &Requesting,
+        primary: Option<CompletionAnswer>,
+        primary_origin: Option<WebOrigin>,
+        secondary: Option<(CompletionAnswer, WebOrigin)>,
+        tailwind_anchor: bool,
+    ) -> Option<Self> {
+        let (answer, tailwind_count, tailwind_origin) = match secondary {
+            Some((mut answer, origin)) => {
+                let count = answer.items.len();
+                if let Some(primary) = primary {
+                    if primary.version != answer.version {
+                        return None;
+                    }
+                    answer.items.extend(primary.items);
+                    answer.incomplete |= primary.incomplete;
+                    answer.truncated |= primary.truncated;
+                }
+                (answer, count, Some(origin))
+            }
+            None => (primary?, 0, None),
+        };
+        let mut list = Self::prepare(id, request, answer);
+        list.web_origin = primary_origin;
+        list.tailwind_count = tailwind_count;
+        list.tailwind_origin = tailwind_origin;
+        list.tailwind_anchor = tailwind_anchor;
+        Some(list)
+    }
+
+    pub(crate) fn origin_at(&self, item: u32) -> Option<WebOrigin> {
+        if (item as usize) < self.tailwind_count {
+            self.tailwind_origin
+        } else {
+            self.web_origin
+        }
+    }
 }
 pub struct Ranking {
     id: u64,
@@ -421,14 +482,15 @@ pub struct Ranking {
     query: String,
     payload: Arc<[ItemPayload]>,
     prepared: Arc<Vec<PreparedCandidate>>,
+    tailwind_count: usize,
 }
 impl Ranking {
     pub fn run(self, cancelled: impl Fn() -> bool) -> Option<RankedView> {
         let mut matches = fuzzy::rank_cancellable(&self.query, &self.prepared, &cancelled)?;
         matches.sort_by(|a, b| {
-            b.matched
-                .score
-                .cmp(&a.matched.score)
+            (b.index < self.tailwind_count)
+                .cmp(&(a.index < self.tailwind_count))
+                .then_with(|| b.matched.score.cmp(&a.matched.score))
                 .then_with(|| {
                     let a = &self.payload[a.index];
                     let b = &self.payload[b.index];

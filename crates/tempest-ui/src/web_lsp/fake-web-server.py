@@ -13,6 +13,7 @@ def send(**message):
 
 
 languages = {}
+tailwind = os.path.basename(sys.argv[0]) == "tailwindcss-language-server"
 while header := sys.stdin.buffer.readline():
     length = int(header.split(b":", 1)[1])
     while sys.stdin.buffer.readline() != b"\r\n":
@@ -25,7 +26,8 @@ while header := sys.stdin.buffer.readline():
         can_format = not os.path.exists("no-web-formatter")
         send(id=message["id"], result={"capabilities": {
             "textDocumentSync": 2,
-            "completionProvider": {"resolveProvider": True, "triggerCharacters": [":", "<"]},
+            "completionProvider": {"resolveProvider": True,
+                                   "triggerCharacters": list(" -:/![](") if tailwind else [":", "<"]},
             "hoverProvider": True,
             "documentFormattingProvider": can_format,
             "documentRangeFormattingProvider": can_format,
@@ -42,9 +44,9 @@ while header := sys.stdin.buffer.readline():
             "diagnostics": [{
                 "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
                 "severity": 2,
-                "source": language,
-                "code": "fake-web-warning",
-                "message": f"{language} snapshot {document['version']}",
+                "source": "tailwindcss" if tailwind else language,
+                "code": "cssConflict" if tailwind else "fake-web-warning",
+                "message": "'p-2' applies the same CSS properties as 'p-4'." if tailwind else f"{language} snapshot {document['version']}",
             }],
         })
     elif method == "textDocument/didClose":
@@ -55,8 +57,18 @@ while header := sys.stdin.buffer.readline():
         uri = params["textDocument"]["uri"]
         language = languages[uri]
         if method == "textDocument/completion":
+            if tailwind:
+                result = [
+                    {"label": "bg-red-500", "kind": 16, "documentation": "#ef4444",
+                     "data": {"origin": "tailwind"}},
+                    {"label": "flex", "kind": 12, "data": {"origin": "tailwind"}},
+                ]
+                send(id=message["id"], result=result)
+                continue
             if language == "html":
                 label = "img" if params["position"]["line"] == 0 else "class"
+            elif language == "typescriptreact":
+                label = "typeProperty"
             else:
                 label = "red" if params["context"].get("triggerCharacter") == ":" else "color"
             result = [{"label": label, "data": {"origin": language}}]
@@ -64,7 +76,9 @@ while header := sys.stdin.buffer.readline():
             deadline = time.monotonic() + 4
             while os.path.exists("hold-web-hover") and time.monotonic() < deadline:
                 time.sleep(.01)
-            result = {"contents": {"kind": "markdown", "value": f"**{language} hover**"}}
+            result = {"contents": {"kind": "markdown", "value":
+                      "```css\n.bg-red-500 { background-color: #ef4444; }\n```"
+                      if tailwind else f"**{language} hover**"}}
         else:
             with open("web-format-edits.json") as edits:
                 result = json.load(edits)
@@ -72,7 +86,7 @@ while header := sys.stdin.buffer.readline():
     elif method == "completionItem/resolve":
         item = message["params"]
         origin = item["data"]["origin"]
-        if origin in languages.values():
+        if (origin == "tailwind" if tailwind else origin in languages.values()):
             item["documentation"] = {"kind": "markdown", "value": f"**{origin} resolved**"}
             send(id=message["id"], result=item)
         else:

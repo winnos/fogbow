@@ -889,6 +889,7 @@ impl Foundation {
         )
         .detach();
         self.attach_history_events(&project, cx);
+        self.attach_tailwind_watcher(&project, cx);
         self.reset_git_project();
         cx.subscribe(
             &project,

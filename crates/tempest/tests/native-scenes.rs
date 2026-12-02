@@ -798,3 +798,71 @@ fn pinned_css_language_server_completion_scene_settles_and_sigterm_reaps_it() {
         "CSS group {css_group} survived SIGTERM"
     );
 }
+
+#[test]
+fn signal_quit_reaps_the_tailwind_secondary_process_group() {
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/web-sample");
+    assert!(
+        sample
+            .join("node_modules/.bin/vscode-css-language-server")
+            .is_file(),
+        "Run fixtures/web-sample/prepare.sh first"
+    );
+    let staging = tempfile::tempdir().unwrap();
+    let root = staging.path().join("tailwind");
+    assert!(
+        Command::new("/bin/cp")
+            .arg("-R")
+            .arg(&sample)
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fake =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tempest-ui/src/web_lsp/fake-web-server.py");
+    fs::copy(
+        fake,
+        root.join("node_modules/.bin/tailwindcss-language-server"),
+    )
+    .unwrap();
+    fs::write(root.join("tailwind.config.js"), "module.exports = {};").unwrap();
+
+    let mut scene = Scene::start_fixture("web-css-completion-live", &root);
+    scene.wait_ready();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let group = loop {
+        scene.record_groups();
+        let group = scene.groups.iter().copied().find(|group| {
+            let output = Command::new("/bin/ps")
+                .args(["-p", &group.to_string(), "-o", "command="])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).contains("tailwindcss-language-server")
+        });
+        if let Some(group) = group {
+            break group;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Tailwind did not start\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "Tailwind group {group} survived SIGTERM"
+    );
+}
