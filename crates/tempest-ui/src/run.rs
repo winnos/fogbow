@@ -17,6 +17,7 @@ use futures::{
     future::{BoxFuture, Either, select},
 };
 use gpui::{AppContext, Context, Task, Window};
+use tempest_dap::BrowserKind;
 use tempest_process::{Event, Killer, Running};
 use tempest_project::TrustStore;
 use tempest_run::{RunConfiguration, RunRequest, Target, run_script_with_env};
@@ -28,6 +29,7 @@ use crate::{
     project_switch::{Shutdown, bounded_exit},
     state::{
         actions::ActionId,
+        debug::{BrowserLaunch, BrowserLaunchRequest, LaunchKind, LaunchRequest},
         dialog::Dialog,
         dock::ToolWindowId,
         label::single_line,
@@ -324,6 +326,61 @@ impl Foundation {
         {
             cx.open_url(&url);
         }
+    }
+
+    pub(crate) fn debug_run_url(&mut self, id: RunId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.debug_start_disabled_reason().is_some() {
+            return;
+        }
+        let (Some(root), Some(raw_url)) = (
+            self.project_root.clone(),
+            self.runs.model.get(id).and_then(|run| run.url.clone()),
+        ) else {
+            return;
+        };
+        let Some(url) = url_scan::browser_url(&raw_url).map(|url| url.into_owned()) else {
+            return;
+        };
+        let ticket = self.debug.next_lookup_ticket();
+        let find = self.debug.browser_discovery();
+        let lookup = cx.background_executor().spawn(async move {
+            if find(BrowserKind::Chrome).is_err() && find(BrowserKind::Edge).is_ok() {
+                BrowserKind::Edge
+            } else {
+                BrowserKind::Chrome
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let browser = lookup.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.debug.is_current_lookup(ticket)
+                    || this.project_root.as_ref() != Some(&root)
+                    || this.debug_start_disabled_reason().is_some()
+                    || this.runs.model.get(id).and_then(|run| run.url.as_ref()) != Some(&raw_url)
+                {
+                    return;
+                }
+                let browser = BrowserLaunch {
+                    browser,
+                    request: BrowserLaunchRequest::Launch { url: Some(url) },
+                    web_root: root.clone(),
+                };
+                this.start_debug(
+                    LaunchRequest {
+                        name: browser.name(),
+                        root: root.clone(),
+                        target: LaunchKind::Browser(browser),
+                        args: Vec::new(),
+                        cwd: root,
+                        breakpoints: this.breakpoint_requests(),
+                        exception_filters: Vec::new(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn close_run(&mut self, id: RunId, cx: &mut Context<Self>) {

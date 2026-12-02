@@ -607,6 +607,159 @@ fn the_dev_server_scene_draws_the_url_once_in_both_themes(cx: &mut TestAppContex
     }
 }
 
+fn seed_browser_run(f: &Fixture, url: Option<&str>, cx: &mut TestAppContext) {
+    let view = f.view(cx);
+    f.window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                assert!(view.arrange_run_scene(
+                    crate::state::scenes::Step::RunDevServer,
+                    window,
+                    cx
+                ));
+                view.runs.scene = None;
+                view.runs.model.get_mut(RunId(0)).unwrap().url = url.map(str::to_owned);
+                view.debug.browser_paths =
+                    Some([Some("/bin/sleep".into()), Some("/bin/sleep".into())]);
+                cx.notify();
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn debug_in_browser_is_available_only_with_a_url(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+
+    let f = Fixture::new(cx, true);
+    for (url, available) in [(None, false), (Some("http://localhost:5173/"), true)] {
+        seed_browser_run(&f, url, cx);
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        assert_eq!(
+            visual.debug_bounds("run-open-in-browser").is_some(),
+            available
+        );
+        assert_eq!(
+            visual.debug_bounds("run-debug-in-browser").is_some(),
+            available
+        );
+        assert_eq!(
+            f.window
+                .update(cx, |_, window, cx| window
+                    .is_action_available(&actions::DebugInBrowser, cx))
+                .unwrap(),
+            available
+        );
+    }
+}
+
+fn assert_debug_run_browser(
+    f: &Fixture,
+    cx: &mut TestAppContext,
+    browser: tempest_dap::BrowserKind,
+    url: &str,
+) {
+    use crate::state::debug::{BrowserLaunch, BrowserLaunchRequest, DebugCommand, LaunchKind};
+    cx.run_until_parked();
+    f.view(cx).read_with(cx, |view, _| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one browser launch");
+        };
+        assert_eq!(
+            request.target,
+            LaunchKind::Browser(BrowserLaunch {
+                browser,
+                request: BrowserLaunchRequest::Launch {
+                    url: Some(url.into())
+                },
+                web_root: f.project.clone(),
+            })
+        );
+        assert!(view.debug.controller.live());
+    });
+}
+
+#[gpui::test]
+fn debug_in_browser_starts_a_chrome_session_on_the_run_url(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let url = "http://localhost:5173/app";
+    seed_browser_run(&f, Some(url), cx);
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    let point = visual
+        .debug_bounds("run-debug-in-browser")
+        .unwrap()
+        .center();
+    visual.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    assert_debug_run_browser(&f, cx, tempest_dap::BrowserKind::Chrome, url);
+}
+
+#[gpui::test]
+fn a_wildcard_host_is_rewritten_before_debugging(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    seed_browser_run(&f, Some("http://0.0.0.0:8080/app?q=1"), cx);
+    cx.dispatch_action(f.window.into(), actions::DebugInBrowser);
+    assert_debug_run_browser(
+        &f,
+        cx,
+        tempest_dap::BrowserKind::Chrome,
+        "http://localhost:8080/app?q=1",
+    );
+}
+
+#[gpui::test]
+fn debug_in_browser_falls_back_to_edge_when_chrome_is_missing(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let url = "http://localhost:5173/";
+    seed_browser_run(&f, Some(url), cx);
+    f.view(cx).update(cx, |view, _| {
+        view.debug.browser_paths = Some([None, Some("/bin/sleep".into())]);
+    });
+    cx.dispatch_action(f.window.into(), actions::DebugInBrowser);
+    assert_debug_run_browser(&f, cx, tempest_dap::BrowserKind::Edge, url);
+}
+
+#[gpui::test]
+fn the_control_is_disabled_while_a_debug_session_is_live(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let url = "http://localhost:5173/";
+    seed_browser_run(&f, Some(url), cx);
+    cx.dispatch_action(f.window.into(), actions::DebugInBrowser);
+    assert_debug_run_browser(&f, cx, tempest_dap::BrowserKind::Chrome, url);
+    let view = f.view(cx);
+    f.window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.show_tool_window(ToolWindowId::Run, window, cx)
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    let point = visual
+        .debug_bounds("run-debug-in-browser")
+        .unwrap()
+        .center();
+    f.view(cx).read_with(cx, |view, _| {
+        assert_eq!(
+            view.tooltips
+                .content_for("run-debug-in-browser")
+                .unwrap()
+                .lines(),
+            ["A debug session is already active"]
+        );
+    });
+    f.window
+        .update(cx, |_, window, cx| {
+            assert!(!window.is_action_available(&actions::DebugInBrowser, cx));
+        })
+        .unwrap();
+    visual.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    assert_debug_run_browser(&f, cx, tempest_dap::BrowserKind::Chrome, url);
+}
+
 #[gpui::test]
 fn a_visible_running_header_refreshes_each_second(cx: &mut TestAppContext) {
     use std::{cell::Cell, rc::Rc};

@@ -553,6 +553,7 @@ expanded when recent projects are available.
 | `WebLanguageSettings` | Web Languages Settings… | Unbound | Built |
 | `StylelintFixAll` | Fix All Stylelint Problems | Unbound | Built |
 | `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
+| `DebugInBrowser` | Debug in Browser | Unbound | Built |
 
 <!-- /actions -->
 
