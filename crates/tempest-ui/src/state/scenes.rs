@@ -3419,6 +3419,26 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::BookmarksGutter),
         ],
     },
+    Scene {
+        name: "bookmarks-mnemonic-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksMnemonicPicker),
+        ],
+    },
+    Scene {
+        name: "bookmarks-popup",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksPopup),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4301,4 +4321,6 @@ fn vcs_operations_scenes_are_registered() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavWorkbenchScene {
     BookmarksGutter,
+    BookmarksMnemonicPicker,
+    BookmarksPopup,
 }

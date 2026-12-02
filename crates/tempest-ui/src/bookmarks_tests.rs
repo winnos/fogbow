@@ -15,17 +15,17 @@ use crate::{
 
 const SOURCE: &str = "first\nmarked\nlast\n";
 
-struct Workbench {
+pub(crate) struct Workbench {
     _directory: tempfile::TempDir,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     config: PathBuf,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     owner: Entity<Foundation>,
-    visual: VisualTestContext,
+    pub(crate) visual: VisualTestContext,
 }
 
 impl Workbench {
-    fn new(cx: &mut TestAppContext) -> Self {
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("project");
         let config = directory.path().join("config");
@@ -58,7 +58,10 @@ impl Workbench {
         work
     }
 
-    fn update(&mut self, f: impl FnOnce(&mut Foundation, &mut Window, &mut Context<Foundation>)) {
+    pub(crate) fn update(
+        &mut self,
+        f: impl FnOnce(&mut Foundation, &mut Window, &mut Context<Foundation>),
+    ) {
         self.visual
             .update(|window, cx| self.owner.update(cx, |view, cx| f(view, window, cx)));
         self.settle();
@@ -73,20 +76,20 @@ impl Workbench {
         self.visual.run_until_parked();
     }
 
-    fn read<R>(&self, f: impl FnOnce(&Foundation, &App) -> R) -> R {
+    pub(crate) fn read<R>(&self, f: impl FnOnce(&Foundation, &App) -> R) -> R {
         self.owner.read_with(&self.visual, f)
     }
 
-    fn open(&mut self, path: &Path) {
+    pub(crate) fn open(&mut self, path: &Path) {
         self.update(|view, _, cx| view.open_document(path.to_owned(), cx));
         self.update(|view, window, cx| view.focus_editor(window, cx));
     }
 
-    fn id(&self) -> DocumentId {
+    pub(crate) fn id(&self) -> DocumentId {
         self.read(|view, _| view.documents.active.unwrap())
     }
 
-    fn caret(&mut self, row: usize) {
+    pub(crate) fn caret(&mut self, row: usize) {
         self.update(|view, _, cx| {
             let id = view.documents.active.unwrap();
             let doc = view.documents.get_mut(id).unwrap();
@@ -95,7 +98,7 @@ impl Workbench {
         });
     }
 
-    fn keys(&mut self, keys: &str) {
+    pub(crate) fn keys(&mut self, keys: &str) {
         self.visual.simulate_keystrokes(keys);
         self.settle();
     }
@@ -112,7 +115,7 @@ impl Workbench {
         })
     }
 
-    fn disk_store(&self) -> BookmarkStore {
+    pub(crate) fn disk_store(&self) -> BookmarkStore {
         BookmarkStore::open(&self.config, &self.root).unwrap()
     }
 }

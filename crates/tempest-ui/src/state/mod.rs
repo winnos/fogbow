@@ -211,4 +211,5 @@ pub mod git_dates;
 
 pub mod vcs_operations;
 
+pub(crate) mod bookmark_picker;
 pub(crate) mod bookmarks;

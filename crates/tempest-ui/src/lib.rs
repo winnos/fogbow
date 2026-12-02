@@ -494,3 +494,7 @@ mod bookmarks;
 mod bookmarks_tests;
 
 mod nav_workbench_scenes;
+
+mod bookmark_popups;
+#[cfg(test)]
+mod bookmark_popups_tests;

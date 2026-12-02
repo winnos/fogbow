@@ -201,6 +201,7 @@ pub struct ActionContext {
     pub bookmark_target: bool,
     pub git_history_selection: bool,
     pub stash_dialog_text: bool,
+    pub bookmarks_available: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -818,4 +819,8 @@ fn git_history_selection(c: &ActionContext) -> bool {
 
 fn bookmark_target(c: &ActionContext) -> bool {
     c.bookmark_target && c.editor_region && !c.dock_focused && !c.symbol_rename_active
+}
+
+fn bookmarks_available(c: &ActionContext) -> bool {
+    c.bookmarks_available && !c.terminal_focused && !c.symbol_rename_active && !c.text_field_target
 }

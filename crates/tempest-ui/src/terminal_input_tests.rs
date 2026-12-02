@@ -621,3 +621,38 @@ fn control_v_sends_literal_next_in_a_git_repository(cx: &mut TestAppContext) {
     assert_eq!(terminal.bytes(), b"\x16");
     owner.read_with(cx, |view, _| assert!(view.popup.is_none()));
 }
+
+#[gpui::test]
+fn bookmark_control_digit_keeps_sending_escape_to_the_focused_terminal(cx: &mut TestAppContext) {
+    use tempest_bookmarks::{BookmarkStore, Mnemonic, NewBookmark, Target};
+
+    let terminal = TextFixture::new(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = crate::git_test_support::Fixture::new();
+    let mut store = BookmarkStore::open(directory.path(), &fixture.root).unwrap();
+    store
+        .add(NewBookmark {
+            path: std::path::Path::new("missing.txt"),
+            target: Target::File,
+            text: None,
+            mnemonic: Mnemonic::new('3'),
+            description: "",
+            replace: false,
+        })
+        .unwrap();
+    let owner = terminal.workbench.view(cx);
+    owner.update(cx, |view, cx| {
+        view.bookmarks = Some(store);
+        view.canonical_file_operation_root = Some(fixture.root.clone());
+        cx.notify();
+    });
+    terminal.workbench.draw(cx);
+    owner.read_with(cx, |view, _| assert!(view.terminal_focused()));
+    assert!(!terminal.propagates("ctrl-3", cx));
+    assert_eq!(terminal.bytes(), b"\x1b");
+    owner.read_with(cx, |view, _| {
+        assert!(view.popup.is_none());
+        assert!(view.bookmark_status().is_none());
+        assert!(view.terminal_focused());
+    });
+}

@@ -245,6 +245,16 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         OpenInOtherSplit,
         MoveSymbol,
         TypeScriptServerMenu,
+        JumpToBookmark0,
+        JumpToBookmark1,
+        JumpToBookmark2,
+        JumpToBookmark3,
+        JumpToBookmark4,
+        JumpToBookmark5,
+        JumpToBookmark6,
+        JumpToBookmark7,
+        JumpToBookmark8,
+        JumpToBookmark9,
     ]
     .into_iter()
     .collect();
@@ -1380,6 +1390,18 @@ fn enabled_rule_table() {
             Pull,
             VcsOperations,
             ToggleBookmark,
+            ToggleBookmarkWithMnemonic,
+            ShowBookmarks,
+            JumpToBookmark0,
+            JumpToBookmark1,
+            JumpToBookmark2,
+            JumpToBookmark3,
+            JumpToBookmark4,
+            JumpToBookmark5,
+            JumpToBookmark6,
+            JumpToBookmark7,
+            JumpToBookmark8,
+            JumpToBookmark9,
         ]))
         .copied()
         .collect()
@@ -1757,6 +1779,18 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Pull,
         VcsOperations,
         ToggleBookmark,
+        ToggleBookmarkWithMnemonic,
+        ShowBookmarks,
+        JumpToBookmark0,
+        JumpToBookmark1,
+        JumpToBookmark2,
+        JumpToBookmark3,
+        JumpToBookmark4,
+        JumpToBookmark5,
+        JumpToBookmark6,
+        JumpToBookmark7,
+        JumpToBookmark8,
+        JumpToBookmark9,
     ]
     .into_iter()
     .collect();
@@ -2234,4 +2268,37 @@ fn a_more_memory_restart_is_unbound_and_requires_an_available_limit() {
     context.dialog_open = false;
     context.server_restartable = false;
     assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn bookmark_actions_follow_workbench_focus() {
+    let editor = ActionContext {
+        bookmark_target: true,
+        bookmarks_available: true,
+        editor_region: true,
+        ..ActionContext::default()
+    };
+    assert!(
+        ActionId::ToggleBookmarkWithMnemonic
+            .spec()
+            .enabled(&editor, true)
+    );
+    assert!(ActionId::ShowBookmarks.spec().enabled(&editor, true));
+    let terminal = ActionContext {
+        dock_focused: true,
+        terminal_focused: true,
+        ..editor
+    };
+    assert!(
+        !ActionId::ToggleBookmarkWithMnemonic
+            .spec()
+            .enabled(&terminal, true)
+    );
+    assert!(!ActionId::ShowBookmarks.spec().enabled(&terminal, true));
+    for digit in '0'..='9' {
+        let id = ActionId::from_identifier(&format!("JumpToBookmark{digit}")).unwrap();
+        assert!(id.spec().enabled(&editor, true));
+        assert!(!id.spec().enabled(&terminal, true));
+        assert!(!id.spec().palette_listable);
+    }
 }

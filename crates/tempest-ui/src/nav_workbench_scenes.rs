@@ -1,16 +1,18 @@
 use std::path::Path;
 
 use gpui::{Context, Window};
-use tempest_bookmarks::{NewBookmark, Target};
+use tempest_bookmarks::{Mnemonic, NewBookmark, Target};
 
 use crate::{
     foundation::Foundation,
+    owned_popup::Owned,
     state::{actions::ActionId, documents::Document, scenes::NavWorkbenchScene},
 };
 
 const BOOKMARKS_FILE: &str = "src/nav-workbench/bookmarks.ts";
 const BOOKMARK_ROWS: [(usize, &str); 2] = [(0, "Label formatting"), (7, "Greeting text")];
 const BREAKPOINT_ROW: usize = 6;
+const BOOKMARK_MNEMONICS: [char; 2] = ['3', 'A'];
 
 impl Foundation {
     pub fn arrange_nav_workbench_scene(
@@ -21,6 +23,9 @@ impl Foundation {
     ) {
         match kind {
             NavWorkbenchScene::BookmarksGutter => self.arrange_bookmarks_gutter(window, cx),
+            NavWorkbenchScene::BookmarksMnemonicPicker | NavWorkbenchScene::BookmarksPopup => {
+                self.arrange_bookmark_popup_scene(kind, window, cx);
+            }
         }
     }
 
@@ -50,6 +55,15 @@ impl Foundation {
                         })
                 })
             }
+            NavWorkbenchScene::BookmarksMnemonicPicker => matches!(
+                self.owned_popup(),
+                Some(Owned::BookmarkMnemonic { grid, .. })
+                    if grid.used.iter().flatten().count() == BOOKMARK_ROWS.len()
+            ),
+            NavWorkbenchScene::BookmarksPopup => matches!(
+                self.owned_popup(),
+                Some(Owned::ShowBookmarks(bookmarks)) if bookmarks.len() == BOOKMARK_ROWS.len()
+            ),
         }
     }
 
@@ -113,5 +127,41 @@ impl Foundation {
         self.select_at(caret, false, false, cx);
         self.hold_scene_caret(cx);
         cx.notify();
+    }
+
+    fn arrange_bookmark_popup_scene(
+        &mut self,
+        kind: NavWorkbenchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.arrange_bookmarks_gutter(window, cx);
+        if !self.nav_workbench_scene_ready(NavWorkbenchScene::BookmarksGutter) {
+            return;
+        }
+        let store = self.bookmarks.as_mut().unwrap();
+        for ((row, _), key) in BOOKMARK_ROWS.into_iter().zip(BOOKMARK_MNEMONICS) {
+            let mark = store
+                .in_file(Path::new(BOOKMARKS_FILE))
+                .into_iter()
+                .find(|bookmark| bookmark.target == Target::Line(row))
+                .unwrap();
+            store
+                .set_mnemonic(mark.id, Mnemonic::new(key), false)
+                .expect("set the scene mnemonic");
+        }
+        if kind == NavWorkbenchScene::BookmarksMnemonicPicker {
+            let offset = self
+                .bookmarks_gutter_document()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .line_to_byte(BOOKMARK_ROWS[1].0);
+            self.select_at(offset, false, false, cx);
+            self.open_bookmark_mnemonic(window, cx);
+        } else {
+            self.open_show_bookmarks(window, cx);
+        }
     }
 }

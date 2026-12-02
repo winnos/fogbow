@@ -260,6 +260,7 @@ pub struct Foundation {
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
     pub(crate) bookmarks: Option<tempest_bookmarks::BookmarkStore>,
     pub(crate) bookmark_discards: std::collections::HashMap<PathBuf, Task<()>>,
+    pub(crate) bookmark_notice: Option<(PathBuf, String, Task<()>)>,
 }
 
 impl Foundation {
@@ -495,6 +496,7 @@ impl Foundation {
             settings_dialog: None,
             bookmarks: None,
             bookmark_discards: Default::default(),
+            bookmark_notice: None,
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1864,6 +1866,7 @@ impl Foundation {
         context.dialog_open |= self.git.stash.form.is_some();
         context.stash_dialog_text = self.stash_text().is_some();
         context.bookmark_target = self.bookmark_target().is_some();
+        context.bookmarks_available = self.bookmarks.is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2677,6 +2680,7 @@ impl Render for Foundation {
                 },
             )
             .map(|el| crate::bookmarks::register(el, &context, cx))
+            .map(|el| crate::bookmark_popups::register(el, &context, cx))
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3096,6 +3100,13 @@ impl Render for Foundation {
                                     .min_w(length(a.scales.space.step_0))
                                     .text_ellipsis()
                                     .child(text)
+                            }))
+                            .children(self.bookmark_status().map(|text| {
+                                div()
+                                    .debug_selector(|| "bookmark-status".into())
+                                    .min_w(length(a.scales.space.step_0))
+                                    .text_ellipsis()
+                                    .child(text.to_owned())
                             }))
                             .children(self.debug.controller.failure.as_ref().map(|failure| {
                                 self.tooltips.anchor(

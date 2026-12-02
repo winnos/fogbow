@@ -3247,4 +3247,69 @@ mod tests {
         }
         panic!("bookmarks gutter driver hook did not reach readiness");
     }
+
+    #[gpui::test]
+    fn bookmark_popup_scenes_reach_readiness_with_the_project_tree(cx: &mut gpui::TestAppContext) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        for (name, kind) in [
+            (
+                "bookmarks-mnemonic-picker",
+                NavWorkbenchScene::BookmarksMnemonicPicker,
+            ),
+            ("bookmarks-popup", NavWorkbenchScene::BookmarksPopup),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert!(scene.tree_required);
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let owner = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let ready = (0..12).any(|_| {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    owner.update(cx, |view, cx| {
+                        advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                    })
+                })
+            });
+            assert!(ready, "{name} did not reach readiness");
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                visual.debug_bounds(name).is_some(),
+                "{name} was not painted"
+            );
+            visual.update(|window, _| window.remove_window());
+        }
+    }
 }

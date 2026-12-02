@@ -1073,3 +1073,22 @@ fn ctrl_v_opens_vcs_operations_and_passes_through_in_the_terminal() {
             .any(|stroke| { stroke.keystroke() == binding.keystroke() })
     );
 }
+
+#[cfg(test)]
+#[test]
+fn bookmark_keymap_binds_picker_list_and_digit_jumps() {
+    let map = Keymap::default();
+    for (id, key) in [
+        (ActionId::ToggleBookmarkWithMnemonic, "alt-f3"),
+        (ActionId::ShowBookmarks, "cmd-f3"),
+    ] {
+        assert_eq!(map.effective_shortcut(id).unwrap().keystroke(), key);
+    }
+    let passthrough = map.terminal_passthrough();
+    for digit in '0'..='9' {
+        let id = ActionId::from_identifier(&format!("JumpToBookmark{digit}")).unwrap();
+        let key = format!("ctrl-{digit}");
+        assert_eq!(map.effective_shortcut(id).unwrap().keystroke(), key);
+        assert!(passthrough.iter().any(|stroke| stroke.keystroke() == key));
+    }
+}

@@ -1,7 +1,7 @@
 use std::{io, path::Path};
 
 use gpui::{Context, Div, Stateful, prelude::*};
-use tempest_bookmarks::{BookmarkError, BookmarkStore, NewBookmark, Target};
+use tempest_bookmarks::{BookmarkError, BookmarkStore, Mnemonic, NewBookmark, Target};
 use tempest_text::Buffer;
 
 use crate::{
@@ -65,28 +65,41 @@ impl Foundation {
         self.commit_composition();
         self.flush_document_syntax(id, cx);
         self.sync_bookmarks(cx);
-        let doc = self.documents.get_mut(id).unwrap();
+        let doc = self.documents.get(id).unwrap();
         let buffer = doc.buffer.as_ref().unwrap();
         let row = buffer.byte_to_line(doc.selections.selections[0].head);
+        self.update_line_bookmark(id, row, None, cx);
+    }
+
+    pub(crate) fn update_line_bookmark(
+        &mut self,
+        id: DocumentId,
+        row: usize,
+        mnemonic: Option<Mnemonic>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::bookmark_picker::{Choice, choice};
+
+        let doc = self.documents.get_mut(id).unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
         let store = self.bookmarks.as_mut().unwrap();
         let existing = store
             .in_file(&doc.path)
             .into_iter()
-            .find(|bookmark| bookmark.target == Target::Line(row))
-            .map(|bookmark| bookmark.id);
-        let result = if let Some(existing) = existing {
-            store.remove(existing)
-        } else {
-            store
+            .find(|bookmark| bookmark.target == Target::Line(row));
+        let result = match choice(existing, mnemonic) {
+            Choice::Remove => store.remove(existing.unwrap().id),
+            Choice::Reassign => store.set_mnemonic(existing.unwrap().id, mnemonic, true),
+            Choice::Add => store
                 .add(NewBookmark {
                     path: &doc.path,
                     target: Target::Line(row),
                     text: Some(&buffer.to_string()),
-                    mnemonic: None,
+                    mnemonic,
                     description: "",
-                    replace: false,
+                    replace: mnemonic.is_some(),
                 })
-                .map(drop)
+                .map(drop),
         };
         match result {
             Ok(()) => {

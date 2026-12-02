@@ -294,6 +294,18 @@ macro_rules! action_table {
             VcsOperations, "VcsOperations", "VCS Operations…", None, key("v", CTRL), 4, Some(git_repo), true;
 
             ToggleBookmark, "ToggleBookmark", "Toggle Bookmark", None, key("f3", 0), 6, Some(bookmark_target), true;
+            ToggleBookmarkWithMnemonic, "ToggleBookmarkWithMnemonic", "Toggle Bookmark with Mnemonic", None, key("f3", ALT), 6, Some(bookmark_target), true;
+            ShowBookmarks, "ShowBookmarks", "Show Bookmarks", None, key("f3", CMD), 6, Some(bookmarks_available), true;
+            JumpToBookmark0, "JumpToBookmark0", "Jump to Bookmark 0", None, key("0", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark1, "JumpToBookmark1", "Jump to Bookmark 1", None, key("1", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark2, "JumpToBookmark2", "Jump to Bookmark 2", None, key("2", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark3, "JumpToBookmark3", "Jump to Bookmark 3", None, key("3", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark4, "JumpToBookmark4", "Jump to Bookmark 4", None, key("4", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark5, "JumpToBookmark5", "Jump to Bookmark 5", None, key("5", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark6, "JumpToBookmark6", "Jump to Bookmark 6", None, key("6", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark7, "JumpToBookmark7", "Jump to Bookmark 7", None, key("7", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark8, "JumpToBookmark8", "Jump to Bookmark 8", None, key("8", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark9, "JumpToBookmark9", "Jump to Bookmark 9", None, key("9", CTRL), 6, Some(bookmarks_available), false;
         }
     };
 }

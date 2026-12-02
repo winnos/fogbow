@@ -19,6 +19,13 @@ pub(crate) enum Owned {
         tree_focused: bool,
         items: Vec<crate::state::vcs_operations::Item>,
     },
+    BookmarkMnemonic {
+        document: DocumentId,
+        version: u64,
+        row: usize,
+        grid: Box<crate::state::bookmark_picker::Grid>,
+    },
+    ShowBookmarks(Vec<tempest_bookmarks::Bookmark>),
 }
 
 impl Foundation {
@@ -86,6 +93,10 @@ impl Foundation {
             Some(Owned::VcsOperations { .. }) => {
                 self.vcs_operations_key(&event.keystroke, window, cx)
             }
+            Some(Owned::BookmarkMnemonic { .. }) => {
+                self.bookmark_mnemonic_key(&event.keystroke, window, cx)
+            }
+            Some(Owned::ShowBookmarks(_)) => self.show_bookmarks_key(&event.keystroke, window, cx),
             None => false,
         }
     }
@@ -97,6 +108,7 @@ impl Foundation {
             Some(Owned::Tsconfig(_)) => self.sync_tsconfig_chooser(),
             Some(Owned::LogFilter(_)) => self.sync_log_filter(cx),
             Some(Owned::VcsOperations { .. }) => self.sync_vcs_operations(),
+            Some(Owned::BookmarkMnemonic { .. } | Owned::ShowBookmarks(_)) => {}
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -118,6 +130,10 @@ impl Foundation {
             Owned::Tsconfig(_) => Some(self.render_tsconfig_chooser(a, window, cx)),
             Owned::LogFilter(field) => Some(self.render_log_filter(*field, a, window, cx)),
             Owned::VcsOperations { .. } => Some(self.render_vcs_operations(a, window, cx)),
+            Owned::BookmarkMnemonic { grid, .. } => {
+                Some(self.render_bookmark_mnemonic(grid, a, window, cx))
+            }
+            Owned::ShowBookmarks(_) => Some(self.render_show_bookmarks(a, window, cx)),
         }
     }
 

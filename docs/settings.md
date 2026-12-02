@@ -530,6 +530,18 @@ expanded when recent projects are available.
 | `Pull` | Pull | Unbound | Built |
 | `VcsOperations` | VCS Operations… | `ctrl-v` | Built |
 | `ToggleBookmark` | Toggle Bookmark | `f3` | Built |
+| `ToggleBookmarkWithMnemonic` | Toggle Bookmark with Mnemonic | `alt-f3` | Built |
+| `ShowBookmarks` | Show Bookmarks | `cmd-f3` | Built |
+| `JumpToBookmark0` | Jump to Bookmark 0 | `ctrl-0` | Built |
+| `JumpToBookmark1` | Jump to Bookmark 1 | `ctrl-1` | Built |
+| `JumpToBookmark2` | Jump to Bookmark 2 | `ctrl-2` | Built |
+| `JumpToBookmark3` | Jump to Bookmark 3 | `ctrl-3` | Built |
+| `JumpToBookmark4` | Jump to Bookmark 4 | `ctrl-4` | Built |
+| `JumpToBookmark5` | Jump to Bookmark 5 | `ctrl-5` | Built |
+| `JumpToBookmark6` | Jump to Bookmark 6 | `ctrl-6` | Built |
+| `JumpToBookmark7` | Jump to Bookmark 7 | `ctrl-7` | Built |
+| `JumpToBookmark8` | Jump to Bookmark 8 | `ctrl-8` | Built |
+| `JumpToBookmark9` | Jump to Bookmark 9 | `ctrl-9` | Built |
 
 <!-- /actions -->
 
@@ -971,3 +983,19 @@ configuration changes.
 
 The Settings dialog scales with the window, and the page scrolls when its
 content exceeds the available space.
+
+## Bookmark bindings
+
+Press F3 to toggle a bookmark on the caret line. Press ⌥F3 and choose 0–9 or
+A–Z to give the line a mnemonic. Choosing its current mnemonic removes the
+bookmark. Choosing a mnemonic used on another bookmark moves the shortcut to the
+current line and leaves the other bookmark in place.
+
+Press ⌃0–⌃9 to jump to a digit bookmark. For a letter, press ⌘F3 and then
+the letter. Tempest already uses ⌃G, ⌃R, ⌃T and ⌃V for other actions.
+Show Bookmarks (⌘F3) also supports arrow keys and Enter for any bookmark.
+
+macOS can claim ⌃digit for **Switch to Desktop N**. To use that digit in
+Tempest, change the shortcut in **System Settings → Keyboard → Keyboard
+Shortcuts → Mission Control** or rebind the corresponding bookmark action in
+`keymap.json`.

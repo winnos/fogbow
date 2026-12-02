@@ -1862,3 +1862,12 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 |---|---|---|---|
 | `bookmarks-gutter` | Squall Dark | Two bookmark marks sit to the right of the fold strip beside the folded function and the visible breakpoint. | pending-manager |
 | `bookmarks-gutter` | Squall Light | Two bookmark marks sit to the right of the fold strip beside the folded function and the visible breakpoint. | pending-manager |
+
+### Bookmark mnemonic picker and list
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `bookmarks-mnemonic-picker` | Squall Dark | The grid shows keys 0–9 and A–Z. Used cells show relative locations, and A is selected. | pending-manager |
+| `bookmarks-mnemonic-picker` | Squall Light | The grid shows keys 0–9 and A–Z. Used cells show relative locations, and A is selected. | pending-manager |
+| `bookmarks-popup` | Squall Dark | The list shows the 3 and A bookmarks with relative locations and descriptions. The current row has full-width selection. | pending-manager |
+| `bookmarks-popup` | Squall Light | The list shows the 3 and A bookmarks with relative locations and descriptions. The current row has full-width selection. | pending-manager |
