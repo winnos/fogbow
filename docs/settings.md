@@ -85,6 +85,7 @@ use their defaults. For example:
 | `codeStyle.spaceInsideBrackets` | `false` | Boolean. Add spaces inside nonempty brackets. |
 | `codeStyle.typeOnlyImports` | `false` | Boolean. Prefer type-only auto-imports when a type is requested. |
 | `codeStyle.importPathStyle` | `"shortest"` | `"shortest"`, `"relative"`, `"non-relative"`, or `"project-relative"`. |
+| `git.annotate.inlineAuthor` | `false` | Boolean. Show the author, date and subject after the end of the caret line. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -325,7 +326,7 @@ expanded when recent projects are available.
 | `UnfoldAll` | Unfold All | `alt-cmd-}` | Built |
 | `Project` | Project | `cmd-1` | Built |
 | `Structure` | Structure | `cmd-7` | Built |
-| `Git` | Git | `cmd-9` | Not built |
+| `Git` | Git | `cmd-9` | Built |
 | `Problems` | Problems | `cmd-6` | Built |
 | `Terminal` | Terminal | `alt-f12` | Built |
 | `Run` | Run | `cmd-4` | Built |
@@ -522,6 +523,12 @@ expanded when recent projects are available.
 | `TypeScriptServerMenu` | TypeScript Server… | Unbound | Built |
 | `TypeScriptServerSettings` | TypeScript Server Settings… | Unbound | Built |
 | `CodeStyleSettings` | Code Style… | Unbound | Built |
+| `GitShowHistory` | Git: Show History | Unbound | Built |
+| `GitShowHistoryForSelection` | Git: Show History for Selection | Unbound | Built |
+| `StashChanges` | Stash Changes… | Unbound | Built |
+| `Annotate` | Annotate with Git Blame | Unbound | Built |
+| `Pull` | Pull | Unbound | Built |
+| `VcsOperations` | VCS Operations… | `ctrl-v` | Built |
 
 <!-- /actions -->
 
@@ -569,6 +576,12 @@ Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å
 Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.
 
 ⌘Y also opens Quick Definition when the editor has focus.
+
+⌃V opens **VCS Operations…** in a Git repository, matching JetBrains on macOS.
+It replaces AppKit page-down in Tempest text views. A focused terminal receives
+the original literal-next byte `0x16`. Type to filter, press Enter to run the
+selected action, or use 1–9 with an empty query. **Rollback Hunk** is disabled
+unless the active document has a change at the caret.
 
 ## Terminal and dock bindings
 

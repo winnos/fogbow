@@ -125,6 +125,24 @@ pub enum GitScene {
     CommitWindow,
     CommitComposing,
     CommitAmend,
+    Log,
+    RevisionDiff,
+    LogFiltered,
+    LogFilterTelex,
+    LogEmpty,
+    HistoryFile,
+    HistorySelection,
+    EditorMenuGit,
+    TreeMenuGit,
+    StashList,
+    StashDialog,
+    StashDropConfirm,
+    Annotate,
+    AnnotateHover,
+    InlineAuthor,
+    VersionControlSettings,
+    VcsOperations,
+    VcsOperationsFiltered,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3272,6 +3290,124 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "git-log",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::Log)],
+    },
+    Scene {
+        name: "git-revision-diff",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::RevisionDiff)],
+    },
+    Scene {
+        name: "git-log-filtered",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::LogFiltered)],
+    },
+    Scene {
+        name: "git-log-filter-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::LogFilterTelex)],
+    },
+    Scene {
+        name: "git-log-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::LogEmpty)],
+    },
+    Scene {
+        name: "perf-git-log",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "git-history-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::HistoryFile)],
+    },
+    Scene {
+        name: "git-history-selection",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::HistorySelection)],
+    },
+    Scene {
+        name: "git-editor-menu-git",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::EditorMenuGit)],
+    },
+    Scene {
+        name: "git-tree-menu-git",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Git(GitScene::TreeMenuGit),
+        ],
+    },
+    Scene {
+        name: "git-stash-list",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::StashList)],
+    },
+    Scene {
+        name: "git-stash-dialog",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::StashDialog)],
+    },
+    Scene {
+        name: "git-stash-drop-confirm",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::StashDropConfirm)],
+    },
+    Scene {
+        name: "git-annotate",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::Annotate)],
+    },
+    Scene {
+        name: "git-annotate-hover",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::AnnotateHover)],
+    },
+    Scene {
+        name: "git-inline-author",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::InlineAuthor)],
+    },
+    Scene {
+        name: "settings-version-control",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::VersionControlSettings)],
+    },
+    Scene {
+        name: "git-vcs-operations",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::VcsOperations)],
+    },
+    Scene {
+        name: "git-vcs-operations-filtered",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::VcsOperationsFiltered)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4029,4 +4165,124 @@ pub enum AnalysisScene {
     ServerSettingsTelex,
     CodeStyle,
     CodeStyleUnread,
+}
+
+#[cfg(test)]
+#[test]
+fn log_scenes_are_registered_with_steps() {
+    for (name, kind) in [
+        ("git-log", GitScene::Log),
+        ("git-revision-diff", GitScene::RevisionDiff),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn log_filter_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-log-filtered", GitScene::LogFiltered),
+        ("git-log-filter-telex", GitScene::LogFilterTelex),
+        ("git-log-empty", GitScene::LogEmpty),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_git_log_is_registered() {
+    let scene = find("perf-git-log").unwrap();
+    assert!(!scene.tree_required);
+    assert!(!scene.tooltip_required);
+    assert!(matches!(scene.steps, [Step::ShowShell]));
+}
+
+#[cfg(test)]
+#[test]
+fn history_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-history-file", GitScene::HistoryFile),
+        ("git-history-selection", GitScene::HistorySelection),
+        ("git-editor-menu-git", GitScene::EditorMenuGit),
+        ("git-tree-menu-git", GitScene::TreeMenuGit),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tooltip_required);
+        if kind == GitScene::TreeMenuGit {
+            assert!(scene.tree_required);
+            assert!(
+                matches!(scene.steps, [Step::ShowShell, Step::MainTree, Step::Git(actual)] if *actual == kind)
+            );
+        } else {
+            assert!(!scene.tree_required);
+            assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stash_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-stash-list", GitScene::StashList),
+        ("git-stash-dialog", GitScene::StashDialog),
+        ("git-stash-drop-confirm", GitScene::StashDropConfirm),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn annotate_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-annotate", GitScene::Annotate),
+        ("git-annotate-hover", GitScene::AnnotateHover),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn inline_author_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-inline-author", GitScene::InlineAuthor),
+        ("settings-version-control", GitScene::VersionControlSettings),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert!(matches!(scene.steps, [Step::ShowShell, Step::Git(actual)] if *actual == kind));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn vcs_operations_scenes_are_registered() {
+    for (name, kind) in [
+        ("git-vcs-operations", GitScene::VcsOperations),
+        (
+            "git-vcs-operations-filtered",
+            GitScene::VcsOperationsFiltered,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::Git(kind)]);
+        assert_eq!(names().iter().filter(|&&entry| entry == name).count(), 1);
+    }
 }

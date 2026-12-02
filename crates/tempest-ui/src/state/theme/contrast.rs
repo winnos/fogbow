@@ -806,6 +806,44 @@ impl Theme {
                 4.5,
             );
         }
+        for (name, ink, minimum) in [
+            ("git.graph.lane-1", self.color.git_graph_lane_1, 3.),
+            ("git.graph.lane-2", self.color.git_graph_lane_2, 3.),
+            ("git.graph.lane-3", self.color.git_graph_lane_3, 3.),
+            ("git.graph.lane-4", self.color.git_graph_lane_4, 3.),
+            ("git.graph.lane-5", self.color.git_graph_lane_5, 3.),
+            ("git.graph.lane-6", self.color.git_graph_lane_6, 3.),
+            ("git.ref.head", self.color.git_ref_head, 4.5),
+            ("git.ref.branch", self.color.git_ref_branch, 4.5),
+            ("git.ref.remote", self.color.git_ref_remote, 4.5),
+            ("git.ref.tag", self.color.git_ref_tag, 4.5),
+        ] {
+            for background in [
+                "surface.chrome",
+                "surface.editor",
+                "surface.raised",
+                "fill.hover",
+                "fill.selected",
+                "fill.selected-inactive",
+            ] {
+                add(name, ink, background, color(background), minimum);
+            }
+        }
+        for (name, ink) in [
+            ("annotate.age-1", self.color.annotate_age_1),
+            ("annotate.age-2", self.color.annotate_age_2),
+            ("annotate.age-3", self.color.annotate_age_3),
+            ("annotate.age-4", self.color.annotate_age_4),
+            ("annotate.age-5", self.color.annotate_age_5),
+        ] {
+            for (background, fill) in [
+                ("surface.editor", self.color.surface_editor),
+                ("editor.current-line", self.color.editor_current_line),
+                ("editor.paused-line", self.color.editor_paused_line),
+            ] {
+                add(name, ink, background, fill, 4.5);
+            }
+        }
         pairs
     }
 }

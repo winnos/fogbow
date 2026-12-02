@@ -807,6 +807,10 @@ fn enabled_rule_table() {
                     Push,
                     Fetch,
                     Commit,
+                    Git,
+                    StashChanges,
+                    Pull,
+                    VcsOperations,
                 ])
                 .collect(),
         ),
@@ -826,6 +830,11 @@ fn enabled_rule_table() {
                     Push,
                     Fetch,
                     Commit,
+                    Git,
+                    StashChanges,
+                    Annotate,
+                    Pull,
+                    VcsOperations,
                 ])
                 .collect(),
         ),
@@ -868,6 +877,8 @@ fn enabled_rule_table() {
             live.iter()
                 .copied()
                 .chain([Branches, NewBranch, CancelGitOperation, Commit])
+                .chain([Git])
+                .chain([VcsOperations])
                 .collect(),
         ),
         (
@@ -1360,6 +1371,14 @@ fn enabled_rule_table() {
             HighlightingLevel,
             TypeScriptServerMenu,
             RestartServerWithMoreMemory,
+            Git,
+            // Git History
+            GitShowHistory,
+            GitShowHistoryForSelection,
+            StashChanges,
+            Annotate,
+            Pull,
+            VcsOperations,
         ]))
         .copied()
         .collect()
@@ -1417,8 +1436,13 @@ fn shortcut_text_uses_glyphs_in_modifier_order() {
 fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
     assert_eq!(ActionId::Debug.spec().tooltip_lines(), ["Debug (⌘5)"]);
+    assert_eq!(ActionId::Git.spec().tooltip_lines(), ["Git (⌘9)"]);
+    let future = ActionSpec {
+        enabled_rule: None,
+        ..*ActionId::Git.spec()
+    };
     assert_eq!(
-        ActionId::Git.spec().tooltip_lines(),
+        future.tooltip_lines(),
         ["Git (⌘9)", "Coming in milestone 4"]
     );
     assert_eq!(
@@ -1724,6 +1748,13 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RestartServerWithMoreMemory,
         TypeScriptServerSettings,
         CodeStyleSettings,
+        // Git History
+        GitShowHistory,
+        GitShowHistoryForSelection,
+        StashChanges,
+        Annotate,
+        Pull,
+        VcsOperations,
     ]
     .into_iter()
     .collect();

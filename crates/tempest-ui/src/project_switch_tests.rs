@@ -265,7 +265,11 @@ fn save_all_then_switch_writes_the_files_first(cx: &mut TestAppContext) {
     });
     workbench.draw(cx);
     workbench.assert_project(&workbench.old, cx);
-    cx.run_until_parked();
+    crate::run_tests::wait(cx, |cx| {
+        workbench.foundation(cx).read_with(cx, |view, _| {
+            view.project_root.as_deref() == Some(workbench.new.as_path())
+        })
+    });
     workbench.assert_project(&workbench.new, cx);
     for path in [first, second] {
         assert_eq!(fs::read_to_string(path).unwrap(), "edited before");
@@ -1070,4 +1074,39 @@ fn closing_a_project_supersedes_an_external_open_queued_during_about(cx: &mut Te
 
     assert_welcome(workbench.window, cx);
     assert_eq!(Store::load(workbench.directory).paths(), [workbench.old]);
+}
+
+#[gpui::test]
+fn switching_project_cancels_git_reads(cx: &mut TestAppContext) {
+    use crate::run_tests::wait;
+    use std::sync::mpsc;
+
+    let workbench = Workbench::new(cx);
+    tempest_git::fixture::git(&workbench.old, &["init", "-b", "main"]).unwrap();
+    let view = workbench.foundation(cx);
+    view.update(cx, |view, cx| view.detect_repository(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| view.git.session.as_ref().unwrap().drain());
+    cx.run_until_parked();
+
+    let (report, cancelled) = mpsc::channel();
+    let read = view.update(cx, |view, cx| {
+        view.git_read_cancellable(
+            move |_, cancel| report.send(cancel.is_cancelled()).unwrap(),
+            |_, _, _| {},
+            cx,
+        )
+        .unwrap()
+    });
+    workbench.switch(&workbench.new, cx);
+    workbench.draw(cx);
+    assert!(read.is_cancelled());
+    drop(view);
+    wait(cx, |cx| {
+        workbench.foundation(cx).read_with(cx, |view, _| {
+            view.project_root.as_deref() == Some(workbench.new.as_path())
+        })
+    });
+    assert!(cancelled.try_recv().unwrap());
+    workbench.assert_project(&workbench.new, cx);
 }

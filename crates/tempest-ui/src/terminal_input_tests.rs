@@ -600,3 +600,24 @@ fn hiding_the_active_terminal_commits_its_mark_before_the_next_draw(cx: &mut Tes
         .unwrap();
     assert_eq!(f.bytes(), "tiếng".as_bytes());
 }
+
+#[gpui::test]
+fn control_v_sends_literal_next_in_a_git_repository(cx: &mut TestAppContext) {
+    let terminal = TextFixture::new(cx);
+    let fixture = crate::git_test_support::Fixture::new();
+    let git_dir = tempest_git::discover(&fixture.root).unwrap().git_dir;
+    let session =
+        crate::git::GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap();
+    let owner = terminal.workbench.view(cx);
+    owner.update(cx, |view, cx| view.install_git_session(session, cx));
+    owner.read_with(cx, |view, _| view.git.session.as_ref().unwrap().drain());
+    cx.run_until_parked();
+    terminal.workbench.draw(cx);
+    owner.read_with(cx, |view, _| {
+        assert!(view.terminal_focused());
+        assert!(view.action_context().git_repo);
+    });
+    assert!(!terminal.propagates("ctrl-v", cx));
+    assert_eq!(terminal.bytes(), b"\x16");
+    owner.read_with(cx, |view, _| assert!(view.popup.is_none()));
+}

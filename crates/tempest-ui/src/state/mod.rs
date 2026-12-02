@@ -197,3 +197,16 @@ pub mod code_style;
 mod style_sync;
 
 pub mod settings_dialog;
+
+pub mod git_window;
+
+pub mod git_log;
+
+pub mod git_history;
+
+pub mod stash;
+
+pub mod annotate;
+pub mod git_dates;
+
+pub mod vcs_operations;

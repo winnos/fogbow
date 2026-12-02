@@ -12,6 +12,8 @@ mod run_lane;
 
 mod inlays;
 
+mod annotate;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -297,6 +299,7 @@ pub(crate) struct Layout {
     match_min_width: f32,
     navigation: Option<crate::state::wrap::Navigation>,
     sticky: Vec<sticky::Header>,
+    annotate_hitbox: Option<Hitbox>,
 }
 // The normalized secondary tail is ordered and disjoint, so skip offscreen
 // selections with two binary searches instead of walking the entire set.
@@ -1618,6 +1621,10 @@ impl Element for EditorElement {
             .into();
         let owner = self.owner.read(cx);
         let doc = owner.documents.get(self.document);
+        let annotate_width = length(doc.map_or(0., |doc| owner.annotate_lane_width(doc, cell, a)));
+        let (annotate_bounds, bounds) = annotate::split(bounds, annotate_width);
+        let annotate_hitbox = (annotate_bounds.size.width > Pixels::ZERO)
+            .then(|| window.insert_hitbox(annotate_bounds, HitboxBehavior::Normal));
         let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
         let gutter = lanes.width;
         let test_file = doc
@@ -2196,6 +2203,7 @@ impl Element for EditorElement {
             match_min_width,
             navigation,
             sticky,
+            annotate_hitbox,
         }
     }
     fn paint(
@@ -2208,6 +2216,12 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let annotate_width = layout
+            .annotate_hitbox
+            .as_ref()
+            .map_or(Pixels::ZERO, |hitbox| hitbox.bounds.size.width);
+        let (annotate_bounds, bounds) = annotate::split(bounds, annotate_width);
+        let mut annotation_cells = Vec::new();
         let mut diagnostic_targets = Vec::new();
         let mut breakpoint_tooltips = Vec::new();
         cx.update_global::<ThemeAdapter, _>(|a, cx| {
@@ -2221,6 +2235,16 @@ impl Element for EditorElement {
                 self.buffer.byte_to_line(range.start) != self.buffer.byte_to_line(range.end);
             let origin = bounds.origin;
             let text_left = origin.x + length(layout.lanes.width);
+            #[cfg(test)]
+            if self.primary {
+                crate::annotate_tests::observe_bounds(
+                    annotate_bounds,
+                    layout.hitbox.bounds,
+                    bounds,
+                    &layout.lanes,
+                );
+            }
+            annotation_cells = self.paint_annotations(annotate_bounds, layout, a, window, cx);
             let clip = sticky::clip(layout, bounds);
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                 if !multi_line && v.visible.contains(&layout.caret_display) {
@@ -2516,6 +2540,7 @@ impl Element for EditorElement {
                                 }
                             }
                         }
+                        self.paint_inline_author(layout, text_bounds, a, window, cx);
                         if self.focused && self.caret_visible {
                             let virtual_carets = column::VirtualCarets::new(
                                 column::block_for_element(self, cx),
@@ -2628,6 +2653,16 @@ impl Element for EditorElement {
                         row.chevron.is_some(),
                     );
                     let run_bounds = run_lane::lane_bounds(origin.x, strip, &layout.lanes);
+                    #[cfg(test)]
+                    if self.primary && !row.continuation {
+                        crate::annotate_tests::observe_gutter(
+                            row.index,
+                            number_bounds,
+                            run_bounds,
+                            strip,
+                            text_left,
+                        );
+                    }
                     #[cfg(test)]
                     crate::run_lane_tests::observe_row(
                         row.index,
@@ -2875,7 +2910,16 @@ impl Element for EditorElement {
         let hitbox = layout.hitbox.clone();
         let line_height = layout.line_height;
         let viewport = self.viewport.clone();
+        let annotate_hitbox = layout.annotate_hitbox.clone();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            let hitbox = if annotate_hitbox
+                .as_ref()
+                .is_some_and(|hitbox| hitbox.is_hovered(window))
+            {
+                annotate_hitbox.as_ref().unwrap()
+            } else {
+                &hitbox
+            };
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 let delta = match event.delta {
                     ScrollDelta::Pixels(p) => p,
@@ -2888,6 +2932,7 @@ impl Element for EditorElement {
                         return;
                     }
                     this.diagnostic_hover.hide_on_scroll();
+                    this.hover_annotation(document, None, cx);
                     let mut v = viewport.borrow_mut();
                     let (x, y) = (v.x - f32::from(delta.x), v.y - f32::from(delta.y));
                     v.scroll_to(x, y);
@@ -2913,7 +2958,62 @@ impl Element for EditorElement {
             .iter()
             .map(|row| (row.byte, row.display))
             .collect::<Vec<_>>();
+        let annotate_hitbox = layout.annotate_hitbox.clone();
+        let click_cells = annotation_cells.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.position.x < bounds.origin.x
+                && matches!(event.button, MouseButton::Left | MouseButton::Right)
+                && annotate_hitbox
+                    .as_ref()
+                    .is_some_and(|hitbox| hitbox.is_hovered(window))
+            {
+                owner.update(cx, |this, cx| {
+                    this.focus_editor_group(pane, window, cx);
+                    if this.dialog.is_some()
+                        || this.menu.is_some()
+                        || this.documents.active != Some(document)
+                    {
+                        return;
+                    }
+                    let cell = annotate::hit(&click_cells, event.position);
+                    if event.button == MouseButton::Right || event.modifiers.control {
+                        if cell.is_none() {
+                            this.hover_annotation(document, None, cx);
+                            this.focus_editor(window, cx);
+                            this.request_editor_menu_at(None, event.position, cx);
+                            return;
+                        }
+                        let byte = cell.map_or(0, |cell| {
+                            this.documents
+                                .active()
+                                .unwrap()
+                                .buffer
+                                .as_ref()
+                                .map_or(0, |buffer| buffer.line_to_byte(cell.line))
+                        });
+                        this.hover_annotation(document, None, cx);
+                        this.focus_editor(window, cx);
+                        this.request_editor_menu(byte, event.position, cx);
+                    } else if event.modifiers == Modifiers::default()
+                        && let Some(cell) = cell
+                        && let Some(doc) = this
+                            .documents
+                            .get(document)
+                            .filter(|doc| doc.version == version)
+                        && this.composition().is_none()
+                        && let Some((commit, _)) =
+                            doc.annotate.ready().and_then(|rows| rows.commit(cell.line))
+                        && !commit.uncommitted
+                    {
+                        let oid = commit.oid.clone();
+                        this.hover_annotation(document, None, cx);
+                        this.open_commit_in_log(oid, window, cx);
+                    }
+                });
+                cx.stop_propagation();
+                return;
+            }
             if phase != DispatchPhase::Bubble
                 || !matches!(event.button, MouseButton::Left | MouseButton::Right)
                 || !hitbox.is_hovered(window)
@@ -3169,8 +3269,20 @@ impl Element for EditorElement {
             window.mouse_position(),
         )
         .filter(|_| hitbox.is_hovered(window));
+        let annotate_hitbox = layout.annotate_hitbox.clone();
+        let has_annotate = self.primary && annotate_hitbox.is_some();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
+                if has_annotate {
+                    let target = annotate_hitbox
+                        .as_ref()
+                        .filter(|hitbox| hitbox.is_hovered(window))
+                        .filter(|_| event.pressed_button.is_none())
+                        .and_then(|_| annotate::hit(&annotation_cells, event.position))
+                        .filter(|_| owner.read(cx).composition().is_none())
+                        .map(|cell| (cell.line, annotate::anchor(cell.rect)));
+                    owner.update(cx, |this, cx| this.hover_annotation(document, target, cx));
+                }
                 let dragging = owner.read(cx).input.drag == Some(document)
                     && owner.read(cx).documents.groups.focused() == pane
                     && event.pressed_button == Some(MouseButton::Left);

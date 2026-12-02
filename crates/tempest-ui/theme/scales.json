@@ -295,5 +295,11 @@
     "settings-dialog.width": 680,
     "settings-dialog.height": 360,
     "settings-dialog.page-list.width": 184
+    ,
+    "git-log.lane-width": 12,
+    "git-log.dot-radius": 3,
+    "git-log.lane-cap": 12,
+    "gutter.annotate-author-chars": 12,
+    "gutter.annotate-pad": 8
   }
 }
