@@ -42,9 +42,18 @@ pub fn removable_at(tree: &TreeSnapshot, buffer: &Buffer, byte: usize) -> Result
         .named_descendant_for_byte_range(byte, byte)
         .ok_or(Refusal::NoDeclaration)?;
     for owner in std::iter::successors(Some(node), Node::parent) {
+        let default_parameter = owner.kind() == "assignment_pattern"
+            && owner
+                .parent()
+                .is_some_and(|parent| parent.kind() == "formal_parameters");
         let name = owner
             .child_by_field_name("name")
-            .or_else(|| owner.child_by_field_name("pattern"));
+            .or_else(|| owner.child_by_field_name("pattern"))
+            .or_else(|| {
+                default_parameter
+                    .then(|| owner.child_by_field_name("left"))
+                    .flatten()
+            });
         let Some(name) = name.filter(|name| on(*name, byte)) else {
             continue;
         };
@@ -94,6 +103,10 @@ pub fn removable_at(tree: &TreeSnapshot, buffer: &Buffer, byte: usize) -> Result
             "enum_assignment" | "enum_body" => return Err(Refusal::EnumMember),
             "internal_module" | "module" => return Err(Refusal::Namespace),
             "required_parameter" | "optional_parameter" => {
+                parameter = true;
+                owner
+            }
+            _ if default_parameter => {
                 parameter = true;
                 owner
             }

@@ -12,7 +12,7 @@ use tempest_text::{Buffer, Change, SearchOptions};
 use crate::state::{
     find_results::{Anchor, Occurrence, UsageValidity},
     find_usages::{UsageFile, classify},
-    lsp::{Answer, workspace_edit_offsets},
+    lsp::{Answer, UsageTarget, workspace_edit_offsets},
     refactor::{EditPlan, PlanError, Sources, resolve_bytes},
 };
 
@@ -204,4 +204,66 @@ pub(crate) fn symbol_text_occurrences(
     let mut files = files.into_inner().unwrap();
     files.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
+}
+
+/// A named parameter and the original signature used for its call-site rewrite.
+pub struct ParameterRemoval {
+    signature: tempest_syntax::call_sites::Signature,
+    index: usize,
+}
+
+impl ParameterRemoval {
+    pub fn find(path: &Path, before: &Buffer, removal: &Removal) -> Result<Self, String> {
+        use tempest_syntax::call_sites::signature_at;
+        let tree = crate::state::move_symbol::parse(path, before)
+            .ok_or_else(|| "The parameter's signature could not be parsed.".to_owned())?;
+        let signature =
+            signature_at(&tree, before, removal.name.start).map_err(|error| error.to_string())?;
+        let index = signature
+            .parameters
+            .iter()
+            .position(|param| {
+                param
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.range == removal.name)
+            })
+            .ok_or_else(|| "The parameter could not be identified.".to_owned())?;
+        Ok(Self { signature, index })
+    }
+
+    pub fn callable(&self) -> &tempest_syntax::call_sites::Signature {
+        &self.signature
+    }
+
+    pub fn plan(
+        &self,
+        target: (&DocumentKey, u64, &Buffer),
+        references: Vec<UsageTarget>,
+        implementations: Vec<crate::state::lsp::DefinitionTarget>,
+        sources: &Sources,
+        root: &Path,
+    ) -> Result<EditPlan, String> {
+        use crate::state::change_signature::{self, Form, Rewrite};
+
+        let (key, version, before) = target;
+        let path = key.path();
+        let typescript = tempest_syntax::language_for_path(path)
+            .is_some_and(|language| matches!(language.id, "typescript" | "tsx"));
+        let mut form = Form::from_signature(&self.signature, before, typescript);
+        form.rows.remove(self.index);
+        change_signature::plan(
+            Rewrite {
+                path,
+                version: Some(version),
+                before,
+                signature: &self.signature,
+                form: &form,
+            },
+            references,
+            implementations,
+            sources,
+            root,
+        )
+    }
 }

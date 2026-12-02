@@ -1066,3 +1066,79 @@ fn safe_delete_symbol_counts_the_import_and_call_in_an_unopened_script() {
         assert_eq!(&*usages.files[0].label, caller.0);
     });
 }
+
+#[test]
+fn safe_delete_parameter_removes_arguments_across_files_with_one_undo() {
+    use tempest_syntax::removal::removable_at;
+    use tempest_ui::state::safe_delete::{ParameterRemoval, UsageCheck, symbol_usages};
+
+    let source = "export function combine(first: number, obsolete: number, last: number) { return first + last; }\nexport const local = combine(1, 2, 3);\n";
+    let caller = (
+        "caller.ts",
+        "import { combine } from './account';\nexport const result = combine(4, 5, 6);\n",
+    );
+    with_typescript_project(source, &[caller], false, async |client, mut documents| {
+        let doc = documents.active().unwrap();
+        let before = doc.buffer.as_ref().unwrap();
+        let syntax = SyntaxState::new(language_for_path(&doc.path).unwrap(), before).unwrap();
+        let byte = source.find("obsolete").unwrap();
+        let removal = removable_at(&syntax.snapshot(), before, byte).unwrap();
+        assert!(removal.parameter);
+        let answer = client.request(Query::References { byte }).await;
+        assert_eq!(
+            symbol_usages(
+                answer,
+                client.key,
+                before,
+                &removal,
+                client.root,
+                &HashMap::from([(client.key.clone(), before.snapshot())])
+            )
+            .check,
+            UsageCheck::None
+        );
+        let parameter = ParameterRemoval::find(client.key.path(), before, &removal).unwrap();
+        let Answer::References {
+            targets,
+            capped: false,
+            ..
+        } = client
+            .request(Query::References {
+                byte: parameter.callable().symbol.start,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected complete caller references")
+        };
+        let sources = Sources::capture(&documents, |_| None);
+        let plan = parameter
+            .plan(
+                (client.key, client.version, before),
+                targets,
+                Vec::new(),
+                &sources,
+                client.root,
+            )
+            .unwrap();
+        assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+        let mut history = WorkspaceHistory::default();
+        history.record(Application::apply(plan, &mut documents, Duration::ZERO).unwrap());
+        let changed = fs::read_to_string(client.key.path()).unwrap();
+        assert!(
+            changed.contains("combine(first: number, last: number)"),
+            "{changed}"
+        );
+        assert!(changed.contains("combine(1, 3)"), "{changed}");
+        let caller_path = client.root.join(caller.0);
+        assert_eq!(
+            fs::read_to_string(&caller_path).unwrap(),
+            "import { combine } from './account';\nexport const result = combine(4, 6);\n"
+        );
+        history
+            .replay(&mut documents, Direction::Undo, false, Duration::ZERO)
+            .unwrap();
+        assert_eq!(fs::read_to_string(client.key.path()).unwrap(), source);
+        assert_eq!(fs::read_to_string(caller_path).unwrap(), caller.1);
+    });
+}

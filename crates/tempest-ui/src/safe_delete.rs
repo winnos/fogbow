@@ -34,6 +34,7 @@ use crate::{
 const TITLE: &str = "Safe Delete";
 const SERVER_UNAVAILABLE: &str = "the language server is not ready";
 
+#[derive(Clone)]
 struct Symbol {
     id: DocumentId,
     version: u64,
@@ -105,28 +106,41 @@ impl Foundation {
         let tree = doc.syntax.tree(doc.version).cloned();
         self.refactor_gen.safe_delete_request = Some(cx.spawn(async move |owner, cx| {
             let worker = cx.background_executor().spawn(async move {
-                let tree = tree.or_else(|| crate::state::move_symbol::parse(subject.key.path(), &subject.before));
-                let removal = tree.ok_or_else(|| "Syntax is unavailable.".to_owned())
-                    .and_then(|tree| removable_at(&tree, &subject.before, subject.byte).map_err(|reason| reason.to_string()));
+                let tree = tree.or_else(|| {
+                    crate::state::move_symbol::parse(subject.key.path(), &subject.before)
+                });
+                let removal = tree
+                    .ok_or_else(|| "Syntax is unavailable.".to_owned())
+                    .and_then(|tree| {
+                        removable_at(&tree, &subject.before, subject.byte)
+                            .map_err(|reason| reason.to_string())
+                    });
                 (subject, removal)
             });
             let (subject, removal) = worker.await;
-            let request = owner.update(cx, |view, cx| {
-                if !view.safe_delete_symbol_is_current(&subject, &root) { return None }
-                let removal = match removal {
-                    Ok(removal) => removal,
-                    Err(reason) => {
-                        view.safe_delete_notice(reason, cx);
+            let request = owner
+                .update(cx, |view, cx| {
+                    if !view.safe_delete_symbol_is_current(&subject, &root) {
                         return None;
                     }
-                };
-                if removal.parameter {
-                    view.safe_delete_notice("Select a function, class, variable, type, interface, enum or class member.", cx);
-                    return None;
-                }
-                Some((view.safe_delete_references(&subject, removal.name.start), removal, view.safe_delete_overlays()))
-            }).ok().flatten();
-            let Some((request, removal, overlays)) = request else { return };
+                    let removal = match removal {
+                        Ok(removal) => removal,
+                        Err(reason) => {
+                            view.safe_delete_notice(reason, cx);
+                            return None;
+                        }
+                    };
+                    Some((
+                        view.safe_delete_references(&subject, removal.name.start),
+                        removal,
+                        view.safe_delete_overlays(),
+                    ))
+                })
+                .ok()
+                .flatten();
+            let Some((request, removal, overlays)) = request else {
+                return;
+            };
             let (target, answer) = if let Some((target, reply)) = request {
                 let answer = match reply.await {
                     Ok(answer) => answer.map_err(|error| error.to_string()),
@@ -137,14 +151,24 @@ impl Foundation {
                 (None, Err(SERVER_UNAVAILABLE.into()))
             };
             let worker = cx.background_executor().spawn(async move {
-                let usages = symbol_usages(answer, &subject.key, &subject.before, &removal, &root, &overlays);
+                let usages = symbol_usages(
+                    answer,
+                    &subject.key,
+                    &subject.before,
+                    &removal,
+                    &root,
+                    &overlays,
+                );
                 (subject, removal, usages, root)
             });
             let (subject, removal, mut usages, root) = worker.await;
             let _ = owner.update(cx, |view, cx| {
-                if !view.safe_delete_symbol_is_current(&subject, &root) { return }
+                if !view.safe_delete_symbol_is_current(&subject, &root) {
+                    return;
+                }
                 if target.is_some_and(|target| !view.action_document_is_live(&target)) {
-                    usages.check = UsageCheck::Unknown("the language server changed during the check".into());
+                    usages.check =
+                        UsageCheck::Unknown("the language server changed during the check".into());
                     usages.files.clear();
                 }
                 view.finish_symbol_safe_delete(subject, removal, usages, root, cx);
@@ -257,6 +281,10 @@ impl Foundation {
             || self.canonical_file_operation_root.as_deref() != Some(&session.root)
         {
             self.safe_delete_notice("The declaration changed. Run Safe Delete again.", cx);
+            return;
+        }
+        if session.removal.parameter {
+            self.delete_parameter(session, cx);
             return;
         }
         let result = symbol_plan(
@@ -437,3 +465,90 @@ fn usage_count(count: usize, files: usize) -> String {
 #[cfg(test)]
 #[path = "safe_delete_tests.rs"]
 mod safe_delete_tests;
+
+impl Foundation {
+    fn delete_parameter(&mut self, session: &Session, cx: &mut Context<Self>) {
+        use crate::state::lsp::Answer;
+        use crate::state::safe_delete::ParameterRemoval;
+        use tempest_syntax::call_sites::Kind;
+
+        let symbol = session.subject.clone();
+        let root = session.root.clone();
+        let removal = session.removal.clone();
+        self.refactor_gen.safe_delete_request = Some(cx.spawn(async move |owner, cx| {
+            let worker = cx.background_executor().spawn(async move {
+                let param = ParameterRemoval::find(symbol.key.path(), &symbol.before, &removal);
+                (symbol, param)
+            });
+            let (symbol, parameter) = worker.await;
+            let request = owner.update(cx, |view, cx| {
+                if !view.safe_delete_symbol_is_current(&symbol, &root) {
+                    return None;
+                }
+                let parameter = match parameter {
+                    Ok(parameter) => parameter,
+                    Err(error) => {
+                        view.safe_delete_notice(error, cx);
+                        return None;
+                    }
+                };
+                let byte = parameter.callable().symbol.start;
+                let Some((target, references)) = view.safe_delete_references(&symbol, byte) else {
+                    view.safe_delete_notice("Call sites could not be checked. The language server is not ready.", cx);
+                    return None;
+                };
+                let implementations = (parameter.callable().kind == Kind::Method
+                    && view.lsp_status.connection.as_ref().is_some_and(|session| session.capabilities.implementation))
+                    .then(|| view.intentions_request(&target, Query::Locations {
+                        kind: tempest_lsp::locations::Kind::Implementation,
+                        byte,
+                    })).flatten();
+                Some((target, references, implementations, parameter, view.refactor_sources().versions()))
+            }).ok().flatten();
+            let Some((target, references, implementations, parameter, versions)) = request else { return };
+            let refs = match references.await {
+                Ok(Ok(Answer::References { targets, capped: false, .. })) => Some(targets),
+                _ => None,
+            };
+            let implementations = if let Some(implementations) = implementations {
+                match implementations.await {
+                    Ok(Ok(Answer::Locations(targets))) => Some(targets),
+                    _ => None,
+                }
+            } else {
+                Some(Vec::new())
+            };
+            let worker = owner.update(cx, |view, cx| {
+                if !view.safe_delete_symbol_is_current(&symbol, &root)
+                    || !view.action_document_is_live(&target) {
+                    return None;
+                }
+                let (Some(refs), Some(implementations)) = (refs, implementations) else {
+                    view.safe_delete_notice("Call sites could not be checked. Run Safe Delete again when references are available.", cx);
+                    return None;
+                };
+                let sources = view.refactor_sources().at_request(&versions, None);
+                let work_root = root.clone();
+                Some(cx.background_executor().spawn(async move {
+                    let plan = parameter.plan(
+                        (&symbol.key, symbol.version, &symbol.before),
+                        refs, implementations, &sources, &work_root,
+                    );
+                    (symbol, plan)
+                }))
+            }).ok().flatten();
+            let Some(worker) = worker else { return };
+            let (symbol, plan) = worker.await;
+            let _ = owner.update(cx, |view, cx| {
+                if !view.safe_delete_symbol_is_current(&symbol, &root)
+                    || !view.action_document_is_live(&target) {
+                    return;
+                }
+                match plan {
+                    Ok(plan) => view.start_refactor(plan, Origin::new(TITLE), cx),
+                    Err(error) => view.safe_delete_notice(error, cx),
+                }
+            });
+        }));
+    }
+}
