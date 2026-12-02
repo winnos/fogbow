@@ -180,6 +180,8 @@ fn unbraced_body(parent: Node<'_>) -> bool {
             | "for_in_statement"
             | "while_statement"
             | "do_statement"
+            | "labeled_statement"
+            | "with_statement"
     )
 }
 
@@ -331,6 +333,15 @@ mod tests {
             ("const x = {obj.|spread};", Parent::Object),
         ] {
             assert_eq!(at(source).unwrap().candidates[0].parent, parent);
+        }
+    }
+
+    #[test]
+    fn postfix_reports_labeled_and_with_bodies_as_unbraced() {
+        for source in ["outer: value.|const;", "with (obj) value.|const;"] {
+            let found = at(source).unwrap();
+            assert!(found.whole_statement);
+            assert!(found.unbraced_body, "{source}");
         }
     }
 
