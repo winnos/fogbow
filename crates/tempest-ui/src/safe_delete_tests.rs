@@ -125,6 +125,58 @@ fn symbol_in_an_inferred_javascript_project_requires_confirmation(cx: &mut TestA
 }
 
 #[gpui::test]
+fn symbol_editing_an_open_caller_during_the_check_requires_confirmation(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    use tempest_text::{Change, EditKind, SelectionSet, Transaction};
+
+    let paused_references = r#"
+    if method == 'textDocument/references':
+        import os, time
+        open(log + '.checking', 'w').close()
+        for _ in range(500):
+            if os.path.exists(log + '.release'):
+                break
+            time.sleep(0.01)
+        send(dict(id=message['id'], result=[]))
+"#;
+    with_server_capabilities(
+        cx,
+        paused_references,
+        "referencesProvider=True",
+        |work, fixture| {
+            let caller_path = work.write("caller.ts", "");
+            let caller = work.open(&caller_path);
+            let path = work.write("retirement.ts", DECLARATION);
+            let id = work.open(&path);
+            work.until("the server did not attach the declaration", |work| {
+                work.read(|view, _| {
+                    view.language_server_ready() && view.lsp_attached.contains_key(&id)
+                })
+            });
+            work.update(|view, _, cx| view.select_at(9, false, false, cx));
+            work.keys("cmd-delete");
+            let checking = fixture.log.with_extension("jsonl.checking");
+            work.until("the references query did not start", |_| checking.exists());
+            work.update(|view, _, _| {
+                let doc = view.documents.get_mut(caller).unwrap();
+                let text = "retired();\n";
+                let tx = Transaction::new(
+                    vec![Change::new(0..0, text)],
+                    doc.selections.clone(),
+                    SelectionSet::caret(text.len()),
+                );
+                doc.apply(&tx, EditKind::Isolated, Duration::ZERO).unwrap();
+            });
+            fs::write(fixture.log.with_extension("jsonl.release"), "").unwrap();
+            work.until("Safe Delete did not finish", |work| {
+                work.text(id).is_empty() || work.read(|view, _| view.dialog.is_some())
+            });
+            assert_eq!(work.text(id), DECLARATION);
+        },
+    );
+}
+
+#[gpui::test]
 fn detects_usages_and_runs_delete_anyway(cx: &mut TestAppContext) {
     run_symbol_test(cx, USED, &[0, 1], |work, id| {
         wait_for_usage_dialog(work);
@@ -242,6 +294,44 @@ fn dialog_keys_cancel_act_on_focused_button_and_toggle_the_checkbox() {
     );
     dialog.key("tab", false, false);
     assert_eq!(dialog.key("enter", false, false), Some(Choice::ViewUsages));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn file_editing_an_open_importer_during_the_scan_requires_confirmation(cx: &mut TestAppContext) {
+    use crate::state::trust::FolderTrust;
+    use gpui::EntityInputHandler;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let support = temporary.path().join("support");
+    tempest_project::TrustStore::load(&support)
+        .trust(&root)
+        .unwrap();
+    let mut work = Workbench::new(&root, cx);
+    let path = work.write("report.ts", "export const report = 1;");
+    let importer = work.write("caller.ts", "");
+    let id = work.open(&importer);
+    work.update(|view, window, cx| {
+        view.folder_trust = Some(FolderTrust::load(root.clone(), support));
+        view.lsp_shutdown_started = true;
+        view.open_safe_delete_file(path.clone(), cx);
+        view.replace_text_in_range(None, "import './report';\n", window, cx);
+    });
+    assert_eq!(work.text(id), "import './report';\n");
+    work.until("Safe Delete did not finish", |work| {
+        !path.exists()
+            || work.read(|view, _| {
+                view.dialog
+                    .as_ref()
+                    .is_some_and(|dialog| matches!(dialog.kind, Kind::SafeDelete { .. }))
+            })
+    });
+    assert!(
+        path.exists(),
+        "the scan used an out-of-date importer buffer"
+    );
 }
 
 #[cfg(target_os = "macos")]

@@ -33,6 +33,7 @@ use crate::{
 
 const TITLE: &str = "Safe Delete";
 const SERVER_UNAVAILABLE: &str = "the language server is not ready";
+const SCRIPTS_CHANGED: &str = "an open script changed during the check";
 
 #[derive(Clone)]
 struct Symbol {
@@ -135,11 +136,12 @@ impl Foundation {
                         view.safe_delete_references(&subject, removal.name.start),
                         removal,
                         view.safe_delete_overlays(),
+                        view.safe_delete_script_versions(),
                     ))
                 })
                 .ok()
                 .flatten();
-            let Some((request, removal, overlays)) = request else {
+            let Some((request, removal, overlays, script_versions)) = request else {
                 return;
             };
             let (target, answer) = if let Some((target, reply)) = request {
@@ -197,6 +199,11 @@ impl Foundation {
                         UsageCheck::Unknown("the language server changed during the check".into());
                     usages.files.clear();
                 }
+                if usages.check == UsageCheck::None
+                    && script_versions != view.safe_delete_script_versions()
+                {
+                    usages.check = UsageCheck::Unknown(SCRIPTS_CHANGED.into());
+                }
                 view.finish_symbol_safe_delete(subject, removal, usages, root, cx);
             });
         }));
@@ -249,6 +256,19 @@ impl Foundation {
             .iter()
             .filter(|doc| doc.view.is_none() && doc.valid_utf8)
             .filter_map(|doc| Some((doc.key()?.clone(), doc.buffer.as_ref()?.snapshot())))
+            .collect()
+    }
+
+    fn safe_delete_script_versions(&self) -> HashMap<DocumentId, (DocumentKey, u64)> {
+        self.documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.view.is_none() && doc.valid_utf8 && doc.buffer.is_some())
+            .filter_map(|doc| {
+                let key = doc.key()?;
+                crate::refactor_gen::script_language(key.path())?;
+                Some((doc.id, (key.clone(), doc.version)))
+            })
             .collect()
     }
 
@@ -639,6 +659,7 @@ impl Foundation {
         };
         let sources = self.refactor_sources();
         let overlays = self.safe_delete_overlays();
+        let script_versions = self.safe_delete_script_versions();
         let trust_dir = self
             .folder_trust
             .as_ref()
@@ -679,7 +700,12 @@ impl Foundation {
                         return;
                     }
                     match result {
-                        Ok((plan, (check, importers))) => {
+                        Ok((plan, (mut check, importers))) => {
+                            if check == UsageCheck::None
+                                && script_versions != view.safe_delete_script_versions()
+                            {
+                                check = UsageCheck::Unknown(SCRIPTS_CHANGED.into());
+                            }
                             let [crate::state::refactor::FsOp::Delete { path }] =
                                 plan.ops.as_slice()
                             else {
