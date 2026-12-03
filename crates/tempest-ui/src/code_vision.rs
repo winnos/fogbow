@@ -30,7 +30,7 @@ pub(crate) struct Host {
     connection: Option<(u64, u64)>,
     generation: u64,
     documents: HashMap<DocumentId, Lenses>,
-    versions: HashMap<DocumentId, u64>,
+    versions: HashMap<DocumentId, (u64, bool)>,
     viewports: BTreeMap<GroupId, Viewport>,
     next_viewports: BTreeMap<GroupId, Viewport>,
     flush_queued: bool,
@@ -216,14 +216,22 @@ impl Foundation {
         }
         let versions = &mut self.code_vision.versions;
         // References can change when any open buffer changes, even in a hidden tab.
-        let mut changed = false;
+        let mut edited = false;
         for doc in &self.documents.tabs {
-            changed |= versions.insert(doc.id, doc.version).unwrap_or_default() != doc.version;
+            let (previous, _) = versions
+                .insert(doc.id, (doc.version, doc.dirty))
+                .unwrap_or_default();
+            edited |= previous != doc.version;
         }
+        let mut discarded = false;
         if versions.len() != self.documents.tabs.len() {
-            versions.retain(|id, _| self.documents.get(*id).is_some());
+            versions.retain(|id, (_, dirty)| {
+                let open = self.documents.get(*id).is_some();
+                discarded |= !open && *dirty;
+                open
+            });
         }
-        if changed {
+        if edited || discarded {
             self.code_vision.invalidate();
         }
         if connection.is_none() {

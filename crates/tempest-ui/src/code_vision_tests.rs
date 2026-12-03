@@ -68,6 +68,9 @@ impl Harness {
     if method == 'textDocument/didChange' and message['params']['textDocument']['uri'].endswith('/other.ts'):
         with open(log + '.refs', 'w') as f:
             f.write('2')
+    if method == 'textDocument/didClose' and message['params']['textDocument']['uri'].endswith('/other.ts'):
+        if os.path.exists(log + '.refs'):
+            os.remove(log + '.refs')
     if method in ('textDocument/references', 'textDocument/implementation'):
         params = message['params']
         uri = params['textDocument']['uri']
@@ -917,5 +920,43 @@ fn code_vision_implementation_paths_are_relative_through_a_symlink(cx: &mut Test
         let names: Vec<_> = targets.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["src/other.ts:1", "src/other.ts:2"]);
     });
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_refreshes_after_discarding_a_cross_file_edit(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true);
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    assert_eq!(h.count(1).as_deref(), Some("1 usage"));
+
+    let a = h.fixture.root.join("a.ts");
+    let path = h.fixture.root.join("other.ts");
+    let original = fs::read_to_string(&path).unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.open_document(path.clone(), cx)
+    });
+    h.until(|h| {
+        h.read(|view| {
+            view.documents.active().is_some_and(|doc| {
+                doc.path.ends_with("other.ts") && view.lsp_attached.contains_key(&doc.id)
+            })
+        })
+    });
+    let other = h.read(|view| view.documents.active.unwrap());
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.edit(EditCommand::Insert("I;\n"), EditKind::Isolated, cx);
+        view.open_document(a, cx);
+    });
+    h.until(|h| h.count(1).as_deref() == Some("2 usages"));
+    h.owner.update(&mut h.visual, |view, cx| {
+        assert!(view.documents.get(other).unwrap().dirty);
+        view.close_document(other, cx);
+        view.respond_dialog(crate::state::dialog::Choice::DontSave, cx);
+        assert!(view.documents.get(other).is_none());
+    });
+    h.until(|h| !h.marker("refs").exists());
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    assert_eq!(h.count(1).as_deref(), Some("1 usage"));
     h.shutdown();
 }
