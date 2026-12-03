@@ -27,6 +27,9 @@ pub(crate) fn server_name(kind: ServerKind) -> &'static str {
         ServerKind::Css => "CSS",
         ServerKind::Html => "HTML",
         ServerKind::Tailwind => "Tailwind CSS",
+        ServerKind::Vue => "Vue",
+        ServerKind::Angular => "Angular",
+        ServerKind::Svelte => "Svelte",
     }
 }
 
@@ -41,6 +44,11 @@ pub(crate) fn server_detail(state: Option<&State>) -> &str {
 
 fn segment_label(kind: ServerKind, state: Option<&State>, waiting_for_trust: bool) -> String {
     let name = server_name(kind);
+    if let Some(State::NotFound(reason)) = state
+        && crate::framework_lsp::needs_trust(kind, reason)
+    {
+        return format!("{name} · needs trust");
+    }
     let suffix = match state {
         Some(State::Starting) => "starting",
         Some(State::Ready { .. }) => return name.into(),
@@ -62,6 +70,11 @@ impl Foundation {
     pub(crate) fn active_web_server_kind(&self) -> Option<ServerKind> {
         self.project_root.as_ref()?;
         let doc = self.documents.active()?;
+        if crate::angular::language(&doc.path) == Some("typescript")
+            && self.web_lsp.angular.angular(&doc.path)
+        {
+            return Some(ServerKind::Angular);
+        }
         primary(&doc.path).map(|(kind, _)| kind).or_else(|| {
             (self.web_server_state(ServerKind::Tailwind).is_some()
                 && crate::state::tailwind::language(&doc.path).is_some())
@@ -71,6 +84,9 @@ impl Foundation {
 
     pub(crate) fn web_server_status_label(&self) -> Option<String> {
         let kind = self.active_web_server_kind()?;
+        if !crate::framework_lsp::setting(&self.settings, kind) {
+            return Some(format!("{} · disabled", server_name(kind)));
+        }
         Some(segment_label(
             kind,
             self.web_server_state(kind),
@@ -147,6 +163,17 @@ impl Foundation {
         } else {
             vec![info_row(format!("{} · {detail}", server_name(kind)))]
         };
+        if !crate::framework_lsp::setting(&self.settings, kind) {
+            rows = vec![info_row(format!("{} · disabled", server_name(kind)))];
+        }
+        if kind == ServerKind::Vue
+            && crate::framework_lsp::setting(&self.settings, kind)
+            && self.server_trust() == Some(true)
+            && let Some((session, _, _)) = self.web_ready_session(kind)
+            && let Some(detail) = session.vue_plugin_status()
+        {
+            rows.push(info_row(detail.into()));
+        }
         if kind != ServerKind::Tailwind
             && let Some(state) = self.web_server_state(ServerKind::Tailwind)
         {
@@ -155,11 +182,28 @@ impl Foundation {
                 server_detail(Some(state))
             )));
         }
+        if kind == ServerKind::Html
+            && self
+                .documents
+                .active()
+                .is_some_and(|doc| self.web_lsp.angular.angular(&doc.path))
+        {
+            let detail = if self.settings.angular_language_server {
+                server_detail(self.web_server_state(ServerKind::Angular))
+            } else {
+                "disabled"
+            };
+            rows.push(info_row(format!("Angular · {detail}")));
+        }
         rows.extend([
             Row::separator(),
             Row::action(ActionId::RestartWebLanguageServers, &context, true),
             Row::action(ActionId::WebLanguageSettings, &context, true),
         ]);
+        if tempest_lsp::framework::name(kind).is_some() {
+            rows.pop();
+            rows.push(Row::action(ActionId::FrameworksSettings, &context, true));
+        }
         self.open_choice_menu(rows, anchor, cx);
         self.web_lsp.widget.menu_generation = Some(self.menu_generation);
     }

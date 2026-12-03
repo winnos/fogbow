@@ -167,6 +167,7 @@ impl Foundation {
             matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
                 .then_some(Invalid::WorkingDirectory)
         })
+        .or_else(|| tempest_run::angular_cli_missing(&entry.target).then_some(Invalid::AngularCli))
     }
 
     pub(crate) fn recheck_run_selection(&mut self) {
@@ -290,6 +291,9 @@ impl Foundation {
     }
 
     pub(crate) fn stop_run(&mut self, id: RunId, cx: &mut Context<Self>) {
+        if self.runs.model.get(id).is_some_and(|run| run.console_only) {
+            return;
+        }
         if let Some(console) = self.runs.consoles.get_mut(&id)
             && let Some(process) = &mut console.process
         {
@@ -307,6 +311,9 @@ impl Foundation {
         let Some(run) = self.runs.model.get_mut(id) else {
             return;
         };
+        if run.console_only {
+            return;
+        }
         run.url = None;
         if let Some(console) = self.runs.consoles.get_mut(&id)
             && let Some(process) = &mut console.process
@@ -400,6 +407,9 @@ impl Foundation {
     }
 
     fn spawn_run(&mut self, id: RunId, cx: &mut Context<Self>) {
+        if self.runs.model.get(id).is_some_and(|run| run.console_only) {
+            return;
+        }
         crate::run_hooks::sync_file_note(&mut self.runs, &self.run_configs, id);
         let run = self.runs.model.get_mut(id).unwrap();
         let root = self.project_root.clone().unwrap();

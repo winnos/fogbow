@@ -98,6 +98,10 @@ use their defaults. For example:
 | `todo.patterns` | `[]` | Array of additional comment regexes. Each entry has a nonempty `pattern` string and a `caseSensitive` boolean. |
 | `navigationBar.enabled` | `false` | Boolean. Show project, folders, file and symbols above the editor area. **View → Navigation Bar** updates this setting. |
 | `editor.codeVision.enabled` | `true` | Show usage and implementation counts above JavaScript and TypeScript declarations. |
+| `frameworks.vue.languageServer` | `true` | Start the Vue language server automatically in trusted folders. |
+| `frameworks.angular.languageServer` | `true` | Start the Angular language server automatically in trusted folders. |
+| `frameworks.svelte.languageServer` | `true` | Start the Svelte language server automatically in trusted folders. |
+| `npm.checkRegistry` | `false` | Check the npm registry for newer dependency versions. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -583,6 +587,10 @@ expanded when recent projects are available.
 | `ToggleZen` | Zen Mode | Unbound | Built |
 | `TogglePresentation` | Presentation Mode | Unbound | Built |
 | `QuickSwitch` | Quick Switch… | `` ctrl-` `` | Built |
+| `FrameworksSettings` | Frameworks Settings… | Unbound | Built |
+| `FileWatchersSettings` | File Watchers… | Unbound | Built |
+| `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
+| `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1164,3 +1172,19 @@ them when editing patterns in Settings.
 
 The Settings dialog scales with the window, and the page scrolls when its
 content exceeds the available space.
+
+## Frameworks
+
+Open **Frameworks Settings…** from the command palette or choose **Frameworks** in the Settings sidebar.
+
+## File Watchers
+
+Open **File Watchers…** from the command palette or choose
+**Tools → File Watchers** in Settings. A trusted project can edit and apply
+its watcher rules from this page. [File Watchers settings](file-watchers.md#settings-page)
+
+### Import aliases
+
+In **Frameworks → Import aliases**, choose Automatic discovery or select one
+project-relative bundler config in Manual mode. The selection is stored in
+`.tempest/resolve.json`. [Import alias resolution](alias-resolution.md)

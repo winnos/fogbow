@@ -20,6 +20,7 @@ pub(crate) enum Identity {
         cwd: PathBuf,
         line: String,
     },
+    Watcher(String),
 }
 
 impl From<&Target> for Identity {
@@ -93,6 +94,7 @@ pub(crate) struct Run {
     pub started: Instant,
     pub used_fallback: bool,
     pub url: Option<String>,
+    pub console_only: bool,
 }
 
 #[derive(Default)]
@@ -134,6 +136,7 @@ impl Runs {
                 started: now,
                 used_fallback: false,
                 url: None,
+                console_only: false,
             });
             id
         };
@@ -288,5 +291,39 @@ mod tests {
         let next = start(&mut runs, "test");
         assert_ne!(next, test);
         assert_eq!(runs.entries().len(), 2);
+    }
+}
+
+impl Runs {
+    pub(crate) fn attach_console(
+        &mut self,
+        identity: Identity,
+        label: &str,
+        description: Target,
+        now: Instant,
+    ) -> RunId {
+        if let Some(run) = self.entries.iter_mut().find(|run| run.identity == identity) {
+            run.target = description;
+            run.started = now;
+            run.state = State::Running;
+            return run.id;
+        }
+        let id = RunId(self.sequence);
+        self.sequence += 1;
+        self.entries.push(Run {
+            id,
+            identity,
+            label: label::single_line(label),
+            kind: Kind::Command,
+            target: description,
+            state: State::Running,
+            started: now,
+            used_fallback: false,
+            url: None,
+            console_only: true,
+        });
+        // Give a newly opened panel a first tab, without changing its focus.
+        self.current.get_or_insert(id);
+        id
     }
 }

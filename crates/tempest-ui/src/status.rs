@@ -16,6 +16,9 @@ impl Foundation {
 
     pub(crate) fn file_status_elements(&self, a: &ThemeAdapter) -> Vec<AnyElement> {
         let Some(status) = self.file_status() else {
+            if let Some(watcher) = self.watcher_status(a) {
+                return vec![watcher.into_any_element()];
+            }
             return Vec::new();
         };
         let encoding = segment("status-encoding")
@@ -84,6 +87,7 @@ impl Foundation {
             elements.push(label.into_any_element());
         }
         elements.extend(self.web_server_status(a).map(IntoElement::into_any_element));
+        elements.extend(self.watcher_status(a).map(IntoElement::into_any_element));
         elements
     }
 }

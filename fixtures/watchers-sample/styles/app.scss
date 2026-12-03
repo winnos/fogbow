@@ -1,0 +1,5 @@
+@use "tokens";
+
+.banner {
+  color: tokens.$accent;
+}

@@ -82,6 +82,9 @@ impl State {
 }
 
 pub(crate) fn sync_file_note(panel: &mut RunPanel, configs: &Configs, id: RunId) {
+    if panel.model.get(id).is_some_and(|run| run.console_only) {
+        return;
+    }
     if let Some(config) = panel.hooks.starting_compile.take() {
         panel.hooks.compiles.insert(id, config);
     }

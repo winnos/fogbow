@@ -7150,13 +7150,16 @@ dependencies = [
 name = "tempest-npm"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "nodejs-semver",
  "rustls",
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
  "tempest-project",
+ "tempest-run",
  "tempfile",
  "ureq",
 ]
@@ -7227,6 +7230,7 @@ name = "tempest-resolve"
 version = "0.1.0"
 dependencies = [
  "globset",
+ "serde_json",
  "tempest-project",
  "tempest-syntax",
  "tempfile",
@@ -7360,6 +7364,7 @@ dependencies = [
  "libc",
  "log",
  "markdown",
+ "nodejs-semver",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -7368,15 +7373,18 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shlex",
+ "tempest-audit",
  "tempest-bookmarks",
  "tempest-dap",
  "tempest-diff",
  "tempest-emmet",
  "tempest-format",
+ "tempest-frameworks",
  "tempest-git",
  "tempest-history",
  "tempest-json",
  "tempest-lsp",
+ "tempest-npm",
  "tempest-process",
  "tempest-project",
  "tempest-resolve",
@@ -7386,6 +7394,7 @@ dependencies = [
  "tempest-test",
  "tempest-text",
  "tempest-todo",
+ "tempest-watchers",
  "tempfile",
  "tokio",
  "unicode-normalization",
@@ -7398,6 +7407,7 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "regex",
+ "serde_json",
  "sha2 0.10.9",
  "tempest-process",
  "tempest-project",

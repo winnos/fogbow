@@ -8,7 +8,10 @@ use crate::{
         completion::{identifier_grapheme, word_start},
         documents::{DocumentId, Documents},
         find_results::{FileNode, GroupKind, Source, Summary},
-        find_usages::{Scope, UsageFile, UsageQuery, classify, groups},
+        find_usages::{
+            AliasUsageSpellings, Scope, UsageFile, UsageQuery, classify, classify_with_spellings,
+            groups,
+        },
         lsp::{Answer, Command, Query},
     },
 };
@@ -253,17 +256,36 @@ impl Foundation {
         });
         let stale = stale_message(cx);
         let symbol = query.symbol.clone();
+        let alias_lookup = self
+            .alias_project()
+            .map(|project| (project, query.clone(), connection.encoding));
         let task = cx.background_executor().spawn(async move {
             match incoming.await {
                 Ok(Ok(Answer::References {
-                    targets,
+                    mut targets,
                     capped,
                     answered,
-                })) => Ok(ClassifiedUsages {
-                    files: classify(targets, &symbol, &open, &root, &cancelled),
-                    capped,
-                    timing: Some((started, answered)),
-                }),
+                })) => {
+                    let mut alias_capped = false;
+                    let mut spellings = AliasUsageSpellings::new();
+                    if let Some((project, query, encoding)) = alias_lookup {
+                        alias_capped = project.extend_usage_targets(
+                            &query,
+                            &open,
+                            encoding,
+                            &cancelled,
+                            &mut targets,
+                            Some(&mut spellings),
+                        );
+                    }
+                    Ok(ClassifiedUsages {
+                        files: classify_with_spellings(
+                            targets, &symbol, &open, &root, &cancelled, &spellings,
+                        ),
+                        capped: capped || alias_capped,
+                        timing: Some((started, answered)),
+                    })
+                }
                 Ok(Ok(Answer::Stale)) => Err(stale),
                 Ok(Err(Error::Unsupported)) => Err(UNSUPPORTED.into()),
                 Ok(Err(Error::Remote(error))) if error.code == -32601 => Err(UNSUPPORTED.into()),

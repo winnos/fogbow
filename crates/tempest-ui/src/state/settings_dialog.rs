@@ -14,6 +14,8 @@ pub enum Page {
     Debugger,
     Todo,
     CodeVision,
+    Frameworks,
+    FileWatchers,
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +27,8 @@ pub(crate) enum Group {
     Debugger,
     Todo,
     CodeVision,
+    Frameworks,
+    Tools,
 }
 
 pub struct Sizing {
@@ -81,6 +85,14 @@ pub struct SettingsDialog {
     pub(crate) todo_error: Option<String>,
     code_vision_expanded: bool,
     pub(crate) code_vision_error: Option<String>,
+    frameworks_expanded: bool,
+    tools_expanded: bool,
+    pub(crate) watchers: Option<super::settings_watchers::WatcherSettings>,
+    pub(crate) alias_manual: bool,
+    pub(crate) alias_path: LineInput,
+    pub(crate) alias_status: Option<String>,
+    pub(crate) alias_error: Option<String>,
+    pub(crate) alias_scroll: Cell<f32>,
 }
 
 impl SettingsDialog {
@@ -118,6 +130,14 @@ impl SettingsDialog {
             todo_error: None,
             code_vision_expanded: true,
             code_vision_error: None,
+            frameworks_expanded: true,
+            tools_expanded: true,
+            watchers: None,
+            alias_manual: false,
+            alias_path: LineInput::default(),
+            alias_status: None,
+            alias_error: None,
+            alias_scroll: Cell::default(),
         }
     }
 
@@ -154,6 +174,8 @@ impl SettingsDialog {
             Group::Debugger => self.debugger_expanded,
             Group::Todo => self.todo_expanded,
             Group::CodeVision => self.code_vision_expanded,
+            Group::Frameworks => self.frameworks_expanded,
+            Group::Tools => self.tools_expanded,
         }
     }
 
@@ -166,6 +188,8 @@ impl SettingsDialog {
             Group::Debugger => &mut self.debugger_expanded,
             Group::Todo => &mut self.todo_expanded,
             Group::CodeVision => &mut self.code_vision_expanded,
+            Group::Frameworks => &mut self.frameworks_expanded,
+            Group::Tools => &mut self.tools_expanded,
         };
         *expanded = !*expanded;
     }

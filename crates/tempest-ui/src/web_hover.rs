@@ -13,6 +13,26 @@ use tokio::sync::oneshot;
 
 impl Foundation {
     pub(crate) fn web_hover_available(&self, id: DocumentId) -> bool {
+        if let Some(doc) = self.documents.get(id)
+            && crate::vue_bridge::is_vue(doc)
+            && crate::vue_bridge::script_position(doc, doc.selections.selections[0].head)
+                != Some(false)
+        {
+            return self
+                .vue_guest_target(id)
+                .is_some_and(|target| target.supports_hover());
+        }
+        if let Some(doc) = self.documents.get(id)
+            && [
+                self.inline_angular_target(id, doc.selections.selections[0].head),
+                self.external_angular_target(id),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|target| target.supports_hover())
+        {
+            return true;
+        }
         self.web_document_server(id)
             .is_some_and(|(_, connection, _, _)| connection.capabilities.hover)
             || self

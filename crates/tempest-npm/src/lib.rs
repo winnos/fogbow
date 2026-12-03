@@ -18,3 +18,10 @@ pub use service::{Freshness, Hint, HintError, HintRequest, NpmHints, Options, Re
 pub use spec::SpecKind;
 pub use transport::{HeaderValue, Request, Response, Transport, TransportError};
 pub use ureq_transport::UreqTransport;
+
+pub mod advisories;
+mod cacache;
+mod lockfile;
+
+pub use lockfile::Lockfile;
+pub use service::Source;

@@ -27,6 +27,8 @@ mod macros;
 mod run;
 #[path = "watchers/trust.rs"]
 mod trust;
+#[path = "watchers/write.rs"]
+mod write;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 const FILTER: &str = "$FILE_PATH$:$LINE$:$COLUMN$: $MESSAGE$";
@@ -144,7 +146,7 @@ fn receive(watchers: &Watchers) -> WatcherEvent {
 
 fn started(watchers: &Watchers) -> Option<PathBuf> {
     match receive(watchers) {
-        WatcherEvent::Started { rule, file } if rule == "check" => file,
+        WatcherEvent::Started { rule, file, .. } if rule == "check" => file,
         other => panic!("expected check to start, got {other:?}"),
     }
 }

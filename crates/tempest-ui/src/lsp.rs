@@ -34,12 +34,10 @@ impl Foundation {
         };
         self.sync_web_language_servers(trusted, cx);
         if self.lsp_session.is_none() {
-            if !self
-                .documents
-                .tabs
-                .iter()
-                .any(|doc| server_language(doc).is_some() && doc.server_snapshot().is_some())
-            {
+            if !self.documents.tabs.iter().any(|doc| {
+                (server_language(doc).is_some() && doc.server_snapshot().is_some())
+                    || self.wants_vue_guest(doc)
+            }) {
                 return;
             }
             let Some(root) = self.project_root.clone() else {
@@ -120,6 +118,7 @@ impl Foundation {
             }
         }
         self.lsp_attached = current;
+        self.sync_vue_typescript_guests(None);
     }
     pub(crate) fn receive_language_event(
         &mut self,
@@ -148,10 +147,28 @@ impl Foundation {
                 local,
                 protocol,
             } => {
+                if self
+                    .web_lsp
+                    .vue_bridge
+                    .guests
+                    .values()
+                    .any(|guest| guest == &key)
+                {
+                    self.lsp_versions
+                        .insert((server, key.clone()), (local, protocol));
+                }
                 if self.lsp_attached.values().any(|attached| attached == &key) {
                     self.lsp_versions.insert((server, key), (local, protocol));
                 }
             }
+            Event::Diagnostics { ref key, .. }
+                if self.power_save()
+                    && self
+                        .web_lsp
+                        .vue_bridge
+                        .guests
+                        .values()
+                        .any(|guest| guest == key) => {}
             Event::Diagnostics {
                 batch,
                 key,
@@ -195,9 +212,15 @@ impl Foundation {
             Event::OutOfMemory { server, limit_mb } => {
                 self.receive_server_out_of_memory(server, limit_mb, cx);
             }
+            Event::VueTypeScriptPlugin(loaded) => {
+                self.web_lsp.vue_bridge.open_epoch(epoch);
+                self.web_lsp.vue_bridge.plugin_loaded = loaded;
+                self.sync_vue_typescript_guests(None);
+            }
             _ => (),
         }
         self.restart_for_pending_tsdk(cx);
+        self.flush_vue_bridge(cx);
         cx.notify();
     }
 
@@ -223,6 +246,13 @@ impl Foundation {
             session.send(Command::Save(key.clone()));
         }
         self.notify_web_document_saved(id);
+        if let Some(key) = self.web_lsp.vue_bridge.guests.get(&id)
+            && let Some(session) = &self.lsp_session
+        {
+            session.send(Command::Save(key.clone()));
+        }
+        self.file_watchers_saved(id);
+        self.refresh_npm_hints(id, cx);
     }
     /// Stop accepting sync work before the quit path awaits graceful shutdown.
     pub fn take_language_server_for_shutdown(&mut self) -> Option<Session> {

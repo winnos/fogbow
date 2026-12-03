@@ -100,16 +100,17 @@ impl Foundation {
         self.run_config_error = None;
         self.run_selector_scene = false;
         self.run_config_packages.clear();
+        self.replace_angular_run_targets(Vec::new(), cx);
         let job = cx.background_spawn(async move {
-            (
-                ConfigurationFile::load(&root),
-                tempest_run::discover_scripts(&root),
-            )
+            let result = ConfigurationFile::load(&root);
+            let packages = tempest_run::discover_scripts(&root);
+            (result, packages)
         });
         self.run_config_load = Some(cx.spawn(async move |this, cx| {
             let (result, packages) = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.run_config_load = None;
+                this.refresh_angular_run_targets(Some(packages.clone()), cx);
                 this.update_configuration_snapshot(result, packages);
                 cx.notify();
             });

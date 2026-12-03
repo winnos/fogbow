@@ -274,6 +274,13 @@ pub struct Foundation {
     pub(crate) view_mode: crate::state::view_mode::ViewModeState,
     pub(crate) native_fullscreen: crate::view_mode::NativeFullscreen,
     pub(crate) code_vision: crate::code_vision::Host,
+    pub(crate) alias_cache: crate::state::aliases::AliasCache,
+    pub(crate) alias_settings_scroll: gpui::ScrollHandle,
+    pub(crate) file_watchers: crate::file_watchers::FileWatchers,
+    pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
+    pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
+    pub(crate) npm_hints: crate::npm_hints::Host,
+    pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
 }
 
 impl Foundation {
@@ -534,6 +541,13 @@ impl Foundation {
             view_mode: Default::default(),
             native_fullscreen: Default::default(),
             code_vision: Default::default(),
+            alias_cache: Default::default(),
+            alias_settings_scroll: Default::default(),
+            file_watchers: Default::default(),
+            watcher_settings_scroll: Default::default(),
+            angular_targets: Vec::new(),
+            npm_hints: Default::default(),
+            angular_run_refresh: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -721,10 +735,15 @@ impl Foundation {
                 }
                 let stylelint_changed =
                     settings.stylelint_enabled != self.settings.stylelint_enabled;
+                let framework_settings_changed = crate::framework_lsp::KINDS.map(|kind| {
+                    crate::framework_lsp::setting(&settings, kind)
+                        != crate::framework_lsp::setting(&self.settings, kind)
+                });
                 self.settings = settings;
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }
+                self.framework_settings_changed(framework_settings_changed, cx);
                 if tailwind_lint_changed {
                     self.sync_tailwind_unknown_classes(cx);
                 }
@@ -741,6 +760,7 @@ impl Foundation {
                 if todo_patterns_changed {
                     self.todo_project_rescan(cx);
                 }
+                self.sync_npm_policy();
             }
             Err(error) => self.settings_error = Some(error),
         }
@@ -944,6 +964,10 @@ impl Foundation {
         .detach();
         self.attach_history_events(&project, cx);
         self.attach_tailwind_watcher(&project, cx);
+        self.attach_alias_watcher(&project, cx);
+        self.attach_angular_detection(&project, cx);
+        self.attach_sveltekit_routes(&project, cx);
+        self.attach_file_watchers(&project, cx);
         self.reset_git_project();
         cx.subscribe(
             &project,
@@ -1421,6 +1445,16 @@ impl Foundation {
             if dialog.page == crate::state::settings_dialog::Page::Todo {
                 return Some(&dialog.todo_input);
             }
+            if dialog.page == crate::state::settings_dialog::Page::FileWatchers {
+                return self
+                    .watcher_folder_trusted()
+                    .then(|| dialog.watchers.as_ref()?.input())
+                    .flatten();
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Frameworks {
+                return (dialog.alias_manual && self.server_trust() == Some(true))
+                    .then_some(&dialog.alias_path);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1478,9 +1512,19 @@ impl Foundation {
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
         let color_picker_focused = self.color_picker_focused();
         if self.settings_dialog.is_some() {
+            let trusted = self.watcher_folder_trusted();
+            let alias_trusted = self.server_trust() == Some(true);
             let dialog = self.settings_dialog.as_mut()?;
             if dialog.page == crate::state::settings_dialog::Page::Todo {
                 return Some(&mut dialog.todo_input);
+            }
+            if dialog.page == crate::state::settings_dialog::Page::FileWatchers {
+                return trusted
+                    .then(|| dialog.watchers.as_mut()?.input_mut())
+                    .flatten();
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Frameworks {
+                return (dialog.alias_manual && alias_trusted).then_some(&mut dialog.alias_path);
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
@@ -1963,6 +2007,19 @@ impl Foundation {
         self.emmet_action_context(&mut context);
         context.bookmark_target = self.bookmark_target().is_some();
         context.bookmarks_available = self.bookmarks.is_some();
+        context.local_definition |= self.framework_definition_generation().is_some();
+        context.local_definition |= self
+            .documents
+            .active
+            .and_then(|id| self.angular_definition_target(id))
+            .and_then(|target| target.definition_generation())
+            .is_some();
+        context.file_watchers_status = self.has_watcher_status();
+        context.local_definition |= self.alias_definition_available();
+        context.can_web_complete |=
+            !context.symbol_rename_active && self.alias_completion_available();
+        self.npm_action_context(&mut context);
+        context.can_check_dependency_vulnerabilities = self.can_check_dependency_vulnerabilities();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2070,6 +2127,8 @@ impl Render for Foundation {
         // The restart task notifies the view after the old process exits. A
         // newer session may already have reached its final state by then.
         self.restart_for_pending_tsdk(cx);
+        self.sync_sveltekit_routes(cx);
+        self.sync_file_watchers(window, cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_symbol_rename(cx);
@@ -2259,7 +2318,9 @@ impl Render for Foundation {
             .map(|el| crate::intentions::stylelint_actions::register(el, &context, cx))
             .map(|el| crate::emmet::register(el, &context, cx))
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
+            .map(|el| crate::file_watchers_status::register(el, &context, cx))
             .map(|el| crate::refactor_gen::register(el, &context, cx))
+            .map(|el| crate::dependency_audit::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

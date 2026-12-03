@@ -94,6 +94,7 @@ pub enum Step {
     Web(super::web_scenes::WebScene),
     TestDebug(super::test_debug_scenes::TestDebugScene),
     NavWorkbench(NavWorkbenchScene),
+    Frameworks(super::frameworks_scenes::FrameworksScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -4452,6 +4453,344 @@ pub const SCENES: &[Scene] = &[
         tree_required: true,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
+        name: "perf-frameworks",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "fw-vue-sfc-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueSfcHighlight),
+        ],
+    },
+    Scene {
+        name: "fw-svelte-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteHighlight),
+        ],
+    },
+    Scene {
+        name: "fw-vue-status-not-installed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueStatusNotInstalled),
+        ],
+    },
+    Scene {
+        name: "fw-vue-status-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueStatusUntrusted),
+        ],
+    },
+    Scene {
+        name: "fw-settings-frameworks",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SettingsFrameworks),
+        ],
+    },
+    Scene {
+        name: "fw-vue-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueCompletion),
+        ],
+    },
+    Scene {
+        name: "fw-vue-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueDiagnostics),
+        ],
+    },
+    Scene {
+        name: "fw-vue-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueHover),
+        ],
+    },
+    Scene {
+        name: "fw-angular-template-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AngularTemplateCompletion),
+        ],
+    },
+    Scene {
+        name: "fw-angular-inline-template-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(
+                super::frameworks_scenes::FrameworksScene::AngularInlineTemplateDiagnostics,
+            ),
+        ],
+    },
+    Scene {
+        name: "fw-svelte-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteCompletion),
+        ],
+    },
+    Scene {
+        name: "fw-svelte-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteDiagnostics),
+        ],
+    },
+    Scene {
+        name: "fw-sveltekit-route-markers",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteKitRouteMarkers),
+        ],
+    },
+    Scene {
+        name: "fw-svelte-server-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteServerLive),
+        ],
+    },
+    Scene {
+        name: "fw-vue-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueStructure),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-run-console",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersRunConsole),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersLive),
+        ],
+    },
+    Scene {
+        name: "fw-angular-run-configs",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AngularRunConfigs),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-settings-list",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsList),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-settings-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsEditor),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-settings-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsTelex),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-settings-validation",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsValidation),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-error-status",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersErrorStatus),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-paused",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersPaused),
+        ],
+    },
+    Scene {
+        name: "fw-alias-import-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AliasImportCompletion),
+        ],
+    },
+    Scene {
+        name: "fw-settings-frameworks-manual-alias",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SettingsManualAlias),
+        ],
+    },
+    Scene {
+        name: "fw-alias-find-usages",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AliasFindUsages),
+        ],
+    },
+    Scene {
+        name: "fw-alias-project-errors-unsupported",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AliasProjectErrors),
+        ],
+    },
+    Scene {
+        name: "fw-npm-hints-inlay",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmHintsInlay),
+        ],
+    },
+    Scene {
+        name: "fw-npm-hints-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmHintsHover),
+        ],
+    },
+    Scene {
+        name: "fw-npm-upgrade-intention",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmUpgradeIntention),
+        ],
+    },
+    Scene {
+        name: "fw-npm-safe-candidate-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmCandidateHover),
+        ],
+    },
+    Scene {
+        name: "fw-npm-safe-candidate-fix",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmCandidateFix),
+        ],
     },
 ];
 

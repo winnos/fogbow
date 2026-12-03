@@ -1,0 +1,21 @@
+{
+  "watchers": [
+    {
+      // This stand-in compiler uses only the local shell.
+      "name": "Compile SCSS",
+      "files": ["**/*.scss"],
+      "program": "tools/echo-tool.sh",
+      "args": ["$FilePath$", "styles/$FileNameWithoutExtension$.css"],
+      "output_paths": ["styles/$FileNameWithoutExtension$.css"],
+      "debounce_ms": 100
+    },
+    {
+      "name": "Lint",
+      "enabled": false,
+      "files": ["**/*.scss"],
+      "program": "tools/echo-tool.sh",
+      "args": ["$FilePath$"],
+      "output_filter": "$FILE_PATH$:$LINE$:$COLUMN$: $MESSAGE$"
+    }
+  ]
+}

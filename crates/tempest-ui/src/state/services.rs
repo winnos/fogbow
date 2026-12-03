@@ -11,6 +11,7 @@ pub(crate) fn rows(runs: &Runs) -> impl Iterator<Item = Row<'_>> {
         let mut entries = runs
             .entries()
             .iter()
+            .filter(|run| !run.console_only)
             .filter(move |run| run.kind == kind)
             .peekable();
         entries
@@ -27,12 +28,15 @@ pub(crate) struct Selection(Option<RunId>);
 
 impl Selection {
     pub(crate) fn current<'a>(&self, runs: &'a Runs) -> Option<&'a Run> {
-        self.0.and_then(|id| runs.get(id)).or_else(|| {
-            rows(runs).find_map(|row| match row {
-                Row::Run(run) => Some(run),
-                Row::Group(_) => None,
+        self.0
+            .and_then(|id| runs.get(id))
+            .filter(|run| !run.console_only)
+            .or_else(|| {
+                rows(runs).find_map(|row| match row {
+                    Row::Run(run) => Some(run),
+                    Row::Group(_) => None,
+                })
             })
-        })
     }
 
     pub(crate) fn select(&mut self, id: RunId) {

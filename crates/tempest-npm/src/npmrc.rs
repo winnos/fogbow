@@ -16,6 +16,7 @@ pub(crate) struct Npmrc {
     scoped_registries: BTreeMap<String, String>,
     tokens: BTreeMap<String, Secret>,
     unsupported_auth: BTreeSet<String>,
+    cache: Option<String>,
 }
 
 impl Npmrc {
@@ -30,6 +31,7 @@ impl Npmrc {
         if let Some(file) = user_file {
             config.read(file, env);
         }
+        let user_cache = config.cache.take();
         if TrustStore::load(trust.directory()).is_trusted(root) {
             let dirs = manifest_dir
                 .ancestors()
@@ -43,7 +45,24 @@ impl Npmrc {
                 }
             }
         }
+        config.cache = user_cache;
         config
+    }
+
+    pub(crate) fn cache_directory(
+        &self,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<std::path::PathBuf> {
+        let configured = env("npm_config_cache")
+            .or_else(|| env("NPM_CONFIG_CACHE"))
+            .or_else(|| self.cache.clone());
+        let directory = match configured.as_deref() {
+            Some(path) if path.starts_with("~/") => Path::new(&env("HOME")?).join(&path[2..]),
+            Some(path) => path.into(),
+            None => Path::new(&env("HOME")?).join(".npm"),
+        };
+        // The hint reader has no npm working directory for relative user settings.
+        directory.is_absolute().then(|| directory.join("_cacache"))
     }
 
     pub(crate) fn registry(&self, package: &str) -> &str {
@@ -87,7 +106,9 @@ impl Npmrc {
             };
             let key = key.trim();
             let value = value.trim();
-            if key == "registry" {
+            if key == "cache" {
+                self.cache = Some(expand(value, env));
+            } else if key == "registry" {
                 self.registry = Some(registry_url(value, env));
             } else if let Some(scope) = key.strip_suffix(":registry")
                 && scope.starts_with('@')

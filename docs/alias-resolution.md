@@ -5,7 +5,7 @@ existing file and reports which configuration resolved it. Every call reloads
 the trust store and requires approval of the canonical project root before
 reading configuration. Config files must resolve inside that root. Resolution
 uses the local filesystem, keeps no persistent data, and makes no network
-requests. The editor UI is a later milestone.
+requests.
 [Public exports](../crates/tempest-resolve/src/lib.rs)
 
 ## Lookup order
@@ -74,3 +74,50 @@ or its entries prevents that config from supplying an alias resolution.
 These diagnostics are returned with `ResolveError::NotFound` when no lookup succeeds. To
 make a computed alias available to the editor, declare an equivalent mapping
 in `compilerOptions.paths`. [Bundler parser](../crates/tempest-resolve/src/bundler.rs)
+
+## In the editor
+
+Go to Definition opens files reached through aliases in a module specifier.
+For a named import that TypeScript cannot resolve, Tempest looks up the
+exported name in the resolved file. Import-path completion offers alias keys
+and then matching files and directories. It also works in re-exports,
+`require` calls and dynamic imports.
+
+Tempest caches the alias table using the config files, their modification
+times and their lengths. Project watcher events invalidate affected tables.
+In Power Save Mode, invoke completion or Go to Definition to read aliases
+on demand.
+
+## Manual configuration
+
+In a trusted project, open **Settings → Frameworks → Import aliases** to
+choose **Automatic** or **Manual**. In Manual mode, enter a project-relative
+config path and select **Apply**. Tempest saves it as `bundlerConfig` in
+`.tempest/resolve.json`, a JSONC file. For example,
+
+```jsonc
+{
+  "bundlerConfig": "config/custom.vite.config.ts"
+}
+```
+
+The file must exist inside the project. Names containing `webpack` use the
+webpack parser, and other names use the Vite parser. TypeScript paths
+continue to apply. A missing file or invalid setting appears in the section
+status. Apply Automatic to restore discovery.
+
+## Find Usages
+
+Find Usages adds named imports and re-exports whose aliases resolve to the
+selected declaration's file. Tempest searches for possible spellings, then
+checks each import with the configuration nearest that importer. Results
+join the TypeScript references in the existing Find window. The explicit
+search works in Power Save Mode.
+
+## Project Errors
+
+The read-only TypeScript check adds existing in-project targets from
+statically parsed Vite and webpack aliases. Each existing TypeScript
+`paths` key takes precedence. The Project Errors header lists unsupported
+aliases on one line, including regex aliases, computed targets and package
+replacements without a local file or directory target.

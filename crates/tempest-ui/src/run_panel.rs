@@ -30,11 +30,14 @@ impl Foundation {
     }
 
     pub(crate) fn run_can_rerun(&self, run: &Run) -> bool {
-        run.state != State::Stopping && (self.can_start_run() || self.runs.scene.is_some())
+        !run.console_only
+            && run.state != State::Stopping
+            && (self.can_start_run() || self.runs.scene.is_some())
     }
 
     fn run_controls_context(&self, run: Option<&Run>, context: &mut ActionContext) {
         context.run_can_stop = run.is_some_and(|run| run.state.can_stop());
+        context.run_can_stop &= !run.is_some_and(|run| run.console_only);
         context.run_has_url = run.is_some_and(|run| run.url.is_some());
         context.run_can_rerun = run.is_some_and(|run| self.run_can_rerun(run));
         context.run_can_debug_url = self.debug_start_disabled_reason().is_none();
@@ -48,6 +51,7 @@ impl Foundation {
         context.temporary_selected = self.run_configs.load_error.is_none()
             && matches!(self.run_configs.selected, Some(Selection::Temporary(_)))
             && self.run_configs.selected().is_some();
+        context.temporary_selected &= !self.watcher_console_focused();
         self.run_file_action_context(context);
         self.install_action_context(context);
     }
@@ -384,4 +388,11 @@ pub(crate) fn status_dot(run: &Run, a: &ThemeAdapter) -> Div {
         .flex_shrink_0()
         .rounded(length(a.scales.radius.full))
         .bg(color(tint))
+}
+
+impl Foundation {
+    pub(crate) fn watcher_console_focused(&self) -> bool {
+        self.tool_window_focused(ToolWindowId::Run)
+            && self.action_run().is_some_and(|run| run.console_only)
+    }
 }

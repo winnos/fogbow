@@ -264,3 +264,14 @@ pub(crate) mod code_vision;
 pub(crate) mod view_mode;
 
 pub(crate) mod quick_switch;
+pub(crate) mod sfc_syntax;
+
+pub(crate) mod aliases;
+pub(crate) mod file_watchers;
+pub(crate) mod framework_detect;
+pub(crate) mod npm_hints;
+pub(crate) mod settings_watchers;
+pub(crate) mod sveltekit;
+pub(crate) mod vue_bridge;
+
+pub mod frameworks_scenes;

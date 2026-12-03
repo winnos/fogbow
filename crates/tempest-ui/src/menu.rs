@@ -599,6 +599,7 @@ impl Foundation {
         {
             return;
         }
+        self.refresh_pending_angular_run_targets(true, cx);
         self.recheck_run_selection();
         let saved = &self.run_configs.saved;
         let mut rows: Vec<_> = saved
@@ -620,6 +621,7 @@ impl Foundation {
                 )
             })
             .collect();
+        self.append_angular_run_rows(&mut rows);
         let mut edit = Row::action(ActionId::EditConfigurations, &context, true);
         if rows.is_empty() {
             edit.label = Some(ADD_CONFIGURATION.to_owned());
@@ -650,6 +652,10 @@ impl Foundation {
             self.run_configs.selected = Some(Selection::Saved(index));
         } else if index - saved_len < self.run_configs.temporary.len() {
             self.run_configs.selected = Some(Selection::Temporary(index - saved_len));
+        } else if let Some(entry) =
+            self.angular_run_choice(index - saved_len - self.run_configs.temporary.len())
+        {
+            self.run_configs.record_temporary(&entry.name, entry.target);
         }
         self.recheck_run_selection();
         self.clear_menu(cx);
@@ -720,6 +726,9 @@ impl Foundation {
                 if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
                     self.pick_test_run_menu(index, window, cx);
                 }
+            }
+            Effect::Pick(index) if self.watcher_status_menu_visible() => {
+                self.pick_watcher_status_menu(index, window, cx);
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
             Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),
@@ -1117,12 +1126,17 @@ impl Foundation {
                     this.menu_effect(effect, window, cx);
                 }
             }));
-        } else if let Some(reason) = row.disabled_reason {
+        }
+        if let Some(reason) = row
+            .disabled_reason
+            .filter(|_| !row.enabled || (self.run_menu_target && row.configuration.is_some()))
+        {
             let id = format!("menu-{depth}-{index}");
             el = self
                 .tooltips
                 .anchor(&id, Content::Text(reason.to_owned()), el, a);
-        } else if let Some(id) = id
+        } else if !row.enabled
+            && let Some(id) = id
             && !id.spec().is_built()
         {
             el = self

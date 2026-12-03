@@ -76,6 +76,11 @@ impl Foundation {
             .inlay_hints
             .snapshot()
             .with_swatches(&doc.syntax.swatches.snapshot);
+        let snapshot = if self.npm_document_path(doc).is_some() {
+            snapshot.with_npm(doc.npm_inlays.snapshot())
+        } else {
+            snapshot
+        };
         match preview {
             Some(record) => snapshot.composed(record),
             None => snapshot,

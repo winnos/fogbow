@@ -1912,3 +1912,52 @@ fn web_external_launch_uses_external_node_and_rechecks_the_script() {
         );
     });
 }
+
+#[test]
+fn launch_args_follow_stdio() {
+    let root = tempfile::tempdir().unwrap();
+    let mut options = options(root.path());
+    options.launch_args = vec!["--tsProbeLocations".into(), "node_modules".into()];
+    let found = Found {
+        command: root.path().join("ngserver"),
+        tsserver_path: None,
+        forced_tsserver_path: None,
+    };
+    let command = super::launch_command(&found, &options).unwrap();
+    let args: Vec<_> = command.as_std().get_args().collect();
+    assert_eq!(args, ["--stdio", "--tsProbeLocations", "node_modules"]);
+}
+
+#[test]
+fn typescript_plugins_reach_initialization_options() {
+    let root = tempfile::tempdir().unwrap();
+    let mut options = options(root.path());
+    let plugin =
+        json!({"name":"@vue/typescript-plugin", "location":root.path(), "languages":["vue"]});
+    options.typescript_plugins.push(plugin.clone());
+    let found = Found {
+        command: root.path().join("typescript-language-server"),
+        tsserver_path: None,
+        forced_tsserver_path: None,
+    };
+    assert_eq!(
+        initialize_params(&options, &found)["initializationOptions"]["plugins"],
+        json!([plugin])
+    );
+}
+
+#[test]
+fn a_typescript_session_without_plugins_sends_none() {
+    let root = tempfile::tempdir().unwrap();
+    let options = options(root.path());
+    let found = Found {
+        command: root.path().join("typescript-language-server"),
+        tsserver_path: None,
+        forced_tsserver_path: None,
+    };
+    assert!(
+        initialize_params(&options, &found)["initializationOptions"]
+            .get("plugins")
+            .is_none()
+    );
+}

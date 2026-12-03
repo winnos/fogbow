@@ -298,8 +298,10 @@ fn native_project_event_starts_the_tool() {
             WatcherEvent::Started {
                 rule,
                 file: changed,
+                paths,
             } => {
                 assert_eq!(rule, "check");
+                assert_eq!(paths, [file.strip_prefix(&project.root).unwrap()]);
                 assert_eq!(changed, Some(file));
                 break;
             }
@@ -391,4 +393,40 @@ fn user_edit_after_a_tool_rewrite_still_triggers() {
     changes(&tx, &["check.ts"]);
     successful_run(&watchers);
     assert_eq!(fs::read_to_string(&file).unwrap(), "edit!!");
+}
+
+#[test]
+fn shutdown_terminates_remaining_tools_while_a_reload_reaps_retired_tools() {
+    let project = Project::new();
+    let retired = rule("retired", "tool", r#""args":["retired"],"debounce_ms":0"#);
+    let retained = rule("retained", "tool", r#""args":["retained"],"debounce_ms":0"#);
+    project.rules(&format!("{retired},{retained}"));
+    project.tool(
+        r#"trap ': > "$1.term"' TERM
+           printf 'ready\n'
+           while :; do /bin/sleep 0.05; done"#,
+    );
+    let (watchers, tx) = project.watch();
+    changes(&tx, &["check.ts"]);
+    let mut ready = 0;
+    while ready < 2 {
+        if matches!(receive(&watchers), WatcherEvent::Output { bytes, .. } if bytes == b"ready\n") {
+            ready += 1;
+        }
+    }
+
+    project.rules(&retained);
+    changes(&tx, &[".tempest/watchers.json"]);
+    let start = Instant::now();
+    while !project.root.join("retired.term").is_file() {
+        assert!(start.elapsed() < DEADLINE, "reload did not stop its tool");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let shutdown = Instant::now();
+    drop(watchers);
+    assert!(project.root.join("retained.term").is_file());
+    assert!(
+        shutdown.elapsed() < Duration::from_secs(3),
+        "shutdown waited through both termination grace periods"
+    );
 }

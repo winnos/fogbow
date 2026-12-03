@@ -214,6 +214,9 @@ pub struct ActionContext {
     pub bookmark_target: bool,
     pub bookmarks_available: bool,
     pub bookmark_file_target: bool,
+    pub file_watchers_status: bool,
+    pub npm_manifest: bool,
+    pub can_check_dependency_vulnerabilities: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -848,6 +851,9 @@ fn safe_delete(c: &ActionContext) -> bool {
 }
 
 fn show_context_actions(c: &ActionContext) -> bool {
+    if c.npm_manifest && text_plain(c) && c.document_writable {
+        return true;
+    }
     code_action(c) || text_plain(c) && c.document_writable && c.stylelint_active
 }
 
@@ -869,4 +875,12 @@ fn bookmark_target(c: &ActionContext) -> bool {
 
 fn bookmarks_available(c: &ActionContext) -> bool {
     c.bookmarks_available && !c.terminal_focused && !c.symbol_rename_active && !c.text_field_target
+}
+
+fn file_watchers_status(c: &ActionContext) -> bool {
+    c.file_watchers_status && !c.dialog_open && !c.popup_open
+}
+
+fn check_dependency_vulnerabilities(c: &ActionContext) -> bool {
+    c.can_check_dependency_vulnerabilities && !c.dialog_open
 }

@@ -268,15 +268,14 @@ fn palette_excludes_actions_that_need_a_menu_target() {
     assert_eq!(
         ACTIONS
             .iter()
-            .filter(|spec| !spec.palette_listable)
+            .filter(|spec| !spec.palette_listable && !FRAMEWORK_PACKAGE_ACTIONS.contains(&spec.id))
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
         excluded
     );
 }
 
-#[test]
-fn enabled_rule_table() {
+fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<ActionId>)>) {
     use ActionId::*;
     let live: HashSet<_> = [
         TriggerCompletion,
@@ -494,7 +493,7 @@ fn enabled_rule_table() {
     ]
     .into_iter()
     .collect();
-    let cases: Vec<(ActionContext, HashSet<ActionId>)> = vec![
+    let cases = vec![
         (ready(), live.clone()),
         (
             ActionContext {
@@ -1302,10 +1301,17 @@ fn enabled_rule_table() {
                 .collect(),
         ),
     ];
+    (live, cases)
+}
+
+#[test]
+fn enabled_rule_table() {
+    use ActionId::*;
+    let (live, cases) = enabled_rule_cases();
     assert_eq!(
         ACTIONS
             .iter()
-            .filter(|spec| spec.is_built())
+            .filter(|spec| spec.is_built() && !FRAMEWORK_PACKAGE_ACTIONS.contains(&spec.id))
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
         live.union(&HashSet::from([
@@ -1497,7 +1503,10 @@ fn enabled_rule_table() {
         .collect()
     );
     for (context, expected) in cases {
-        for spec in ACTIONS {
+        for spec in ACTIONS
+            .iter()
+            .filter(|spec| !FRAMEWORK_PACKAGE_ACTIONS.contains(&spec.id))
+        {
             assert_eq!(
                 spec.enabled(&context, true),
                 expected.contains(&spec.id),
@@ -1912,10 +1921,18 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         QuickSwitch,
     ];
     assert_eq!(
-        ACTIONS.iter().map(|spec| spec.id).collect::<HashSet<_>>(),
+        ACTIONS
+            .iter()
+            .map(|spec| spec.id)
+            .filter(|id| !FRAMEWORK_PACKAGE_ACTIONS.contains(id))
+            .collect::<HashSet<_>>(),
         expected.into_iter().collect()
     );
-    let actual: Vec<_> = ACTIONS.iter().map(|spec| spec.id).collect();
+    let actual: Vec<_> = ACTIONS
+        .iter()
+        .map(|spec| spec.id)
+        .filter(|id| !FRAMEWORK_PACKAGE_ACTIONS.contains(id))
+        .collect();
     let append_start = expected
         .iter()
         .position(|&id| id == DebugInBrowser)
@@ -2588,4 +2605,87 @@ fn new_scratch_file_requires_an_open_project() {
         true,
     ));
     assert_eq!(action.shortcut.unwrap().text(), "⇧⌘N");
+}
+
+#[test]
+fn frameworks_settings_is_an_unbound_palette_action() {
+    let spec = ActionId::FrameworksSettings.spec();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    assert!(spec.enabled(&ActionContext::default(), true));
+}
+
+#[test]
+fn file_watchers_settings_is_an_unbound_palette_action() {
+    let spec = ActionId::FileWatchersSettings.spec();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    assert!(spec.enabled(&ActionContext::default(), true));
+}
+
+#[test]
+fn file_watchers_status_requires_an_issue_and_stays_out_of_the_palette() {
+    let spec = ActionId::FileWatchersStatusMenu.spec();
+    let mut context = ActionContext::default();
+    assert!(spec.is_built() && !spec.palette_listable && spec.shortcut.is_none());
+    assert!(!spec.enabled(&context, true));
+    context.file_watchers_status = true;
+    assert!(spec.enabled(&context, true));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn dependency_check_is_an_unbound_palette_action() {
+    let spec = ActionId::CheckDependencyVulnerabilities.spec();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.can_check_dependency_vulnerabilities = true;
+    assert!(spec.enabled(&context, true));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+const FRAMEWORK_PACKAGE_ACTIONS: [ActionId; 4] = [
+    ActionId::FrameworksSettings,
+    ActionId::FileWatchersSettings,
+    ActionId::FileWatchersStatusMenu,
+    ActionId::CheckDependencyVulnerabilities,
+];
+
+#[test]
+fn framework_and_package_actions_are_registered_with_their_palette_visibility() {
+    for id in FRAMEWORK_PACKAGE_ACTIONS {
+        let mut registered = ACTIONS.iter().filter(|spec| spec.id == id);
+        let spec = registered.next().expect("action is registered");
+        assert!(registered.next().is_none(), "{id:?}");
+        assert!(spec.is_built(), "{id:?}");
+        assert_eq!(
+            spec.palette_listable,
+            id != ActionId::FileWatchersStatusMenu
+        );
+    }
+}
+
+#[test]
+fn framework_and_package_actions_follow_the_enabled_rule_table() {
+    use ActionId::*;
+    let (_, cases) = enabled_rule_cases();
+    for (context, expected) in cases {
+        for (id, enabled) in [
+            (FrameworksSettings, expected.contains(&WebLanguageSettings)),
+            (
+                FileWatchersSettings,
+                expected.contains(&WebLanguageSettings),
+            ),
+            (FileWatchersStatusMenu, false),
+            (CheckDependencyVulnerabilities, false),
+        ] {
+            assert_eq!(
+                id.spec().enabled(&context, true),
+                enabled,
+                "{id:?}: {context:?}"
+            );
+            assert!(!id.spec().enabled(&context, false), "{id:?}: {context:?}");
+        }
+    }
 }

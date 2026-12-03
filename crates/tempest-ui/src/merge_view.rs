@@ -41,6 +41,12 @@ pub(crate) struct Host {
     text_only: HashMap<DocumentId, Entry>,
 }
 
+impl Host {
+    pub(crate) fn is_opening(&self, id: DocumentId) -> bool {
+        self.opening.contains(&id)
+    }
+}
+
 enum Preview {
     Merge(Buffer, Box<MergeTab>),
     Text(OpenedFile),

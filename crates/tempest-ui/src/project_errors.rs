@@ -9,7 +9,7 @@ use std::{
 
 use futures::channel::oneshot;
 use gpui::{Context, Task, Window};
-use tempest_format::{TscDiagnostic, TscError, TscLocation, check_typescript_project};
+use tempest_format::{TscDiagnostic, TscError, TscLocation, check_typescript_project_with_paths};
 use tempest_text::Utf16Point;
 
 use crate::{
@@ -48,6 +48,7 @@ pub(crate) struct ProjectCheck {
     pub(crate) timeout: Option<Duration>,
     pub(crate) raw_problems: DiagnosticGroups,
     refresh_pending: bool,
+    pub(crate) alias_notice: Option<String>,
 }
 
 impl ProjectCheck {
@@ -91,6 +92,7 @@ impl Foundation {
             return;
         }
         let automatic = self.analysis_allows_project(Passive::ProjectErrors);
+        let automatic = automatic && !self.web_lsp.seeded_features;
         let scope = self.project_check_scope();
         let save = self.documents.successful_save_revision();
         let check = &mut self.code_quality.project;
@@ -129,6 +131,7 @@ impl Foundation {
             };
             check.scope = Some(scope);
             check.raw_problems.clear();
+            check.alias_notice = None;
         }
 
         if let Some(config) = self.runs.hooks.started_compile.take() {
@@ -200,12 +203,14 @@ impl Foundation {
     fn start_project_check(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let tsdk = expand_tsdk(&self.settings.typescript_tsdk);
         let trusted = self.server_trust() == Some(true);
+        let project = self.alias_project();
         let path = self.lsp_environment.path.clone();
         let (cancel, finished) = self.code_quality.register();
         let check = &mut self.code_quality.project;
         check.pending = false;
         check.running = Some(cancel.clone());
         check.problems.status = Status::Checking;
+        check.alias_notice = None;
         let tsconfig = check
             .tsconfig
             .clone()
@@ -221,7 +226,9 @@ impl Foundation {
         let worker = std::thread::Builder::new()
             .name("tempest-tsc".into())
             .spawn(move || {
-                let result = check_typescript_project(
+                let (paths, notice) =
+                    crate::aliases::project_alias_overlays(project, &tsconfig, &worker_cancel);
+                let result = check_typescript_project_with_paths(
                     &root,
                     &tsconfig,
                     tsdk.as_deref(),
@@ -229,23 +236,34 @@ impl Foundation {
                     &path,
                     limit,
                     &worker_cancel,
+                    &paths,
                 );
                 let _ = finished.send(());
-                let _ = send.send(result);
+                let _ = send.send((result, notice));
             });
         let worker = match worker {
             Ok(worker) => worker,
             Err(error) => {
-                self.finish_project_check(cancel, Err(TscError::Failed(error.to_string())), cx);
+                self.finish_project_check(
+                    cancel,
+                    Err(TscError::Failed(error.to_string())),
+                    None,
+                    cx,
+                );
                 return;
             }
         };
         cx.spawn(async move |this, cx| {
-            let result = receive
-                .await
-                .unwrap_or_else(|_| Err(TscError::Failed("Compiler worker stopped".into())));
+            let (result, notice) = receive.await.unwrap_or_else(|_| {
+                (
+                    Err(TscError::Failed("Compiler worker stopped".into())),
+                    None,
+                )
+            });
             let _ = worker.join();
-            let _ = this.update(cx, |this, cx| this.finish_project_check(cancel, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.finish_project_check(cancel, result, notice, cx)
+            });
         })
         .detach();
     }
@@ -254,6 +272,7 @@ impl Foundation {
         &mut self,
         cancel: Arc<AtomicBool>,
         outcome: Result<Vec<TscDiagnostic>, TscError>,
+        alias_notice: Option<String>,
         cx: &mut Context<Self>,
     ) {
         // Apply any scope changes first while the old check still owns the run slot.
@@ -261,6 +280,7 @@ impl Foundation {
         let check = &mut self.code_quality.project;
         check.running = None;
         if !cancel.load(Ordering::Relaxed) {
+            check.alias_notice = alias_notice;
             check.problems.status = match outcome {
                 Ok(rows) => {
                     check.problems.source = Source::Check;

@@ -3327,6 +3327,118 @@ class TestDebugWorkloadTests(unittest.TestCase):
                     perf.coverage_readings(record)
 
 
+class FrameworksTests(unittest.TestCase):
+    def test_live_svelte_scene_uses_the_prepared_local_launcher(self):
+        import subprocess
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        with patch.dict(sys.modules, {'perf': perf}):
+            import shots
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = root / 'fixtures'
+            sample = fixtures / 'svelte-sample/src/lib'
+            sample.mkdir(parents=True)
+            (sample / 'Counter.svelte').write_text('<p>Counter</p>')
+            modules = fixtures / 'frameworks-live/svelte/node_modules'
+            server = modules / 'svelte-language-server/bin/server.js'
+            server.parent.mkdir(parents=True)
+            server.write_text('#!/bin/sh\nprintf "ready\\n"\n')
+            server.chmod(0o755)
+            bin_dir = modules / '.bin'
+            bin_dir.mkdir()
+            (bin_dir / 'svelteserver').symlink_to('../svelte-language-server/bin/server.js')
+            clean_env = {'PATH': '/usr/bin:/bin'}
+
+            with patch.object(shots, 'ROOT', root):
+                live = shots.scene_project('fw-svelte-server-live', root / 'live')
+                static = shots.scene_project('fw-svelte-highlight', root / 'static')
+
+            self.assertEqual((live / 'src/lib/Counter.svelte').read_text(), '<p>Counter</p>')
+            launcher = live / 'node_modules/.bin/svelteserver'
+            self.assertEqual(launcher.resolve(), server.resolve())
+            self.assertEqual(subprocess.check_output([launcher], env=clean_env, text=True), 'ready\n')
+            self.assertFalse((static / 'node_modules').exists())
+
+    def test_frameworks_scenario_is_opt_in(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-frameworks', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'frameworks', 'perf-frameworks']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-frameworks'])
+        self.assertEqual(perf.frameworks_readings(None), {
+            'sfc_split_parse_ms': None, 'sfc_vue_scroll_frame_p95': None,
+            'sfc_vue_keystroke_p95': None, 'sfc_vue_keystroke_template_p95': None,
+            'vue_structure_build_ms': None,
+            'watchers_save_to_start_ms': None, 'watchers_console_stream_frame_p95': None,
+            'alias_table_build_ms': None, 'alias_completion_enumerate_ms': None,
+            'alias_reverse_usages_ms': None,
+            'npm_hints_cacache_cold_ms': None, 'npm_hints_warm_recompute_ms': None,
+            'npm_hints_keystroke_p95': None,
+        })
+
+    def test_frameworks_requires_all_submitted_phases(self):
+        record = {'frameworks': {
+            'complete': True, 'line_count': 20_000, 'cold_ms': 22,
+            'scroll': list(range(1, 301)),
+            'script_keys': list(range(1, 101)),
+            'template_keys': list(range(101, 201)),
+            'structure_ms': 25,
+            'watchers_save_ms': 27, 'watchers_frames': list(range(1, 301)),
+            'alias_table_ms': 3, 'alias_enumerate_ms': 4,
+            'alias_reverse_ms': 5,
+            'npm_cold_ms': 15, 'npm_warm_ms': 2, 'npm_keys': list(range(1, 101)),
+        }}
+        values = perf.frameworks_readings(record)
+        self.assertEqual(values, {
+            'sfc_split_parse_ms': 22, 'sfc_vue_scroll_frame_p95': 285,
+            'sfc_vue_keystroke_p95': 95, 'sfc_vue_keystroke_template_p95': 195,
+            'vue_structure_build_ms': 25,
+            'watchers_save_to_start_ms': 27, 'watchers_console_stream_frame_p95': 285,
+            'alias_table_build_ms': 3, 'alias_completion_enumerate_ms': 4,
+            'alias_reverse_usages_ms': 5,
+            'npm_hints_cacache_cold_ms': 15, 'npm_hints_warm_recompute_ms': 2,
+            'npm_hints_keystroke_p95': 95,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertIn('sfc_vue_keystroke_template_p95 | informational | 195.000 ms | informational', rows)
+        self.assertFalse(missed)
+        record['frameworks']['template_keys'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'sfc_vue_keystroke_template_p95.*100'):
+            perf.frameworks_readings(record)
+        record['frameworks']['template_keys'].append(200)
+        del record['frameworks']['structure_ms']
+        with self.assertRaisesRegex(RuntimeError, 'vue_structure_build_ms'):
+            perf.frameworks_readings(record)
+        record['frameworks']['structure_ms'] = 25
+        record['frameworks']['watchers_frames'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'watchers_console_stream_frame_p95.*300'):
+            perf.frameworks_readings(record)
+        record['frameworks']['watchers_frames'].append(300)
+        del record['frameworks']['watchers_save_ms']
+        with self.assertRaisesRegex(RuntimeError, 'watchers_save_to_start_ms'):
+            perf.frameworks_readings(record)
+        record['frameworks']['watchers_save_ms'] = 27
+        del record['frameworks']['alias_enumerate_ms']
+        with self.assertRaisesRegex(RuntimeError, 'alias_completion_enumerate_ms'):
+            perf.frameworks_readings(record)
+        record['frameworks']['alias_enumerate_ms'] = 4
+        del record['frameworks']['alias_reverse_ms']
+        with self.assertRaisesRegex(RuntimeError, 'alias_reverse_usages_ms'):
+            perf.frameworks_readings(record)
+        record['frameworks']['alias_reverse_ms'] = 5
+        record['frameworks']['npm_keys'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'npm_hints_keystroke_p95.*100'):
+            perf.frameworks_readings(record)
+        record['frameworks']['npm_keys'].append(100)
+        del record['frameworks']['npm_warm_ms']
+        with self.assertRaisesRegex(RuntimeError, 'npm_hints_warm_recompute_ms'):
+            perf.frameworks_readings(record)
+
+
 if __name__ == '__main__':
     import sys
 

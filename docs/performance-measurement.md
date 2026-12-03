@@ -1919,3 +1919,25 @@ The opt-in `perf-navigation-dropdown` scenario opens the file crumb's dropdown
 in a folder containing 5,000 files. The informational
 `navigation_dropdown_open_to_frame_ms` row measures from opening the dropdown
 through submission of the first frame with the full listing.
+
+## Frameworks and packages
+
+Run `scripts/perf.sh <label> perf-frameworks` for the opt-in frameworks and packages workload. Its measurements are informational.
+
+The workload generates a 20,000-line Vue component in a temporary project. A record needs the cold split and parse timing, at least 300 submitted scroll samples and 100 submitted keystrokes in each typing phase.
+
+| Row | Workload |
+|---|---|
+| `sfc_split_parse_ms` | Cold block split and grammar parses. |
+| `sfc_vue_scroll_frame_p95` | Submitted editor frames while scrolling the generated component. |
+| `sfc_vue_keystroke_p95` | Edit and syntax adoption time while typing inside the TypeScript block. |
+| `sfc_vue_keystroke_template_p95` | Edit and syntax adoption time while typing above the script, shifting the script and style trees. |
+| `vue_structure_build_ms` | Time to build the Structure outline for the generated 20,000-line Vue component. |
+| `watchers_save_to_start_ms` | Time from saving a generated SCSS input to receiving the watcher tool's Started event. |
+| `watchers_console_stream_frame_p95` | Nearest-rank p95 of 300 submitted Run console frames while streaming watcher output. |
+| `alias_table_build_ms` | Cold discovery and static parsing of the generated Vite config. |
+| `alias_completion_enumerate_ms` | Filter the entries of a generated 5,000-file alias target by a typed prefix. |
+| `alias_reverse_usages_ms` | Find and confirm 100 alias imports in a generated 5,000-file project. |
+| `npm_hints_cacache_cold_ms` | Cold lookup of 100 metadata entries in a generated npm cache with one 5 MiB packument. |
+| `npm_hints_warm_recompute_ms` | Recompute the same 100 declarations after a buffer edit using the parsed cache summaries. |
+| `npm_hints_keystroke_p95` | Nearest-rank p95 of 100 submitted keystrokes in the generated manifest with version pills visible. |

@@ -1,0 +1,12 @@
+{
+  "name": "tempest-frameworks-live-angular",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@angular/language-server": "22.3.2",
+    "@angular/language-service": "22.3.2",
+    "@angular/core": "22.3.2",
+    "@angular/compiler": "22.3.2",
+    "typescript": "6.0.3"
+  }
+}

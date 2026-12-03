@@ -28,6 +28,7 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_millis(10);
+const MAX_PROBLEMS: usize = 512;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Failure {
@@ -42,6 +43,7 @@ pub enum WatcherEvent {
     Started {
         rule: String,
         file: Option<PathBuf>,
+        paths: Vec<PathBuf>,
     },
     Output {
         rule: String,
@@ -52,6 +54,9 @@ pub enum WatcherEvent {
         rule: String,
         status: Option<ExitStatus>,
         problems: Vec<Problem>,
+    },
+    Stopped {
+        rule: String,
     },
     Disabled {
         rule: String,
@@ -64,6 +69,22 @@ pub enum WatcherEvent {
 }
 
 type Disabled = Arc<Mutex<BTreeSet<String>>>;
+type Notify = Box<dyn Fn() + Send>;
+
+struct Events {
+    sender: Sender<WatcherEvent>,
+    notify: Option<Notify>,
+}
+
+impl Events {
+    fn send(&self, event: WatcherEvent) {
+        if self.sender.send(event).is_ok()
+            && let Some(notify) = &self.notify
+        {
+            notify();
+        }
+    }
+}
 
 pub struct Watchers {
     _watcher: Option<ProjectWatcher>,
@@ -95,7 +116,7 @@ impl Watchers {
             .recv()
             .map_err(|error| WatchersError::Io(io::Error::other(error)))?
             .map_err(WatchersError::Watch)?;
-        Self::launch(root, trust, path_env, changes, rules, Some(watcher))
+        Self::launch(root, trust, path_env, changes, rules, Some(watcher), None)
     }
 
     /// The caller supplies the change feed.
@@ -105,9 +126,30 @@ impl Watchers {
         path_env: &OsStr,
         changes: Receiver<ProjectEvent>,
     ) -> Result<Self, WatchersError> {
+        Self::from_change_feed(root, trust, path_env, changes, None)
+    }
+
+    /// Notify the caller after each event is ready to receive.
+    pub fn with_events_notifying(
+        root: &Path,
+        trust: &TrustStore,
+        path_env: &OsStr,
+        changes: Receiver<ProjectEvent>,
+        notify: impl Fn() + Send + 'static,
+    ) -> Result<Self, WatchersError> {
+        Self::from_change_feed(root, trust, path_env, changes, Some(Box::new(notify)))
+    }
+
+    fn from_change_feed(
+        root: &Path,
+        trust: &TrustStore,
+        path_env: &OsStr,
+        changes: Receiver<ProjectEvent>,
+        notify: Option<Notify>,
+    ) -> Result<Self, WatchersError> {
         let rules = config::read(root, trust.directory())?;
         let root = std::path::absolute(root).map_err(WatchersError::Io)?;
-        Self::launch(root, trust, path_env, changes, rules, None)
+        Self::launch(root, trust, path_env, changes, rules, None, notify)
     }
 
     fn launch(
@@ -117,6 +159,7 @@ impl Watchers {
         changes: Receiver<ProjectEvent>,
         rules: Vec<CompiledRule>,
         watcher: Option<ProjectWatcher>,
+        notify: Option<Notify>,
     ) -> Result<Self, WatchersError> {
         let (sender, events) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -130,7 +173,7 @@ impl Watchers {
             path_env: path_env.to_owned(),
             rules: rules.into_iter().map(RuleState::new).collect(),
             disabled: Arc::clone(&disabled),
-            sender,
+            events: Events { sender, notify },
         };
         let worker = thread::Builder::new()
             .name("tool-watchers".into())
@@ -162,11 +205,16 @@ impl Watchers {
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
     }
+
+    /// Begin termination without waiting for the engine to reap its tools.
+    pub fn request_stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Watchers {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.request_stop();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -179,24 +227,24 @@ struct Engine {
     path_env: OsString,
     rules: Vec<RuleState>,
     disabled: Disabled,
-    sender: Sender<WatcherEvent>,
+    events: Events,
 }
 
 impl Engine {
     fn run(&mut self, changes: Receiver<ProjectEvent>, stopped: &AtomicBool, paused: &AtomicBool) {
         // Both upstream APIs expose std receivers. Wait on project changes and
         // service the process receivers and debounce deadlines between waits.
-        while !stopped.load(Ordering::Relaxed) {
+        'running: while !stopped.load(Ordering::Relaxed) {
             match changes.recv_timeout(POLL) {
-                Ok(event) => self.change(event),
+                Ok(event) => self.change(event, stopped),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
             }
             for rule in &mut self.rules {
                 if stopped.load(Ordering::Relaxed) {
-                    return;
+                    break 'running;
                 }
-                rule.poll(&self.root, &self.sender);
+                rule.poll(&self.root, &self.events);
                 if paused.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -204,7 +252,7 @@ impl Engine {
                 let name = || rule.config.rule.name.clone();
                 let spec = rule.spec(&job, &self.root, &self.path_env);
                 if !TrustStore::load(&self.trust_dir).is_trusted(&self.root) {
-                    let _ = self.sender.send(WatcherEvent::Refused { rule: name() });
+                    self.events.send(WatcherEvent::Refused { rule: name() });
                     continue;
                 }
                 match spec.and_then(|spec| {
@@ -214,9 +262,11 @@ impl Engine {
                 }) {
                     Ok((process, cwd)) => {
                         let file = job.file.as_ref().map(|path| self.root.join(path));
-                        let _ = self
-                            .sender
-                            .send(WatcherEvent::Started { rule: name(), file });
+                        self.events.send(WatcherEvent::Started {
+                            rule: name(),
+                            file,
+                            paths: job.paths.iter().cloned().collect(),
+                        });
                         rule.running = Some(ActiveRun {
                             process,
                             cwd,
@@ -231,7 +281,7 @@ impl Engine {
                         let name = name();
                         rule.clear_queue();
                         self.disabled.lock().unwrap().insert(name.clone());
-                        let _ = self.sender.send(WatcherEvent::Disabled {
+                        self.events.send(WatcherEvent::Disabled {
                             rule: name,
                             failure,
                         });
@@ -239,18 +289,19 @@ impl Engine {
                 }
             }
         }
+        self.stop_runs(std::iter::empty(), stopped);
     }
 
-    fn change(&mut self, event: ProjectEvent) {
+    fn change(&mut self, event: ProjectEvent, stopped: &AtomicBool) {
         let ProjectEvent::Changes(changes) = event else {
-            self.reload();
+            self.reload(stopped);
             return;
         };
         if changes
             .iter()
             .any(|change| change.path == Path::new(CONFIG_PATH))
         {
-            self.reload();
+            self.reload(stopped);
         }
         let disabled = self.disabled.lock().unwrap().clone();
         for rule in &mut self.rules {
@@ -260,7 +311,7 @@ impl Engine {
         }
     }
 
-    fn reload(&mut self) {
+    fn reload(&mut self, stopped: &AtomicBool) {
         let result = match config::read(&self.root, &self.trust_dir) {
             Ok(configs) => {
                 let mut old: BTreeMap<_, _> = std::mem::take(&mut self.rules)
@@ -286,6 +337,8 @@ impl Engine {
                     self.rules.push(state);
                 }
                 disabled.retain(|name| !old.contains_key(name));
+                drop(disabled);
+                self.stop_runs(old.values_mut(), stopped);
                 Ok(self.rules.len())
             }
             Err(WatchersError::Config(error)) => Err(error),
@@ -296,8 +349,55 @@ impl Engine {
                 message: error.to_string(),
             }),
         };
-        let _ = self.sender.send(WatcherEvent::RulesReloaded(result));
+        self.events.send(WatcherEvent::RulesReloaded(result));
     }
+
+    fn stop_runs<'a>(
+        &mut self,
+        retired: impl Iterator<Item = &'a mut RuleState>,
+        stopped: &AtomicBool,
+    ) {
+        let mut runs: VecDeque<_> = request_termination(retired).collect();
+        let mut shutting_down = stopped.load(Ordering::Relaxed);
+        if shutting_down {
+            runs.extend(request_termination(self.rules.iter_mut()));
+        }
+        // Drain the bounded process channels through their reap acknowledgements.
+        while let Some((rule, process)) = runs.pop_front() {
+            loop {
+                if !shutting_down && stopped.load(Ordering::Relaxed) {
+                    // A shutdown during reload shares the same termination grace period.
+                    shutting_down = true;
+                    runs.extend(request_termination(self.rules.iter_mut()));
+                }
+                let event = if shutting_down {
+                    process
+                        .events()
+                        .recv()
+                        .map_err(|_| RecvTimeoutError::Disconnected)
+                } else {
+                    process.events().recv_timeout(POLL)
+                };
+                if matches!(
+                    event,
+                    Ok(Event::Exited(_)) | Err(RecvTimeoutError::Disconnected)
+                ) {
+                    break;
+                }
+            }
+            self.events.send(WatcherEvent::Stopped { rule });
+        }
+    }
+}
+
+fn request_termination<'a>(
+    rules: impl Iterator<Item = &'a mut RuleState>,
+) -> impl Iterator<Item = (String, Running)> {
+    rules.filter_map(|rule| {
+        let process = rule.running.take()?.process;
+        process.killer().kill();
+        Some((rule.config.rule.name.clone(), process))
+    })
 }
 
 #[derive(Default)]
@@ -395,7 +495,10 @@ impl RuleState {
         }
         let Pending { paths, rerun, .. } = std::mem::take(&mut self.pending);
         let rule = &self.config.rule;
-        if macros::uses_file(&rule.cwd) || rule.args.iter().any(|arg| macros::uses_file(arg)) {
+        if macros::uses_file(&rule.cwd)
+            || rule.args.iter().any(|arg| macros::uses_file(arg))
+            || rule.output_paths.iter().any(|path| macros::uses_file(path))
+        {
             self.ready.extend(paths.into_iter().map(|path| Job {
                 file: Some(path.clone()),
                 paths: BTreeSet::from([path]),
@@ -415,7 +518,7 @@ impl RuleState {
         let rule = &self.config.rule;
         let file = job.file.as_ref().map(|path| root.join(path));
         let expand = |value: &str| macros::expand(value, root, file.as_deref());
-        let cwd = root.join(expand(&rule.cwd)?);
+        let cwd = rule.working_directory(root, file.as_deref())?;
         if !cwd.is_dir() {
             return Err(Failure::BadCwd(cwd));
         }
@@ -440,16 +543,17 @@ impl RuleState {
         })
     }
 
-    fn poll(&mut self, root: &Path, sender: &Sender<WatcherEvent>) {
+    fn poll(&mut self, root: &Path, events: &Events) {
         let Some(run) = &mut self.running else { return };
         let name = &self.config.rule.name;
-        let Some(status) = run.poll(name, sender) else {
+        let Some(status) = run.poll(name, events) else {
             return;
         };
         let mut run = self.running.take().unwrap();
         if let Some(filter) = &run.filter {
-            run.lines
-                .finish(|line| run.problems.extend(filter.problem(&run.cwd, line)));
+            run.lines.finish(|line| {
+                collect_problem(&mut run.problems, filter, &run.cwd, line);
+            });
         }
         for path in run.paths {
             match Fingerprint::read(&root.join(&path)) {
@@ -461,7 +565,7 @@ impl RuleState {
                 }
             }
         }
-        let _ = sender.send(WatcherEvent::Finished {
+        events.send(WatcherEvent::Finished {
             rule: name.clone(),
             status,
             problems: run.problems,
@@ -480,7 +584,7 @@ struct ActiveRun {
 }
 
 impl ActiveRun {
-    fn poll(&mut self, name: &str, sender: &Sender<WatcherEvent>) -> Option<Option<ExitStatus>> {
+    fn poll(&mut self, name: &str, events: &Events) -> Option<Option<ExitStatus>> {
         // Bound each drain so a continuously writing tool cannot starve changes.
         for _ in 0..64 {
             let (stream, bytes) = match self.process.events().try_recv() {
@@ -492,16 +596,24 @@ impl ActiveRun {
             };
             if let Some(filter) = &self.filter {
                 self.lines.push(stream, &bytes, |line| {
-                    self.problems.extend(filter.problem(&self.cwd, line))
+                    collect_problem(&mut self.problems, filter, &self.cwd, line);
                 });
             }
-            let _ = sender.send(WatcherEvent::Output {
+            events.send(WatcherEvent::Output {
                 rule: name.to_owned(),
                 stream,
                 bytes,
             });
         }
         None
+    }
+}
+
+fn collect_problem(problems: &mut Vec<Problem>, filter: &Filter, cwd: &Path, line: &[u8]) {
+    if problems.len() < MAX_PROBLEMS
+        && let Some(problem) = filter.problem(cwd, line)
+    {
+        problems.push(problem);
     }
 }
 
@@ -571,6 +683,60 @@ mod tests {
     fn quiet(watchers: &Watchers) {
         let event = watchers.events().recv_timeout(Duration::from_millis(100));
         assert!(matches!(event, Err(RecvTimeoutError::Timeout)), "{event:?}");
+    }
+
+    fn term_resistant_watcher() -> (tempfile::TempDir, Watchers, Sender<ProjectEvent>, String) {
+        let (temp, watchers, send) =
+            watcher("trap '' TERM\nprintf '%s\\n' \"$$\"\nexec /bin/sleep 60");
+        changed(&send, "file.ts");
+        assert!(matches!(receive(&watchers), WatcherEvent::Started { .. }));
+        let WatcherEvent::Output { bytes, .. } = receive(&watchers) else {
+            panic!("expected the running tool to publish its PID");
+        };
+        let pid = String::from_utf8(bytes).unwrap().trim().to_owned();
+        assert!(pid.parse::<u32>().is_ok());
+        (temp, watchers, send, pid)
+    }
+
+    fn assert_tool_reaped(pid: &str) {
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", pid])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        if alive {
+            // Clean up the test's group if the engine failed to reap it.
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .status();
+        }
+        assert!(!alive, "tool group leader {pid} survived");
+    }
+
+    #[test]
+    fn dropping_the_engine_reaps_a_term_resistant_tool() {
+        let (_temp, watchers, _send, pid) = term_resistant_watcher();
+        drop(watchers);
+        assert_tool_reaped(&pid);
+    }
+
+    #[test]
+    fn reloading_the_engine_reaps_a_retired_term_resistant_tool() {
+        let (temp, watchers, send, pid) = term_resistant_watcher();
+        fs::write(
+            temp.path().join("project").join(CONFIG_PATH),
+            r#"{"watchers":[]}"#,
+        )
+        .unwrap();
+        changed(&send, CONFIG_PATH);
+        loop {
+            if matches!(receive(&watchers), WatcherEvent::RulesReloaded(Ok(0))) {
+                break;
+            }
+        }
+        drop(watchers);
+        assert_tool_reaped(&pid);
     }
 
     #[test]

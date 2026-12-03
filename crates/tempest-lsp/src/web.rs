@@ -19,6 +19,9 @@ pub enum ServerKind {
     Css,
     Html,
     Tailwind,
+    Vue,
+    Angular,
+    Svelte,
 }
 
 impl ServerKind {
@@ -27,6 +30,9 @@ impl ServerKind {
             Self::Css => "vscode-css-language-server",
             Self::Html => "vscode-html-language-server",
             Self::Tailwind => "tailwindcss-language-server",
+            Self::Vue => "vue-language-server",
+            Self::Angular => "ngserver",
+            Self::Svelte => "svelteserver",
         }
     }
 
@@ -39,6 +45,7 @@ impl ServerKind {
                 "HTML language server is not installed. Run `npm i -g vscode-langservers-extracted`"
             }
             Self::Tailwind => "Tailwind CSS language server is not installed in the project",
+            Self::Vue | Self::Angular | Self::Svelte => crate::framework::missing_reason(self),
         }
     }
 }
@@ -48,6 +55,9 @@ pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> D
         return Discovery::NotFound(
             "Tailwind CSS language server requires a trusted folder".into(),
         );
+    }
+    if !trusted && let Some(name) = crate::framework::name(kind) {
+        return Discovery::NotFound(format!("{name} language server requires a trusted folder"));
     }
     let Ok(root) = root.canonicalize() else {
         return Discovery::NotFound("Project folder is unavailable".into());
@@ -72,6 +82,9 @@ pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> D
     }
     let name = kind.executable_name();
     if trusted && let Some(command) = executable(&root.join("node_modules/.bin").join(name)) {
+        if kind == ServerKind::Vue {
+            return vue_discovery(&root, command);
+        }
         return found(command);
     }
     let mut reason = kind.missing_reason();
@@ -83,6 +96,9 @@ pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> D
             if !trusted && (dir.starts_with(&root) || command.starts_with(&root)) {
                 reason = "The PATH language server is inside the untrusted folder";
                 continue;
+            }
+            if kind == ServerKind::Vue {
+                return vue_discovery(&root, command);
             }
             return found(command);
         }
@@ -120,6 +136,20 @@ fn found(command: PathBuf) -> Discovery {
     })
 }
 
+pub fn install_hint(kind: ServerKind) -> Option<&'static str> {
+    crate::framework::name(kind).map(|_| kind.missing_reason())
+}
+
+fn vue_discovery(root: &Path, command: PathBuf) -> Discovery {
+    if crate::framework::vue_tsdk(root, Some(&command)).is_some() {
+        found(command)
+    } else {
+        Discovery::NotFound(
+            "Vue language server needs TypeScript in the project. Run `npm i -D typescript`".into(),
+        )
+    }
+}
+
 /// Use the same root and trust decision as discovery.
 pub fn options(kind: ServerKind, root: PathBuf, root_uri: String, trusted: bool) -> Options {
     let mut options = Options::new(root, root_uri);
@@ -127,6 +157,9 @@ pub fn options(kind: ServerKind, root: PathBuf, root_uri: String, trusted: bool)
     options.settings = Some(settings(kind));
     options.client_capabilities = Some(json!({"workspace": {"configuration": true}}));
     options.external_launch = !trusted;
+    if trusted {
+        crate::framework::apply_launch_options(kind, None, &mut options);
+    }
     options
 }
 
@@ -134,6 +167,7 @@ pub fn initialization_options(kind: ServerKind) -> Value {
     match kind {
         ServerKind::Css | ServerKind::Html => json!({"provideFormatter": true}),
         ServerKind::Tailwind => json!({}),
+        ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
     }
 }
 
@@ -168,6 +202,7 @@ fn settings_for(kind: ServerKind, validate: Option<bool>) -> Value {
             }
             settings
         }
+        ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
     }
 }
 

@@ -336,6 +336,10 @@ macro_rules! action_table {
             ToggleZen, "ToggleZen", "Zen Mode", None, None, 6, Some(|context| context.has_project), true;
             TogglePresentation, "TogglePresentation", "Presentation Mode", None, None, 6, Some(|context| context.has_project), true;
             QuickSwitch, "QuickSwitch", "Quick Switch…", None, key("`", CTRL), 6, Some(always), true;
+            FrameworksSettings, "FrameworksSettings", "Frameworks Settings…", None, None, 6, Some(always), true;
+            FileWatchersSettings, "FileWatchersSettings", "File Watchers…", None, None, 6, Some(always), true;
+            FileWatchersStatusMenu, "FileWatchersStatusMenu", "File Watchers Status", None, None, 6, Some(file_watchers_status), false;
+            CheckDependencyVulnerabilities, "CheckDependencyVulnerabilities", "Check Dependencies for Vulnerabilities", None, None, 6, Some(check_dependency_vulnerabilities), true;
         }
     };
 }

@@ -2195,3 +2195,70 @@ In both Squall themes, `settings-version-control`, `settings-todo`, `settings-co
 `settings-debugger` show a single selectable row without a chevron for the corresponding page.
 In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server and
 Web Languages. Debugger, TODO and Code Vision remain the final three rows in that order.
+
+## M6 frameworks and packages
+
+| Scene | Theme | Expected | State |
+|---|---|---|---|
+| `fw-vue-sfc-highlight` | Squall Dark | Vue template, TypeScript script setup and scoped SCSS | pending-manager |
+| `fw-vue-sfc-highlight` | Squall Light | Vue template, TypeScript script setup and scoped SCSS | pending-manager |
+| `fw-svelte-highlight` | Squall Dark | Svelte block keywords, TypeScript and CSS | pending-manager |
+| `fw-svelte-highlight` | Squall Light | Svelte block keywords, TypeScript and CSS | pending-manager |
+| `fw-vue-status-not-installed` | Squall Dark | The Vue status menu shows the install command. | pending-manager |
+| `fw-vue-status-not-installed` | Squall Light | The Vue status menu shows the install command. | pending-manager |
+| `fw-vue-status-untrusted` | Squall Dark | The Vue status menu explains the trust requirement. | pending-manager |
+| `fw-vue-status-untrusted` | Squall Light | The Vue status menu explains the trust requirement. | pending-manager |
+| `fw-settings-frameworks` | Squall Dark | The Frameworks settings show the three install hints and Auto controls. | pending-manager |
+| `fw-settings-frameworks` | Squall Light | The Frameworks settings show the three install hints and Auto controls. | pending-manager |
+| `fw-vue-completion` | Squall Dark | A completion list offers the HelloCard component and template props. | pending-manager |
+| `fw-vue-completion` | Squall Light | A completion list offers the HelloCard component and template props. | pending-manager |
+| `fw-vue-diagnostics` | Squall Dark | The template has a squiggle and the matching diagnostic appears in Problems. | pending-manager |
+| `fw-vue-diagnostics` | Squall Light | The template has a squiggle and the matching diagnostic appears in Problems. | pending-manager |
+| `fw-vue-hover` | Squall Dark | The hover card on HelloCard shows the component and its name prop. | pending-manager |
+| `fw-vue-hover` | Squall Light | The hover card on HelloCard shows the component and its name prop. | pending-manager |
+| `fw-angular-template-completion` | Squall Dark | Angular completions lead the HTML rows in the external template. | pending-manager |
+| `fw-angular-template-completion` | Squall Light | Angular completions lead the HTML rows in the external template. | pending-manager |
+| `fw-angular-inline-template-diagnostics` | Squall Dark | The inline template squiggle matches the Angular diagnostic in Problems. | pending-manager |
+| `fw-angular-inline-template-diagnostics` | Squall Light | The inline template squiggle matches the Angular diagnostic in Problems. | pending-manager |
+| `fw-svelte-completion` | Squall Dark | The component shows a Svelte completion list. | pending-manager |
+| `fw-svelte-completion` | Squall Light | The component shows a Svelte completion list. | pending-manager |
+| `fw-svelte-diagnostics` | Squall Dark | The underline and Problems row identify the same Svelte diagnostic. | pending-manager |
+| `fw-svelte-diagnostics` | Squall Light | The underline and Problems row identify the same Svelte diagnostic. | pending-manager |
+| `fw-sveltekit-route-markers` | Squall Dark | Routes in the Project tree show muted project route labels, including /about and /blog/[slug]. | pending-manager |
+| `fw-sveltekit-route-markers` | Squall Light | Routes in the Project tree show muted project route labels, including /about and /blog/[slug]. | pending-manager |
+| `fw-vue-structure` | Squall Dark | Structure shows the template, script setup and scoped SCSS roots with their children. | pending-manager |
+| `fw-vue-structure` | Squall Light | Structure shows the template, script setup and scoped SCSS roots with their children. | pending-manager |
+| `fw-watchers-run-console` | Squall Dark | Compile SCSS shows a relative input path, tool output and the exit line. | pending-manager |
+| `fw-watchers-run-console` | Squall Light | Compile SCSS shows a relative input path, tool output and the exit line. | pending-manager |
+| `fw-angular-run-configs` | Squall Dark | The Run selector lists build, serve and test for app and build for ui-lib. | pending-manager |
+| `fw-angular-run-configs` | Squall Light | The Run selector lists build, serve and test for app and build for ui-lib. | pending-manager |
+| `fw-watchers-settings-list` | Squall Dark | Two rules appear, with Lint disabled. | pending-manager |
+| `fw-watchers-settings-list` | Squall Light | Two rules appear, with Lint disabled. | pending-manager |
+| `fw-watchers-settings-editor` | Squall Dark | Compile SCSS is selected and its form shows the saved rule. | pending-manager |
+| `fw-watchers-settings-editor` | Squall Light | Compile SCSS is selected and its form shows the saved rule. | pending-manager |
+| `fw-watchers-settings-telex` | Squall Dark | The Name field shows underlined Vietnamese marked text. | pending-manager |
+| `fw-watchers-settings-telex` | Squall Light | The Name field shows underlined Vietnamese marked text. | pending-manager |
+| `fw-watchers-settings-validation` | Squall Dark | An empty Program field shows its error and Apply is disabled. | pending-manager |
+| `fw-watchers-settings-validation` | Squall Light | An empty Program field shows its error and Apply is disabled. | pending-manager |
+| `fw-watchers-error-status` | Squall Dark | The status popover shows a failed and a disabled rule with their actions. | pending-manager |
+| `fw-watchers-error-status` | Squall Light | The status popover shows a failed and a disabled rule with their actions. | pending-manager |
+| `fw-watchers-paused` | Squall Dark | The status bar reads File Watchers · paused in Power Save Mode. | pending-manager |
+| `fw-watchers-paused` | Squall Light | The status bar reads File Watchers · paused in Power Save Mode. | pending-manager |
+| `fw-alias-import-completion` | Squall Dark | Import completion shows `@/components/` for `@/comp`. | pending-manager |
+| `fw-alias-import-completion` | Squall Light | Import completion shows `@/components/` for `@/comp`. | pending-manager |
+| `fw-settings-frameworks-manual-alias` | Squall Dark | The Manual path field shows marked text. | pending-manager |
+| `fw-settings-frameworks-manual-alias` | Squall Light | The Manual path field shows marked text. | pending-manager |
+| `fw-alias-find-usages` | Squall Dark | Find Usages shows the Button import reached through `@/components/Button`. | pending-manager |
+| `fw-alias-find-usages` | Squall Light | Find Usages shows the Button import reached through `@/components/Button`. | pending-manager |
+| `fw-alias-project-errors-unsupported` | Squall Dark | Project Errors names the unsupported regex alias in one header line. | pending-manager |
+| `fw-alias-project-errors-unsupported` | Squall Light | Project Errors names the unsupported regex alias in one header line. | pending-manager |
+| `fw-npm-hints-inlay` | Squall Dark | Outdated declarations show version pills. Up-to-date dependencies have no pill. | pending-manager |
+| `fw-npm-hints-inlay` | Squall Light | Outdated declarations show version pills. Up-to-date dependencies have no pill. | pending-manager |
+| `fw-npm-hints-hover` | Squall Dark | The hover shows the declared, installed, latest and compatible versions, plus the cache source and age. | pending-manager |
+| `fw-npm-hints-hover` | Squall Light | The hover shows the declared, installed, latest and compatible versions, plus the cache source and age. | pending-manager |
+| `fw-npm-upgrade-intention` | Squall Dark | The caret popup offers Update to 19.1.0 (latest). | pending-manager |
+| `fw-npm-upgrade-intention` | Squall Light | The caret popup offers Update to 19.1.0 (latest). | pending-manager |
+| `fw-npm-safe-candidate-hover` | Squall Dark | The hover shows candidate 18.3.1 with “no advisories in the last check” and the check date. | pending-manager |
+| `fw-npm-safe-candidate-hover` | Squall Light | The hover shows candidate 18.3.1 with “no advisories in the last check” and the check date. | pending-manager |
+| `fw-npm-safe-candidate-fix` | Squall Dark | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
+| `fw-npm-safe-candidate-fix` | Squall Light | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |

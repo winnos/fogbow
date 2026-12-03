@@ -103,6 +103,26 @@ impl Foundation {
                 },
             )
             .map(|el| self.register_web_language_actions(el, context, cx))
+            .when(
+                ActionId::FrameworksSettings.spec().enabled(context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::FrameworksSettings, window, cx| {
+                            this.open_settings_dialog(Page::Frameworks, window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::FileWatchersSettings.spec().enabled(context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::FileWatchersSettings, window, cx| {
+                            this.open_settings_dialog(Page::FileWatchers, window, cx);
+                        },
+                    ))
+                },
+            )
     }
 
     pub fn open_settings_dialog(
@@ -134,6 +154,12 @@ impl Foundation {
             self.focus.owner(),
             self.settings.typescript_max_memory,
         ));
+        if page == Page::FileWatchers {
+            self.load_watcher_settings();
+        }
+        if page == Page::Frameworks {
+            self.load_alias_settings();
+        }
         self.focus_region(FocusRegion::Query, window, cx);
         if self.text_target().is_some() {
             self.reset_caret(cx);
@@ -170,8 +196,13 @@ impl Foundation {
         {
             return true;
         }
+        let watchers = self.settings_dialog.as_ref().unwrap().page == Page::FileWatchers;
+        if watchers && self.settings_watchers_list_key(key, window, cx) {
+            return true;
+        }
         let input = self.text_target();
         let marked = input.is_some_and(|input| input.composition().is_some());
+        let aliases = self.settings_dialog.as_ref().unwrap().page == Page::Frameworks;
         match key.key.as_str() {
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
@@ -182,6 +213,21 @@ impl Foundation {
             "enter" if self.settings_dialog.as_ref().unwrap().page == Page::Todo => {
                 self.add_todo_pattern(window, cx);
                 return true;
+            }
+            "enter" if watchers && input.is_some() => {
+                self.apply_watcher_settings(window, cx);
+                return true;
+            }
+            "tab" if watchers => {
+                self.tab_watcher_settings(key.modifiers.shift, window, cx);
+                return true;
+            }
+            "enter" if aliases && input.is_some() => {
+                self.apply_alias_settings(window, cx);
+                return true;
+            }
+            "up" | "down" if aliases && input.is_some() => {
+                return self.line_input_key(event, cx);
             }
             "enter" if input.is_some() => {
                 self.apply_settings_memory(window, cx);
@@ -241,6 +287,8 @@ impl Foundation {
             Page::Debugger => self.debugger_page(a, cx),
             Page::Todo => self.todo_settings_page(a, cx),
             Page::CodeVision => self.code_vision_settings_page(a, cx),
+            Page::Frameworks => self.frameworks_settings_page(a, cx),
+            Page::FileWatchers => self.settings_watchers_page(a, cx),
         };
         Some(
             div()
@@ -293,6 +341,15 @@ impl Foundation {
                                         .border(length(s.border.hairline))
                                         .border_color(color(c.border_subtle))
                                         .overflow_y_scroll()
+                                        .when(
+                                            dialog.watchers.is_some()
+                                                || dialog.page == Page::FileWatchers,
+                                            |list| {
+                                                list.track_scroll(
+                                                    &self.watcher_settings_scroll.sidebar,
+                                                )
+                                            },
+                                        )
                                         .child(settings_group(
                                             dialog,
                                             Group::Editor,
@@ -341,6 +398,20 @@ impl Foundation {
                                             &[Page::CodeVision],
                                             a,
                                             cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Frameworks,
+                                            &[Page::Frameworks],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Tools,
+                                            &[Page::FileWatchers],
+                                            a,
+                                            cx,
                                         )),
                                 )
                                 .child(
@@ -352,6 +423,9 @@ impl Foundation {
                                         .overflow_y_scroll()
                                         .when(dialog.page == Page::WebLanguages, |content| {
                                             content.track_scroll(&self.web_lsp.settings_scroll)
+                                        })
+                                        .when(dialog.page == Page::Frameworks, |content| {
+                                            content.track_scroll(&self.alias_settings_scroll)
                                         })
                                         .child(page),
                                 ),
@@ -866,6 +940,8 @@ fn settings_group(
         Group::Debugger => ("Debugger", "settings-debugger-group"),
         Group::Todo => ("TODO", "settings-todo-group"),
         Group::CodeVision => ("Code Vision", "settings-code-vision-group"),
+        Group::Frameworks => ("Frameworks", "settings-frameworks-group"),
+        Group::Tools => ("Tools", "settings-tools-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
@@ -925,6 +1001,8 @@ fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
         Page::Debugger => ("Debugger", "settings-debugger"),
         Page::Todo => ("TODO", "settings-todo"),
         Page::CodeVision => ("Code Vision", "settings-code-vision"),
+        Page::Frameworks => ("Frameworks", "settings-frameworks"),
+        Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
     }
 }
 
@@ -955,6 +1033,12 @@ fn settings_page_row(
         .on_click(cx.listener(move |this, _, window, cx| {
             this.commit_composition();
             this.settings_dialog.as_mut().unwrap().page = page;
+            if page == Page::FileWatchers {
+                this.load_watcher_settings();
+            }
+            if page == Page::Frameworks {
+                this.load_alias_settings();
+            }
             this.input.line_bounds = None;
             this.reset_caret(cx);
             window.notify_text_input_changed(&this.focus_handle);

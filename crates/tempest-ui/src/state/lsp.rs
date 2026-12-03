@@ -73,6 +73,11 @@ pub enum Command {
         buffer: Buffer,
         version: u64,
     },
+    Notify {
+        method: &'static str,
+        params: Value,
+        generation: u64,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -485,6 +490,10 @@ pub enum Query {
         callers: Vec<DefinitionTarget>,
         declaration: DefinitionTarget,
     },
+    TsserverRequest {
+        command: String,
+        args: Value,
+    },
 }
 
 pub enum SignatureQuery {
@@ -592,6 +601,7 @@ pub enum Answer {
     Definitions(Vec<Definition>),
     TypeScriptProjectConfigured(bool),
     SignatureCallDefinitions(Vec<bool>),
+    Json(Value),
 }
 pub enum Event {
     State {
@@ -658,6 +668,13 @@ pub enum Event {
         server: ServerId,
         limit_mb: u32,
     },
+    ServerNotification {
+        server: ServerId,
+        generation: u64,
+        method: String,
+        params: Value,
+    },
+    VueTypeScriptPlugin(bool),
 }
 
 /// Read once per app window. Never accesses the filesystem on the UI thread.
@@ -667,11 +684,13 @@ pub struct Environment {
     pub log: Option<PathBuf>,
     pub memory_mb: u32,
     pub request_timeout: std::time::Duration,
+    pub vue_typescript_plugin: bool,
 }
 impl Default for Environment {
     fn default() -> Self {
         Self {
             request_timeout: std::time::Duration::from_secs(10),
+            vue_typescript_plugin: false,
             path: std::env::var_os("PATH").unwrap_or_default(),
             log: std::env::var_os("TEMPEST_LSP_LOG").map(PathBuf::from),
             memory_mb: tempest_lsp::lifecycle::memory_override()
@@ -683,11 +702,13 @@ pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
     finished: oneshot::Receiver<()>,
     shutdown: oneshot::Sender<()>,
+    vue_plugin_status: Option<Arc<std::sync::OnceLock<String>>>,
 }
 
 enum Launch {
     TypeScript(Option<PathBuf>),
     Web(tempest_lsp::web::ServerKind),
+    Vue(Arc<std::sync::OnceLock<String>>),
 }
 
 impl Session {
@@ -717,6 +738,10 @@ impl Session {
         let (events, incoming) = mpsc::unbounded_channel();
         let (done, finished) = oneshot::channel();
         let (shutdown, quit) = oneshot::channel();
+        let vue_plugin_status = match &launch {
+            Launch::Vue(status) => Some(status.clone()),
+            _ => None,
+        };
         std::thread::spawn(move || {
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -736,6 +761,7 @@ impl Session {
                 commands,
                 finished,
                 shutdown,
+                vue_plugin_status,
             },
             incoming,
         )
@@ -755,7 +781,14 @@ impl Session {
         trusted: bool,
         environment: Environment,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        if kind == tempest_lsp::web::ServerKind::Vue {
+            return Self::spawn(root, trusted, environment, Launch::Vue(Arc::default()));
+        }
         Self::spawn(root, trusted, environment, Launch::Web(kind))
+    }
+
+    pub(crate) fn vue_plugin_status(&self) -> Option<&str> {
+        self.vue_plugin_status.as_ref()?.get().map(String::as_str)
     }
 }
 fn trace(path: Option<PathBuf>) -> std::io::Result<Option<TraceSink>> {
@@ -797,6 +830,7 @@ async fn run(
             return;
         }
     };
+    let typescript = matches!(&launch, Launch::TypeScript(_));
     let (discovery, mut options, warning) = match launch {
         Launch::TypeScript(tsdk) => {
             let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
@@ -810,9 +844,43 @@ async fn run(
         Launch::Web(kind) => {
             let discovery = tempest_lsp::web::discover(kind, &root, trusted, &environment.path);
             let options = tempest_lsp::web::options(kind, root, uri, trusted);
+            let options =
+                tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
+            (discovery, options, None)
+        }
+        Launch::Vue(status) => {
+            let kind = tempest_lsp::web::ServerKind::Vue;
+            let discovery = tempest_lsp::web::discover(kind, &root, trusted, &environment.path);
+            if let tempest_lsp::discovery::Discovery::Found(found) = &discovery
+                && let Some(detail) = vue_plugin_status(&root, &found.command)
+            {
+                let _ = status.set(detail);
+            }
+            let options = tempest_lsp::web::options(kind, root, uri, trusted);
+            let options =
+                tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
             (discovery, options, None)
         }
     };
+    if typescript
+        && trusted
+        && environment.vue_typescript_plugin
+        && matches!(discovery, tempest_lsp::discovery::Discovery::Found(_))
+    {
+        let plugin = match tempest_lsp::web::discover(
+            tempest_lsp::web::ServerKind::Vue,
+            &options.root,
+            true,
+            &environment.path,
+        ) {
+            tempest_lsp::discovery::Discovery::Found(found) => {
+                tempest_lsp::framework::vue_typescript_plugin(&options.root, &found.command)
+            }
+            tempest_lsp::discovery::Discovery::NotFound(_) => None,
+        };
+        let _ = events.send(Event::VueTypeScriptPlugin(plugin.is_some()));
+        options.typescript_plugins.extend(plugin);
+    }
     options.memory_limit_mb = environment.memory_mb;
     options.path = environment.path.clone();
     match trace(environment.log.take()) {
@@ -850,6 +918,20 @@ async fn run(
         let _ = tokio::time::timeout(std::time::Duration::from_millis(250), session).await;
     }
     server.shutdown().await;
+}
+
+fn vue_plugin_status(root: &std::path::Path, command: &std::path::Path) -> Option<String> {
+    use tempest_lsp::framework;
+
+    if framework::vue_typescript_plugin(root, command).is_none() {
+        return Some(
+            "Completion and diagnostics in .vue files need `@vue/typescript-plugin`".into(),
+        );
+    }
+    let (server, plugin) = framework::vue_plugin_version_mismatch(root, command)?;
+    Some(format!(
+        "Vue language server {server} and @vue/typescript-plugin {plugin} have different versions"
+    ))
 }
 
 async fn sync_documents(
@@ -1021,6 +1103,8 @@ async fn sync_documents(
                                 | Query::WillRenameFiles { .. }
                                 | Query::CallHierarchyCalls { .. }
                         ) && key.is_none();
+                        let workspace = workspace
+                            || (key.is_none() && matches!(query, Query::TsserverRequest { .. }));
                         if let Some(connection) = connection
                             && (workspace || snapshot.is_some())
                         {
@@ -1175,6 +1259,19 @@ async fn sync_documents(
                     Command::Style { key, style } => {
                         style_sync.set(key, style);
                         Ok(())
+                    }
+                    Command::Notify {
+                        method,
+                        params,
+                        generation,
+                    } => {
+                        if let Some(connection) = current_connection(&documents, server)
+                            .filter(|connection| connection.generation == generation)
+                        {
+                            connection.router.notify(method, params).await
+                        } else {
+                            Ok(())
+                        }
                     }
                 };
                 if let Err(error) = result {
@@ -1356,6 +1453,20 @@ async fn sync_documents(
                         limit_mb,
                     });
                 }
+                ServerEvent::Notification {
+                    server: id,
+                    method,
+                    params,
+                } if id == server.id() && method == super::vue_bridge::REQUEST => {
+                    if let Some(connection) = current_connection(&documents, server) {
+                        let _ = events.send(Event::ServerNotification {
+                            server: id,
+                            generation: connection.generation,
+                            method,
+                            params,
+                        });
+                    }
+                }
                 _ => (),
             },
             Either::Right(None) => {
@@ -1517,6 +1628,18 @@ async fn request_at_version(
                 encoding,
             ),
         });
+    }
+    if let Query::TsserverRequest { command, args } = query {
+        return connection
+            .router
+            .request(
+                "workspace/executeCommand",
+                serde_json::json!({
+                    "command": super::vue_bridge::EXECUTE, "arguments":[command, args],
+                }),
+            )
+            .await
+            .map(Answer::Json);
     }
     let (Some(key), Some(buffer)) = (key, buffer) else {
         return Ok(Answer::Stale);
@@ -1867,6 +1990,9 @@ async fn request_at_version(
             .collect()
             .await;
             Answer::SignatureCallDefinitions(matches)
+        }
+        Query::TsserverRequest { .. } => {
+            unreachable!("workspace query handled before document queries")
         }
     })
 }

@@ -17,3 +17,6 @@ __pycache__/
 /fixtures/web-sample/perf/
 /fixtures/tailwind-v3/node_modules/
 /fixtures/tailwind-v4/node_modules/
+
+/fixtures/frameworks-live/*/node_modules/
+/fixtures/frameworks-live/npm-cache/

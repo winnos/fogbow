@@ -55,6 +55,7 @@ impl Foundation {
                 .canonicalize()
                 .map_err(|_| "Could not open the project folder")?;
             let packages = discover_scripts(&root);
+            let angular = tempest_run::discover_angular_targets(&root, &packages);
             if packages.is_empty() {
                 match fs::metadata(root.join("package.json")) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -68,7 +69,7 @@ impl Foundation {
                     (package, manager)
                 })
                 .collect::<Vec<_>>();
-            Ok((root, packages))
+            Ok((root, packages, angular))
         });
         self.npm_scripts.loading = Some(cx.spawn(async move |view, cx| {
             let result = job.await;
@@ -76,10 +77,11 @@ impl Foundation {
                 let panel = &mut view.npm_scripts;
                 panel.loading = None;
                 match result {
-                    Ok((root, packages)) => {
+                    Ok((root, packages, angular)) => {
                         panel.model.replace(&root, packages.clone());
                         view.run_config_packages =
                             packages.into_iter().map(|(package, _)| package).collect();
+                        view.replace_angular_run_targets(angular, cx);
                         view.recheck_run_selection();
                     }
                     Err(error) => {

@@ -98,6 +98,9 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if self.start_framework_definition(cx) {
+            return true;
+        }
         if self.start_web_definition(cx) {
             return true;
         }
@@ -441,6 +444,20 @@ impl Foundation {
             )
     }
     pub(crate) fn definition_generation(&self, request: &Request) -> Option<u64> {
+        if let Some(generation) = self
+            .documents
+            .active
+            .and_then(|id| self.angular_definition_target(id))
+            .and_then(|target| target.definition_generation())
+            .filter(|generation| *generation == request.generation)
+        {
+            return Some(generation);
+        }
+        if request.generation != crate::web_definition::LOCAL_DEFINITION_GENERATION
+            && let Some(generation) = self.framework_definition_generation()
+        {
+            return Some(generation);
+        }
         if request.generation == crate::web_definition::LOCAL_DEFINITION_GENERATION {
             self.canonical_file_operation_root
                 .as_ref()

@@ -34,6 +34,22 @@ pub(crate) struct Target<'a> {
     pub(crate) origin: Option<WebOrigin>,
 }
 
+impl<'a> Target<'a> {
+    pub(crate) fn new(
+        session: &'a Session,
+        connection: &'a Connection,
+        key: &'a DocumentKey,
+        origin: Option<WebOrigin>,
+    ) -> Self {
+        Self {
+            session,
+            connection,
+            key: Some(key),
+            origin,
+        }
+    }
+}
+
 impl Target<'_> {
     pub(crate) fn send(&self, version: u64, query: Query) -> Incoming {
         let (reply, incoming) = oneshot::channel();
@@ -45,6 +61,17 @@ impl Target<'_> {
             reply,
         });
         incoming
+    }
+
+    pub(crate) fn supports_hover(&self) -> bool {
+        self.connection.capabilities.hover
+    }
+
+    pub(crate) fn definition_generation(&self) -> Option<u64> {
+        self.connection
+            .capabilities
+            .definition
+            .then_some(u64::from(self.connection.process_id))
     }
 
     fn completion(&self) -> Option<&CompletionOptions> {
@@ -65,6 +92,13 @@ impl Foundation {
         self.primary_completion_target(id)
             .and_then(|target| target.connection.capabilities.completion.as_ref())
             .or_else(|| {
+                self.external_angular_target(id)?
+                    .connection
+                    .capabilities
+                    .completion
+                    .as_ref()
+            })
+            .or_else(|| {
                 self.tailwind_document_server(id)?
                     .1
                     .capabilities
@@ -74,11 +108,27 @@ impl Foundation {
     }
 
     pub(crate) fn completion_can_resolve(&self, id: DocumentId, list: &List, item: u32) -> bool {
+        if list
+            .payload
+            .get(item as usize)
+            .is_some_and(|item| item.raw.is_null())
+        {
+            return false;
+        }
         self.completion_target(id, list.origin_at(item))
             .is_some_and(|target| target.completion().is_some_and(|options| options.resolve))
     }
 
     fn primary_completion_target(&self, id: DocumentId) -> Option<Target<'_>> {
+        let doc = self.documents.get(id)?;
+        if let Some(target) = self.inline_angular_target(id, doc.selections.selections[0].head) {
+            return Some(target);
+        }
+        if crate::vue_bridge::is_vue(doc)
+            && crate::vue_bridge::script_position(doc, doc.selections.selections[0].head)?
+        {
+            return self.vue_guest_target(id);
+        }
         if primary(&self.documents.get(id)?.path).is_some() {
             let (session, connection, key, server) = self.web_document_server(id)?;
             return Some(Target {
@@ -117,6 +167,10 @@ impl Foundation {
                 self.tailwind_completion_target(id)
                     .filter(|target| target.origin == origin)
             })
+            .or_else(|| {
+                self.angular_target(id)
+                    .filter(|target| target.origin == origin)
+            })
     }
 
     pub(crate) fn tailwind_context(&self, doc: &Document, byte: usize) -> Option<TailwindContext> {
@@ -134,12 +188,25 @@ impl Foundation {
     pub(crate) fn completion_has_trigger(&self, id: DocumentId, ch: char) -> bool {
         self.completion_targets(id)
             .into_iter()
+            .chain([self.external_angular_target(id)])
             .flatten()
             .any(|target| {
                 target
                     .completion()
                     .is_some_and(|options| options.trigger.contains(&ch))
             })
+    }
+
+    pub(crate) fn angular_completion(
+        &self,
+        id: DocumentId,
+        trigger: Trigger,
+    ) -> Option<Target<'_>> {
+        self.external_angular_target(id).filter(|target| {
+            target.completion().is_some_and(|options| {
+            !matches!(trigger, Trigger::Character(ch) if !options.trigger.contains(&ch))
+        })
+        })
     }
 
     fn completion_targets(&self, id: DocumentId) -> [Option<Target<'_>>; 2] {

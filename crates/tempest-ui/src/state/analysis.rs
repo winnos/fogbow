@@ -44,6 +44,7 @@ pub enum Passive {
     StylelintLint,
     TodoIndex,
     CodeVision,
+    NpmHints,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +187,7 @@ pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {
         Passive::StylelintLint => effective == Level::All && !power_save,
         Passive::TodoIndex => !power_save,
         Passive::CodeVision => effective == Level::All,
+        Passive::NpmHints => !power_save,
     }
 }
 

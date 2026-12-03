@@ -914,3 +914,183 @@ fn signal_quit_reaps_the_stylelint_worker_process_group() {
         "Stylelint process group {group} survived"
     );
 }
+
+#[test]
+fn frameworks_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    use tempest_ui::state::scenes::{self, Step};
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for name in scenes::names()
+        .into_iter()
+        .filter(|name| name.starts_with("fw-"))
+        .filter(|name| *name != "fw-svelte-server-live")
+        .filter(|name| *name != "fw-watchers-live")
+    {
+        let plan = scenes::find(name).unwrap();
+        let file = plan
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                Step::Frameworks(kind) => Some(kind.file()),
+                _ => None,
+            })
+            .unwrap();
+        let fixture = fixtures.join(match name {
+            name if name.starts_with("fw-vue-") => "vue-sample",
+            name if name.starts_with("fw-angular-") => "angular-sample",
+            name if name.starts_with("fw-svelte") => "svelte-sample",
+            name if name.starts_with("fw-alias-") || name.starts_with("fw-settings-frameworks") => {
+                "alias-sample"
+            }
+            name if name.starts_with("fw-npm-") => "npm-hints-sample",
+            name if name.starts_with("fw-watchers-") => "watchers-sample",
+            _ => panic!("unknown framework scene fixture: {name}"),
+        });
+        let mut scene = Scene::start_fixture(name, &fixture);
+        scene.wait_ready();
+        let captured = scene
+            ._temp
+            .path()
+            .join(fixture.file_name().unwrap())
+            .join(file);
+        let contents = fs::read(fixture.join(file)).unwrap();
+        assert_eq!(fs::read(&captured).unwrap(), contents, "{name} at ready");
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(fs::read(&captured).unwrap(), contents, "{name} after ready");
+        assert!(scene.child.try_wait().unwrap().is_none(), "{name} exited");
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+    }
+}
+
+#[test]
+fn signal_quit_reaps_the_framework_language_server_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("svelte-project");
+    let bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(root.join("src/lib")).unwrap();
+    fs::write(
+        root.join("src/lib/Counter.svelte"),
+        "<h1>Counter</h1>\n<!-- FAKE_ERROR -->\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"svelte":"5"}}"#,
+    )
+    .unwrap();
+    let server = bin.join("svelteserver");
+    fs::write(
+        &server,
+        include_bytes!("../../tempest-ui/src/framework_lsp/fake-framework-server.py"),
+    )
+    .unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    let node = bin.join("node");
+    fs::write(&node, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut scene = Scene::start_fixture("fw-svelte-server-live", &root);
+    scene.wait_ready();
+    scene.record_groups();
+    let pid = scene
+        .groups
+        .iter()
+        .copied()
+        .find(|pid| {
+            let process = Command::new("/bin/ps")
+                .args(["-p", &pid.to_string(), "-o", "command="])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&process.stdout).contains("/node_modules/.bin/svelteserver")
+        })
+        .expect("the live scene must own a Svelte server process group");
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    assert_eq!(unsafe { libc::killpg(pid, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "{status}\n{}", scene.log());
+    assert!(
+        !group_exists(pid),
+        "Svelte server group {pid} survived SIGTERM"
+    );
+}
+
+#[test]
+fn sigterm_reaps_a_running_file_watcher_program() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("watchers-project");
+    fs::create_dir_all(root.join(".tempest")).unwrap();
+    fs::create_dir_all(root.join("styles")).unwrap();
+    fs::write(root.join("styles/app.scss"), ".title { color: red; }\n").unwrap();
+    fs::write(
+        root.join(".tempest/watchers.json"),
+        r#"{"watchers":[{
+        "name":"Long-running Sass", "files":["**/*.scss"], "program":"/bin/sh", "debounce_ms":0,
+        "args":["-c","printf '%s\n' \"$$\" > watcher.pid; exec /bin/sleep 60"]
+    }]}"#,
+    )
+    .unwrap();
+    let mut scene = Scene::start_fixture("fw-watchers-live", &root);
+    scene.wait_ready();
+    let marker = scene._temp.path().join("watchers-project/watcher.pid");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(text) = fs::read_to_string(&marker)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "watcher pid missing\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    scene.record_groups();
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    assert!(scene.groups.contains(&pid));
+    assert_eq!(unsafe { libc::killpg(pid, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(pid),
+        "file watcher group {pid} survived SIGTERM"
+    );
+}

@@ -118,6 +118,7 @@ pub enum Invalid {
     Url,
     Port,
     BeforeLaunch,
+    AngularCli,
 }
 
 impl Invalid {
@@ -132,6 +133,7 @@ impl Invalid {
             Self::Url => BrowserDebug::URL_ERROR,
             Self::Port => BrowserDebug::PORT_ERROR,
             Self::BeforeLaunch => "Select a Script or Command configuration",
+            Self::AngularCli => "Angular CLI is not installed. Run `npm i -D @angular/cli`",
         }
     }
 }

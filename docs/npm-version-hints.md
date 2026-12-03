@@ -10,8 +10,7 @@ only if it equals the version recorded for that tag in cached metadata.
 The match is unknown (`satisfies: None`) when the tag version is unavailable.
 An `npm:` alias looks up its target in the registry and checks installation
 under the declared dependency key. Non-registry specs such as workspace,
-file and Git dependencies are handled locally. The editor UI is a later
-milestone. [Public exports](../crates/tempest-npm/src/lib.rs)
+file and Git dependencies are handled locally. [Public exports](../crates/tempest-npm/src/lib.rs)
 
 ## Network policy
 
@@ -94,3 +93,56 @@ A failed refresh can be retried on a later hint request. The delay starts
 at one minute and doubles after each consecutive failure, up to one hour.
 A successful refresh resets the delay. After HTTP 401 or 403, a change in
 the effective bearer token for the registry URL allows an immediate retry.
+
+## Offline sources
+
+Live-buffer hints use the Tempest cache first, then npm's read-only
+`_cacache`. npm's cache location comes from `npm_config_cache`, the user
+npmrc's `cache` setting or `~/.npm`. Tempest validates the npm index and
+content hashes, reads at most 32 MiB per entry and reuses parsed packument
+summaries until the index changes. An unrecognized layout is a cache miss.
+When `node_modules` has no version for the dependency, Tempest can show the
+version recorded by the nearest npm lockfile. The lockfile supplies the
+installed field, while the two metadata caches supply latest and compatible.
+
+## Advisory-aware candidate
+
+The local advisory store keys reports by manifest and lockfile content.
+Reports expire after seven days or when the lockfile changes. Candidate
+selection uses stable cached upgrades outside the recorded ranges for a
+dependency flagged by that report. The candidate is omitted when the
+report, usable version data or recorded ranges are absent.
+
+## In the editor
+
+In a project's `package.json`, a version pill shows the cached latest version
+when it exceeds the highest version allowed by the declaration. Hover over the
+dependency name or version for the declared range, installed and cached
+versions, and the metadata source and age. A cache miss is shown in the hover.
+
+Open **Show Context Actions** at the version to update a simple caret, tilde or
+exact declaration. The fix updates the current buffer in one undo step and
+keeps the operator and any `npm:` alias target. Compound ranges, wildcards,
+tags, non-registry specs and private registries have no upgrade fix.
+
+**Frameworks → npm → Check the npm registry for newer versions** enables
+background refresh of version metadata. It defaults to off. Power Save Mode
+pauses background lookups and requests while leaving existing pills visible.
+An explicit hover can still read the local caches.
+
+## Candidates from a dependency check
+
+In a trusted folder, choose **Check Dependencies for Vulnerabilities** from
+the Command Palette. The confirmation explains that the project's package
+manager contacts the configured registry. Choose **Run** to check the open
+`package.json` or the project root. The action works in Power Save Mode.
+
+Tempest caches direct advisories from the last successful check. For flagged
+dependencies, the hover can show the highest cached stable upgrade outside
+the reported advisory ranges, with the qualifier “no advisories in the last
+check” and the check date. If the candidate differs from the latest version
+and the declaration supports a fix, the context menu offers both versions.
+Candidates disappear after seven days or when the lockfile changes.
+
+The check reports advisories for the audited dependency tree. It can miss
+advisories that affect a version outside that tree. [Dependency audit](dependency-audit.md)

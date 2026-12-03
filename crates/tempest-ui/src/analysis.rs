@@ -208,6 +208,7 @@ impl Foundation {
             } else {
                 self.sync_language_server(cx);
             }
+            self.sync_npm_policy();
             cx.notify();
         }
     }
@@ -360,8 +361,8 @@ impl Foundation {
         }
     }
 
-    fn set_file_watchers_paused(&self, _paused: bool) {
-        // The editor can forward this change once it hosts File Watchers.
+    fn set_file_watchers_paused(&self, paused: bool) {
+        self.file_watchers.set_paused(paused);
     }
 }
 

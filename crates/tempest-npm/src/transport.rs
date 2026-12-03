@@ -99,4 +99,9 @@ impl std::error::Error for TransportError {}
 pub trait Transport: Send + Sync {
     /// Performs one exchange without following redirects.
     fn get(&self, request: &Request) -> Result<Response, TransportError>;
+
+    /// Checks whether a completed response may still refresh the shared cache.
+    fn check_enabled(&self) -> Result<(), TransportError> {
+        Ok(())
+    }
 }

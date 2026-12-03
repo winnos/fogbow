@@ -30,7 +30,7 @@ mod support;
 mod v1_tests;
 
 #[cfg(unix)]
-pub use launch::{AuditError, AuditRequest, audit};
+pub use launch::{AuditError, AuditRequest, audit, audit_cancellable};
 pub use manifest::{ManifestError, read_declared_dependencies};
 pub use model::{
     Advisory, AdvisoryHit, AuditReport, AuditWarning, DeclaredDependency, DependencyFinding,

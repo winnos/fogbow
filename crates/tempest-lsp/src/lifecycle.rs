@@ -96,6 +96,8 @@ pub struct Options {
     pub settings: Option<Value>,
     pub client_capabilities: Option<Value>,
     pub external_launch: bool,
+    pub launch_args: Vec<std::ffi::OsString>,
+    pub typescript_plugins: Vec<Value>,
 }
 impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
@@ -109,6 +111,8 @@ impl Options {
             settings: None,
             client_capabilities: None,
             external_launch: false,
+            launch_args: Vec::new(),
+            typescript_plugins: Vec::new(),
         }
     }
 }
@@ -206,6 +210,9 @@ fn initialize_params(options: &Options, found: &Found) -> Value {
         init["tsserver"] = json!({"path":path});
     }
     init["supportsMoveToFileCodeAction"] = json!(true);
+    if !options.typescript_plugins.is_empty() {
+        init["plugins"] = json!(options.typescript_plugins);
+    }
     if options.initialization_options.is_some() || options.client_capabilities.is_some() {
         return crate::web::initialize_params(options, init);
     }
@@ -370,6 +377,7 @@ fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> 
         command
     };
     command.arg("--stdio");
+    command.args(&options.launch_args);
     Ok(command)
 }
 

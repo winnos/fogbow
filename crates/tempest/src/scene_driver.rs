@@ -48,6 +48,12 @@ pub fn start(
     if !nav_workbench_code_vision(nav_workbench_scene) {
         view.update(cx, |view, _| view.disable_code_vision_for_driver());
     }
+    let frameworks_scene = frameworks_kind(scene);
+    if frameworks_scene.is_some()
+        && !matches!(scene.name, "fw-svelte-server-live" | "fw-watchers-live")
+    {
+        view.update(cx, |view, _| view.prepare_frameworks_scene_driver());
+    }
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -309,6 +315,7 @@ pub fn start(
         let mut refactor_gen_ready_frame = None;
         let mut web_ready_frame = None;
         let mut nav_workbench_ready_frame = None;
+        let mut frameworks_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -388,6 +395,20 @@ pub fn start(
                     }
                     if nav_workbench_trusted(nav_workbench_scene) && view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
+                        return false;
+                    }
+                    if matches!(scene.name, "fw-svelte-server-live" | "fw-watchers-live")
+                        && view.trust_dialog_visible()
+                    {
+                        view.answer_folder_trust(true, cx);
+                        return false;
+                    }
+                    if frameworks_scene.is_some() && view.trust_dialog_visible() {
+                        if frameworks_scene.is_some_and(|kind| kind.requires_watcher_trust() || kind.alias_scene()) {
+                            view.answer_folder_trust(true, cx);
+                            return false;
+                        }
+                        view.answer_folder_trust(false, cx);
                         return false;
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
@@ -949,6 +970,22 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && web_ready && nav_workbench_ready;
+            let frameworks_ready = frameworks_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| advance_frameworks_scene(kind, view, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    frameworks_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *frameworks_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && frameworks_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -1159,6 +1196,16 @@ fn arrange(
             Step::Web(kind) => view.arrange_tree(tempest_ui::tree::TreeScene::Web(kind.file()), cx),
             Step::TestDebug(_) => {}
             Step::NavWorkbench(_) => {}
+            Step::Frameworks(kind) => {
+                if matches!(
+                    kind,
+                    tempest_ui::state::frameworks_scenes::FrameworksScene::SvelteKitRouteMarkers
+                ) {
+                    view.arrange_tree(tempest_ui::tree::TreeScene::SvelteKitRoutes, cx);
+                    continue;
+                }
+                view.arrange_tree(tempest_ui::tree::TreeScene::Frameworks(kind.file()), cx);
+            }
         }
     }
 }
@@ -1619,6 +1666,28 @@ fn advance_nav_workbench_scene(
         view.arrange_nav_workbench_scene(kind, window, cx);
     }
     view.nav_workbench_scene_ready(kind)
+}
+
+fn frameworks_kind(scene: &Scene) -> Option<tempest_ui::state::frameworks_scenes::FrameworksScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Frameworks(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_frameworks_scene(
+    kind: tempest_ui::state::frameworks_scenes::FrameworksScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.frameworks_scene_ready(kind) {
+        view.arrange_frameworks_scene(kind, window, cx);
+    }
+    view.frameworks_scene_ready(kind)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
@@ -3968,6 +4037,143 @@ mod tests {
         );
         assert_eq!(nav_workbench_kind(scene), Some(ScratchesTree));
         assert!(!nav_workbench_trusted(Some(ScratchesTree)));
+    }
+
+    #[gpui::test]
+    fn frameworks_scenes_use_the_project_tree_and_open_highlighted_documents(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        for (name, fixture) in [
+            ("fw-vue-sfc-highlight", "vue-sample"),
+            ("fw-svelte-highlight", "svelte-sample"),
+            ("fw-vue-status-not-installed", "vue-sample"),
+            ("fw-vue-status-untrusted", "vue-sample"),
+            ("fw-settings-frameworks", "alias-sample"),
+            ("fw-vue-completion", "vue-sample"),
+            ("fw-vue-diagnostics", "vue-sample"),
+            ("fw-vue-hover", "vue-sample"),
+            ("fw-angular-template-completion", "angular-sample"),
+            ("fw-angular-inline-template-diagnostics", "angular-sample"),
+            ("fw-svelte-completion", "svelte-sample"),
+            ("fw-svelte-diagnostics", "svelte-sample"),
+            ("fw-sveltekit-route-markers", "svelte-sample"),
+            ("fw-vue-structure", "vue-sample"),
+            ("fw-watchers-run-console", "watchers-sample"),
+            ("fw-angular-run-configs", "angular-sample"),
+            ("fw-watchers-settings-list", "watchers-sample"),
+            ("fw-watchers-settings-editor", "watchers-sample"),
+            ("fw-watchers-settings-telex", "watchers-sample"),
+            ("fw-watchers-settings-validation", "watchers-sample"),
+            ("fw-watchers-error-status", "watchers-sample"),
+            ("fw-watchers-paused", "watchers-sample"),
+            ("fw-alias-import-completion", "alias-sample"),
+            ("fw-settings-frameworks-manual-alias", "alias-sample"),
+            ("fw-alias-find-usages", "alias-sample"),
+            ("fw-alias-project-errors-unsupported", "alias-sample"),
+            ("fw-npm-hints-inlay", "npm-hints-sample"),
+            ("fw-npm-hints-hover", "npm-hints-sample"),
+            ("fw-npm-upgrade-intention", "npm-hints-sample"),
+            ("fw-npm-safe-candidate-hover", "npm-hints-sample"),
+            ("fw-npm-safe-candidate-fix", "npm-hints-sample"),
+        ] {
+            let root = fixtures.join(fixture).canonicalize().unwrap();
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let kind = frameworks_kind(scene).unwrap();
+            // The capture driver also copies watcher fixtures outside the source
+            // checkout. Trusting the checkout fixture prompts for repository trust.
+            let copy = (kind.requires_watcher_trust() || kind.alias_scene() || kind.npm_scene())
+                .then(|| tempfile::tempdir().unwrap());
+            let root = if let Some(copy) = &copy {
+                if kind.npm_scene() {
+                    copy_npm_scene_fixture(&root, copy.path());
+                }
+                let files: &[&str] = if kind.alias_scene() {
+                    &[
+                        "vite.config.ts",
+                        "tsconfig.json",
+                        "src/main.ts",
+                        "src/components/Button.ts",
+                        "src/assets/logo.ts",
+                        "src/lib/format.ts",
+                        "config/custom.vite.config.ts",
+                    ]
+                } else if kind.npm_scene() {
+                    &[]
+                } else {
+                    &[
+                        ".tempest/watchers.json",
+                        "styles/app.scss",
+                        "styles/_tokens.scss",
+                        "tools/echo-tool.sh",
+                        "README.md",
+                    ]
+                };
+                for relative in files {
+                    let destination = copy.path().join(relative);
+                    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+                    std::fs::copy(root.join(relative), destination).unwrap();
+                }
+                copy.path().canonicalize().unwrap()
+            } else {
+                root
+            };
+            let (owner, mut visual) = analysis_test_window(root, cx);
+            let trust_directory = tempfile::tempdir().unwrap();
+            assert!(matches!(
+                scene.steps,
+                [Step::ShowShell, Step::MainTree, Step::Frameworks(_)]
+            ));
+            visual.update(|window, cx| {
+                window.activate_window();
+                owner.update(cx, |view, cx| {
+                    view.prepare_frameworks_scene_driver();
+                    if kind.requires_watcher_trust() || kind.alias_scene() {
+                        view.begin_folder_trust(trust_directory.path().to_owned(), cx);
+                    }
+                    assert!(!view.frameworks_scene_ready(kind));
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if name == "fw-alias-find-usages" || kind.npm_scene() {
+                    visual.executor().advance_clock(Duration::from_millis(32));
+                }
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                if visual.update(|window, cx| {
+                    owner.update(cx, |view, cx| {
+                        if (kind.requires_watcher_trust() || kind.alias_scene())
+                            && view.trust_dialog_visible()
+                        {
+                            view.answer_folder_trust(true, cx);
+                            return false;
+                        }
+                        advance_frameworks_scene(kind, view, window, cx)
+                    })
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{name} did not reach readiness");
+            }
+        }
+    }
+
+    fn copy_npm_scene_fixture(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let destination = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_npm_scene_fixture(&entry.path(), &destination);
+            } else {
+                std::fs::copy(entry.path(), destination).unwrap();
+            }
+        }
     }
 }
 

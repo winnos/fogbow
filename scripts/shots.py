@@ -46,6 +46,27 @@ def scene_project(scene, directory):
         fixture = 'tailwind-v4' if scene.startswith('web-tailwind-') else 'web-sample'
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
                                symlinks=True, ignore=ignore)
+    if scene.startswith('fw-'):
+        if scene == 'fw-settings-frameworks' and not (ROOT / 'fixtures' / 'alias-sample').is_dir():
+            return shutil.copytree(ROOT / 'fixtures' / 'vue-sample', directory / 'vue-sample',
+                                   symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+        fixtures = (
+            (('fw-vue-',), 'vue-sample'),
+            (('fw-angular-',), 'angular-sample'),
+            (('fw-svelte-', 'fw-sveltekit-'), 'svelte-sample'),
+            (('fw-alias-', 'fw-settings-frameworks'), 'alias-sample'),
+            (('fw-npm-',), 'npm-hints-sample'),
+            (('fw-watchers-',), 'watchers-sample'),
+        )
+        for prefixes, fixture in fixtures:
+            if scene.startswith(prefixes):
+                project = shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
+                                          symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+                if scene == 'fw-svelte-server-live':
+                    modules = ROOT / 'fixtures/frameworks-live/svelte/node_modules'
+                    (project / 'node_modules').symlink_to(modules, target_is_directory=True)
+                return project
+        raise ValueError(f'unknown framework scene fixture: {scene}')
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 

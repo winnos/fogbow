@@ -80,7 +80,7 @@ fn javascript_config(lsp_language_id: &'static str) -> LanguageConfig {
 
 static JSX: LazyLock<LanguageConfig> = LazyLock::new(|| javascript_config("javascriptreact"));
 
-static LANGUAGES: LazyLock<[LanguageConfig; 10]> = LazyLock::new(|| {
+static LANGUAGES: LazyLock<[LanguageConfig; 12]> = LazyLock::new(|| {
     let javascript = tree_sitter_javascript::HIGHLIGHT_QUERY;
     let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
     let typescript = tree_sitter_typescript::HIGHLIGHTS_QUERY;
@@ -182,6 +182,24 @@ static LANGUAGES: LazyLock<[LanguageConfig; 10]> = LazyLock::new(|| {
                 command: "vscode-html-language-server",
                 args: &["--stdio"],
             }],
+        },
+        LanguageConfig {
+            id: "vue",
+            comment_tokens: None,
+            extensions: &["vue"],
+            lsp_language_id: "vue",
+            grammar: tree_sitter_html::LANGUAGE.into(),
+            highlight_query: tree_sitter_html::HIGHLIGHTS_QUERY.to_owned(),
+            servers: &[],
+        },
+        LanguageConfig {
+            id: "svelte",
+            comment_tokens: None,
+            extensions: &["svelte"],
+            lsp_language_id: "svelte",
+            grammar: tree_sitter_html::LANGUAGE.into(),
+            highlight_query: tree_sitter_html::HIGHLIGHTS_QUERY.to_owned(),
+            servers: &[],
         },
     ]
 });
@@ -458,8 +476,10 @@ pub mod color;
 pub mod css_index;
 pub mod web_symbols;
 
+pub mod angular_templates;
 pub mod emmet_context;
 pub mod html_tags;
+pub mod sfc;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use parse::parser_bytes_read;

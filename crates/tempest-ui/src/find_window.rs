@@ -1225,7 +1225,10 @@ impl Foundation {
                     row: Some((session.id, session.run.epoch, file.key(occurrence))),
                     stale: occurrence.usage_validity != UsageValidity::Current,
                 },
-                Arc::from(query.symbol.as_str()),
+                crate::state::find_usages::usage_expected_spelling(
+                    occurrence,
+                    Arc::from(query.symbol.as_str()),
+                ),
             ),
             Source::Text(_) => (
                 OccurrencePosition::Bytes(occurrence.line, occurrence.column),

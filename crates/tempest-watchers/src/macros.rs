@@ -1,8 +1,12 @@
-use std::{ffi::OsString, path::Path, sync::LazyLock};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use regex::{Matches, Regex};
 
-use crate::Failure;
+use crate::{Failure, Rule};
 
 static TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$[A-Za-z_][A-Za-z0-9_]*\$").unwrap());
@@ -39,4 +43,21 @@ pub(crate) fn expand(text: &str, root: &Path, file: Option<&Path>) -> Result<OsS
     }
     expanded.push(&text[start..]);
     Ok(expanded)
+}
+
+pub fn expand_output_paths(
+    rule: &Rule,
+    root: &Path,
+    file: Option<&Path>,
+) -> Result<Vec<PathBuf>, Failure> {
+    rule.output_paths
+        .iter()
+        .map(|path| expand(path, root, file).map(|path| root.join(path)))
+        .collect()
+}
+
+impl Rule {
+    pub fn working_directory(&self, root: &Path, file: Option<&Path>) -> Result<PathBuf, Failure> {
+        expand(&self.cwd, root, file).map(|path| root.join(path))
+    }
 }

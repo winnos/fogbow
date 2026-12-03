@@ -1,0 +1,23 @@
+{
+  // Exercise both spellings of the Angular project targets.
+  "version": 1,
+  "projects": {
+    "app": {
+      "root": "",
+      "sourceRoot": "src",
+      "projectType": "application",
+      "architect": {
+        "build": { "builder": "@angular/build:application" },
+        "serve": { "builder": "@angular/build:dev-server" },
+        "test": { "builder": "@angular/build:unit-test" }
+      }
+    },
+    "ui-lib": {
+      "root": "projects/ui-lib",
+      "projectType": "library",
+      "targets": {
+        "build": { "builder": "@angular/build:ng-packagr" }
+      }
+    }
+  }
+}

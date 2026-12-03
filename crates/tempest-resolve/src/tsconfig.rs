@@ -1,8 +1,9 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
 };
 
 use tempest_project::jsonc::{self, ConfigError, Ranged, Value};
@@ -17,7 +18,7 @@ const MAX_CONFIG_FILES: usize = 16;
 
 #[derive(Clone, Default)]
 pub(crate) struct Options {
-    paths: Option<Rc<Paths>>,
+    paths: Option<Arc<Paths>>,
     base_url: Option<BaseUrl>,
     compiler: CompilerOptions,
     coverage: Coverage,
@@ -33,9 +34,9 @@ pub struct CompilerOptions {
 
 #[derive(Clone, Default)]
 struct Coverage {
-    files: Option<Rc<Patterns>>,
-    include: Option<Rc<Patterns>>,
-    exclude: Option<Rc<Patterns>>,
+    files: Option<Arc<Patterns>>,
+    include: Option<Arc<Patterns>>,
+    exclude: Option<Arc<Patterns>>,
 }
 
 struct Patterns {
@@ -229,6 +230,7 @@ pub(crate) fn discover(root: &Path, directory: &Path) -> Result<Options, Resolve
         root,
         loaded: HashMap::new(),
         compiler_file: None,
+        manifests: RefCell::default(),
     }
     .load(config, follow_references)
 }
@@ -301,6 +303,7 @@ pub fn path_alias_search_terms(
             root,
             loaded: HashMap::new(),
             compiler_file: None,
+            manifests: RefCell::default(),
         };
         let Ok(options) = loader.load(config, references) else {
             continue;
@@ -370,6 +373,7 @@ struct Loader<'a> {
     // An unfinished entry marks a cycle on the current extends chain.
     loaded: HashMap<PathBuf, Option<Options>>,
     compiler_file: Option<&'a Path>,
+    manifests: RefCell<BTreeSet<PathBuf>>,
 }
 
 impl Loader<'_> {
@@ -420,7 +424,7 @@ impl Loader<'_> {
         }
         if let Some(compiler) = object.get_object("compilerOptions") {
             let paths = compiler.get_object("paths").map(|paths| {
-                Rc::new(Paths {
+                Arc::new(Paths {
                     config: config.to_owned(),
                     entries: paths
                         .properties
@@ -465,7 +469,7 @@ impl Loader<'_> {
         if self.compiler_file.is_some() {
             let patterns = |name| {
                 object.get_array(name).map(|array| {
-                    Rc::new(Patterns {
+                    Arc::new(Patterns {
                         directory: directory.to_owned(),
                         entries: array
                             .elements
@@ -568,6 +572,7 @@ impl Loader<'_> {
 
     fn package_config(&self, package: &Path) -> Result<Option<PathBuf>, ResolveError> {
         if let Some(manifest) = config_file(self.root, &package.join("package.json"))? {
+            self.manifests.borrow_mut().insert(manifest.clone());
             let source = read_config(&manifest)?;
             let value =
                 jsonc::parse(&manifest.to_string_lossy(), &source).map_err(ResolveError::Config)?;
@@ -597,6 +602,7 @@ pub fn compiler_options(root: &Path, file: &Path, trusted: bool) -> CompilerOpti
                 root: &root,
                 loaded: HashMap::new(),
                 compiler_file: Some(&file),
+                manifests: RefCell::default(),
             }
             .load(config, follow_references)
             .ok()
@@ -607,4 +613,44 @@ pub fn compiler_options(root: &Path, file: &Path, trusted: bool) -> CompilerOpti
 
 fn string<'a>(value: &'a Value<'_>) -> Option<&'a str> {
     value.as_string_lit().map(|literal| literal.value.as_ref())
+}
+
+pub(crate) fn table_options(
+    root: &Path,
+    directory: &Path,
+) -> Result<(Options, BTreeSet<PathBuf>), ResolveError> {
+    let Some((config, follow_references)) = nearest_config(root, directory)? else {
+        return Ok((Options::default(), BTreeSet::new()));
+    };
+    let mut loader = Loader {
+        root,
+        compiler_file: None,
+        loaded: HashMap::new(),
+        manifests: RefCell::default(),
+    };
+    let options = loader.load(config, follow_references)?;
+    let mut inputs = loader.manifests.into_inner();
+    inputs.extend(loader.loaded.into_keys());
+    Ok((options, inputs))
+}
+
+impl Options {
+    pub(crate) fn aliases(&self) -> impl Iterator<Item = crate::AliasRule> + '_ {
+        self.paths.iter().flat_map(|paths| {
+            let directory = self.base_url.as_ref().map_or_else(
+                || paths.config.parent().unwrap(),
+                |base| base.directory.as_path(),
+            );
+            paths.entries.iter().flat_map(move |(key, targets)| {
+                targets.iter().map(move |target| crate::AliasRule {
+                    key: key.clone(),
+                    target: directory.join(target),
+                    exact: !key.contains('*'),
+                    via: Via::TsconfigPaths {
+                        config: paths.config.clone(),
+                    },
+                })
+            })
+        })
+    }
 }

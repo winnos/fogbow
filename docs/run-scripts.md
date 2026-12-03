@@ -69,6 +69,20 @@ there is one. Otherwise it selects a temporary configuration. Tempest keeps up
 to five temporary entries in memory. **Save Configuration** in the toolbar
 selector persists the selected temporary entry and keeps its existing Run tab.
 
+### Angular CLI targets
+
+The Run selector reads `angular.json` in the project and its npm workspace
+packages. It lists each named target once, for example `ng: app:serve`. Pick a
+target to select a temporary configuration, then use **Save Configuration**
+to keep it. Picking a target can evict the oldest of the five temporary
+configurations.
+
+Tempest runs `node_modules/.bin/ng run <project>:<target>` in the directory
+with `angular.json`. It can also use the CLI hoisted to the project root. When
+the local CLI is missing, the selection shows `npm i -D @angular/cli` and
+Run stays disabled. To pass a specific Angular configuration, add a Command
+configuration with the corresponding `--configuration` option.
+
 ### Services and dev servers
 
 **Services** lists the runs from the Run console under **npm scripts** and

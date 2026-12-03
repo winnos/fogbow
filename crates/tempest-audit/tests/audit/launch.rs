@@ -1,10 +1,17 @@
-use std::{fs, os::unix::fs::symlink, time::Duration};
+use std::{
+    fs,
+    io::ErrorKind,
+    os::unix::fs::symlink,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
 
 use tempest_process::ProcessError;
 use tempfile::tempdir;
 
 use crate::{
-    AuditError, AuditReport, AuditWarning, PackageManager, Relation, audit,
+    AuditError, AuditReport, AuditWarning, PackageManager, Relation, audit, audit_cancellable,
     launch::audit_with_timeout,
     support::{
         BERRY_FINDINGS, BERRY_GRAPH, CLASSIC_FINDINGS, NPM_CLEAN, NPM_ERROR, NPM_FINDINGS,
@@ -350,4 +357,47 @@ fn a_missing_package_manifest_fails_before_any_manager_runs() {
     );
     assert!(sandbox.calls().is_empty());
     assert!(sandbox.children.pids().is_empty());
+}
+
+#[test]
+fn a_cancelled_audit_stops_its_process_group() {
+    let sandbox = npm_project();
+    let marker = quote(sandbox.children.marker.to_str().unwrap());
+    sandbox.stub(
+        "npm",
+        &format!(
+            "trap 'wait; exit 0' TERM\n/bin/sleep 60 &\nprintf '%s\\n' \"$!\" >> {marker}\nwait"
+        ),
+    );
+    let cancelled = AtomicBool::new(false);
+    let request = sandbox.request();
+    let result = thread::scope(|scope| {
+        let cancelled = &cancelled;
+        let worker = scope.spawn(move || audit_cancellable(request, cancelled));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sandbox.children.pids().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        cancelled.store(true, Ordering::Release);
+        worker.join().unwrap()
+    });
+    assert_eq!(sandbox.children.pids().len(), 2, "audit result: {result:?}");
+    sandbox.children.assert_gone();
+    assert!(matches!(
+        result,
+        Err(AuditError::Process(ProcessError::Io(error))) if error.kind() == ErrorKind::Interrupted
+    ));
+}
+
+#[test]
+fn audit_cancellable_matches_audit_for_the_npm_fixture() {
+    let sandbox = npm_project();
+    sandbox.stub("npm", &reply(NPM_FINDINGS, 1));
+    let original = audit(sandbox.request()).unwrap();
+    let cancellable = audit_cancellable(sandbox.request(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(cancellable, original);
+    assert_eq!(
+        sandbox.calls(),
+        [sandbox.call(NPM_ARGS), sandbox.call(NPM_ARGS)]
+    );
 }

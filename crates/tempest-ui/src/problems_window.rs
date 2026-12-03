@@ -240,6 +240,13 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn project_alias_header(&self) -> Option<&str> {
+        let check = &self.code_quality.project;
+        matches!(check.problems.source, Source::Check)
+            .then_some(check.alias_notice.as_deref())
+            .flatten()
+    }
+
     pub(crate) fn problems_window_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let model = &self.problems_window.model;
         let rows = model.tree().len();
@@ -361,6 +368,21 @@ impl Foundation {
                                 this.problems_window.model.filters.toggle(filter);
                             }))
                     })),
+            )
+            .when_some(
+                (model.tab == Tab::Project)
+                    .then(|| self.project_alias_header())
+                    .flatten(),
+                |el, notice| {
+                    el.child(
+                        div()
+                            .debug_selector(|| "problems-project-alias-notice".into())
+                            .px(length(s.space.step_2))
+                            .text_color(color(c.text_muted))
+                            .truncate()
+                            .child(crate::state::label::single_line(notice)),
+                    )
+                },
             )
             .when(rows == 0, |el| {
                 let id = match model.tab {

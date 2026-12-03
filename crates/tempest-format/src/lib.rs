@@ -83,6 +83,7 @@ pub use discovery::prettier_declared;
 pub use prettier::prettier_format_cancellable;
 pub use prettier::prettier_format_if_declared;
 
+pub use tsc::check_typescript_project_with_paths;
 pub use tsc::typescript_compiler;
 
 mod code_style;

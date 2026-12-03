@@ -1,12 +1,13 @@
 use std::{
     ffi::OsStr,
-    fmt,
+    fmt, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 use tempest_process::{
-    Collected, Limits, ProcessError, Spec, Termination, collect, find_executable_in,
+    Collected, Limits, ProcessError, Spec, Termination, collect_cancellable, find_executable_in,
 };
 use tempest_project::TrustStore;
 use tempest_run::{PackageManager, detect_package_manager};
@@ -99,12 +100,21 @@ impl std::error::Error for AuditError {
 
 /// Run the project's package-manager audit for an explicit user request.
 pub fn audit(request: AuditRequest<'_>) -> Result<AuditReport, AuditError> {
-    audit_with_timeout(request, AUDIT_TIMEOUT)
+    audit_cancellable(request, &AtomicBool::new(false))
 }
 
+#[cfg(test)]
 pub(crate) fn audit_with_timeout(
     request: AuditRequest<'_>,
     timeout: Duration,
+) -> Result<AuditReport, AuditError> {
+    run_audit(request, timeout, &AtomicBool::new(false))
+}
+
+fn run_audit(
+    request: AuditRequest<'_>,
+    timeout: Duration,
+    cancelled: &AtomicBool,
 ) -> Result<AuditReport, AuditError> {
     let started = Instant::now();
     let root = request
@@ -131,6 +141,7 @@ pub(crate) fn audit_with_timeout(
         path_env: request.path_env,
         started,
         timeout,
+        cancelled,
     };
 
     let lock_root = match manager {
@@ -187,6 +198,11 @@ pub(crate) fn audit_with_timeout(
         }
         PackageManager::Bun => unreachable!("unsupported manager rejected above"),
     }
+    if cancelled.load(Ordering::Acquire) {
+        return Err(AuditError::Process(ProcessError::Io(
+            io::ErrorKind::Interrupted.into(),
+        )));
+    }
     Ok(out.finish(manager, version, package))
 }
 
@@ -198,6 +214,7 @@ struct Runner<'a> {
     path_env: &'a OsStr,
     started: Instant,
     timeout: Duration,
+    cancelled: &'a AtomicBool,
 }
 
 impl Runner<'_> {
@@ -217,7 +234,15 @@ impl Runner<'_> {
         if remaining.is_zero() {
             return Err(AuditError::Process(ProcessError::TimedOut));
         }
-        collect(&spec, &[], remaining, LIMITS, Termination::Graceful).map_err(AuditError::Process)
+        collect_cancellable(
+            &spec,
+            &[],
+            remaining,
+            LIMITS,
+            Termination::Graceful,
+            self.cancelled,
+        )
+        .map_err(AuditError::Process)
     }
 }
 
@@ -294,4 +319,12 @@ fn parse_result<T>(output: Collected, result: Result<T, OutputError>) -> Result<
             Err(AuditError::InvalidOutput { summary })
         }
     }
+}
+
+/// Run an explicit audit that can be cancelled, reaping the active process group.
+pub fn audit_cancellable(
+    request: AuditRequest<'_>,
+    cancelled: &AtomicBool,
+) -> Result<AuditReport, AuditError> {
+    run_audit(request, AUDIT_TIMEOUT, cancelled)
 }

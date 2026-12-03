@@ -97,6 +97,7 @@ pub struct Document {
     pub annotate: super::annotate::AnnotateState,
     pub(crate) web_edits: Option<Vec<AppliedTransaction>>,
     pub(crate) tag_edit: Option<super::html_tags::TagEdit>,
+    pub(crate) npm_inlays: super::inlay_hints::Hints,
 }
 pub struct Indentation {
     pub size: usize,
@@ -346,6 +347,7 @@ impl Document {
             self.completion.edited(&records, self.version);
             self.inlay_hints.edited(&records);
             self.views_edited(&records, preserve_headers);
+            self.npm_inlays.edited(&records);
             if self
                 .snippet
                 .as_mut()
@@ -679,6 +681,7 @@ impl Documents {
             annotate: Default::default(),
             web_edits: None,
             tag_edit: None,
+            npm_inlays: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

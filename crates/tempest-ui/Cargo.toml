@@ -40,6 +40,11 @@ tempest-resolve = { path = "../tempest-resolve" }
 tempest-emmet = { path = "../tempest-emmet" }
 tempest-bookmarks = { path = "../tempest-bookmarks" }
 tempest-todo = { path = "../tempest-todo" }
+tempest-frameworks = { path = "../tempest-frameworks" }
+tempest-watchers = { path = "../tempest-watchers" }
+tempest-npm = { path = "../tempest-npm" }
+nodejs-semver.workspace = true
+tempest-audit = { path = "../tempest-audit" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

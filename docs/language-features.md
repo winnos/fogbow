@@ -890,3 +890,98 @@ in the focused editor split.
 
 Code vision runs at the **All** highlighting level and pauses in Power Save Mode.
 Set `editor.codeVision.enabled` to `false` in `settings.json` to hide it.
+
+## Frameworks
+
+Tempest uses locally installed framework servers in trusted projects. The Vue, Angular and Svelte sample projects under `fixtures/` can be opened offline. The [live fixture](../fixtures/frameworks-live/README.md) pins the servers used to verify their protocol contracts.
+
+### Vue and Svelte files
+
+Vue templates and Svelte markup use HTML highlighting. Tempest highlights Vue mustache delimiters and Svelte expression delimiters and block keywords.
+
+| Block | Supported languages |
+|---|---|
+| Script or script setup | JavaScript by default, `js`, `jsx`, `ts`, `tsx`. Svelte also accepts `type="text/typescript"`. |
+| Style | CSS by default, `css`, `postcss`, `scss`, `less`. |
+| Vue template | HTML by default or `lang="html"`. |
+
+Custom blocks, external `src` blocks, unsupported languages such as Pug, Sass and Stylus, and block bodies larger than 1 MiB appear as plain text. JavaScript inside template expressions stays plain. Block highlighting works in untrusted projects and in Power Save Mode.
+
+
+### Framework language servers
+
+Install the server in your project. Tempest searches the project’s
+`node_modules/.bin` first, then PATH.
+
+- Vue — `npm i -D @vue/language-server @vue/typescript-plugin typescript`
+- Angular — `npm i -D @angular/language-server`
+- Svelte — `npm i -D svelte-language-server`
+
+Vue, Angular and Svelte servers require a trusted folder because they can load
+project configuration and execute plugins. The status segment shows whether the
+server is starting, running, missing, blocked by trust or failed. Open its menu
+for the reason and install command. **Restart Web Language Servers** restarts
+the framework sessions alongside the web sessions. In **Frameworks Settings…**,
+each server has an independent Auto/Disabled setting. Disabling a server ends
+its session and clears its diagnostics.
+
+
+### Vue
+
+Vue 3 uses the Vue language server and the TypeScript language server together.
+Install matching versions of `@vue/language-server` and
+`@vue/typescript-plugin`. A project-local server prefers the project’s plugin.
+For a server found on PATH, Tempest first looks next to that server. The status
+menu shows any version mismatch.
+
+Template and style positions use the Vue server. Script positions use the
+TypeScript server for completion, hover and Go to Definition. The TypeScript
+plugin also supplies type information for Vue template features and publishes
+TypeScript diagnostics for the component. Without the plugin, some template
+features and script completion and diagnostics are unavailable.
+
+After installing or removing the plugin, restart the TypeScript and web language
+servers to apply the change and refresh Vue’s project information. The hybrid
+setup is verified with Volar 3.x. Volar 1.x is unsupported.
+
+### Angular
+
+Install the Angular language server in the trusted project with
+`npm i -D @angular/language-server`. Tempest identifies Angular files by the
+nearest applicable manifest declaring `@angular/core` or a matching project
+framework rule in `.tempest/frameworks.json`.
+
+In an external HTML template, Angular completion leads the HTML and Tailwind
+suggestions, Angular hover is added to the HTML card, and Go to Definition
+tries Angular first. In a TypeScript component, Angular handles completion,
+hover and definition inside a string or backtick `template` value. TypeScript
+handles the surrounding code. Go to Definition can also follow component
+`templateUrl` and `styleUrls` references. Angular template diagnostics appear in
+Problems.
+
+The Angular server runs a second TypeScript program and increases memory use
+in large workspaces. Angular rename, form checks and template intentions are
+deferred.
+
+### Svelte
+
+In a trusted Svelte project, install `svelte-language-server` to get completion,
+hover, diagnostics, and Go to Definition in `.svelte` documents. Diagnose
+errors in the editor or the Problems tool window. Svelte refactors, formatting,
+usages, and debugging are deferred.
+
+### SvelteKit route labels
+
+The Project tree marks route files beneath `src/routes/` if the root
+`package.json` declares `@sveltejs/kit`. A root route is `/`. Group folders such
+as `(marketing)` drop out of the label, and parameters such as `[slug]` stay in
+it. The labels cover `+page.svelte`, `+layout.svelte`, and `+error.svelte` as well
+as the JavaScript and TypeScript forms of `+page`, `+page.server`, `+layout`,
+`+layout.server`, and `+server`. Tempest uses the standard routes directory.
+
+### Structure for Vue and Svelte files
+
+Structure and the breadcrumbs use the component's template or markup,
+script, and style blocks. Expand a block to see HTML elements, script
+declarations, or stylesheet rules. The outline is available in untrusted
+folders, and Power Save pauses refreshes after edits.

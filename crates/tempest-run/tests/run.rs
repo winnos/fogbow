@@ -21,3 +21,6 @@ mod typescript;
 
 #[path = "run/install.rs"]
 mod install;
+
+#[path = "run/angular.rs"]
+mod angular;

@@ -1,0 +1,10 @@
+{
+  "name": "tempest-angular-sample",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@angular/core": "22.3.2",
+    "@angular/cli": "22.3.0",
+    "@angular/language-server": "22.3.2"
+  }
+}

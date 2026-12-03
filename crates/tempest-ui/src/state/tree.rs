@@ -155,6 +155,7 @@ impl Branch {
             depth: prefix.len() - 1,
             expanded: child.is_some_and(|child| child.open),
             pending: child.is_some_and(|child| child.pending.is_some()),
+            route: None,
         })
     }
     fn branch_mut(&mut self, key: &[usize]) -> Option<&mut Branch> {
@@ -188,6 +189,7 @@ pub struct TreeRow<'a> {
     pub depth: usize,
     pub expanded: bool,
     pub pending: bool,
+    pub route: Option<Arc<str>>,
 }
 pub struct TreeState {
     root_path: PathBuf,
@@ -196,6 +198,7 @@ pub struct TreeState {
     listing_generation: u64,
     scratches: Option<DirectoryEntry>,
     scratch_files: Branch,
+    sveltekit: bool,
 }
 impl TreeState {
     pub fn new(root: PathBuf) -> Self {
@@ -209,6 +212,7 @@ impl TreeState {
             listing_generation: 0,
             scratches: None,
             scratch_files: Branch::default(),
+            sveltekit: false,
         }
     }
     pub fn request_root(&mut self) -> Option<ListingRequest> {
@@ -231,8 +235,19 @@ impl TreeState {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    pub(crate) fn set_sveltekit(&mut self, declared: bool) -> bool {
+        std::mem::replace(&mut self.sveltekit, declared) != declared
+    }
     pub fn row(&self, index: usize) -> Option<TreeRow<'_>> {
-        if let Some(row) = self.root.at(index, &mut vec![]) {
+        if let Some(mut row) = self.root.at(index, &mut vec![]) {
+            if self.sveltekit && !row.entry.is_dir {
+                row.route = row
+                    .entry
+                    .path
+                    .strip_prefix(&self.root_path)
+                    .ok()
+                    .and_then(super::sveltekit::route_label);
+            }
             return Some(row);
         }
         let folder = self.scratches.as_ref()?;
@@ -243,6 +258,7 @@ impl TreeState {
                 depth: 0,
                 expanded: self.scratch_files.open,
                 pending: false,
+                route: None,
             }),
             offset => self
                 .scratch_files

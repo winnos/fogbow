@@ -39,6 +39,19 @@ pub struct Hint {
 pub struct Snapshot(Arc<Vec<Hint>>, Swatches);
 
 impl Snapshot {
+    pub(crate) fn with_npm(self, npm: Snapshot) -> Self {
+        if npm.0.is_empty() {
+            return self;
+        }
+        if self.0.is_empty() {
+            return Self(npm.0, self.1);
+        }
+        let mut hints = (*self.0).clone();
+        hints.extend(npm.0.iter().cloned());
+        hints.sort_by_key(|hint| hint.byte);
+        Self(Arc::new(hints), self.1)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty() && self.1.is_empty()
     }

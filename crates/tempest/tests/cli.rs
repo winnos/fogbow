@@ -62,6 +62,46 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let frameworks_scenes = concat!(
+        "perf-frameworks\n",
+        "fw-vue-sfc-highlight\n",
+        "fw-svelte-highlight\n",
+        "fw-vue-status-not-installed\n",
+        "fw-vue-status-untrusted\n",
+        "fw-settings-frameworks\n",
+        "fw-vue-completion\n",
+        "fw-vue-diagnostics\n",
+        "fw-vue-hover\n",
+        "fw-angular-template-completion\n",
+        "fw-angular-inline-template-diagnostics\n",
+        "fw-svelte-completion\n",
+        "fw-svelte-diagnostics\n",
+        "fw-sveltekit-route-markers\n",
+        "fw-svelte-server-live\n",
+        "fw-vue-structure\n",
+        "fw-watchers-run-console\n",
+        "fw-watchers-live\n",
+        "fw-angular-run-configs\n",
+        "fw-watchers-settings-list\n",
+        "fw-watchers-settings-editor\n",
+        "fw-watchers-settings-telex\n",
+        "fw-watchers-settings-validation\n",
+        "fw-watchers-error-status\n",
+        "fw-watchers-paused\n",
+        "fw-alias-import-completion\n",
+        "fw-settings-frameworks-manual-alias\n",
+        "fw-alias-find-usages\n",
+        "fw-alias-project-errors-unsupported\n",
+        "fw-npm-hints-inlay\n",
+        "fw-npm-hints-hover\n",
+        "fw-npm-upgrade-intention\n",
+        "fw-npm-safe-candidate-hover\n",
+        "fw-npm-safe-candidate-fix\n",
+    );
+    assert!(output.stdout.ends_with(frameworks_scenes.as_bytes()));
+    output
+        .stdout
+        .truncate(output.stdout.len() - frameworks_scenes.len());
     let view_review_scenes =
         b"view-zen\nquick-switch-view-mode\nquick-switch-keymap\nperf-navigation-dropdown\n";
     assert!(output.stdout.ends_with(view_review_scenes));

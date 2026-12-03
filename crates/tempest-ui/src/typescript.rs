@@ -23,6 +23,8 @@ pub(crate) enum SettingWrite {
     Emmet,
     InlineValues,
     Setting(&'static str),
+    FrameworkLanguageServer,
+    NpmRegistry,
 }
 
 impl Foundation {
@@ -131,6 +133,10 @@ impl Foundation {
                             "Finish saving the settings tab before changing inline values.".into(),
                         SettingWrite::Setting(name) =>
                             format!("Finish saving the settings tab before changing {name}."),
+                        SettingWrite::FrameworkLanguageServer =>
+                            "Finish saving the settings tab before changing a framework language server.".into(),
+                        SettingWrite::NpmRegistry =>
+                            "Finish saving the settings tab before changing npm registry checks.".into(),
                     },
                 ));
             }
@@ -199,6 +205,15 @@ impl Foundation {
                     SettingWrite::Setting(name) => {
                         self.apply_settings(read_settings(&directory), cx);
                         format!("Change {name} again to use the current settings.")
+                    }
+                    SettingWrite::FrameworkLanguageServer => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle the framework language server again to use the current settings."
+                            .to_owned()
+                    }
+                    SettingWrite::NpmRegistry => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle npm registry checks again to use the current settings.".to_owned()
                     }
                 };
                 if latest_destination == destination

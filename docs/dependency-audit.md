@@ -72,3 +72,16 @@ file. Yarn Berry's audit and graph shapes were checked against the cached
 fixtures follow documented shapes. Live captures, including pnpm workspace
 paths and Yarn Berry's audit and graph output, remain a follow-up. The tests
 run with fake package-manager executables on an isolated `PATH`.
+
+## Command Palette
+
+**Check Dependencies for Vulnerabilities** asks before contacting the
+configured registry. It runs the audit for the open `package.json` or the
+project root in a trusted folder. The `audit_cancellable` entry point uses the
+same process sequence and reaps the package manager's process group on
+cancellation. Tempest cancels a running check when quitting or switching
+projects.
+
+Tempest caches the package name, vulnerable range, advisory ID and severity
+for direct hits, with the check time and lockfile hash. The hover and upgrade
+fix read that subset locally. [npm version hints](npm-version-hints.md#candidates-from-a-dependency-check)

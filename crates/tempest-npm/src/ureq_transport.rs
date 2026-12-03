@@ -8,7 +8,7 @@ use ureq::{
 
 use crate::{Request, Response, Transport, TransportError};
 
-const BODY_LIMIT: u64 = 32 * 1024 * 1024;
+pub(crate) const BODY_LIMIT: u64 = 32 * 1024 * 1024;
 
 pub struct UreqTransport {
     agent: Agent,

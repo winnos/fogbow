@@ -24,3 +24,6 @@ pub use scripts::{Package, Script, discover_scripts};
 pub mod typescript;
 
 pub mod install;
+
+mod angular;
+pub use angular::{AngularTarget, angular_cli_missing, discover_angular_targets};

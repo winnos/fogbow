@@ -21,6 +21,77 @@ use crate::{
     theme_adapter::ThemeAdapter,
 };
 
+#[gpui::test]
+fn referenced_apps_use_their_own_alias_targets(cx: &mut TestAppContext) {
+    let project = Project::new("", true);
+    let root = &project.root;
+    let compiler = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/ts-sample/node_modules/typescript");
+    assert!(compiler.join("bin/tsc").is_file());
+    fs::remove_dir_all(root.join("node_modules/typescript")).unwrap();
+    std::os::unix::fs::symlink(compiler, root.join("node_modules/typescript")).unwrap();
+    let node = tempest_process::find_executable_in(
+        std::ffi::OsStr::new("node"),
+        &std::env::var_os("PATH").unwrap(),
+        root,
+    )
+    .unwrap();
+    fs::remove_file(root.join("node")).unwrap();
+    std::os::unix::fs::symlink(node, root.join("node")).unwrap();
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{"files":[],"references":[{"path":"./apps/a"},{"path":"./apps/b/tsconfig.app.json"}]}"#,
+    )
+    .unwrap();
+    for (app, config, kind, value) in [
+        ("a", "tsconfig.json", "number", "1"),
+        ("b", "tsconfig.app.json", "string", "'b'"),
+    ] {
+        let dir = root.join("apps").join(app);
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        fs::write(
+            dir.join(config),
+            r#"{"compilerOptions":{"composite":true},"include":["main.ts","lib/*.ts"]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("vite.config.ts"),
+            "export default { resolve: { alias: { '@': './lib' } } };",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("lib/value.ts"),
+            format!("export const value = {value};"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("main.ts"),
+            format!("import {{ value }} from '@/value';\nconst typed: {kind} = value;\nconst issue: boolean = {value};\n"),
+        )
+        .unwrap();
+    }
+    let (_, owner) = workbench(cx, &project, None);
+    wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let check = &view.code_quality.project;
+            !check.raw_problems.is_empty() || matches!(&check.problems.status, Status::Failed(_))
+        })
+    });
+    owner.read_with(cx, |view, _| {
+        let check = &view.code_quality.project;
+        assert_eq!(check.problems.status, Status::Done);
+        for app in ["a", "b"] {
+            let file = root.join("apps").join(app).join("main.ts");
+            let rows = &check.raw_problems[&Some(file)];
+            assert_eq!(
+                rows.iter().map(|row| row.code.as_str()).collect::<Vec<_>>(),
+                ["TS2322"],
+                "{app}: {rows:?}"
+            );
+        }
+    });
+}
+
 const HOLDING_COMPILER: &str = r#"
 /bin/sleep 30 &
 printf '%s\n' "$$" >> launches

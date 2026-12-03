@@ -609,6 +609,8 @@ def process_limit(scenario, snippet=False):
         # Allow the full serial web workload on debug builds. The driver
         # still enforces each phase's submission deadline.
         return 180
+    if scenario == 'perf-frameworks':
+        return 180
     return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
@@ -664,6 +666,10 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                       'perf-navigation-dropdown': 'navigation-project'}[scenario]
             fixture = Path(runtime, folder)
             fixture.mkdir()
+        if scenario == 'perf-frameworks':
+            fixture = Path(runtime, 'frameworks-project')
+            fixture.mkdir()
+            prepare_npm_perf_fixture(fixture)
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                     'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
@@ -758,6 +764,14 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 code_vision_readings(value)
             if scenario == 'perf-navigation-dropdown':
                 navigation_dropdown_readings(value)
+            if scenario == 'perf-frameworks':
+                prefix = 'tempest-perf-frameworks-json '
+                workload = [line.removeprefix(prefix) for line in stderr.splitlines()
+                            if line.startswith(prefix)]
+                if len(workload) != 1:
+                    raise RuntimeError('perf-frameworks requires exactly one workload record')
+                value['frameworks'] = json.loads(workload[0])
+                frameworks_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -910,6 +924,82 @@ WEB_INFORMATIONAL_ROWS = {
     'web_tag_keystroke_p95': 10,
     'web_emmet_tab_p95': None,
 }
+
+FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
+    'sfc_split_parse_ms', 'sfc_vue_scroll_frame_p95',
+    'sfc_vue_keystroke_p95', 'sfc_vue_keystroke_template_p95',
+    'vue_structure_build_ms',
+    'watchers_save_to_start_ms', 'watchers_console_stream_frame_p95',
+    'alias_table_build_ms', 'alias_completion_enumerate_ms',
+    'alias_reverse_usages_ms',
+    'npm_hints_cacache_cold_ms', 'npm_hints_warm_recompute_ms',
+    'npm_hints_keystroke_p95',
+))
+
+
+def frameworks_readings(record):
+    if record is None:
+        return FRAMEWORKS_INFORMATIONAL_ROWS.copy()
+    workload = record.get('frameworks')
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-frameworks requires a completed workload record')
+    cold = workload.get('cold_ms')
+    if workload.get('line_count') != 20_000 or not search_timing(cold):
+        raise RuntimeError('perf-frameworks requires a timed cold parse of 20,000 lines')
+    readings = {'sfc_split_parse_ms': cold}
+    for name, phase, minimum in (
+        ('sfc_vue_scroll_frame_p95', 'scroll', 300),
+        ('sfc_vue_keystroke_p95', 'script_keys', 100),
+        ('sfc_vue_keystroke_template_p95', 'template_keys', 100),
+        ('watchers_console_stream_frame_p95', 'watchers_frames', 300),
+        ('npm_hints_keystroke_p95', 'npm_keys', 100),
+    ):
+        samples = workload.get(phase)
+        if (not isinstance(samples, list) or len(samples) < minimum
+                or not all(map(search_timing, samples))):
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        readings[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    structure_ms = workload.get('structure_ms')
+    if not search_timing(structure_ms):
+        raise RuntimeError('vue_structure_build_ms requires a timed Structure build')
+    readings['vue_structure_build_ms'] = structure_ms
+    watchers_save_ms = workload.get('watchers_save_ms')
+    if not search_timing(watchers_save_ms):
+        raise RuntimeError('watchers_save_to_start_ms requires a timed watcher launch')
+    readings['watchers_save_to_start_ms'] = watchers_save_ms
+    for name, field in (
+        ('alias_table_build_ms', 'alias_table_ms'),
+        ('alias_completion_enumerate_ms', 'alias_enumerate_ms'),
+        ('alias_reverse_usages_ms', 'alias_reverse_ms'),
+        ('npm_hints_cacache_cold_ms', 'npm_cold_ms'),
+        ('npm_hints_warm_recompute_ms', 'npm_warm_ms'),
+    ):
+        value = workload.get(field)
+        if not search_timing(value):
+            raise RuntimeError(f'{name} requires a timed workload')
+        readings[name] = value
+    return readings
+
+
+def prepare_npm_perf_fixture(fixture):
+    import runpy
+
+    write_packument = runpy.run_path(
+        str(ROOT / 'fixtures/npm-hints-sample/build-cache.py'))['write_packument']
+    project = fixture / 'npm-workload'
+    project.mkdir()
+    names = [f'perf-pkg{index:03}' for index in range(100)]
+    manifest = {'name': 'frameworks-npm-perf',
+                'description': 'Keystroke sample',
+                'dependencies': dict.fromkeys(names, '^1.0.0')}
+    (project / 'package.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    for index, name in enumerate(names):
+        record = {'name': name, 'dist-tags': {'latest': '2.0.0'},
+                  'versions': {'1.0.0': {}, '2.0.0': {}}}
+        if index == 0:
+            record['versions']['2.0.0']['description'] = 'a' * (5 * 1024 * 1024)
+        write_packument(record, name, project / '_cacache')
+
 
 def fold_readings(record):
     if record is None:
@@ -1946,6 +2036,12 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | n/a | {status}')
         elif name in REFACTOR_INFORMATIONAL_ROWS and name in values:
             rows.append(f'{name} | informational | n/a | NOT MEASURED')
+    for name in FRAMEWORKS_INFORMATIONAL_ROWS:
+        if name in values:
+            if values[name] is None:
+                rows.append(f'{name} | informational | n/a | NOT MEASURED')
+            else:
+                rows.append(f'{name} | informational | {values[name]:.3f} ms | informational')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
@@ -2006,7 +2102,8 @@ def arguments():
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
                                       'perf-large-untracked', 'perf-power-save', 'perf-git-log',
                                       'perf-postfix', 'perf-safe-delete', 'perf-web', *TEST_DEBUG_SCENARIOS,
-                                      'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}:
+                                      'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
+                                      'perf-frameworks'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -2144,7 +2241,8 @@ def run_set(destination, scenarios, identity, window, options):
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
         scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', *TEST_DEBUG_SCENARIOS,
-                         'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}
+                         'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
+                         'perf-frameworks'}
         for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
@@ -2168,6 +2266,7 @@ def run_set(destination, scenarios, identity, window, options):
             raise RuntimeError('large fixture changed during scenario')
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
+    frameworks = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
     todo_tree = code_vision = navigation_dropdown = None
@@ -2240,6 +2339,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('css', web_fixture)]
             if scenario in TEST_DEBUG_SCENARIOS:
                 projects = [('in-memory', test_debug_fixture)]
+            if scenario == 'perf-frameworks':
+                projects = [('sfc', None)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2284,6 +2385,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-safe-delete': safe_delete = result
                 elif scenario == 'perf-web': web = result
                 elif scenario in TEST_DEBUG_SCENARIOS: test_debug_records[scenario] = result
+                elif scenario == 'perf-frameworks': frameworks = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2322,6 +2424,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(todo_tree_readings(todo_tree))
     values.update(code_vision_readings(code_vision))
     values.update(navigation_dropdown_readings(navigation_dropdown))
+    values.update(frameworks_readings(frameworks))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

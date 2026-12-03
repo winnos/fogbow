@@ -22,6 +22,7 @@ pub(crate) struct CodeQuality {
     pub(crate) notice: Option<(String, Option<Task<()>>)>,
     pub(crate) prettier: crate::reformat::PrettierDeclarations,
     pub(crate) stylelint: crate::stylelint::Stylelint,
+    pub(crate) dependency_audit_pending: bool,
 }
 
 struct Process {

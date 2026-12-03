@@ -468,6 +468,9 @@ impl Foundation {
     }
 
     fn completion_passive(&self) -> bool {
+        if !self.power_save() && self.alias_completion_available() {
+            return true;
+        }
         if let Some(doc) = self.documents.active()
             && self.json_dialect_for(doc.id).is_some()
         {
@@ -479,7 +482,10 @@ impl Foundation {
         }
         if let Some(doc) = self.documents.active()
             && (crate::state::web_lsp::primary(&doc.path).is_some()
-                || self.tailwind_document_server(doc.id).is_some())
+                || self.tailwind_document_server(doc.id).is_some()
+                || self
+                    .inline_angular_target(doc.id, doc.selections.selections[0].head)
+                    .is_some())
         {
             return self.web_completion_available(doc);
         }
@@ -503,7 +509,7 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.sync_language_server(cx);
-        if !self.completion_passive() {
+        if !self.completion_passive() && !self.alias_completion_available() {
             return false;
         }
         self.close_completion();
@@ -725,8 +731,11 @@ impl Foundation {
                 return (matches!(note.last, '"' | ':') || (note.last == ' ' && follows_colon()))
                     .then_some(note.last);
             }
-            self.completion_has_trigger(id, note.last)
-                .then_some(note.last)
+            (self.completion_has_trigger(id, note.last)
+                || matches!(note.last, '/' | '@' | '#' | '~')
+                    && !self.power_save()
+                    && self.alias_completion_available())
+            .then_some(note.last)
         });
         if let Some(ch) = trigger {
             if !json
@@ -1135,7 +1144,9 @@ impl Foundation {
         }
         let id = doc.id;
         let [primary, tailwind] = self.completion_routes(id, trigger, tailwind_context);
-        if primary.is_none() && tailwind.is_none() {
+        let angular = self.angular_completion(id, trigger);
+        let aliases = self.capture_alias_completion(doc, manual);
+        if primary.is_none() && tailwind.is_none() && angular.is_none() && aliases.is_none() {
             return;
         }
         let query = || Query::Completion {
@@ -1146,6 +1157,19 @@ impl Foundation {
         let tailwind_origin = tailwind.as_ref().and_then(|target| target.origin);
         let primary = primary.map(|target| target.send(current.version, query()));
         let tailwind = tailwind.map(|target| target.send(current.version, query()));
+        let angular = angular
+            .and_then(|target| Some((target.send(current.version, query()), target.origin?)));
+        if aliases.is_some() {
+            // A local import request can start before the next frame observes its generation.
+            self.completion_ui.seen = Some(current.clone());
+        }
+        if angular.is_some() || self.inline_angular_target(id, caret).is_some() {
+            self.completion_ui.seen = Some(current.clone());
+        }
+        // A Vue caret can switch servers before the next frame has seen the new block.
+        if crate::vue_bridge::is_vue(doc) {
+            self.completion_ui.seen = Some(current.clone());
+        }
         let doc = self.documents.get_mut(id).unwrap();
         let request = doc.completion.begin(&current, start, caret, manual);
         let postfix = crate::postfix::Input::capture(doc, &request);
@@ -1156,6 +1180,8 @@ impl Foundation {
         self.completion_ui.answer = None;
         crate::measurement::record(|m| m.completion_request(list_id, crate::measurement::now()));
         self.completion_ui.request = Some(cx.spawn(async move |this, cx| {
+            let aliases =
+                aliases.map(|input| cx.background_executor().spawn(async move { input.rows() }));
             let (primary, tailwind) = crate::web_lsp::receive_with_tailwind(
                 [primary, tailwind],
                 cx.background_executor(),
@@ -1166,26 +1192,57 @@ impl Foundation {
                 |answer| !answer.items.is_empty(),
             )
             .await;
-            let mut answer = if primary.is_some() || tailwind.is_some() {
+            let leading = if let Some((incoming, origin)) = angular {
+                let bounded = [&primary, &tailwind]
+                    .into_iter()
+                    .flatten()
+                    .any(|reply| !reply.items.is_empty());
+                match crate::angular::receive_secondary(incoming, bounded, cx.background_executor())
+                    .await
+                {
+                    Some(Answer::Completion(answer)) => Some((answer, origin)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let mut answer = if primary.is_some() || tailwind.is_some() || leading.is_some() {
                 crate::measurement::record(|m| {
                     m.completion_reply(list_id, crate::measurement::now())
                 });
                 let request = request.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        List::with_tailwind(
+                        let list = List::with_tailwind(
                             list_id,
                             &request,
                             primary,
                             primary_origin,
                             tailwind.zip(tailwind_origin),
                             tailwind_anchor,
-                        )
+                        );
+                        List::adopt_leading_group(list, list_id, &request, leading)
                     })
                     .await
             } else {
                 None
             };
+            if let Some(aliases) = aliases {
+                let (range, labels) = aliases.await;
+                let request = request.clone();
+                answer = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let rows = crate::aliases::completion_rows(
+                            labels,
+                            range,
+                            request.ticket.version,
+                            answer.as_ref(),
+                        );
+                        List::with_alias_rows(answer, list_id, &request, rows)
+                    })
+                    .await;
+            }
             let _ = this.update(cx, |this, cx| {
                 this.stage_postfix(postfix, request.clone(), &mut answer, cx);
                 this.completion_ui.answer = Some((request.ticket, answer));
@@ -1197,6 +1254,15 @@ impl Foundation {
     fn completion_current(&self) -> Option<Current> {
         let mut current = self.signature_current()?;
         let id = current.document?;
+        if let Some(doc) = self.documents.get(id)
+            && let Some((server, generation)) = self
+                .inline_angular_target(id, doc.selections.selections[0].head)
+                .and_then(|target| target.origin)
+        {
+            current.session = server.0;
+            current.generation = Some(generation);
+            return Some(current);
+        }
         if self.json_dialect_for(id).is_some() {
             current.generation = Some(JSON_GENERATION);
         } else if self
@@ -1210,6 +1276,20 @@ impl Foundation {
             if let Some((server, _)) = identity {
                 current.session = server;
             }
+        }
+        if current.generation.is_none()
+            && (self.alias_completion_available()
+                || self.server_trust() == Some(true)
+                    && self
+                        .documents
+                        .get(id)
+                        .is_some_and(|doc| doc.syntax.tree(doc.version).is_none())
+                    && self.completion_ui.seen.as_ref().is_some_and(|previous| {
+                        previous.document == current.document
+                            && previous.generation == Some(crate::aliases::COMPLETION_GENERATION)
+                    }))
+        {
+            current.generation = Some(crate::aliases::COMPLETION_GENERATION);
         }
         Some(current)
     }

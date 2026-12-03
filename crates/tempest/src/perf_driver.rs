@@ -20,6 +20,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
     }
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
+        if scene == "perf-frameworks" {
+            view.prepare_frameworks_perf();
+        }
         if scene == "perf-large-untracked" {
             view.open_perf_large_untracked(cx);
         }
@@ -3642,6 +3645,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-todo-tree" => Some(run_todo_tree),
         "perf-code-vision" => Some(run_code_vision),
         "perf-navigation-dropdown" => Some(run_navigation_dropdown),
+        "perf-frameworks" => Some(run_frameworks),
         _ => None,
     }
 }
@@ -5898,4 +5902,249 @@ fn additional_nav_workbench_perf_routes_to_a_project_workload() {
     ));
     let scene = tempest_ui::state::scenes::find("perf-navigation-dropdown").unwrap();
     assert!(scene.tree_required);
+}
+
+fn run_frameworks<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        let workload = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                view.update(cx, |view, cx| view.open_perf_sfc(window, cx))
+                    .unwrap_or_else(|error| fail(&error))
+            })
+            .expect("frameworks perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            Foundation::perf_sfc_ready,
+            "the generated Vue document and its syntax",
+        )
+        .await;
+        let duration = Duration::from_secs(15);
+        let end = cx
+            .update(|window, _| {
+                begin_scroll(window, view.clone(), Some(false), false, duration);
+                Instant::now() + duration
+            })
+            .expect("frameworks scroll window");
+        language_wait(
+            view,
+            cx,
+            end + Duration::from_secs(2),
+            |_| {
+                Instant::now() >= end
+                    && measurement::record(|record| record.scroll_samples.len() >= 300)
+                        .unwrap_or(false)
+            },
+            "300 submitted Vue scroll frames",
+        )
+        .await;
+
+        let script = sfc_typing(view, cx, workload.script_position).await;
+        let template = sfc_typing(view, cx, workload.template_position).await;
+        let (watchers_save_ms, watchers_frames) = measure_file_watchers(view, cx).await;
+        let npm = cx
+            .update(|window, cx| {
+                view.update(cx, |view, cx| view.open_perf_npm(window, cx))
+                    .unwrap_or_else(|error| fail(&error))
+            })
+            .expect("npm performance window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(8),
+            Foundation::perf_npm_ready,
+            "the npm manifest and version pills",
+        )
+        .await;
+        let npm_keys = frameworks_typing(
+            view,
+            cx,
+            npm.position,
+            Foundation::perf_npm_version,
+            Foundation::perf_npm_ready,
+        )
+        .await;
+        tempest_ui::frameworks_perf::finish_sfc_perf(
+            workload,
+            script,
+            template,
+            watchers_save_ms,
+            watchers_frames,
+            npm,
+            npm_keys,
+        );
+        cx.update(|_, cx| cx.quit())
+            .expect("frameworks perf shutdown");
+    })
+}
+
+async fn sfc_typing(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    position: usize,
+) -> Vec<f64> {
+    frameworks_typing(
+        view,
+        cx,
+        position,
+        Foundation::perf_sfc_version,
+        Foundation::perf_sfc_ready,
+    )
+    .await
+}
+
+async fn frameworks_typing(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    position: usize,
+    version: fn(&Foundation) -> Option<u64>,
+    ready: fn(&Foundation) -> bool,
+) -> Vec<f64> {
+    cx.update(|_, cx| view.update(cx, |view, cx| view.select_at(position, false, false, cx)))
+        .expect("frameworks typing position");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(5),
+        ready,
+        "a highlighted viewport at the typing position",
+    )
+    .await;
+    let mut samples = Vec::with_capacity(100);
+    for index in 0..100 {
+        let (started, prior_version, prior_keys) = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let prior_version = version(view.read(cx)).unwrap();
+                let prior_keys =
+                    measurement::record(|record| record.keystroke_samples.len()).unwrap();
+                let stroke = if index % 2 == 0 { "x" } else { "backspace" };
+                let started = Instant::now();
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+                (started, prior_version, prior_keys)
+            })
+            .expect("frameworks typing window");
+        language_wait(
+            view,
+            cx,
+            started + Duration::from_secs(2),
+            |view| {
+                version(view).is_some_and(|version| version > prior_version)
+                    && ready(view)
+                    && measurement::record(|record| record.keystroke_samples.len() > prior_keys)
+                        .unwrap_or(false)
+            },
+            "a submitted frameworks keystroke",
+        )
+        .await;
+        samples.push(started.elapsed().as_secs_f64() * 1_000.);
+    }
+    samples
+}
+
+async fn measure_file_watchers(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> (f64, Vec<f64>) {
+    use gpui::profiler::{FrameEvent, FrameTimingCollector};
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.prepare_perf_watcher(window, cx))
+            .unwrap_or_else(|error| fail(&error));
+    })
+    .expect("watcher perf fixture window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(5),
+        |view| view.server_trust() == Some(true) || view.trust_dialog_visible(),
+        "the isolated watcher fixture trust",
+    )
+    .await;
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            if view.trust_dialog_visible() {
+                view.answer_folder_trust(true, cx);
+            }
+        });
+    })
+    .expect("watcher perf trust window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(8),
+        Foundation::perf_watcher_ready,
+        "the trusted watcher and its input document",
+    )
+    .await;
+    let save = cx
+        .update(|_, cx| view.update(cx, Foundation::save_perf_watcher_document))
+        .expect("watcher perf save window");
+    language_wait(
+        view,
+        cx,
+        save + Duration::from_secs(5),
+        |view| view.perf_watcher_started().is_some(),
+        "the watcher tool start",
+    )
+    .await;
+    let started = cx
+        .update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.show_perf_watcher_console(window, cx);
+                view.perf_watcher_started().unwrap()
+            })
+        })
+        .expect("watcher perf console window");
+    let window_id = cx
+        .update(|window, _| window.window_handle().window_id())
+        .unwrap();
+    let mut timings = FrameTimingCollector::new();
+    let payload = "styles/Watcher.scss · compiled the generated stylesheet\r\n".repeat(64);
+    let mut samples = Vec::with_capacity(300);
+    for _ in 0..300 {
+        let fed = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let fed = Instant::now();
+                view.update(cx, |view, cx| {
+                    view.stream_perf_watcher_console(payload.as_bytes(), cx)
+                });
+                fed
+            })
+            .expect("watcher perf stream window");
+        let mut draw_at = None;
+        'frame: loop {
+            for event in timings.collect_unseen() {
+                match event {
+                    FrameEvent::Draw(frame)
+                        if frame.window_id == window_id && frame.draw_start >= fed =>
+                    {
+                        draw_at = Some(frame.draw_start);
+                    }
+                    FrameEvent::Present(frame) if frame.window_id == window_id => {
+                        if let Some(draw_at) = draw_at {
+                            samples.push(
+                                frame.present_end.duration_since(draw_at).as_secs_f64() * 1_000.,
+                            );
+                            break 'frame;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            if fed.elapsed() > Duration::from_secs(2) {
+                fail("a submitted Run console frame after a watcher output chunk");
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+        }
+    }
+    (started.duration_since(save).as_secs_f64() * 1_000., samples)
 }

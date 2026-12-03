@@ -380,6 +380,7 @@ impl Foundation {
                     stale: usage.usage_validity != UsageValidity::Current,
                 };
                 let matched = Arc::from(session.model.query.symbol.as_str());
+                let matched = crate::state::find_usages::usage_expected_spelling(usage, matched);
                 self.close_popup(window, cx);
                 self.open_occurrence(path, range, position, matched, window, cx);
             }

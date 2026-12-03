@@ -622,3 +622,46 @@ mod view_mode_tests;
 mod quick_switch;
 #[cfg(test)]
 mod quick_switch_tests;
+
+#[cfg(test)]
+#[path = "framework_lsp/fake_server_tests.rs"]
+mod fake_server_tests;
+pub mod frameworks_perf;
+mod frameworks_scenes;
+#[cfg(test)]
+mod frameworks_scenes_tests;
+mod frameworks_settings_page;
+
+mod framework_lsp;
+
+mod angular;
+mod angular_run;
+#[cfg(test)]
+mod angular_run_tests;
+mod file_watchers;
+#[cfg(test)]
+mod file_watchers_tests;
+mod framework_definition;
+mod sfc_outline;
+mod sveltekit_routes;
+mod vue_bridge;
+
+mod settings_watchers;
+#[cfg(test)]
+mod settings_watchers_tests;
+
+mod file_watchers_status;
+#[cfg(test)]
+mod file_watchers_status_tests;
+
+mod aliases;
+#[cfg(test)]
+mod aliases_tests;
+
+mod npm_hints;
+#[cfg(test)]
+mod npm_hints_tests;
+
+mod dependency_audit;
+#[cfg(test)]
+mod dependency_audit_tests;
