@@ -556,6 +556,7 @@ expanded when recent projects are available.
 | `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
 | `DebugInBrowser` | Debug in Browser | Unbound | Built |
 | `RunTestsWithCoverage` | Run Tests with Coverage | Unbound | Built |
+| `Coverage` | Coverage | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1007,3 +1008,9 @@ of CSS, HTML, Tailwind CSS and Stylelint. **Restart Web Language Servers**
 restarts the web language sessions for open files. The status rows show any
 discovery reason, including the CSS and HTML install command when the server
 is missing. See [CSS and HTML language servers](language-features.md#css-and-html-language-servers).
+
+### Debugger
+
+Use **Settings → Debugger → Inline values** to show or hide variable values
+while paused. The control saves `debugger.inlineValues`, which defaults to
+`true`. See [Inline values](debugger.md#inline-values).

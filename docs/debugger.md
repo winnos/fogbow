@@ -202,7 +202,7 @@ cargo test -p tempest-dap --test dap real
 
 ## Out of scope
 
-Browser debugging, inline values and Windows support are outside this core.
+Browser discovery currently supports macOS. Windows support is outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
 Click in the line-number gutter to add or remove a line breakpoint, or press
@@ -305,6 +305,49 @@ Choose Debug from the gutter's test icon menu or select a result in the Tests
 window and click Debug. Tempest opens the Debug window and reveals the source
 line when a breakpoint is hit. Jest runs in-band. Vitest attaches to the runner's
 workers. A long pause may still reach Vitest's worker communication timeout.
+Mocha and Playwright start the installed CLI through js-debug. See
+[Test runner debugging](test-runner.md#debugging-a-test).
+
+### Browser debugging
+
+Create a **JavaScript Debug** configuration, then choose **Google Chrome** or
+**Microsoft Edge**. Launch starts a browser at the URL in the configuration.
+**Debug in Browser** next to a dev server's local URL starts a debug launch for
+that URL. Set breakpoints in your original JavaScript or TypeScript source.
+js-debug uses source maps to bind the breakpoints to the browser's scripts.
+
+For launch, Tempest checks `/Applications` first, then `~/Applications`.
+For Chrome it tries Google Chrome, Chrome Canary and Chromium. For Edge it tries
+Microsoft Edge, Edge Beta, Edge Dev and Edge Canary. A missing-browser error lists
+the checked executable paths and offers the other browser. See
+[Run configurations](run-scripts.md#javascript-debug).
+
+Attach connects on loopback to the configured DevTools port, which defaults to
+9222. Start the browser with `--remote-debugging-port=9222` and a separate
+`--user-data-dir`. Stop Debugging disconnects from an attached browser and leaves
+it open.
+
+For launch, Tempest owns a fresh profile per session. The standalone js-debug
+launcher spawns Chromium detached from the adapter process group. On stop, project
+switch or orderly app quit (including SIGTERM), Tempest identifies the browser
+by the profile's lock or command line, reaps its processes, and removes the
+profile. A crash or SIGKILL can leave both the browser and its
+`$TMPDIR/tempest-browser-*` profile behind.
+
+[scripts/test-browser-debug.sh](../scripts/test-browser-debug.sh) runs the opt-in
+Chrome source-map and cleanup check. It needs the cached adapter, Chrome and Node.
+
+### Inline values
+
+While paused, Tempest shows local values from the top stack frame on the lines of
+its enclosing function through the paused line. It matches identifiers in the
+source against the variables returned by js-debug for that frame. Values that
+changed since the prior stop use a distinct color.
+
+Stepping keeps the previous values visible for up to 250 ms while the new
+frame's values arrive. Continue, switching sessions and ending the session clear
+them. The editor hides the labels during marked-text composition. Turn them off
+under **Settings → Debugger** or set `debugger.inlineValues` to `false`.
 
 ### Breakpoints tab
 
