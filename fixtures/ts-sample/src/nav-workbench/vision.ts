@@ -26,3 +26,9 @@ export function formatGreeting(name: string): Greeting {
 export function unusedGreeting(): Greeting {
     return formatGreeting("Tempest");
 }
+
+export class FormalGreeter implements Greeter {
+    greet(name: string): string {
+        return `Good day, ${name}.`;
+    }
+}

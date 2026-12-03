@@ -1944,6 +1944,8 @@ pub struct Measurement {
     pub web: Option<WebReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub todo_tree: Option<TodoTreeReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_vision: Option<CodeVisionReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2487,6 +2489,9 @@ impl Measurement {
             run.submitted(draw_start, submitted);
         }
         if let Some(run) = &mut self.todo_tree {
+            run.submitted(draw_start, submitted);
+        }
+        if let Some(run) = &mut self.code_vision {
             run.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
@@ -5298,4 +5303,112 @@ fn perf_todo_tree_requires_a_scan_and_submitted_scroll_changes() {
             "rss_delta_mb": 15.,
         })
     );
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct CodeVisionReadings {
+    pub complete: bool,
+    pub lens_rows: usize,
+    pub requests_per_screen: Option<usize>,
+    pub scroll_frame_p95: Option<f64>,
+    pub scroll_frame_p95_off: Option<f64>,
+    pub scroll_frames: usize,
+    pub scroll_frames_off: usize,
+    #[serde(skip)]
+    on: bool,
+    #[serde(skip)]
+    last_y: Option<f32>,
+    #[serde(skip)]
+    paint: Option<((f32, usize), f64)>,
+    #[serde(skip)]
+    samples: [Vec<f64>; 2],
+}
+
+impl CodeVisionReadings {
+    pub const SOURCE_LINES: usize = 5_000;
+    pub const DECLARATIONS: usize = 800;
+    pub const SCROLL_SAMPLES: usize = 300;
+
+    pub(crate) fn start_phase(&mut self, on: bool, lens_rows: usize) {
+        self.on = on;
+        self.last_y = None;
+        self.paint = None;
+        if on {
+            self.lens_rows = lens_rows;
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.last_y.is_some() && self.requests_per_screen.is_some_and(|count| count > 0)
+    }
+
+    pub fn scroll_step(&self) -> usize {
+        self.samples[usize::from(self.on)].len()
+    }
+
+    pub(crate) fn painted(&mut self, y: f32, labels: usize, at: f64) {
+        self.paint = Some(((y, labels), at));
+    }
+
+    fn submitted(&mut self, start: f64, end: f64) {
+        let Some((y, labels)) = submitted_paint(&mut self.paint, start, end) else {
+            return;
+        };
+        if (labels > 0) != self.on {
+            return;
+        }
+        let samples = &mut self.samples[usize::from(self.on)];
+        if samples.len() < Self::SCROLL_SAMPLES
+            && self.last_y.replace(y).is_some_and(|last| last != y)
+        {
+            samples.push(end - start);
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), &'static str> {
+        let [off, on] = &self.samples;
+        if self.lens_rows != Self::DECLARATIONS
+            || self.requests_per_screen.is_none_or(|count| count == 0)
+            || off.len() != Self::SCROLL_SAMPLES
+            || on.len() != Self::SCROLL_SAMPLES
+        {
+            return Err(
+                "expected 800 lens rows, recorded requests and 300 submitted scroll frames per phase",
+            );
+        }
+        self.scroll_frames = on.len();
+        self.scroll_frames_off = off.len();
+        self.scroll_frame_p95 = Some(distribution(on).p95);
+        self.scroll_frame_p95_off = Some(distribution(off).p95);
+        self.complete = true;
+        Ok(())
+    }
+}
+
+#[test]
+fn code_vision_measures_only_moved_submitted_frames_with_the_expected_lenses() {
+    let run = &mut CodeVisionReadings::default();
+    run.requests_per_screen = Some(8);
+    for (enabled, duration) in [(true, 4.), (false, 2.)] {
+        run.start_phase(enabled, if enabled { 800 } else { 0 });
+        run.painted(0., usize::from(enabled), 3.);
+        run.submitted(1., 2.);
+        assert!(!run.ready());
+        run.submitted(2., 4.);
+        assert!(run.ready());
+        run.painted(1., usize::from(!enabled), 5.);
+        run.submitted(4., 6.);
+        assert_eq!(run.scroll_step(), 0);
+        run.painted(0., usize::from(enabled), 7.);
+        run.submitted(6., 8.);
+        assert_eq!(run.scroll_step(), 0);
+        for frame in 1..=CodeVisionReadings::SCROLL_SAMPLES {
+            let start = frame as f64 * 10.;
+            run.painted(frame as f32, usize::from(enabled), start + 1.);
+            run.submitted(start, start + duration);
+        }
+    }
+    run.finish().unwrap();
+    assert_eq!(run.scroll_frame_p95, Some(4.));
+    assert_eq!(run.scroll_frame_p95_off, Some(2.));
 }

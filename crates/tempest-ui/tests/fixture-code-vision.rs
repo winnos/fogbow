@@ -90,6 +90,16 @@ fn code_vision_type_alias_kind_and_project_counts_from_the_pinned_bridge() {
                 else {
                     return Err("expected type alias references".into());
                 };
+                let Answer::References {
+                    targets: greeter_usages,
+                    ..
+                } = request(Query::References {
+                    byte: greeter.selection.start,
+                })
+                .await?
+                else {
+                    return Err("expected interface references".into());
+                };
                 let Answer::Locations(implementations) = request(Query::Locations {
                     kind: Kind::Implementation,
                     byte: greeter.selection.start,
@@ -98,19 +108,34 @@ fn code_vision_type_alias_kind_and_project_counts_from_the_pinned_bridge() {
                 else {
                     return Err("expected interface implementations".into());
                 };
-                Ok((alias.kind, alias.depth, targets, capped, implementations))
+                Ok((
+                    alias.kind,
+                    alias.depth,
+                    targets,
+                    capped,
+                    greeter_usages,
+                    implementations,
+                ))
             })
             .await;
             session.shutdown().await;
 
-            let (kind, depth, targets, capped, implementations) = result.unwrap().unwrap();
+            let (kind, depth, targets, capped, greeter_usages, implementations) =
+                result.unwrap().unwrap();
             assert_eq!((kind, depth), (13, 0));
             assert!(!capped);
             assert!(targets.iter().any(|target| target.key == usage_key));
-            assert!(
-                implementations
-                    .iter()
-                    .any(|target| target.key == key && target.position.line == 4)
-            );
+            assert!(greeter_usages.len() > 1);
+            for implementation in ["export class FriendlyGreeter", "export class FormalGreeter"] {
+                let line = DECLARATIONS
+                    .lines()
+                    .position(|line| line.starts_with(implementation))
+                    .unwrap();
+                assert!(
+                    implementations
+                        .iter()
+                        .any(|target| target.key == key && target.position.line == line)
+                );
+            }
         });
 }

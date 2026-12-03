@@ -2103,3 +2103,14 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `code-vision` | Squall Light | pending-manager |
 | `code-vision-soft-wrap` | Squall Dark | pending-manager |
 | `code-vision-soft-wrap` | Squall Light | pending-manager |
+
+### Code Vision clicks and Settings
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `code-vision-usages` | Squall Dark | The Show Usages popup is anchored to the usage count for Greeter. | pending-manager |
+| `code-vision-usages` | Squall Light | The Show Usages popup is anchored to the usage count for Greeter. | pending-manager |
+| `code-vision-implementations` | Squall Dark | The picker lists Greeter implementations with project-relative paths. | pending-manager |
+| `code-vision-implementations` | Squall Light | The picker lists Greeter implementations with project-relative paths. | pending-manager |
+| `settings-code-vision` | Squall Dark | Code Vision appears after TODO and its checkbox is checked by default. | pending-manager |
+| `settings-code-vision` | Squall Light | Code Vision appears after TODO and its checkbox is checked by default. | pending-manager |

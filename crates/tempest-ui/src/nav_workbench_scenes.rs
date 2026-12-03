@@ -80,6 +80,15 @@ impl Foundation {
             NavWorkbenchScene::CodeVision | NavWorkbenchScene::CodeVisionSoftWrap => {
                 self.arrange_code_vision_scene(kind, window, cx);
             }
+            NavWorkbenchScene::CodeVisionUsages | NavWorkbenchScene::CodeVisionImplementations => {
+                self.arrange_code_vision_click_scene(kind, window, cx);
+            }
+            NavWorkbenchScene::CodeVisionSettings => {
+                if self.settings_dialog.is_none() {
+                    self.open_settings_dialog(Page::CodeVision, window, cx);
+                    self.hold_scene_caret(cx);
+                }
+            }
         }
     }
 
@@ -196,6 +205,31 @@ impl Foundation {
                     })
                     && self.code_vision_settled()
             }
+            NavWorkbenchScene::CodeVisionUsages => {
+                self.code_vision_settled()
+                    && self
+                        .popup
+                        .as_ref()
+                        .and_then(|popup| popup.usages.as_ref())
+                        .is_some_and(|usages| {
+                            usages.model.query.symbol == "Greeter"
+                                && usages.rows.len() > 1
+                                && usages.bounds.get().width > 0.
+                        })
+            }
+            NavWorkbenchScene::CodeVisionImplementations => {
+                self.code_vision_settled()
+                    && self
+                        .popup
+                        .as_ref()
+                        .and_then(|popup| popup.symbols.as_ref())
+                        .is_some_and(|targets| targets.rows.len() > 1)
+                    && !self.definition_pending()
+            }
+            NavWorkbenchScene::CodeVisionSettings => self
+                .settings_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.page == Page::CodeVision),
         }
     }
 
@@ -680,5 +714,46 @@ impl Foundation {
         }
         self.focus_editor(window, cx);
         self.hold_scene_caret(cx);
+    }
+}
+
+impl Foundation {
+    pub(crate) fn observe_code_vision_scene(&mut self, hits: &[crate::code_vision::Hit]) {
+        self.code_vision.scene_hit = hits
+            .iter()
+            .find(|hit| {
+                hit.declaration_start() == 0 && Some(hit.kind()) == self.code_vision.scene_query
+            })
+            .cloned();
+    }
+
+    fn arrange_code_vision_click_scene(
+        &mut self,
+        kind: NavWorkbenchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::code_vision::QueryKind;
+
+        if self.popup.is_some() {
+            self.hold_scene_caret(cx);
+            return;
+        }
+        if self.definition_pending() {
+            return;
+        }
+        if self.nav_workbench_scene_ready(NavWorkbenchScene::CodeVision)
+            && let Some(hit) = self.code_vision.scene_hit.take()
+        {
+            self.code_vision.scene_query = None;
+            self.open_code_vision(&hit, window, cx);
+            self.hold_scene_caret(cx);
+            return;
+        }
+        self.code_vision.scene_query = Some(match kind {
+            NavWorkbenchScene::CodeVisionUsages => QueryKind::Usages,
+            _ => QueryKind::Implementations,
+        });
+        self.arrange_code_vision_scene(NavWorkbenchScene::CodeVision, window, cx);
     }
 }

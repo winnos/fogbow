@@ -239,6 +239,7 @@ impl Foundation {
             Page::PostfixTemplates => self.settings_postfix_page(a, cx),
             Page::WebLanguages => self.web_settings_page(a, cx),
             Page::Todo => self.todo_settings_page(a, cx),
+            Page::CodeVision => self.code_vision_settings_page(a, cx),
         };
         Some(
             div()
@@ -323,6 +324,13 @@ impl Foundation {
                                             dialog,
                                             Group::Todo,
                                             &[Page::Todo],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::CodeVision,
+                                            &[Page::CodeVision],
                                             a,
                                             cx,
                                         )),
@@ -790,6 +798,7 @@ fn settings_group(
         Group::VersionControl => ("Version Control", "settings-version-control-group"),
         Group::Completion => ("Completion", "settings-completion-group"),
         Group::Todo => ("TODO", "settings-todo-group"),
+        Group::CodeVision => ("Code Vision", "settings-code-vision-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
@@ -836,6 +845,7 @@ fn settings_group(
                     Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
                     Page::WebLanguages => ("Web Languages", "settings-web-languages"),
                     Page::Todo => ("TODO", "settings-todo"),
+                    Page::CodeVision => ("Code Vision", "settings-code-vision"),
                 };
                 div()
                     .id(page_id)
@@ -1108,5 +1118,63 @@ impl Foundation {
         self.settings_dialog.as_mut().unwrap().todo_error = error;
         cx.notify();
         saved
+    }
+}
+
+impl Foundation {
+    fn code_vision_settings_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let s = &a.scales;
+        let checked = self.settings.code_vision_enabled;
+        let error = self
+            .settings_dialog
+            .as_ref()
+            .unwrap()
+            .code_vision_error
+            .clone();
+        div()
+            .debug_selector(|| "settings-code-vision-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("Code Vision", a))
+            .child(
+                div()
+                    .id("settings-code-vision-enabled")
+                    .debug_selector(|| "settings-code-vision-enabled".into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .cursor_pointer()
+                    .child(checkbox(
+                        "settings-code-vision-checkbox",
+                        if checked { Check::On } else { Check::Off },
+                        true,
+                        a,
+                    ))
+                    .child("Show usages and implementations above declarations")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let enabled = !this.settings.code_vision_enabled;
+                        let error = this
+                            .write_setting(
+                                |source| {
+                                    crate::state::settings_write::edit_code_vision(source, enabled)
+                                },
+                                crate::typescript::SettingWrite::Setting("code vision"),
+                                cx,
+                            )
+                            .err()
+                            .map(|(title, detail)| format!("{title}. {detail}"));
+                        this.settings_dialog.as_mut().unwrap().code_vision_error = error;
+                        cx.notify();
+                    })),
+            )
+            .when_some(error, |page, message| {
+                page.child(
+                    div()
+                        .text_color(color(a.theme.color.diag_error))
+                        .child(message),
+                )
+            })
+            .into_any_element()
     }
 }

@@ -340,3 +340,17 @@ mod tests {
         assert!(edit_number(source, key, Some(65537)).is_err());
     }
 }
+
+pub(crate) fn edit_code_vision(
+    source: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(
+        source,
+        "editor.codeVision.enabled",
+        Some(enabled.to_string()),
+    )?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}

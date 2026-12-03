@@ -2,13 +2,14 @@ use crate::{
     foundation::Foundation,
     state::{
         analysis::Level,
+        code_vision::QueryKind,
         editor_groups::Axis,
         lsp::{Command, tests::Fixture},
         theme::Appearance,
     },
     theme_adapter::ThemeAdapter,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point};
 use std::{
     fs,
     time::{Duration, Instant},
@@ -21,11 +22,18 @@ const REFERENCES: &str = "textDocument/references";
 const IMPLEMENTATION: &str = "textDocument/implementation";
 
 thread_local! {
+    static HITS: std::cell::RefCell<Vec<(QueryKind, Bounds<Pixels>)>> = const { std::cell::RefCell::new(Vec::new()) };
     static PAINTED: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn observe_paint(display: usize, label: &str) {
     PAINTED.with_borrow_mut(|painted| painted.push((display, label.to_owned())));
+}
+
+pub(crate) fn observe_hits(hits: &[crate::code_vision::Hit]) {
+    HITS.with_borrow_mut(|seen| {
+        seen.extend(hits.iter().map(|hit| (hit.kind(), hit.hitbox.bounds)))
+    });
 }
 
 struct Harness {
@@ -58,6 +66,8 @@ impl Harness {
             result = [location(dict(line=10+i,character=0)) for i in range(count)]
         else:
             result = [location(params['position']), location(dict(line=0,character=0),uri.replace('a.ts','other.ts'))]
+            if os.path.exists(log + '.multiple'):
+                result.append(location(dict(line=1,character=0),uri.replace('a.ts','other.ts')))
         response = dict(id=message['id'], result=result)
         if os.path.exists(log + '.hold'):
             held.append(response)
@@ -76,12 +86,18 @@ impl Harness {
                 1 => "function near() {}",
                 MIDDLE => "function middle() {}",
                 LATE => "function late() {}",
+                10 => "I;",
+                11 => "I;",
                 _ => "",
             })
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(&path, text).unwrap();
-        fs::write(fixture.root.join("other.ts"), "export class Other {}\n").unwrap();
+        fs::write(
+            fixture.root.join("other.ts"),
+            "export class Other {}\nexport class Another {}\n",
+        )
+        .unwrap();
         cx.update(|app| {
             gpui_component::init(app);
             app.set_global(ThemeAdapter::new(Appearance::Dark));
@@ -90,6 +106,7 @@ impl Harness {
         let window = cx.add_window(|window, cx| {
             let mut view = Foundation::new(window, cx);
             view.settings.code_vision_enabled = enabled;
+            view.config_directory = Some(fixture.temp.path().to_path_buf());
             view.settings.breadcrumbs_enabled = false;
             view.lsp_environment = fixture.environment.clone();
             view.open_project(fixture.root.clone(), cx);
@@ -117,6 +134,7 @@ impl Harness {
 
     fn draw(&mut self) {
         PAINTED.with_borrow_mut(Vec::clear);
+        HITS.with_borrow_mut(Vec::clear);
         self.visual.update(|window, app| {
             window.refresh();
             window.draw(app).clear(app);
@@ -463,5 +481,183 @@ fn code_vision_refreshes_counts_after_saves_and_project_file_changes(cx: &mut Te
             .starts_with("interface I {} // saved")
     );
 
+    h.shutdown();
+}
+
+fn target(kind: QueryKind) -> Bounds<Pixels> {
+    HITS.with_borrow(|hits| hits.iter().find(|(query, _)| *query == kind).unwrap().1)
+}
+
+impl Harness {
+    fn place_caret_on_near(&mut self) -> usize {
+        self.owner.update(&mut self.visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let byte = doc.buffer.as_ref().unwrap().line_to_byte(1) + 9;
+            doc.selections = tempest_text::SelectionSet::caret(byte);
+            cx.notify();
+            byte
+        })
+    }
+
+    fn head(&self) -> usize {
+        self.read(|view| view.documents.active().unwrap().selections.selections[0].head)
+    }
+
+    fn click(&mut self, position: Point<Pixels>) {
+        self.visual.simulate_click(position, Modifiers::default());
+        self.draw();
+    }
+}
+
+#[gpui::test]
+fn code_vision_click_opens_usages_at_the_label_without_moving_the_caret(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, false);
+    fs::write(h.marker("refs"), "2").unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.settings.code_vision_enabled = true;
+        cx.notify();
+    });
+    let head = h.place_caret_on_near();
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    let usages = target(QueryKind::Usages);
+    let implementations = target(QueryKind::Implementations);
+    h.click(point(
+        (usages.right() + implementations.left()) / 2.,
+        usages.center().y,
+    ));
+    assert_eq!(h.head(), head);
+    assert!(h.read(|view| view.popup.is_none()));
+    h.click(usages.center());
+    h.until(|h| {
+        h.read(|view| {
+            view.popup
+                .as_ref()
+                .and_then(|popup| popup.usages.as_ref())
+                .is_some_and(|session| session.rows.len() == 2 && session.bounds.get().width > 0.)
+        })
+    });
+    assert_eq!(h.head(), head);
+    let gap = h
+        .visual
+        .update(|_, app| app.global::<ThemeAdapter>().scales.metric.anchored_gap);
+    h.read(|view| {
+        let usages_popup = view.popup.as_ref().unwrap().usages.as_ref().unwrap();
+        assert_eq!(usages_popup.model.query.symbol, "I");
+        assert_eq!(usages_popup.model.query.byte, 10);
+        let panel = usages_popup.bounds.get();
+        assert!(
+            (panel.y - f32::from(usages.bottom()) - gap).abs() <= 1.,
+            "{panel:?} {usages:?}"
+        );
+    });
+    assert_eq!(h.requests().last().unwrap(), &(REFERENCES.into(), 0));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_single_usage_navigates_directly(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true);
+    h.place_caret_on_near();
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    h.click(target(QueryKind::Usages).center());
+    h.until(|h| {
+        h.read(|view| {
+            let doc = view.documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            buffer.byte_to_line(doc.selections.selections[0].head) == 10
+        })
+    });
+    assert!(h.read(|view| view.popup.is_none()));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_click_lists_implementations_of_the_declaration(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, false);
+    fs::write(h.marker("multiple"), "").unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.settings.code_vision_enabled = true;
+        cx.notify();
+    });
+    let head = h.place_caret_on_near();
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    assert_eq!(h.count(0).as_deref(), Some("1 usage    2 implementations"));
+    h.click(target(QueryKind::Implementations).center());
+    h.until(|h| {
+        h.read(|view| {
+            view.popup
+                .as_ref()
+                .is_some_and(|popup| popup.symbols.is_some())
+        })
+    });
+    h.read(|view| {
+        let targets = view.popup.as_ref().unwrap().symbols.as_ref().unwrap();
+        assert_eq!(targets.rows.len(), 2);
+    });
+    assert_eq!(h.head(), head);
+    assert_eq!(h.requests().last().unwrap(), &(IMPLEMENTATION.into(), 0));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_single_implementation_navigates_directly(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true);
+    h.place_caret_on_near();
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    h.click(target(QueryKind::Implementations).center());
+    h.until(|h| h.read(|view| view.documents.active().unwrap().path.ends_with("other.ts")));
+    assert!(h.read(|view| view.popup.is_none()));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_settings_dialog_checkbox_writes_the_key_and_removes_lenses(cx: &mut TestAppContext) {
+    use crate::state::settings_dialog::Page;
+
+    let mut h = Harness::new(cx, true);
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    let settings = h.fixture.temp.path().join("settings.json");
+    fs::write(
+        &settings,
+        "{\n  // keep\n  \"editor.codeVision.enabled\": true,\n}",
+    )
+    .unwrap();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.open_settings_dialog(Page::Todo, window, cx)
+        });
+    });
+    h.draw();
+    let todo = h.visual.debug_bounds("settings-todo").unwrap();
+    let page = h.visual.debug_bounds("settings-code-vision").unwrap();
+    assert!(page.top() > todo.bottom());
+    h.click(page.center());
+    let checkbox = h
+        .visual
+        .debug_bounds("settings-code-vision-enabled")
+        .unwrap();
+    h.click(checkbox.center());
+    assert_eq!(
+        fs::read_to_string(settings).unwrap(),
+        "{\n  // keep\n  \"editor.codeVision.enabled\": false,\n}"
+    );
+    assert_eq!(h.rows(), [Vec::<usize>::new()]);
+    assert!(HITS.with_borrow(Vec::is_empty));
+    assert!(!h.read(|view| view.settings.code_vision_enabled));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_power_save_removes_click_targets(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true);
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    assert!(!HITS.with_borrow(Vec::is_empty));
+    h.owner
+        .update(&mut h.visual, |view, cx| view.set_power_save(true, cx));
+    h.draw();
+    assert!(HITS.with_borrow(Vec::is_empty));
     h.shutdown();
 }

@@ -62,6 +62,11 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let code_vision_batch = b"code-vision-usages\ncode-vision-implementations\nsettings-code-vision\nperf-code-vision\n";
+    assert!(output.stdout.ends_with(code_vision_batch));
+    output
+        .stdout
+        .truncate(output.stdout.len() - code_vision_batch.len());
     let code_vision_scenes = b"code-vision\ncode-vision-soft-wrap\n";
     assert!(output.stdout.ends_with(code_vision_scenes));
     output

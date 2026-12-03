@@ -3639,6 +3639,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-safe-delete" => Some(run_safe_delete),
         "perf-web" => Some(run_web),
         "perf-todo-tree" => Some(run_todo_tree),
+        "perf-code-vision" => Some(run_code_vision),
         _ => None,
     }
 }
@@ -5647,4 +5648,157 @@ fn the_in_memory_driver_routes_perf_web_to_its_workload() {
     assert_eq!(scene.steps, &[tempest_ui::state::scenes::Step::ShowShell]);
     let run = in_memory_workload(scene.name).expect("web perf driver");
     assert!(std::ptr::fn_addr_eq(run, run_web as InMemoryWorkload));
+}
+
+fn run_code_vision<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::CodeVisionReadings;
+
+    Box::pin(async move {
+        let root = std::path::PathBuf::from(
+            std::env::args_os()
+                .nth(1)
+                .expect("Code Vision fixture root"),
+        );
+        let path = cx
+            .background_executor()
+            .spawn(async move {
+                let path = root.canonicalize()?.join("vision-stress.ts");
+                std::fs::write(&path, code_vision_fixture())?;
+                Ok::<_, std::io::Error>(path)
+            })
+            .await
+            .unwrap_or_else(|error| fail(&format!("Code Vision fixture: {error}")));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.open_document(path.clone(), cx)))
+            .expect("Code Vision perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            |view| view.perf_editor_document(&path).is_some() && view.active_syntax_ready(),
+            "the parsed Code Vision fixture",
+        )
+        .await;
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.begin_perf_code_vision(window, cx))
+                .unwrap_or_else(|error| fail(error));
+        })
+        .expect("Code Vision perf window");
+        for on in [true, false] {
+            if !on {
+                cx.update(|_, cx| {
+                    view.update(cx, |view, cx| view.set_perf_code_vision_phase(false, cx))
+                })
+                .expect("Code Vision baseline window");
+            }
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(5),
+                |_| {
+                    measurement::record(|m| m.code_vision.as_ref().unwrap().ready())
+                        .unwrap_or(false)
+                },
+                "a submitted Code Vision editor frame for the phase",
+            )
+            .await;
+            cx.update(|window, _| scroll_code_vision(window, view.clone(), 0))
+                .expect("Code Vision scrolling window");
+            if let Err(overrun) = wait_for_language(
+                view,
+                cx,
+                (Instant::now() + Duration::from_secs(20)).into(),
+                |_| code_vision_scroll_step() == CodeVisionReadings::SCROLL_SAMPLES,
+                "300 submitted Code Vision scroll frames",
+            )
+            .await
+            {
+                let mode = if on { "on" } else { "off" };
+                fail(&format!(
+                    "{overrun} with Code Vision {mode} at {} frames",
+                    code_vision_scroll_step()
+                ));
+            }
+        }
+        cx.update(|_, cx| {
+            view.read(cx)
+                .finish_perf_code_vision()
+                .unwrap_or_else(|error| fail(error));
+            cx.quit();
+        })
+        .expect("Code Vision perf shutdown");
+    })
+}
+
+fn code_vision_scroll_step() -> usize {
+    measurement::record(|m| m.code_vision.as_ref().unwrap().scroll_step()).unwrap_or(0)
+}
+
+fn scroll_code_vision(window: &Window, view: Entity<Foundation>, requested: usize) {
+    use tempest_ui::state::measurement::CodeVisionReadings;
+
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        let step = code_vision_scroll_step();
+        if step == CodeVisionReadings::SCROLL_SAMPLES {
+            return;
+        }
+        if step == requested {
+            let next = step + 1;
+            view.update(cx, |view, cx| view.scroll_perf_code_vision(next, cx));
+            scroll_code_vision(window, view, next);
+        } else {
+            // Leave the last paint intact until the journal records its submission.
+            scroll_code_vision(window, view, requested);
+        }
+    });
+}
+
+fn code_vision_fixture() -> String {
+    use std::fmt::Write as _;
+    use tempest_ui::state::measurement::CodeVisionReadings;
+
+    let mut text = String::new();
+    let mut declaration = 0;
+    for line in 0..CodeVisionReadings::SOURCE_LINES {
+        if line > 0 {
+            text.push('\n');
+        }
+        if line == declaration * CodeVisionReadings::SOURCE_LINES / CodeVisionReadings::DECLARATIONS
+        {
+            write!(
+                &mut text,
+                "export function item{declaration}(): number {{ return {declaration}; }}"
+            )
+            .unwrap();
+            declaration += 1;
+        } else {
+            text.push_str("// Code Vision scrolling fixture");
+        }
+    }
+    text
+}
+
+#[test]
+fn perf_code_vision_routes_to_the_workload_and_generates_the_pinned_shape() {
+    let run = in_memory_workload("perf-code-vision").expect("Code Vision perf driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_code_vision as InMemoryWorkload
+    ));
+    let scene = tempest_ui::state::scenes::find("perf-code-vision").unwrap();
+    assert!(scene.tree_required);
+    let source = code_vision_fixture();
+    assert_eq!(source.lines().count(), 5_000);
+    assert_eq!(
+        source
+            .lines()
+            .filter(|line| line.starts_with("export function item"))
+            .count(),
+        800
+    );
 }

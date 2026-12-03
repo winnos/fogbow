@@ -1028,6 +1028,11 @@ of CSS, HTML, Tailwind CSS and Stylelint. **Restart Web Language Servers**
 restarts the web language sessions for open files. The status rows show any
 discovery reason, including the CSS and HTML install command when the server
 is missing. See [CSS and HTML language servers](language-features.md#css-and-html-language-servers).
+
+The **Code Vision** page at the end of the Settings list controls usage and
+implementation counts above TypeScript and JavaScript declarations. Its checkbox
+saves `editor.codeVision.enabled` and updates open editors immediately.
+
 ## Bookmark bindings
 
 Press F3 to toggle a bookmark on the caret line. Press ⌥F3 and choose 0–9 or

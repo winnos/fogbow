@@ -658,9 +658,9 @@ def language_process_overhead(stderr, process_ms):
 def run(scenario, fixture, log, identity, file=None, memory=None,
         *, display=None, window=None, fresh_since=None, diagnostic=None, snippet=False):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
-        if scenario == 'perf-todo-tree':
-            # Existing markers in the sample would change the exact workload count.
-            fixture = Path(runtime, 'todo-project')
+        if scenario in {'perf-todo-tree', 'perf-code-vision'}:
+            # Each workload writes its own fixture into a fresh project.
+            fixture = Path(runtime, 'todo-project' if scenario == 'perf-todo-tree' else 'vision-project')
             fixture.mkdir()
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
@@ -752,6 +752,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 git_log_readings(value)
             if scenario == 'perf-todo-tree':
                 todo_tree_readings(value)
+            if scenario == 'perf-code-vision':
+                code_vision_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -826,6 +828,10 @@ PROBLEMS_TREE_INFORMATIONAL_ROWS = {'problems_tree_scroll_frame_p95': None, 'pro
 TODO_TREE_INFORMATIONAL_ROWS = dict.fromkeys((
     'todo_tree_first_scan_ms', 'todo_tree_open_to_frame_ms', 'todo_tree_scroll_frame_p95',
     'todo_tree_rss_delta_mb', 'todo_tree_hit_count',
+))
+CODE_VISION_INFORMATIONAL_ROWS = dict.fromkeys((
+    'code_vision_scroll_frame_p95', 'code_vision_scroll_frame_p95_off',
+    'code_vision_requests_per_screen', 'code_vision_lens_rows',
 ))
 DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS = {
     'debug_breakpoints_scroll_frame_p95': 10, 'debug_breakpoints_toggle_p95': 16,
@@ -1892,12 +1898,13 @@ def compare(limits, values, snippet=None):
                             *POWER_SAVE_INFORMATIONAL_ROWS.items(),
                             *GIT_LOG_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items(),
                             *SAFE_DELETE_INFORMATIONAL_ROWS.items(),
-                            *WEB_INFORMATIONAL_ROWS.items()]:
+                            *WEB_INFORMATIONAL_ROWS.items(), *CODE_VISION_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             unit = {'log_rss_delta_mb': 'MB', 'todo_tree_rss_delta_mb': 'MB',
-                    'todo_tree_hit_count': 'hits'}.get(name, 'ms')
-            precision = 0 if unit == 'hits' else 3
+                    'todo_tree_hit_count': 'hits', 'code_vision_lens_rows': 'rows',
+                    'code_vision_requests_per_screen': 'requests/screen'}.get(name, 'ms')
+            precision = 0 if unit in {'hits', 'rows', 'requests/screen'} else 3
             if threshold is not None:
                 note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} {unit}'
             rows.append(f'{name} | informational | {values[name]:.{precision}f} {unit} | {note}')
@@ -1911,6 +1918,7 @@ def compare(limits, values, snippet=None):
               or name in SEARCH_INFORMATIONAL_ROWS or name in DEBUG_VARS_INFORMATIONAL_ROWS
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
               or name in TODO_TREE_INFORMATIONAL_ROWS
+              or name in CODE_VISION_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS
               or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
@@ -1983,7 +1991,7 @@ def arguments():
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
-                                      'perf-json-validate', 'perf-todo-tree',
+                                      'perf-json-validate', 'perf-todo-tree', 'perf-code-vision',
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
@@ -2095,7 +2103,7 @@ def run_diagnostic(destination, fixture, identity, window, options, display):
         path = LARGE_UNTRACKED
     if scenario == 'perf-git-log':
         path = LARGE_LOG
-    if scenario == 'perf-todo-tree':
+    if scenario in {'perf-todo-tree', 'perf-code-vision'}:
         path = None  # run() creates an empty project per attempt.
     record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
                                              display=display, window=window, fresh_since=fresh, diagnostic=options),
@@ -2125,7 +2133,8 @@ def run_set(destination, scenarios, identity, window, options):
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
-        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', 'perf-todo-tree'} for scenario in scenarios)
+        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', 'perf-todo-tree', 'perf-code-vision'}
+        for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
             raise NotRun('fixture', f'large fixture is missing: {LARGE}')
@@ -2150,7 +2159,7 @@ def run_set(destination, scenarios, identity, window, options):
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
-    todo_tree = None
+    todo_tree = code_vision = None
     refactor = None
     json_validate = debug_breakpoints = None
     debug_console = debug_attach_picker = None
@@ -2201,6 +2210,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('large-log', LARGE_LOG)]
             if scenario == 'perf-todo-tree':
                 projects = [('todo', None)]
+            if scenario == 'perf-code-vision':
+                projects = [('vision', None)]
             if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
@@ -2235,6 +2246,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-refactor': refactor = result
                 elif scenario == 'perf-problems-tree': problems_tree = result
                 elif scenario == 'perf-todo-tree': todo_tree = result
+                elif scenario == 'perf-code-vision': code_vision = result
                 elif scenario == 'perf-json-validate': json_validate = result
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 elif scenario == 'perf-debug-console': debug_console = result
@@ -2267,6 +2279,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(refactor_readings(refactor))
     values.update(problems_tree_readings(problems_tree))
     values.update(todo_tree_readings(todo_tree))
+    values.update(code_vision_readings(code_vision))
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
     values.update(debug_console_readings(debug_console))
@@ -2338,6 +2351,28 @@ def todo_tree_readings(record):
     if tree['open_to_frame_ms'] < tree['first_scan_ms']:
         raise RuntimeError('perf-todo-tree submitted the tree before the scan finished')
     return {row: tree[row.removeprefix('todo_tree_')] for row in TODO_TREE_INFORMATIONAL_ROWS}
+
+
+def code_vision_readings(record):
+    if record is None:
+        return CODE_VISION_INFORMATIONAL_ROWS.copy()
+    vision = record.get('code_vision') if isinstance(record, dict) else None
+    if not isinstance(vision, dict) or vision.get('complete') is not True:
+        raise RuntimeError('perf-code-vision requires a completed workload record')
+    rows, requests = vision.get('lens_rows'), vision.get('requests_per_screen')
+    if type(rows) is not int or rows != 800:
+        raise RuntimeError('perf-code-vision requires exactly 800 lens rows')
+    if type(requests) is not int or not 0 < requests <= rows:
+        raise RuntimeError('perf-code-vision has invalid requests_per_screen')
+    for name in ('scroll_frames', 'scroll_frames_off'):
+        frames = vision.get(name)
+        if type(frames) is not int or frames != 300:
+            raise RuntimeError(f'perf-code-vision requires 300 submitted frames for {name}')
+    for name in ('scroll_frame_p95', 'scroll_frame_p95_off'):
+        value = vision.get(name)
+        if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max:
+            raise RuntimeError(f'perf-code-vision has invalid {name}')
+    return {row: vision[row.removeprefix('code_vision_')] for row in CODE_VISION_INFORMATIONAL_ROWS}
 
 
 def verify_large_log(root):

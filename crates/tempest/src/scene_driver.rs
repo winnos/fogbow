@@ -1550,6 +1550,7 @@ fn nav_workbench_trusted(kind: Option<tempest_ui::state::scenes::NavWorkbenchSce
             | Some(NavigationBarFocused)
             | Some(ScratchEditor)
             | Some(CodeVision | CodeVisionSoftWrap)
+            | Some(CodeVisionUsages | CodeVisionImplementations)
     )
 }
 
@@ -1571,6 +1572,11 @@ fn advance_nav_workbench_scene(
             view.arrange_nav_workbench_scene(kind, window, cx);
         }
         return ready(view, cx);
+    }
+    if kind == tempest_ui::state::scenes::NavWorkbenchScene::CodeVisionImplementations {
+        // Opening the target list starts its filter caret after the asynchronous reply.
+        view.arrange_nav_workbench_scene(kind, window, cx);
+        return view.nav_workbench_scene_ready(kind);
     }
     if !view.nav_workbench_scene_ready(kind) {
         view.arrange_nav_workbench_scene(kind, window, cx);
@@ -3927,7 +3933,11 @@ mod tests {
 
 fn nav_workbench_code_vision(kind: Option<tempest_ui::state::scenes::NavWorkbenchScene>) -> bool {
     use tempest_ui::state::scenes::NavWorkbenchScene::{CodeVision, CodeVisionSoftWrap};
+    use tempest_ui::state::scenes::NavWorkbenchScene::{
+        CodeVisionImplementations, CodeVisionUsages,
+    };
     matches!(kind, Some(CodeVision | CodeVisionSoftWrap))
+        || matches!(kind, Some(CodeVisionUsages | CodeVisionImplementations))
 }
 
 #[test]
@@ -3949,5 +3959,36 @@ fn nav_workbench_scenes_code_vision_uses_the_tree_and_trusted_server() {
         assert_eq!(nav_workbench_kind(scene), Some(kind));
         assert!(nav_workbench_code_vision(Some(kind)));
         assert!(nav_workbench_trusted(Some(kind)));
+    }
+}
+
+#[test]
+fn code_vision_click_and_settings_scenes_use_the_project_tree() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind, trusted) in [
+        (
+            "code-vision-usages",
+            NavWorkbenchScene::CodeVisionUsages,
+            true,
+        ),
+        (
+            "code-vision-implementations",
+            NavWorkbenchScene::CodeVisionImplementations,
+            true,
+        ),
+        (
+            "settings-code-vision",
+            NavWorkbenchScene::CodeVisionSettings,
+            false,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(scene.tree_required);
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+        assert_eq!(nav_workbench_trusted(Some(kind)), trusted);
     }
 }

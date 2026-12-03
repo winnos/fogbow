@@ -12,6 +12,7 @@ pub enum Page {
     PostfixTemplates,
     WebLanguages,
     Todo,
+    CodeVision,
 }
 
 #[derive(Clone, Copy)]
@@ -21,6 +22,7 @@ pub(crate) enum Group {
     VersionControl,
     Completion,
     Todo,
+    CodeVision,
 }
 
 pub struct Sizing {
@@ -73,6 +75,8 @@ pub struct SettingsDialog {
     pub(crate) todo_input: LineInput,
     pub(crate) todo_scroll: Cell<f32>,
     pub(crate) todo_error: Option<String>,
+    code_vision_expanded: bool,
+    pub(crate) code_vision_error: Option<String>,
 }
 
 impl SettingsDialog {
@@ -106,6 +110,8 @@ impl SettingsDialog {
             todo_input: LineInput::default(),
             todo_scroll: Cell::default(),
             todo_error: None,
+            code_vision_expanded: true,
+            code_vision_error: None,
         }
     }
 
@@ -140,6 +146,7 @@ impl SettingsDialog {
             Group::VersionControl => self.version_control_expanded,
             Group::Completion => self.completion_expanded,
             Group::Todo => self.todo_expanded,
+            Group::CodeVision => self.code_vision_expanded,
         }
     }
 
@@ -150,6 +157,7 @@ impl SettingsDialog {
             Group::VersionControl => &mut self.version_control_expanded,
             Group::Completion => &mut self.completion_expanded,
             Group::Todo => &mut self.todo_expanded,
+            Group::CodeVision => &mut self.code_vision_expanded,
         };
         *expanded = !*expanded;
     }

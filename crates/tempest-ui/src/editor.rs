@@ -305,6 +305,7 @@ pub(crate) struct Layout {
     sticky: Vec<sticky::Header>,
     annotate_hitbox: Option<Hitbox>,
     lens_rows: Vec<(usize, usize)>,
+    code_vision: crate::code_vision::Frame,
 }
 // The normalized secondary tail is ordered and disjoint, so skip offscreen
 // selections with two binary searches instead of walking the entire set.
@@ -2248,6 +2249,16 @@ impl Element for EditorElement {
             coloured,
             match_min_width,
             navigation,
+            code_vision: self.layout_code_vision(
+                &lens_rows,
+                bounds,
+                gutter,
+                top,
+                sticky.len(),
+                line_height,
+                window,
+                cx,
+            ),
             sticky,
             annotate_hitbox,
             lens_rows,
@@ -3052,6 +3063,7 @@ impl Element for EditorElement {
         let click_cells = annotation_cells.clone();
         let lens_rows = std::mem::take(&mut layout.lens_rows);
         let drag_lens_rows = lens_rows.clone();
+        let vision_hits = std::mem::take(&mut layout.code_vision.hits);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
                 && event.position.x < bounds.origin.x
@@ -3161,6 +3173,14 @@ impl Element for EditorElement {
                     v.sticky.jump = Some(byte);
                     window.notify_text_input_changed(&this.focus_handle);
                 });
+                cx.stop_propagation();
+                return;
+            }
+            if event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && let Some(hit) = vision_hits.iter().find(|hit| hit.hitbox.is_hovered(window))
+            {
+                owner.update(cx, |this, cx| this.open_code_vision(hit, window, cx));
                 cx.stop_propagation();
                 return;
             }
@@ -5226,6 +5246,42 @@ pub(crate) fn code_vision_cell(a: &ThemeAdapter, window: &Window) -> f32 {
 
 impl EditorElement {
     #[allow(clippy::too_many_arguments)]
+    fn layout_code_vision(
+        &self,
+        rows: &[(usize, usize)],
+        bounds: Bounds<Pixels>,
+        gutter: f32,
+        top: f32,
+        sticky: usize,
+        line_height: f32,
+        window: &mut Window,
+        cx: &App,
+    ) -> crate::code_vision::Frame {
+        if rows.is_empty() {
+            return crate::code_vision::Frame::default();
+        }
+        let v = self.viewport.borrow();
+        crate::code_vision::Paint {
+            document: self.document,
+            group: self.pane,
+            version: self.version.0,
+            buffer: &self.buffer,
+            preview: self.usages.preview.as_ref(),
+            rows,
+            content: Bounds::from_corners(
+                bounds.origin + point(length(gutter), length(top)),
+                bounds.bottom_right(),
+            ),
+            sticky_height: length(sticky as f32 * line_height),
+            scroll_x: v.x,
+            scroll_y: v.y,
+            line_height,
+            tab_width: self.tab_width,
+        }
+        .layout(&self.owner, cx.global::<ThemeAdapter>(), window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn paint_code_vision(
         &self,
         layout: &Layout,
@@ -5237,26 +5293,33 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if layout.lens_rows.is_empty() {
-            return;
-        }
-        let paint = crate::code_vision::Paint {
-            document: self.document,
-            buffer: &self.buffer,
-            preview: self.usages.preview.as_ref(),
-            rows: &layout.lens_rows,
-            content: Bounds::new(
+        layout.code_vision.draw(
+            Bounds::from_corners(
                 point(text_left, bounds.origin.y + length(layout.top)),
-                size(
-                    bounds.right() - text_left,
-                    bounds.size.height - length(layout.top),
-                ),
+                bounds.bottom_right(),
             ),
-            scroll_x,
-            scroll_y,
-            line_height: layout.line_height,
-            tab_width: self.tab_width,
-        };
-        paint.draw(&self.owner, a, window, cx);
+            point(length(scroll_x), length(scroll_y)),
+            a.scales.typography.code_md.line,
+            window,
+            cx,
+        );
+        let host = &self.owner.read(cx).code_vision;
+        if self.primary && host.perf_document == Some(self.document) {
+            let at = crate::measurement::now();
+            crate::measurement::record(|m| {
+                m.code_vision.as_mut().unwrap().painted(
+                    scroll_y,
+                    layout.code_vision.hits.len(),
+                    at,
+                );
+            });
+        }
+        #[cfg(test)]
+        crate::code_vision_tests::observe_hits(&layout.code_vision.hits);
+        if self.primary && host.scene_query.is_some() {
+            self.owner.update(cx, |this, _| {
+                this.observe_code_vision_scene(&layout.code_vision.hits)
+            });
+        }
     }
 }

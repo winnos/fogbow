@@ -1989,6 +1989,57 @@ class TodoTreeTests(unittest.TestCase):
             self.assertNotIn('perf-todo-tree', perf.SCENARIOS)
 
 
+class CodeVisionTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'code_vision': {'complete': True, 'lens_rows': 800, 'requests_per_screen': 9,
+                                'scroll_frames': 300, 'scroll_frames_off': 300,
+                                'scroll_frame_p95': 4.5, 'scroll_frame_p95_off': 3}}
+
+    def test_requires_both_complete_scroll_phases_and_scheduler_reading(self):
+        with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+            perf.code_vision_readings({})
+        for field, value in [('complete', False), ('lens_rows', 799), ('requests_per_screen', 0),
+                             ('requests_per_screen', 801), ('scroll_frames', 299),
+                             ('scroll_frames_off', 299), ('scroll_frame_p95', float('nan')),
+                             ('scroll_frame_p95_off', True)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['code_vision'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-code-vision'):
+                    perf.code_vision_readings(record)
+
+    def test_opt_in_run_reports_all_four_rows_without_a_typescript_fixture(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
+            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            with patch.object(sys, 'argv', ['perf.sh', 'vision', 'perf-code-vision']), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display), \
+                 patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
+                 patch.object(perf, 'run', return_value=self.record()) as launch:
+                options = perf.arguments()
+                table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[:2], ('perf-code-vision', None))
+            self.assertFalse(missed)
+            self.assertNotIn('perf-code-vision', perf.SCENARIOS)
+            for row in [
+                    'code_vision_scroll_frame_p95 | informational | 4.500 ms',
+                    'code_vision_scroll_frame_p95_off | informational | 3.000 ms',
+                    'code_vision_requests_per_screen | informational | 9 requests/screen',
+                    'code_vision_lens_rows | informational | 800 rows']:
+                self.assertIn(row, table)
+        rows, _ = perf.compare({}, perf.code_vision_readings(None))
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(row.endswith('NOT MEASURED') for row in rows))
+
+
 class JsonValidateTests(unittest.TestCase):
     @staticmethod
     def record():

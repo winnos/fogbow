@@ -1858,3 +1858,25 @@ through the list and records 300 submitted frames with changed scroll offsets.
 
 File generation finishes before these measurements begin. All five readings
 are informational and show `NOT MEASURED` when the scenario is omitted.
+
+## Code Vision
+
+Run `scripts/perf.sh <label> perf-code-vision` on the frozen release. The driver
+writes a 5,000-line TypeScript fixture with 800 declarations into a fresh temporary
+project and seeds the real Code Vision cache. It measures the same sequence of
+300 scroll steps with lens rows enabled and disabled. It records the scheduler's
+requests for the first cold viewport, including editor overscan, without sending
+the requests to a language server.
+
+| Reading | What it measures |
+|---|---|
+| `code_vision_scroll_frame_p95` | Draw start to submission for 300 moved editor frames with counts visible, nearest-rank p95 |
+| `code_vision_scroll_frame_p95_off` | The same traversal with lens rows disabled |
+| `code_vision_requests_per_screen` | Requests issued by the queue for the first cold viewport |
+| `code_vision_lens_rows` | Total lens rows in the enabled display map, required to equal 800 |
+
+These readings are informational. In a separate manual check, open a real
+TypeScript project where references are slow. Scroll through declarations and
+click a usage count while the background requests are active. Check request
+latency, whether the editor keeps scrolling smoothly, and whether the popup
+settles at the selected declaration.
