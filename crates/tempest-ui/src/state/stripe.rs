@@ -123,6 +123,14 @@ pub const BUTTONS: &[Button] = &[
     },
 ];
 
+pub(crate) fn tool_window_icon(spec: &ToolWindowSpec) -> Option<&'static str> {
+    BUTTONS
+        .iter()
+        .find(|button| button.action == spec.action)
+        .map(|button| button.icon)
+        .or((spec.id == ToolWindowId::Coverage).then_some("icons/shield-check.svg"))
+}
+
 pub(crate) struct Entry<'a> {
     pub button: &'a Button,
     pub window: Option<ToolWindowId>,
