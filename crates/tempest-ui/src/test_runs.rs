@@ -308,6 +308,7 @@ impl Foundation {
                     .selected_projects
                     .first()
                     .map(String::as_str)
+                    .filter(|name| !name.is_empty())
             })
             .flatten()
     }
@@ -331,6 +332,7 @@ impl Foundation {
             .chain(
                 self.playwright_project_names(&package)
                     .iter()
+                    .filter(|name| !name.is_empty())
                     .map(|name| single_line(name)),
             )
             .enumerate()
@@ -1173,7 +1175,12 @@ impl Foundation {
                 MenuTarget::PlaywrightProjects(package) => {
                     if let Some(name) = index
                         .checked_sub(1)
-                        .and_then(|i| self.playwright_project_names(&package).get(i))
+                        .and_then(|i| {
+                            self.playwright_project_names(&package)
+                                .iter()
+                                .filter(|name| !name.is_empty())
+                                .nth(i)
+                        })
                         .cloned()
                     {
                         self.tests.state.selected_projects = vec![name];

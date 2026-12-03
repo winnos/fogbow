@@ -2020,7 +2020,6 @@ fn a_file_changed_on_disk_after_the_run_is_stale_without_paint_io(cx: &mut TestA
 }
 
 #[gpui::test]
-#[ignore = "product bug: a Playwright config without projects reports one project named \"\", and the project selector lists it as an empty row"]
 fn the_project_selector_does_not_offer_the_unnamed_default_project(cx: &mut TestAppContext) {
     // A Playwright config without `projects` runs one project named "".
     let (_fixture, file, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
