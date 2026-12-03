@@ -187,6 +187,9 @@ settings_schema! {
     actions_on_save_stylelint_fix: bool, "actionsOnSave.stylelintFix", Boolean, false, None, "Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S.";
     emmet_enabled: bool, "emmet.enabled", Boolean, true, None, "Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less.";
     emmet_jsx: bool, "emmet.jsx", Boolean, true, None, "Expand Emmet abbreviations with Tab in JSX and TSX.";
+    vue_language_server: bool, "frameworks.vue.languageServer", Boolean, true, None, "Start the Vue language server automatically in trusted folders.";
+    angular_language_server: bool, "frameworks.angular.languageServer", Boolean, true, None, "Start the Angular language server automatically in trusted folders.";
+    svelte_language_server: bool, "frameworks.svelte.languageServer", Boolean, true, None, "Start the Svelte language server automatically in trusted folders.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -446,6 +449,9 @@ mod tests {
             "actionsOnSave.stylelintFix",
             "emmet.enabled",
             "emmet.jsx",
+            "frameworks.vue.languageServer",
+            "frameworks.angular.languageServer",
+            "frameworks.svelte.languageServer",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

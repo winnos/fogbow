@@ -47,6 +47,9 @@ def scene_project(scene, directory):
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
                                symlinks=True, ignore=ignore)
     if scene.startswith('fw-'):
+        if scene == 'fw-settings-frameworks' and not (ROOT / 'fixtures' / 'alias-sample').is_dir():
+            return shutil.copytree(ROOT / 'fixtures' / 'vue-sample', directory / 'vue-sample',
+                                   symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
         fixtures = (
             (('fw-vue-',), 'vue-sample'),
             (('fw-angular-',), 'angular-sample'),

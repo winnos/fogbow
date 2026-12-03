@@ -186,6 +186,17 @@ pub(crate) fn edit_emmet(
     Ok((edited, after))
 }
 
+pub(crate) fn edit_framework_server(
+    source: &str,
+    key: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, key, Some(enabled.to_string()))?;
+    let settings = load(&before, Some(&edited))?;
+    Ok((edited, settings))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

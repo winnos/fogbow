@@ -62,3 +62,5 @@ is limited to 1 MiB and its canonical path must stay under the project root.
 A missing file means an empty rule set. After reporting a configuration
 diagnostic, the caller can explicitly use `Frameworks::auto(project_root)` to
 use extensions and manifests alone.
+
+The framework language-server host provides Vue and Svelte document sessions. Angular file mapping is used by the Angular template integration.

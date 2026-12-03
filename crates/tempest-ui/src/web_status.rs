@@ -27,6 +27,9 @@ pub(crate) fn server_name(kind: ServerKind) -> &'static str {
         ServerKind::Css => "CSS",
         ServerKind::Html => "HTML",
         ServerKind::Tailwind => "Tailwind CSS",
+        ServerKind::Vue => "Vue",
+        ServerKind::Angular => "Angular",
+        ServerKind::Svelte => "Svelte",
     }
 }
 
@@ -41,6 +44,11 @@ pub(crate) fn server_detail(state: Option<&State>) -> &str {
 
 fn segment_label(kind: ServerKind, state: Option<&State>, waiting_for_trust: bool) -> String {
     let name = server_name(kind);
+    if let Some(State::NotFound(reason)) = state
+        && crate::framework_lsp::needs_trust(kind, reason)
+    {
+        return format!("{name} · needs trust");
+    }
     let suffix = match state {
         Some(State::Starting) => "starting",
         Some(State::Ready { .. }) => return name.into(),
@@ -71,6 +79,9 @@ impl Foundation {
 
     pub(crate) fn web_server_status_label(&self) -> Option<String> {
         let kind = self.active_web_server_kind()?;
+        if !crate::framework_lsp::setting(&self.settings, kind) {
+            return Some(format!("{} · disabled", server_name(kind)));
+        }
         Some(segment_label(
             kind,
             self.web_server_state(kind),
@@ -147,6 +158,15 @@ impl Foundation {
         } else {
             vec![info_row(format!("{} · {detail}", server_name(kind)))]
         };
+        if !crate::framework_lsp::setting(&self.settings, kind) {
+            rows = vec![info_row(format!("{} · disabled", server_name(kind)))];
+        }
+        if kind == ServerKind::Vue
+            && crate::framework_lsp::setting(&self.settings, kind)
+            && let Some(detail) = self.vue_plugin_status_detail()
+        {
+            rows.push(info_row(detail));
+        }
         if kind != ServerKind::Tailwind
             && let Some(state) = self.web_server_state(ServerKind::Tailwind)
         {
@@ -160,6 +180,10 @@ impl Foundation {
             Row::action(ActionId::RestartWebLanguageServers, &context, true),
             Row::action(ActionId::WebLanguageSettings, &context, true),
         ]);
+        if tempest_lsp::framework::name(kind).is_some() {
+            rows.pop();
+            rows.push(Row::action(ActionId::FrameworksSettings, &context, true));
+        }
         self.open_choice_menu(rows, anchor, cx);
         self.web_lsp.widget.menu_generation = Some(self.menu_generation);
     }

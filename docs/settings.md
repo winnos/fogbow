@@ -94,6 +94,9 @@ use their defaults. For example:
 | `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
 | `emmet.enabled` | `true` | Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less. |
 | `emmet.jsx` | `true` | Expand Emmet abbreviations with Tab in JSX and TSX. |
+| `frameworks.vue.languageServer` | `true` | Start the Vue language server automatically in trusted folders. |
+| `frameworks.angular.languageServer` | `true` | Start the Angular language server automatically in trusted folders. |
+| `frameworks.svelte.languageServer` | `true` | Start the Svelte language server automatically in trusted folders. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

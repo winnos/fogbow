@@ -4005,6 +4005,36 @@ pub const SCENES: &[Scene] = &[
             Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteHighlight),
         ],
     },
+    Scene {
+        name: "fw-vue-status-not-installed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueStatusNotInstalled),
+        ],
+    },
+    Scene {
+        name: "fw-vue-status-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueStatusUntrusted),
+        ],
+    },
+    Scene {
+        name: "fw-settings-frameworks",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SettingsFrameworks),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

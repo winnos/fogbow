@@ -2,6 +2,9 @@
 pub enum FrameworksScene {
     VueSfcHighlight,
     SvelteHighlight,
+    VueStatusNotInstalled,
+    VueStatusUntrusted,
+    SettingsFrameworks,
 }
 
 impl FrameworksScene {
@@ -9,6 +12,9 @@ impl FrameworksScene {
         match self {
             Self::VueSfcHighlight => "src/App.vue",
             Self::SvelteHighlight => "src/lib/Counter.svelte",
+            Self::VueStatusNotInstalled | Self::VueStatusUntrusted | Self::SettingsFrameworks => {
+                "src/App.vue"
+            }
         }
     }
 }

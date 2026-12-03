@@ -102,6 +102,9 @@ fn scene_inventory_is_available_without_a_folder() {
         "perf-frameworks\n",
         "fw-vue-sfc-highlight\n",
         "fw-svelte-highlight\n",
+        "fw-vue-status-not-installed\n",
+        "fw-vue-status-untrusted\n",
+        "fw-settings-frameworks\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

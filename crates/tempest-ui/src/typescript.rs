@@ -21,6 +21,7 @@ pub(crate) enum SettingWrite {
     TailwindUnknownClass,
     StylelintEnabled,
     Emmet,
+    FrameworkLanguageServer,
 }
 
 impl Foundation {
@@ -125,6 +126,8 @@ impl Foundation {
                             "Finish saving the settings tab before changing Stylelint.",
                         SettingWrite::Emmet =>
                             "Finish saving the settings tab before changing Emmet.",
+                        SettingWrite::FrameworkLanguageServer =>
+                            "Finish saving the settings tab before changing a framework language server.",
                     }.into(),
                 ));
             }
@@ -182,6 +185,10 @@ impl Foundation {
                     SettingWrite::Emmet => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Toggle Emmet again to use the current settings."
+                    }
+                    SettingWrite::FrameworkLanguageServer => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle the framework language server again to use the current settings."
                     }
                 }
                 .to_owned();

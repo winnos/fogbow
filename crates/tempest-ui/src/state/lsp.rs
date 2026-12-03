@@ -810,6 +810,8 @@ async fn run(
         Launch::Web(kind) => {
             let discovery = tempest_lsp::web::discover(kind, &root, trusted, &environment.path);
             let options = tempest_lsp::web::options(kind, root, uri, trusted);
+            let options =
+                tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
             (discovery, options, None)
         }
     };

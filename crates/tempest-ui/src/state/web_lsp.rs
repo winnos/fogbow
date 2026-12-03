@@ -7,6 +7,8 @@ pub(crate) fn primary(path: &Path) -> Option<(ServerKind, &'static str)> {
     let kind = match language.id {
         "css" | "scss" | "less" => ServerKind::Css,
         "html" => ServerKind::Html,
+        "vue" => ServerKind::Vue,
+        "svelte" => ServerKind::Svelte,
         _ => return None,
     };
     Some((kind, language.lsp_language_id))

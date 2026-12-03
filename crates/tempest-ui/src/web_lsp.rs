@@ -201,6 +201,7 @@ impl Foundation {
             });
         }
 
+        let settings = &self.settings;
         for doc in &mut self.documents.tabs {
             if power_save && requested != Some(doc.id) {
                 continue;
@@ -219,6 +220,9 @@ impl Foundation {
                 .chain(tailwind.then_some(ServerKind::Tailwind));
             let mut attached = false;
             for kind in kinds {
+                if !crate::framework_lsp::setting(settings, kind) {
+                    continue;
+                }
                 let Some(language) = eligible(doc, kind) else {
                     continue;
                 };

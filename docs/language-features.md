@@ -896,3 +896,21 @@ Vue templates and Svelte markup use HTML highlighting. Tempest highlights Vue mu
 | Vue template | HTML by default or `lang="html"`. |
 
 Custom blocks, external `src` blocks, unsupported languages such as Pug, Sass and Stylus, and block bodies larger than 1 MiB appear as plain text. JavaScript inside template expressions stays plain. Block highlighting works in untrusted projects and in Power Save Mode.
+
+
+### Framework language servers
+
+Install the server in your project. Tempest searches the project’s
+`node_modules/.bin` first, then PATH.
+
+- Vue — `npm i -D @vue/language-server @vue/typescript-plugin typescript`
+- Angular — `npm i -D @angular/language-server`
+- Svelte — `npm i -D svelte-language-server`
+
+Vue, Angular and Svelte servers require a trusted folder because they can load
+project configuration and execute plugins. The status segment shows whether the
+server is starting, running, missing, blocked by trust or failed. Open its menu
+for the reason and install command. **Restart Web Language Servers** restarts
+the framework sessions alongside the web sessions. In **Frameworks Settings…**,
+each server has an independent Auto/Disabled setting. Disabling a server ends
+its session and clears its diagnostics.

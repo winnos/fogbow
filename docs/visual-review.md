@@ -1977,3 +1977,9 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-vue-sfc-highlight` | Squall Light | Vue template, TypeScript script setup and scoped SCSS | pending-manager |
 | `fw-svelte-highlight` | Squall Dark | Svelte block keywords, TypeScript and CSS | pending-manager |
 | `fw-svelte-highlight` | Squall Light | Svelte block keywords, TypeScript and CSS | pending-manager |
+| `fw-vue-status-not-installed` | Squall Dark | The Vue status menu shows the install command. | pending-manager |
+| `fw-vue-status-not-installed` | Squall Light | The Vue status menu shows the install command. | pending-manager |
+| `fw-vue-status-untrusted` | Squall Dark | The Vue status menu explains the trust requirement. | pending-manager |
+| `fw-vue-status-untrusted` | Squall Light | The Vue status menu explains the trust requirement. | pending-manager |
+| `fw-settings-frameworks` | Squall Dark | The Frameworks settings show the three install hints and Auto controls. | pending-manager |
+| `fw-settings-frameworks` | Squall Light | The Frameworks settings show the three install hints and Auto controls. | pending-manager |

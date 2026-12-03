@@ -1,7 +1,12 @@
 use crate::{
+    commit_panel::{Check, checkbox},
     foundation::Foundation,
+    framework_lsp::{KINDS, setting, setting_key},
     settings_dialog::page_heading,
+    state::{dialog::Dialog, settings_write::edit_framework_server},
     theme_adapter::{ThemeAdapter, color, length},
+    typescript::SettingWrite,
+    web_status::server_name,
 };
 use gpui::{AnyElement, Context, div, prelude::*};
 
@@ -39,10 +44,65 @@ impl Foundation {
 
     fn framework_servers_section(
         &self,
-        _a: &ThemeAdapter,
-        _cx: &Context<Self>,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        None
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(length(a.scales.space.step_2))
+                .child(page_heading("Language servers", a))
+                .children(KINDS.map(|kind| {
+                    let key = setting_key(kind);
+                    let enabled = setting(&self.settings, kind);
+                    div()
+                        .id(key)
+                        .debug_selector(move || key.into())
+                        .flex()
+                        .flex_col()
+                        .gap(length(a.scales.space.step_1))
+                        .child(
+                            div()
+                                .id("framework-server-toggle")
+                                .flex()
+                                .items_center()
+                                .gap(length(a.scales.space.step_1))
+                                .cursor_pointer()
+                                .child(checkbox(
+                                    key,
+                                    if enabled { Check::On } else { Check::Off },
+                                    true,
+                                    a,
+                                ))
+                                .child(format!(
+                                    "{} · {}",
+                                    server_name(kind),
+                                    if enabled { "Auto" } else { "Disabled" }
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let enabled = !setting(&this.settings, kind);
+                                    if let Err((title, detail)) = this.write_setting(
+                                        |source| edit_framework_server(source, key, enabled),
+                                        SettingWrite::FrameworkLanguageServer,
+                                        cx,
+                                    ) {
+                                        this.replace_dialog(Some(Dialog::notice(
+                                            title.into(),
+                                            detail,
+                                        )));
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_color(color(a.theme.color.text_muted))
+                                .child(self.framework_server_detail(kind)),
+                        )
+                }))
+                .into_any_element(),
+        )
     }
 
     fn alias_settings_section(&self, _a: &ThemeAdapter, _cx: &Context<Self>) -> Option<AnyElement> {

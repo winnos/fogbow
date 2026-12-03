@@ -3497,6 +3497,9 @@ mod tests {
         for (name, fixture) in [
             ("fw-vue-sfc-highlight", "vue-sample"),
             ("fw-svelte-highlight", "svelte-sample"),
+            ("fw-vue-status-not-installed", "vue-sample"),
+            ("fw-vue-status-untrusted", "vue-sample"),
+            ("fw-settings-frameworks", "vue-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let (owner, mut visual) = analysis_test_window(root, cx);

@@ -580,3 +580,5 @@ mod frameworks_scenes;
 #[cfg(test)]
 mod frameworks_scenes_tests;
 mod frameworks_settings_page;
+
+mod framework_lsp;

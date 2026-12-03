@@ -689,10 +689,15 @@ impl Foundation {
                 }
                 let stylelint_changed =
                     settings.stylelint_enabled != self.settings.stylelint_enabled;
+                let framework_settings_changed = crate::framework_lsp::KINDS.map(|kind| {
+                    crate::framework_lsp::setting(&settings, kind)
+                        != crate::framework_lsp::setting(&self.settings, kind)
+                });
                 self.settings = settings;
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }
+                self.framework_settings_changed(framework_settings_changed, cx);
                 if tailwind_lint_changed {
                     self.sync_tailwind_unknown_classes(cx);
                 }
