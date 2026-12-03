@@ -1983,3 +1983,9 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-vue-status-untrusted` | Squall Light | The Vue status menu explains the trust requirement. | pending-manager |
 | `fw-settings-frameworks` | Squall Dark | The Frameworks settings show the three install hints and Auto controls. | pending-manager |
 | `fw-settings-frameworks` | Squall Light | The Frameworks settings show the three install hints and Auto controls. | pending-manager |
+| `fw-vue-completion` | Squall Dark | A completion list offers the HelloCard component and template props. | pending-manager |
+| `fw-vue-completion` | Squall Light | A completion list offers the HelloCard component and template props. | pending-manager |
+| `fw-vue-diagnostics` | Squall Dark | The template has a squiggle and the matching diagnostic appears in Problems. | pending-manager |
+| `fw-vue-diagnostics` | Squall Light | The template has a squiggle and the matching diagnostic appears in Problems. | pending-manager |
+| `fw-vue-hover` | Squall Dark | The hover card on HelloCard shows the component and its name prop. | pending-manager |
+| `fw-vue-hover` | Squall Light | The hover card on HelloCard shows the component and its name prop. | pending-manager |

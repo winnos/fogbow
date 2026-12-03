@@ -34,6 +34,22 @@ pub(crate) struct Target<'a> {
     pub(crate) origin: Option<WebOrigin>,
 }
 
+impl<'a> Target<'a> {
+    pub(crate) fn new(
+        session: &'a Session,
+        connection: &'a Connection,
+        key: &'a DocumentKey,
+        origin: Option<WebOrigin>,
+    ) -> Self {
+        Self {
+            session,
+            connection,
+            key: Some(key),
+            origin,
+        }
+    }
+}
+
 impl Target<'_> {
     pub(crate) fn send(&self, version: u64, query: Query) -> Incoming {
         let (reply, incoming) = oneshot::channel();
@@ -45,6 +61,17 @@ impl Target<'_> {
             reply,
         });
         incoming
+    }
+
+    pub(crate) fn supports_hover(&self) -> bool {
+        self.connection.capabilities.hover
+    }
+
+    pub(crate) fn definition_generation(&self) -> Option<u64> {
+        self.connection
+            .capabilities
+            .definition
+            .then_some(u64::from(self.connection.process_id))
     }
 
     fn completion(&self) -> Option<&CompletionOptions> {
@@ -79,6 +106,12 @@ impl Foundation {
     }
 
     fn primary_completion_target(&self, id: DocumentId) -> Option<Target<'_>> {
+        let doc = self.documents.get(id)?;
+        if crate::vue_bridge::is_vue(doc)
+            && crate::vue_bridge::script_position(doc, doc.selections.selections[0].head)?
+        {
+            return self.vue_guest_target(id);
+        }
         if primary(&self.documents.get(id)?.path).is_some() {
             let (session, connection, key, server) = self.web_document_server(id)?;
             return Some(Target {

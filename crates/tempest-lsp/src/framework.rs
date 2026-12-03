@@ -86,6 +86,10 @@ pub(crate) fn apply_launch_options(
         ServerKind::Vue => {
             if let Some(tsdk) = vue_tsdk(&options.root, command) {
                 options.initialization_options = Some(json!({"typescript": {"tsdk": tsdk}}));
+                // Volar 3.3 chooses the TypeScript module in its CLI before initialize.
+                let mut arg = std::ffi::OsString::from("--tsdk=");
+                arg.push(tsdk);
+                options.launch_args = vec![arg];
             }
         }
         ServerKind::Angular => {

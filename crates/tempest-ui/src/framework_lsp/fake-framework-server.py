@@ -5,7 +5,14 @@ from pathlib import Path
 import os
 import re
 import sys
+import time
 from urllib.parse import unquote, urlsplit
+
+
+def wait_for_release(marker):
+    deadline = time.monotonic() + 10
+    while Path(marker).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
 
 
 def send(**message):
@@ -35,6 +42,9 @@ def diagnostic(text, start, end, message):
 def bridge(command, uri):
     request_id = len(bridge_requests) + 1
     bridge_requests.append(request_id)
+    if command == "_vue:getComponentNames":
+        send(method="tsserver/request", params=[[request_id, command, [unquote(urlsplit(uri).path)]]])
+        return request_id
     send(method="tsserver/request", params=[[request_id, command, {
         "file": unquote(urlsplit(uri).path),
     }]])
@@ -57,10 +67,14 @@ while header := sys.stdin.buffer.readline():
     message = json.loads(sys.stdin.buffer.read(length))
     with open("traffic.jsonl", "a") as log:
         log.write(json.dumps(message) + "\n")
+    with open(f"traffic-{personality}.jsonl", "a") as log:
+        log.write(json.dumps(message) + "\n")
     method = message.get("method")
     params = message.get("params") or {}
     request_id = message.get("id")
     if method == "initialize":
+        if personality == "typescript-language-server":
+            wait_for_release("hold-typescript-initialize")
         metadata["initializationOptions"] = params.get("initializationOptions")
         Path("server.json").write_text(json.dumps(metadata))
         capabilities = {
@@ -94,6 +108,7 @@ while header := sys.stdin.buffer.readline():
                        for match in re.finditer("FAKE_ERROR", text)]
         if method == "textDocument/didOpen" and personality == "vue-language-server":
             bridge("_vue:projectInfo", uri)
+            send(method="test/ignoredFrameworkNotification", params={})
         if personality == "ngserver":
             send(method="angular/projectLoadingStart", params={})
             if uri.endswith(".ts") and (inline := re.search(r"\btemplate\s*:\s*[`'\"]", text)):
@@ -132,9 +147,17 @@ while header := sys.stdin.buffer.readline():
     elif method == "textDocument/definition":
         target = Path(unquote(urlsplit(params["textDocument"]["uri"]).path)).with_name("server-target.ts")
         start = {"line": 0, "character": 0}
-        send(id=request_id, result={"uri": target.as_uri(), "range": {"start": start, "end": start}})
+        location = {"uri": target.as_uri(), "range": {"start": start, "end": start}}
+        if Path("multiple-framework-definitions").exists():
+            sibling = target.with_name("server-other.ts")
+            send(id=request_id, result=[location, dict(location, uri=sibling.as_uri())])
+        else:
+            send(id=request_id, result=location)
     elif method == "workspace/executeCommand" and params.get("command") == "typescript.tsserverRequest":
         command = params["arguments"][0]
+        args = params["arguments"][1]
+        if isinstance(args, dict) and args.get("hold"):
+            wait_for_release("hold-typescript-request")
         send(id=request_id, result={"type": "response", "success": True,
                                     "body": {"command": command, "names": ["HelloCard"]}})
     elif method == "workspace/configuration":

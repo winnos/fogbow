@@ -32,6 +32,7 @@ impl Foundation {
             self.hold_scene_caret(cx);
         } else if self.web_document_ready(scene.file()) {
             self.arrange_framework_server_scene(scene, window, cx);
+            self.arrange_vue_feature_scene(scene, window, cx);
         }
     }
 
@@ -49,6 +50,20 @@ impl Foundation {
                     .settings_dialog
                     .as_ref()
                     .is_some_and(|dialog| dialog.page == Page::Frameworks),
+                FrameworksScene::VueCompletion => self.json_completion_ready("HelloCard", false),
+                FrameworksScene::VueDiagnostics => {
+                    self.problems_window_showing()
+                        && self.documents.active().is_some_and(|doc| {
+                            doc.diagnostics
+                                .entries
+                                .iter()
+                                .any(|entry| entry.message.contains("missingName"))
+                        })
+                }
+                FrameworksScene::VueHover => {
+                    self.arrange_hover_scene_ready(false)
+                        && self.diagnostic_card_bounds.get().width > 0.
+                }
                 _ => true,
             }
     }
@@ -87,5 +102,116 @@ impl Foundation {
             }
             _ => {}
         }
+    }
+}
+
+impl Foundation {
+    fn arrange_vue_feature_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::{hover::WordKey, lsp::HoverAnswer};
+        use tempest_lsp::{
+            diagnostics::{Batch, Diagnostic},
+            hover::{Markup, MarkupKind},
+            lifecycle::{Encoding, ServerId},
+            sync::{Range, key_to_uri},
+        };
+
+        let doc = self.documents.active().unwrap();
+        let text = doc.buffer.as_ref().unwrap().to_string();
+        match scene {
+            FrameworksScene::VueCompletion
+                if doc.completion.showing.is_none() && doc.completion.requesting.is_none() =>
+            {
+                let byte = text.find("<HelloCard").unwrap() + 1;
+                self.focus_editor(window, cx);
+                self.select_at(byte, false, false, cx);
+                let version = self.documents.active().unwrap().version;
+                self.seed_web_completion(
+                    crate::web_completion::scene_answer(
+                        version,
+                        &["HelloCard", "name", "class", "key"],
+                        10,
+                    ),
+                    byte,
+                    cx,
+                );
+            }
+            FrameworksScene::VueDiagnostics if !self.problems_window_showing() => {
+                let byte = text.find("name=\"name\"").unwrap() + "name=\"".len();
+                self.select_at(byte, false, false, cx);
+                self.select_at(byte + "name".len(), true, false, cx);
+                self.edit(
+                    tempest_text::EditCommand::Insert("missingName"),
+                    tempest_text::EditKind::Isolated,
+                    cx,
+                );
+                let doc = self.documents.active().unwrap();
+                let key = doc.key().unwrap().clone();
+                let buffer = doc.buffer.as_ref().unwrap().snapshot();
+                let version = doc.version;
+                let encoding = Encoding::Utf16;
+                let uri = key_to_uri(&key).unwrap();
+                self.receive_diagnostics(
+                    key,
+                    Batch {
+                        server: ServerId(1),
+                        uri,
+                        version: None,
+                        diagnostics: vec![Diagnostic {
+                            range: Range {
+                                start: encoding.position(&buffer, byte),
+                                end: encoding.position(&buffer, byte + "missingName".len()),
+                            },
+                            severity: Some(1),
+                            code: Some("2339".into()),
+                            source: Some("vue".into()),
+                            message: "Property 'missingName' does not exist on this component."
+                                .into(),
+                            tags: Vec::new(),
+                            data: None,
+                        }],
+                    },
+                    version,
+                    buffer,
+                    encoding,
+                );
+                self.toggle_tool_window(crate::state::dock::ToolWindowId::Problems, window, cx);
+                self.sync_problems_window();
+            }
+            FrameworksScene::VueHover if !self.diagnostic_hover.shown() => {
+                let byte = text.find("<HelloCard").unwrap() + 3;
+                self.focus_editor(window, cx);
+                self.select_at(byte, false, false, cx);
+                let doc = self.documents.active().unwrap();
+                let key = WordKey {
+                    document: doc.id,
+                    version: doc.version,
+                    range: byte..byte,
+                    selections: doc.selections.clone(),
+                };
+                let current = self.hover_current(&key).unwrap();
+                self.diagnostic_hover.show_at_caret(
+                    None,
+                    Some(key.clone()),
+                    self.input.epoch.elapsed().as_millis() as u64,
+                );
+                let ticket = self.hover_documentation.slot.begin(&current);
+                self.await_hover_answer(key, ticket, async {
+                    Some(HoverAnswer {
+                        contents: vec![Markup {
+                            kind: MarkupKind::Markdown,
+                            text: "**HelloCard**\n\nRenders a greeting card for the given name.\n\n```ts\nname: string\n```".into(),
+                        }],
+                        range: None,
+                    })
+                }, cx);
+            }
+            _ => return,
+        }
+        self.hold_scene_caret(cx);
     }
 }

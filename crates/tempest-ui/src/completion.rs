@@ -1146,6 +1146,10 @@ impl Foundation {
         let tailwind_origin = tailwind.as_ref().and_then(|target| target.origin);
         let primary = primary.map(|target| target.send(current.version, query()));
         let tailwind = tailwind.map(|target| target.send(current.version, query()));
+        // A Vue caret can switch servers before the next frame has seen the new block.
+        if crate::vue_bridge::is_vue(doc) {
+            self.completion_ui.seen = Some(current.clone());
+        }
         let doc = self.documents.get_mut(id).unwrap();
         let request = doc.completion.begin(&current, start, caret, manual);
         let postfix = crate::postfix::Input::capture(doc, &request);

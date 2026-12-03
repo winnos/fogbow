@@ -5,6 +5,9 @@ pub enum FrameworksScene {
     VueStatusNotInstalled,
     VueStatusUntrusted,
     SettingsFrameworks,
+    VueCompletion,
+    VueDiagnostics,
+    VueHover,
 }
 
 impl FrameworksScene {
@@ -15,6 +18,7 @@ impl FrameworksScene {
             Self::VueStatusNotInstalled | Self::VueStatusUntrusted | Self::SettingsFrameworks => {
                 "src/App.vue"
             }
+            Self::VueCompletion | Self::VueDiagnostics | Self::VueHover => "src/App.vue",
         }
     }
 }

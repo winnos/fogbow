@@ -151,7 +151,7 @@ impl Workbench {
         });
     }
 
-    fn show_status_menu(&self, cx: &mut TestAppContext) {
+    pub(crate) fn show_status_menu(&self, cx: &mut TestAppContext) {
         let mut visual = VisualTestContext::from_window(self.window.into(), cx);
         visual.run_until_parked();
         let segment = visual.debug_bounds("web-server-status").unwrap().center();

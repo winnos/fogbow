@@ -1916,6 +1916,7 @@ impl Foundation {
         self.refactor_gen_action_context(&mut context);
         self.stylelint_action_context(&mut context);
         self.emmet_action_context(&mut context);
+        context.local_definition |= self.framework_definition_generation().is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {

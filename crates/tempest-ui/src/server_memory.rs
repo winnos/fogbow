@@ -60,6 +60,7 @@ impl Host {
 impl Foundation {
     pub(crate) fn session_environment(&self) -> Environment {
         let mut environment = self.lsp_environment.clone();
+        environment.vue_typescript_plugin = self.settings.vue_language_server;
         environment.memory_mb = self.configured_memory_limit_mb();
         environment
     }

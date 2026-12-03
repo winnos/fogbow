@@ -47,6 +47,15 @@ impl Foundation {
             }
         }
         if changed.into_iter().any(|changed| changed) {
+            if changed[0]
+                && self.lsp_session.is_some()
+                && (self.web_lsp.vue_bridge.plugin_loaded
+                    || (self.settings.vue_language_server
+                        && self.vue_plugin_configured() == Some(true)))
+            {
+                self.lsp_tsdk_restart_pending = true;
+                self.restart_for_pending_tsdk(cx);
+            }
             self.sync_language_server(cx);
         }
     }
@@ -80,6 +89,16 @@ impl Foundation {
             Discovery::Found(found) => Some(found.command),
             Discovery::NotFound(_) => None,
         }
+    }
+
+    fn vue_plugin_configured(&self) -> Option<bool> {
+        let command = self.discovered_vue_server()?;
+        let root = self.project_root.as_ref()?;
+        Some(framework::vue_typescript_plugin(root, &command).is_some())
+    }
+
+    pub(crate) fn vue_plugin_missing(&self) -> bool {
+        self.vue_plugin_configured() == Some(false)
     }
 
     pub(crate) fn vue_plugin_status_detail(&self) -> Option<String> {

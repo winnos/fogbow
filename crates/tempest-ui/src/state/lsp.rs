@@ -73,6 +73,11 @@ pub enum Command {
         buffer: Buffer,
         version: u64,
     },
+    Notify {
+        method: &'static str,
+        params: Value,
+        generation: u64,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct DefinitionTarget {
@@ -485,6 +490,10 @@ pub enum Query {
         callers: Vec<DefinitionTarget>,
         declaration: DefinitionTarget,
     },
+    TsserverRequest {
+        command: String,
+        args: Value,
+    },
 }
 
 pub enum SignatureQuery {
@@ -592,6 +601,7 @@ pub enum Answer {
     Definitions(Vec<Definition>),
     TypeScriptProjectConfigured(bool),
     SignatureCallDefinitions(Vec<bool>),
+    Json(Value),
 }
 pub enum Event {
     State {
@@ -658,6 +668,13 @@ pub enum Event {
         server: ServerId,
         limit_mb: u32,
     },
+    ServerNotification {
+        server: ServerId,
+        generation: u64,
+        method: String,
+        params: Value,
+    },
+    VueTypeScriptPlugin(bool),
 }
 
 /// Read once per app window. Never accesses the filesystem on the UI thread.
@@ -667,11 +684,13 @@ pub struct Environment {
     pub log: Option<PathBuf>,
     pub memory_mb: u32,
     pub request_timeout: std::time::Duration,
+    pub vue_typescript_plugin: bool,
 }
 impl Default for Environment {
     fn default() -> Self {
         Self {
             request_timeout: std::time::Duration::from_secs(10),
+            vue_typescript_plugin: false,
             path: std::env::var_os("PATH").unwrap_or_default(),
             log: std::env::var_os("TEMPEST_LSP_LOG").map(PathBuf::from),
             memory_mb: tempest_lsp::lifecycle::memory_override()
@@ -797,6 +816,7 @@ async fn run(
             return;
         }
     };
+    let typescript = matches!(&launch, Launch::TypeScript(_));
     let (discovery, mut options, warning) = match launch {
         Launch::TypeScript(tsdk) => {
             let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
@@ -815,6 +835,25 @@ async fn run(
             (discovery, options, None)
         }
     };
+    if typescript
+        && trusted
+        && environment.vue_typescript_plugin
+        && matches!(discovery, tempest_lsp::discovery::Discovery::Found(_))
+    {
+        let plugin = match tempest_lsp::web::discover(
+            tempest_lsp::web::ServerKind::Vue,
+            &options.root,
+            true,
+            &environment.path,
+        ) {
+            tempest_lsp::discovery::Discovery::Found(found) => {
+                tempest_lsp::framework::vue_typescript_plugin(&options.root, &found.command)
+            }
+            tempest_lsp::discovery::Discovery::NotFound(_) => None,
+        };
+        let _ = events.send(Event::VueTypeScriptPlugin(plugin.is_some()));
+        options.typescript_plugins.extend(plugin);
+    }
     options.memory_limit_mb = environment.memory_mb;
     options.path = environment.path.clone();
     match trace(environment.log.take()) {
@@ -1023,6 +1062,8 @@ async fn sync_documents(
                                 | Query::WillRenameFiles { .. }
                                 | Query::CallHierarchyCalls { .. }
                         ) && key.is_none();
+                        let workspace = workspace
+                            || (key.is_none() && matches!(query, Query::TsserverRequest { .. }));
                         if let Some(connection) = connection
                             && (workspace || snapshot.is_some())
                         {
@@ -1177,6 +1218,19 @@ async fn sync_documents(
                     Command::Style { key, style } => {
                         style_sync.set(key, style);
                         Ok(())
+                    }
+                    Command::Notify {
+                        method,
+                        params,
+                        generation,
+                    } => {
+                        if let Some(connection) = current_connection(&documents, server)
+                            .filter(|connection| connection.generation == generation)
+                        {
+                            connection.router.notify(method, params).await
+                        } else {
+                            Ok(())
+                        }
                     }
                 };
                 if let Err(error) = result {
@@ -1358,6 +1412,20 @@ async fn sync_documents(
                         limit_mb,
                     });
                 }
+                ServerEvent::Notification {
+                    server: id,
+                    method,
+                    params,
+                } if id == server.id() && method == super::vue_bridge::REQUEST => {
+                    if let Some(connection) = current_connection(&documents, server) {
+                        let _ = events.send(Event::ServerNotification {
+                            server: id,
+                            generation: connection.generation,
+                            method,
+                            params,
+                        });
+                    }
+                }
                 _ => (),
             },
             Either::Right(None) => {
@@ -1519,6 +1587,18 @@ async fn request_at_version(
                 encoding,
             ),
         });
+    }
+    if let Query::TsserverRequest { command, args } = query {
+        return connection
+            .router
+            .request(
+                "workspace/executeCommand",
+                serde_json::json!({
+                    "command": super::vue_bridge::EXECUTE, "arguments":[command, args],
+                }),
+            )
+            .await
+            .map(Answer::Json);
     }
     let (Some(key), Some(buffer)) = (key, buffer) else {
         return Ok(Answer::Stale);
@@ -1869,6 +1949,9 @@ async fn request_at_version(
             .collect()
             .await;
             Answer::SignatureCallDefinitions(matches)
+        }
+        Query::TsserverRequest { .. } => {
+            unreachable!("workspace query handled before document queries")
         }
     })
 }

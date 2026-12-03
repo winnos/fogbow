@@ -106,6 +106,7 @@ impl Fixture {
             log: Some(temp.path().join("trace.jsonl")),
             memory_mb: 768,
             request_timeout: Duration::from_secs(2),
+            vue_typescript_plugin: false,
         };
         Self {
             temp,

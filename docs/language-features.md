@@ -914,3 +914,22 @@ for the reason and install command. **Restart Web Language Servers** restarts
 the framework sessions alongside the web sessions. In **Frameworks Settings…**,
 each server has an independent Auto/Disabled setting. Disabling a server ends
 its session and clears its diagnostics.
+
+
+### Vue
+
+Vue 3 uses the Vue language server and the TypeScript language server together.
+Install matching versions of `@vue/language-server` and
+`@vue/typescript-plugin`. A project-local server prefers the project’s plugin.
+For a server found on PATH, Tempest first looks next to that server. The status
+menu shows any version mismatch.
+
+Template and style positions use the Vue server. Script positions use the
+TypeScript server for completion, hover and Go to Definition. The TypeScript
+plugin also supplies type information for Vue template features and publishes
+TypeScript diagnostics for the component. Without the plugin, some template
+features and script completion and diagnostics are unavailable.
+
+After installing or removing the plugin, restart the TypeScript and web language
+servers to apply the change and refresh Vue’s project information. The hybrid
+setup is verified with Volar 3.x. Volar 1.x is unsupported.

@@ -360,6 +360,12 @@ impl Foundation {
             self.json_schema_for(key.document)?;
             return Some(key.current(self.lsp_epoch, Some(JSON_GENERATION)));
         }
+        if crate::vue_bridge::is_vue(doc)
+            && crate::vue_bridge::script_position(doc, key.range.start)?
+        {
+            let (server, generation) = self.vue_guest_target(doc.id)?.origin?;
+            return Some(key.current(server.0, Some(generation)));
+        }
         if crate::state::web_lsp::primary(&doc.path).is_some()
             || (self.lsp_status.connection.is_none()
                 && self.tailwind_document_server(doc.id).is_some())
@@ -598,6 +604,30 @@ impl Foundation {
                     .spawn(async move { query.hover(byte) });
                 let ticket = self.hover_documentation.slot.begin(&current);
                 self.await_hover_answer(key, ticket, job, cx);
+            }
+            return;
+        }
+        if let Some(doc) = self.documents.get(key.document)
+            && crate::vue_bridge::is_vue(doc)
+            && crate::vue_bridge::script_position(doc, key.range.start) != Some(false)
+        {
+            if let Some(target) = self
+                .vue_guest_target(key.document)
+                .filter(|target| target.supports_hover())
+            {
+                let incoming = target.send(
+                    key.version,
+                    Query::Hover {
+                        byte: key.range.start,
+                    },
+                );
+                let ticket = self.hover_documentation.slot.begin(&current);
+                self.await_hover_answer(
+                    key,
+                    ticket,
+                    async move { hover_answer(incoming.await, invoked) },
+                    cx,
+                );
             }
             return;
         }

@@ -167,6 +167,14 @@ impl Foundation {
         {
             rows.push(info_row(detail));
         }
+        if kind == ServerKind::Vue
+            && crate::framework_lsp::setting(&self.settings, kind)
+            && self.vue_plugin_missing()
+        {
+            rows.push(info_row(
+                "Completion and diagnostics in .vue files need `@vue/typescript-plugin`".into(),
+            ));
+        }
         if kind != ServerKind::Tailwind
             && let Some(state) = self.web_server_state(ServerKind::Tailwind)
         {

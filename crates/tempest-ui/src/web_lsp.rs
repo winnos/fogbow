@@ -58,6 +58,7 @@ pub(crate) struct Host {
     pub(crate) tailwind: crate::tailwind::Detection,
     pub(crate) unknown_classes: crate::tailwind_unknown::Host,
     pub(crate) settings_scroll: gpui::ScrollHandle,
+    pub(crate) vue_bridge: crate::state::vue_bridge::Bridge,
 }
 
 impl Host {
@@ -159,6 +160,7 @@ impl Foundation {
             && let Some(trusted) = self.server_trust()
         {
             self.sync_web_documents(trusted, Some(id), cx);
+            self.sync_vue_typescript_guests(Some(id));
         }
     }
 
@@ -282,6 +284,7 @@ impl Foundation {
     }
 
     pub(crate) fn set_web_validation_power_save(&mut self, on: bool) {
+        self.set_vue_guest_power_save(on);
         for (&kind, web) in &mut self.web_lsp.sessions {
             web.session.send(Command::ConfigureWeb(
                 tempest_lsp::web::validation_settings(kind, !on),
@@ -341,6 +344,10 @@ impl Foundation {
             self.invalidate_tailwind_unknown_classes();
         }
         self.web_lsp.restarting.push(kind);
+        if kind == ServerKind::Vue {
+            self.web_lsp.vue_bridge.pending.clear();
+        }
+
         if let Some(server) = web.status.server {
             for doc in &mut self.documents.tabs {
                 remove_diagnostics(doc, server);
@@ -441,6 +448,18 @@ impl Foundation {
                 self.receive_diagnostics(key, batch, local, buffer, encoding);
             }
             Event::Error(error) => eprintln!("tempest-web-lsp-failed ({kind:?}): {error}"),
+            Event::ServerNotification {
+                server,
+                generation,
+                method,
+                params,
+            } if kind == ServerKind::Vue && method == crate::state::vue_bridge::REQUEST => {
+                self.receive_vue_request(
+                    crate::state::vue_bridge::Peer { server, generation },
+                    params,
+                    cx,
+                );
+            }
             _ => return,
         }
         if kind == ServerKind::Tailwind {
@@ -475,6 +494,7 @@ impl Foundation {
     }
 
     pub(crate) fn take_web_language_servers_for_shutdown(&mut self) -> Vec<Session> {
+        self.web_lsp.vue_bridge.pending.clear();
         self.invalidate_tailwind_unknown_classes();
         self.web_lsp
             .sessions
@@ -488,6 +508,18 @@ impl Foundation {
 }
 
 impl Foundation {
+    pub(crate) fn web_ready_session(
+        &self,
+        kind: ServerKind,
+    ) -> Option<(&Session, &tempest_lsp::lifecycle::Connection, ServerId)> {
+        let web = self.web_lsp.sessions.get(&kind)?;
+        Some((
+            &web.session,
+            web.status.connection.as_ref()?,
+            web.status.server?,
+        ))
+    }
+
     pub(crate) fn web_server_state(&self, kind: ServerKind) -> Option<&State> {
         if let Some((scene_kind, state)) = &self.web_lsp.scene_status
             && *scene_kind == kind
@@ -635,6 +667,9 @@ impl Foundation {
                 && (self.web_document_server(id).is_some()
                     || self.tailwind_document_server(id).is_some())
                 && self.completion_options(id).is_some();
+            if !context.symbol_rename_active && self.vue_guest_target(id).is_some() {
+                context.can_web_complete |= self.completion_options(id).is_some();
+            }
             context.can_web_hover = self.web_hover_available(id);
         }
     }
@@ -642,6 +677,13 @@ impl Foundation {
     pub(crate) fn web_feature_identity(&self, id: DocumentId) -> Option<(u64, u64)> {
         if self.web_lsp.seeded_features {
             return Some((0, SCENE_GENERATION));
+        }
+        if let Some(doc) = self.documents.get(id)
+            && crate::vue_bridge::is_vue(doc)
+            && crate::vue_bridge::script_position(doc, doc.selections.selections[0].head)?
+        {
+            let (server, generation) = self.vue_guest_target(id)?.origin?;
+            return Some((server.0, generation));
         }
         let (_, connection, _, server) = self
             .web_document_server(id)

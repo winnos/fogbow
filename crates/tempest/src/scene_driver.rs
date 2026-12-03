@@ -3500,6 +3500,9 @@ mod tests {
             ("fw-vue-status-not-installed", "vue-sample"),
             ("fw-vue-status-untrusted", "vue-sample"),
             ("fw-settings-frameworks", "vue-sample"),
+            ("fw-vue-completion", "vue-sample"),
+            ("fw-vue-diagnostics", "vue-sample"),
+            ("fw-vue-hover", "vue-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let (owner, mut visual) = analysis_test_window(root, cx);
@@ -3510,6 +3513,7 @@ mod tests {
                 [Step::ShowShell, Step::MainTree, Step::Frameworks(_)]
             ));
             visual.update(|window, cx| {
+                window.activate_window();
                 owner.update(cx, |view, cx| {
                     view.prepare_frameworks_scene_driver();
                     assert!(!view.frameworks_scene_ready(kind));
