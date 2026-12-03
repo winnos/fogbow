@@ -187,6 +187,7 @@ struct FailureOwner {
 #[derive(Default)]
 pub struct TestRuns {
     pub tree: TestTree,
+    pub projects: Vec<String>,
     pub last: Option<LastRun>,
     pub running: bool,
     pub error: Option<String>,
@@ -373,6 +374,13 @@ impl TestRuns {
     pub fn begin(&mut self, run: LastRun) -> u64 {
         self.stop();
         self.epoch += 1;
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|last| last.package_dir != run.package_dir)
+        {
+            self.projects.clear();
+        }
         self.last = Some(run);
         self.running = true;
         self.error = None;
@@ -430,10 +438,22 @@ impl TestRuns {
         };
         match event {
             TestEvent::Started { file, names } if !names.is_empty() => {
-                self.record_failure(file, names, false, &owner);
+                let failed = runner == RunnerKind::Playwright
+                    && self
+                        .tree
+                        .file(file)
+                        .is_some_and(|file| has_failed_node(&file.children, names));
+                self.record_failure(file, names, failed, &owner);
             }
             TestEvent::Finished { file, test } if !test.names.is_empty() => {
-                self.record_failure(file, &test.names, test.status == Status::Failed, &owner);
+                let failed = if runner == RunnerKind::Playwright {
+                    self.tree
+                        .file(file)
+                        .is_some_and(|file| has_failed_node(&file.children, &test.names))
+                } else {
+                    test.status == Status::Failed
+                };
+                self.record_failure(file, &test.names, failed, &owner);
             }
             TestEvent::FileFinished { file, failed, .. } => {
                 self.record_failure(file, &[], *failed, &owner);
@@ -591,6 +611,10 @@ impl TestRuns {
                 file, names, text, ..
             } => self.append_node_output(file, names, text),
             TestEvent::Coverage(_) => false,
+            TestEvent::Projects(names) => {
+                self.projects.clone_from(names);
+                false
+            }
             _ => {
                 if let TestEvent::Started { file, names } = event
                     && let Some(node) = output_node_mut(&mut self.tree, file, names)
@@ -1062,6 +1086,22 @@ mod tests {
     const FILE: &str = "/project/math.test.js";
     const SOURCE: &str = "describe('math', () => {\n  it('adds', () => {});\n  describe('nested', () => {\n    it('subtracts', () => {});\n  });\n});";
 
+    #[test]
+    fn project_names_are_recorded_for_the_current_package_and_epoch() {
+        let mut state = TestRuns::default();
+        let epoch = begin(&mut state);
+        assert!(state.apply(epoch, &TestEvent::Projects(names(&["chrome", "webkit"]))));
+        assert_eq!(state.projects, ["chrome", "webkit"]);
+        let next = state.begin(LastRun {
+            package_dir: "/other".into(),
+            scope: Scope::All,
+        });
+        assert!(!state.apply(epoch, &TestEvent::Projects(names(&["stale"]))));
+        assert!(state.projects.is_empty());
+        assert!(state.apply(next, &TestEvent::Projects(names(&["node"]))));
+        assert_eq!(state.projects, ["node"]);
+    }
+
     fn names(chain: &[&str]) -> Vec<String> {
         chain.iter().map(|name| (*name).to_owned()).collect()
     }
@@ -1148,6 +1188,7 @@ mod tests {
             &TestEvent::Finished {
                 file: file.into(),
                 test: TestReport {
+                    projects: Vec::new(),
                     names: names(&["math", "adds"]),
                     status: Status::Passed,
                     line: None,
@@ -1280,6 +1321,7 @@ mod tests {
         let mut state = listed(SOURCE);
         let epoch = begin(&mut state);
         let mut test = TestReport {
+            projects: Vec::new(),
             names: names(&["math", "adds"]),
             status: Status::Passed,
             line: None,
@@ -1369,6 +1411,7 @@ mod tests {
             &TestEvent::Finished {
                 file: FILE.into(),
                 test: TestReport {
+                    projects: Vec::new(),
                     names: names(&["math", "adds"]),
                     status: Status::Failed,
                     line: None,
@@ -1715,6 +1758,7 @@ mod tests {
         let finished = TestEvent::Finished {
             file: FILE.into(),
             test: TestReport {
+                projects: Vec::new(),
                 names: adds,
                 status: Status::Failed,
                 line: None,

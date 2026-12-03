@@ -82,6 +82,12 @@ pub enum Scope {
     Failed(Vec<(PathBuf, Vec<String>)>),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunnerOptions {
+    pub headed: bool,
+    pub projects: Vec<String>,
+}
+
 /// Build the runner's anchored name pattern for the supplied chains.
 pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
     let joiner = match kind {
@@ -185,7 +191,14 @@ pub fn arguments(
         .map(|invocation| {
             let list = (kind == RunnerKind::Playwright && invocation.file.is_some())
                 .then(|| output.with_extension("test-list"));
-            invocation.arguments(kind, reporter, output, list.as_deref(), coverage)
+            invocation.arguments(
+                kind,
+                reporter,
+                output,
+                list.as_deref(),
+                coverage,
+                &RunnerOptions::default(),
+            )
         })
         .collect()
 }
@@ -198,9 +211,10 @@ impl Invocation {
         output: &Path,
         test_list: Option<&Path>,
         coverage: Option<&Path>,
+        options: &RunnerOptions,
     ) -> Vec<OsString> {
         if kind == RunnerKind::Playwright {
-            let mut args = playwright_arguments(reporter);
+            let mut args = playwright_arguments(reporter, options);
             if let Some(list) = test_list {
                 args.push(path_option("--test-list=", list));
             } else if let Some(file) = self
@@ -330,8 +344,18 @@ fn karma_arguments(reporter: &Path) -> Vec<OsString> {
     ]
 }
 
-pub(crate) fn playwright_arguments(reporter: &Path) -> Vec<OsString> {
-    vec!["test".into(), path_option("--reporter=", reporter)]
+pub(crate) fn playwright_arguments(reporter: &Path, options: &RunnerOptions) -> Vec<OsString> {
+    let mut args = vec!["test".into(), path_option("--reporter=", reporter)];
+    if options.headed {
+        args.push("--headed".into());
+    }
+    args.extend(
+        options
+            .projects
+            .iter()
+            .map(|project| format!("--project={project}").into()),
+    );
+    args
 }
 
 #[derive(Clone, Copy)]

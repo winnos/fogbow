@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
@@ -27,6 +30,106 @@ pub struct TestReport {
     pub line: Option<u32>,
     pub duration_ms: Option<u64>,
     pub failures: Vec<Failure>,
+    pub projects: Vec<ProjectOutcome>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectOutcome {
+    pub name: String,
+    pub status: Status,
+    pub duration_ms: Option<u64>,
+    pub failures: Vec<Failure>,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub name: String,
+    pub content_type: String,
+    pub path: PathBuf,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ProjectFields {
+    project: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+}
+
+impl ProjectFields {
+    pub(crate) fn outcomes(
+        self,
+        status: Status,
+        duration_ms: Option<u64>,
+        failures: &[Failure],
+    ) -> Vec<ProjectOutcome> {
+        let Some(name) = self.project else {
+            return Vec::new();
+        };
+        let prefix = format!("[{name}] ");
+        let failures = failures
+            .iter()
+            .cloned()
+            .map(|mut failure| {
+                if let Some(message) = failure.message.strip_prefix(&prefix) {
+                    failure.message = message.to_owned();
+                }
+                failure
+            })
+            .collect();
+        vec![ProjectOutcome {
+            name,
+            status,
+            duration_ms,
+            failures,
+            attachments: self.attachments,
+        }]
+    }
+}
+
+pub(crate) fn merge_projects(target: &mut Vec<ProjectOutcome>, incoming: &[ProjectOutcome]) {
+    for outcome in incoming {
+        if let Some(previous) = target
+            .iter_mut()
+            .find(|previous| previous.name == outcome.name)
+        {
+            previous.clone_from(outcome);
+        } else {
+            target.push(outcome.clone());
+        }
+    }
+}
+
+pub(crate) fn summarize_projects(
+    projects: &[ProjectOutcome],
+) -> (Status, Option<u64>, Vec<Failure>) {
+    let status = [
+        Status::Failed,
+        Status::Running,
+        Status::Passed,
+        Status::Skipped,
+        Status::Todo,
+    ]
+    .into_iter()
+    .find(|status| projects.iter().any(|project| project.status == *status))
+    .unwrap_or(Status::Unknown);
+    let duration = projects
+        .iter()
+        .filter_map(|project| project.duration_ms)
+        .reduce(u64::saturating_add);
+    let failures = projects
+        .iter()
+        .flat_map(|project| {
+            project.failures.iter().cloned().map(|mut failure| {
+                if !project.name.is_empty() {
+                    failure.message = format!("[{}] {}", project.name, failure.message);
+                }
+                failure
+            })
+        })
+        .collect();
+    (status, duration, failures)
 }
 
 #[derive(Deserialize)]
@@ -58,6 +161,8 @@ struct RawTest {
     duration: Option<f64>,
     #[serde(default)]
     failure_messages: Vec<String>,
+    #[serde(flatten)]
+    project: ProjectFields,
 }
 
 #[derive(Deserialize)]
@@ -81,11 +186,22 @@ pub fn parse_report(json: &[u8]) -> Result<Report, String> {
 
 impl RawFile {
     fn into_report(self) -> FileReport {
-        let tests = self
-            .assertion_results
-            .into_iter()
-            .map(|test| test.into_report(&self.name))
-            .collect();
+        let mut tests: Vec<TestReport> = Vec::new();
+        let mut project_tests = HashMap::<Vec<String>, usize>::new();
+        for raw in self.assertion_results {
+            let test = raw.into_report(&self.name);
+            if !test.projects.is_empty() {
+                if let Some(&index) = project_tests.get(&test.names) {
+                    let existing = &mut tests[index];
+                    merge_projects(&mut existing.projects, &test.projects);
+                    (existing.status, existing.duration_ms, existing.failures) =
+                        summarize_projects(&existing.projects);
+                    continue;
+                }
+                project_tests.insert(test.names.clone(), tests.len());
+            }
+            tests.push(test);
+        }
         FileReport {
             path: self.name,
             failed: self.status == "failed",
@@ -103,16 +219,21 @@ impl RawTest {
             .location
             .and_then(|location| location.line)
             .filter(|line| *line > 0);
+        let status = parse_status(&self.status);
+        let duration_ms = duration_ms(self.duration);
+        let failures: Vec<_> = self
+            .failure_messages
+            .iter()
+            .map(|text| parse_failure(file, line, text))
+            .collect();
+        let projects = self.project.outcomes(status, duration_ms, &failures);
         TestReport {
             names,
-            status: parse_status(&self.status),
+            status,
             line,
-            duration_ms: duration_ms(self.duration),
-            failures: self
-                .failure_messages
-                .iter()
-                .map(|text| parse_failure(file, line, text))
-                .collect(),
+            duration_ms,
+            failures,
+            projects,
         }
     }
 }

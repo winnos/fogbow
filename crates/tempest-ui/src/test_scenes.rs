@@ -167,6 +167,7 @@ impl Foundation {
                         &TestEvent::Finished {
                             file: path.clone(),
                             test: TestReport {
+                                projects: Vec::new(),
                                 names: vec![name.into()],
                                 status,
                                 line: None,
@@ -315,6 +316,7 @@ impl Foundation {
                     &TestEvent::Finished {
                         file: file.clone(),
                         test: TestReport {
+                            projects: Vec::new(),
                             names: vec!["pricing".into(), name.into()],
                             status,
                             line: None,

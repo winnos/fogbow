@@ -255,6 +255,9 @@ impl Foundation {
             .ok_or("Open a project to run tests")?;
         let trust_dir = trust.store().directory().to_owned();
         self.stop_tests(cx);
+        if self.tests.last_runner != Some(kind) {
+            self.tests.state.projects.clear();
+        }
         let epoch = self.tests.state.begin(request.clone());
         self.tests.last_runner = Some(kind);
         self.tests_panel.open_on_render = true;
@@ -308,6 +311,7 @@ impl Foundation {
                     runner: Some(kind),
                     scope: request.scope,
                     coverage: false,
+                    options: Default::default(),
                     invocation_events: kind == RunnerKind::Jest,
                     path_env: &resolution.path,
                 };

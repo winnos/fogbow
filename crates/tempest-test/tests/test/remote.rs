@@ -76,6 +76,7 @@ impl Fixture {
             scope,
             runner: Some(self.runner),
             coverage: false,
+            options: Default::default(),
             invocation_events: false,
             path_env: OsStr::new("/nonexistent-tempest-node-path"),
         }

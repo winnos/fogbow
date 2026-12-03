@@ -9,6 +9,50 @@ const MARKER: &str = "@@tempest:1234@@";
 const START: &str = r#"{"event":"start","file":"/p/test.js","names":["math","test"]}"#;
 
 #[test]
+fn a_projects_record_becomes_a_projects_event() {
+    let names = vec!["chromium".into(), "webkit".into()];
+    let line = record(&json!({"event": "projects", "names": names}).to_string());
+    assert_eq!(
+        StreamSplitter::new(MARKER).push(&line),
+        [TestEvent::Projects(names)]
+    );
+}
+
+#[test]
+fn a_result_record_carries_its_project_duration_and_attachments() {
+    let line = record(&json!({
+        "event": "result", "file": "/p/test.js", "names": ["logs in"], "line": 4,
+        "project": "chromium", "status": "failed", "duration": 19,
+        "messages": ["[chromium] expected URL\n    at /p/test.js:5:18"],
+        "attachments": [{"name": "trace", "contentType": "application/zip", "path": "/p/trace.zip"}],
+    }).to_string());
+    let events = StreamSplitter::new(MARKER).push(&line);
+    let [TestEvent::Finished { test, .. }] = events.as_slice() else {
+        panic!("expected a result: {events:?}");
+    };
+    let [project] = test.projects.as_slice() else {
+        panic!("expected a project result: {test:?}");
+    };
+    assert_eq!(project.name, "chromium");
+    assert_eq!(project.status, Status::Failed);
+    assert_eq!(project.duration_ms, Some(19));
+    assert_eq!(project.failures[0].message, "expected URL");
+    assert_eq!(
+        project.failures[0].stack[0].location.as_ref().unwrap().line,
+        5
+    );
+    assert_eq!(
+        project.attachments,
+        [tempest_test::Attachment {
+            name: "trace".into(),
+            content_type: "application/zip".into(),
+            path: "/p/trace.zip".into(),
+        }]
+    );
+    assert_eq!(test.failures[0].message, "[chromium] expected URL");
+}
+
+#[test]
 fn cypress_reporter_appends_each_spec_without_reading_earlier_results() {
     use std::{env, ffi::OsStr, fs, process::Command};
 
@@ -138,6 +182,7 @@ fn result_records_carry_status_line_and_failures() {
         [TestEvent::Finished {
             file: "/p/test.js".into(),
             test: TestReport {
+                projects: Vec::new(),
                 names: vec!["math".into(), "test".into()],
                 status: Status::Failed,
                 line: Some(4),

@@ -1,9 +1,12 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
-use crate::{Coverage, Report, TestReport};
+use crate::{
+    Coverage, ProjectOutcome, Report, TestReport,
+    report::{merge_projects, summarize_projects},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -67,6 +70,7 @@ pub struct TreeNode {
     pub line: Option<u32>,
     pub duration_ms: Option<u64>,
     pub failures: Vec<Failure>,
+    pub projects: Vec<ProjectOutcome>,
     pub output: Vec<String>,
     pub children: Vec<TreeNode>,
 }
@@ -85,10 +89,12 @@ pub struct FileNode {
 pub struct TestTree {
     pub files: Vec<FileNode>,
     pub complete: bool,
+    project_results_in_run: HashMap<PathBuf, HashSet<Vec<String>>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TestEvent {
+    Projects(Vec<String>),
     Started {
         file: PathBuf,
         names: Vec<String>,
@@ -140,17 +146,32 @@ impl TestTree {
     pub fn apply(&mut self, event: &TestEvent) {
         match event {
             TestEvent::Started { file, names } => {
+                let has_project_result = self
+                    .project_results_in_run
+                    .get(file)
+                    .is_some_and(|results| results.contains(names));
                 let file = self.file_mut(file);
                 if let Some(node) = ensure_chain(&mut file.children, names) {
-                    node.status = Status::Running;
-                    node.duration_ms = None;
+                    if !has_project_result {
+                        node.projects.clear();
+                        node.status = Status::Running;
+                        node.duration_ms = None;
+                    } else if node.status != Status::Failed {
+                        node.status = Status::Running;
+                    }
                     node.output.clear();
                 }
                 file.derive_status();
             }
             TestEvent::Finished { file, test } => {
+                let merge = !test.projects.is_empty()
+                    && !self
+                        .project_results_in_run
+                        .entry(file.clone())
+                        .or_default()
+                        .insert(test.names.clone());
                 let file = self.file_mut(file);
-                apply_test(&mut file.children, test);
+                apply_test(&mut file.children, test, merge);
                 file.derive_status();
             }
             TestEvent::TestOutput {
@@ -172,10 +193,12 @@ impl TestTree {
             }
             TestEvent::Output { .. }
             | TestEvent::Coverage(_)
+            | TestEvent::Projects(_)
             | TestEvent::InvocationStarted { .. }
             | TestEvent::InvocationEnded => {}
             TestEvent::Completed { report, .. } => {
                 self.complete = report.is_some();
+                self.project_results_in_run.clear();
                 if let Some(report) = report {
                     if report.all_files {
                         let reported: HashSet<_> =
@@ -195,12 +218,12 @@ impl TestTree {
                         file.message.clone_from(&entry.message);
                         if report.partial {
                             for test in &entry.tests {
-                                apply_test(&mut file.children, test);
+                                apply_test(&mut file.children, test, false);
                             }
                         } else {
                             let mut children = Vec::new();
                             for test in &entry.tests {
-                                apply_test(&mut children, test);
+                                apply_test(&mut children, test, false);
                             }
                             restore_listing(&mut children, &mut file.children);
                             file.children = children;
@@ -265,6 +288,7 @@ impl TreeNode {
             line: None,
             duration_ms: None,
             failures: Vec::new(),
+            projects: Vec::new(),
             output: Vec::new(),
             children: Vec::new(),
         }
@@ -339,13 +363,23 @@ fn ensure_chain<'a>(siblings: &'a mut Vec<TreeNode>, names: &[String]) -> Option
     }
 }
 
-fn apply_test(children: &mut Vec<TreeNode>, test: &TestReport) {
+fn apply_test(children: &mut Vec<TreeNode>, test: &TestReport, merge: bool) {
     if let Some(node) = ensure_chain(children, &test.names) {
-        node.status = test.status;
-        node.failures.clone_from(&test.failures);
         node.line = node.line.or(test.line);
-        if test.duration_ms.is_some() {
-            node.duration_ms = test.duration_ms;
+        if test.projects.is_empty() {
+            node.status = test.status;
+            node.failures.clone_from(&test.failures);
+            if test.duration_ms.is_some() {
+                node.duration_ms = test.duration_ms;
+            }
+            node.projects.clear();
+        } else {
+            if merge {
+                merge_projects(&mut node.projects, &test.projects);
+            } else {
+                node.projects.clone_from(&test.projects);
+            }
+            (node.status, node.duration_ms, node.failures) = summarize_projects(&node.projects);
         }
     }
 }
@@ -368,7 +402,7 @@ fn restore_listing(nodes: &mut [TreeNode], old: &mut [TreeNode]) {
 fn clear_running(nodes: &mut [TreeNode]) {
     for node in nodes {
         if node.status == Status::Running {
-            node.status = Status::Unknown;
+            node.status = summarize_projects(&node.projects).0;
         }
         clear_running(&mut node.children);
     }
@@ -379,6 +413,7 @@ fn reset_results(nodes: &mut [TreeNode]) {
         node.status = Status::Unknown;
         node.duration_ms = None;
         node.failures.clear();
+        node.projects.clear();
         node.output.clear();
         reset_results(&mut node.children);
     }

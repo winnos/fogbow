@@ -105,6 +105,7 @@ fn status_icons_follow_started_and_finished_events(cx: &mut TestAppContext) {
             Ok(TestEvent::Finished {
                 file,
                 test: TestReport {
+                    projects: Vec::new(),
                     names: vec!["example".into()],
                     status: Status::Passed,
                     line: None,
@@ -354,6 +355,7 @@ fn rerun_failed_sends_the_failed_leaves(cx: &mut TestAppContext) {
             Ok(TestEvent::Finished {
                 file: file.clone(),
                 test: TestReport {
+                    projects: Vec::new(),
                     names: names.clone(),
                     status: Status::Failed,
                     line: None,
@@ -436,6 +438,7 @@ fn failed_test(file: std::path::PathBuf, name: &str) -> TestEvent {
     TestEvent::Finished {
         file,
         test: TestReport {
+            projects: Vec::new(),
             names: vec![name.into()],
             status: Status::Failed,
             line: None,

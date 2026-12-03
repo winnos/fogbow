@@ -1203,6 +1203,7 @@ impl crate::foundation::Foundation {
                         line: None,
                         duration_ms: Some((batch + index) as u64),
                         failures: Vec::new(),
+                        projects: Vec::new(),
                     },
                 }
             };
