@@ -93,6 +93,7 @@ impl Foundation {
         self.dock.showing(ToolWindowId::Structure)
             || self.breadcrumbs_visible()
             || self.navigation_bar_needs_outline()
+            || self.code_vision_needs_outline()
     }
 
     fn outline_generation(&self) -> Option<Generation> {

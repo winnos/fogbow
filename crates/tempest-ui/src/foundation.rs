@@ -237,6 +237,7 @@ pub struct Foundation {
     pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
     pub(crate) json: crate::json::Host,
     pub(crate) outline: crate::outline::Host,
+    pub(crate) code_vision: crate::code_vision::Host,
     pub(crate) breadcrumbs: crate::breadcrumbs::Breadcrumbs,
     pub(crate) structure: crate::structure_window::StructureWindow,
     pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
@@ -487,6 +488,7 @@ impl Foundation {
             breakpoint_popover: None,
             json: Default::default(),
             outline: Default::default(),
+            code_vision: Default::default(),
             breadcrumbs: Default::default(),
             structure: crate::structure_window::StructureWindow::new(cx),
             call_hierarchy: Default::default(),
@@ -992,6 +994,16 @@ impl Foundation {
         .detach();
         self.project = Some(project);
         self.refresh_project_scratches(cx);
+        self.reset_code_vision();
+        cx.subscribe(
+            self.project.as_ref().unwrap(),
+            |this, project, _: &crate::tree::ProjectFilesChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.invalidate_code_vision(cx);
+                }
+            },
+        )
+        .detach();
         cx.notify();
     }
 
@@ -2144,6 +2156,7 @@ impl Render for Foundation {
         self.sync_bookmarks_window(cx);
         self.sync_todo_window(cx);
         self.sync_navigation_bar(window, cx);
+        self.sync_code_vision();
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
         self.sync_code_style(cx);

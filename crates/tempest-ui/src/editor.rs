@@ -2198,6 +2198,15 @@ impl Element for EditorElement {
                         .zip(rows.last().map(|row| row.index)),
                     cx,
                 );
+                if self.primary {
+                    this.code_vision_viewport(
+                        self.document,
+                        self.pane,
+                        self.viewport.borrow().visible.clone(),
+                        &lens_rows,
+                        cx,
+                    );
+                }
             });
         }
         #[cfg(test)]
@@ -2908,6 +2917,9 @@ impl Element for EditorElement {
                         ));
                     }
                 }
+                self.paint_code_vision(
+                    layout, bounds, text_left, scroll_x, scroll_y, a, window, cx,
+                );
                 sticky::paint(
                     layout,
                     bounds,
@@ -5205,3 +5217,46 @@ impl Foundation {
 #[cfg(test)]
 #[path = "lens_gutter_tests.rs"]
 mod lens_gutter_tests;
+
+pub(crate) fn code_vision_cell(a: &ThemeAdapter, window: &Window) -> f32 {
+    shape("0".into(), color(a.theme.color.text_primary), a, window)
+        .width()
+        .into()
+}
+
+impl EditorElement {
+    #[allow(clippy::too_many_arguments)]
+    fn paint_code_vision(
+        &self,
+        layout: &Layout,
+        bounds: Bounds<Pixels>,
+        text_left: Pixels,
+        scroll_x: f32,
+        scroll_y: f32,
+        a: &ThemeAdapter,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if layout.lens_rows.is_empty() {
+            return;
+        }
+        let paint = crate::code_vision::Paint {
+            document: self.document,
+            buffer: &self.buffer,
+            preview: self.usages.preview.as_ref(),
+            rows: &layout.lens_rows,
+            content: Bounds::new(
+                point(text_left, bounds.origin.y + length(layout.top)),
+                size(
+                    bounds.right() - text_left,
+                    bounds.size.height - length(layout.top),
+                ),
+            ),
+            scroll_x,
+            scroll_y,
+            line_height: layout.line_height,
+            tab_width: self.tab_width,
+        };
+        paint.draw(&self.owner, a, window, cx);
+    }
+}

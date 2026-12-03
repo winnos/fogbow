@@ -132,6 +132,9 @@
     "find-window.drain.ms": 32
     ,
     "todo.debounce.ms": 300
+    ,
+    "code-vision.delay.ms": 1000,
+    "code-vision.scroll-delay.ms": 400
   },
   "metric": {
     "completion.width.min": 280,

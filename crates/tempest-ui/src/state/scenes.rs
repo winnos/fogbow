@@ -4192,6 +4192,26 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::ScratchesTree),
         ],
     },
+    Scene {
+        name: "code-vision",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::CodeVision),
+        ],
+    },
+    Scene {
+        name: "code-vision-soft-wrap",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::CodeVisionSoftWrap),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -5094,6 +5114,8 @@ pub enum NavWorkbenchScene {
     ScratchLanguagePickerTelex,
     ScratchEditor,
     ScratchesTree,
+    CodeVision,
+    CodeVisionSoftWrap,
 }
 
 #[cfg(test)]

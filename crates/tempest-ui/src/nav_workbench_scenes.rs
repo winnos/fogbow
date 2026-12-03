@@ -21,6 +21,7 @@ const TODO_SCENE_PATTERN: &str = r"\bNOTE\b";
 const SCRATCH_MARK: &str = "tiếng";
 const SCRATCH_SOURCE: &str = "const count: number = \"three\";\n\nconst doubled = [1, 2, 3].ma";
 const SCRATCHES_TREE_FILES: usize = 2;
+const VISION_FILE: &str = "src/nav-workbench/vision.ts";
 
 impl Foundation {
     pub fn arrange_nav_workbench_scene(
@@ -76,6 +77,9 @@ impl Foundation {
             }
             NavWorkbenchScene::ScratchEditor => self.arrange_scratch_editor_scene(window, cx),
             NavWorkbenchScene::ScratchesTree => self.arrange_scratches_tree_scene(window, cx),
+            NavWorkbenchScene::CodeVision | NavWorkbenchScene::CodeVisionSoftWrap => {
+                self.arrange_code_vision_scene(kind, window, cx);
+            }
         }
     }
 
@@ -172,6 +176,25 @@ impl Foundation {
                 self.scratch_create.is_none()
                     && self.documents_ready()
                     && self.scratches_tree_documents() == SCRATCHES_TREE_FILES
+            }
+            NavWorkbenchScene::CodeVision | NavWorkbenchScene::CodeVisionSoftWrap => {
+                self.documents_ready()
+                    && self.active_syntax_ready()
+                    && self.language_server_settled()
+                    && self.vision_scene_document().is_some_and(|doc| {
+                        (kind != NavWorkbenchScene::CodeVisionSoftWrap
+                            || doc.viewport.borrow().wrap.as_ref().is_some_and(|wrap| {
+                                wrap.display_rows()
+                                    > doc
+                                        .folds
+                                        .map()
+                                        .display_rows(doc.buffer.as_ref().unwrap().line_count())
+                            }))
+                            && self.code_vision_label(doc.id, 0).is_some_and(|label| {
+                                label.contains("usage") && label.contains("implementation")
+                            })
+                    })
+                    && self.code_vision_settled()
             }
         }
     }
@@ -624,5 +647,38 @@ impl Foundation {
                 || self
                     .input_composition()
                     .is_some_and(|mark| mark.text == "tiếng"))
+    }
+}
+
+impl Foundation {
+    fn vision_scene_document(&self) -> Option<&Document> {
+        let path = self.project_root.as_ref()?.join(VISION_FILE);
+        self.documents
+            .active()
+            .filter(|doc| doc.matches_file_path(&path))
+    }
+
+    fn arrange_code_vision_scene(
+        &mut self,
+        kind: NavWorkbenchScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.vision_scene_document() else {
+            if let Some(root) = &self.project_root {
+                self.open_document(root.join(VISION_FILE), cx);
+            }
+            return;
+        };
+        if doc.buffer.is_none() {
+            return;
+        }
+        if kind == NavWorkbenchScene::CodeVisionSoftWrap
+            && !crate::soft_wrap::enabled(&self.settings, doc, doc.views.live)
+        {
+            self.toggle_soft_wrap(cx);
+        }
+        self.focus_editor(window, cx);
+        self.hold_scene_caret(cx);
     }
 }

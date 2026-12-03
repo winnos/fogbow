@@ -2094,3 +2094,12 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 |---|---|---|---|
 | `scratches-tree` | Squall Dark | The expanded Scratches branch follows the project rows, with an indented file row for each scratch. | pending-manager |
 | `scratches-tree` | Squall Light | The expanded Scratches branch follows the project rows, with an indented file row for each scratch. | pending-manager |
+
+### Code vision
+
+| Scene | Theme | Review |
+|---|---|---|
+| `code-vision` | Squall Dark | pending-manager |
+| `code-vision` | Squall Light | pending-manager |
+| `code-vision-soft-wrap` | Squall Dark | pending-manager |
+| `code-vision-soft-wrap` | Squall Light | pending-manager |

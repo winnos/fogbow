@@ -283,6 +283,8 @@ tokens!(Motion {
     inlay_hint_scroll_delay_ms: f32 => "inlay-hint.scroll-delay.ms",
     syntax_error_delay_ms: f32 => "syntax-error.delay.ms",
     todo_debounce_ms: f32 => "todo.debounce.ms",
+    code_vision_delay_ms: f32 => "code-vision.delay.ms",
+    code_vision_scroll_delay_ms: f32 => "code-vision.scroll-delay.ms",
 });
 
 tokens!(Metric {

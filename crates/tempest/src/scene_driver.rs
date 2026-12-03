@@ -45,6 +45,9 @@ pub fn start(
         view.update(cx, |view, _| view.prepare_web_scene_driver());
     }
     let nav_workbench_scene = nav_workbench_kind(scene);
+    if !nav_workbench_code_vision(nav_workbench_scene) {
+        view.update(cx, |view, _| view.disable_code_vision_for_driver());
+    }
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -1546,6 +1549,7 @@ fn nav_workbench_trusted(kind: Option<tempest_ui::state::scenes::NavWorkbenchSce
         Some(NavigationBar | NavigationBarDropdown | NavigationBarFilterTelex)
             | Some(NavigationBarFocused)
             | Some(ScratchEditor)
+            | Some(CodeVision | CodeVisionSoftWrap)
     )
 }
 
@@ -3918,5 +3922,32 @@ mod tests {
         );
         assert_eq!(nav_workbench_kind(scene), Some(ScratchesTree));
         assert!(!nav_workbench_trusted(Some(ScratchesTree)));
+    }
+}
+
+fn nav_workbench_code_vision(kind: Option<tempest_ui::state::scenes::NavWorkbenchScene>) -> bool {
+    use tempest_ui::state::scenes::NavWorkbenchScene::{CodeVision, CodeVisionSoftWrap};
+    matches!(kind, Some(CodeVision | CodeVisionSoftWrap))
+}
+
+#[test]
+fn nav_workbench_scenes_code_vision_uses_the_tree_and_trusted_server() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind) in [
+        ("code-vision", NavWorkbenchScene::CodeVision),
+        (
+            "code-vision-soft-wrap",
+            NavWorkbenchScene::CodeVisionSoftWrap,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(scene.tree_required);
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+        assert!(nav_workbench_code_vision(Some(kind)));
+        assert!(nav_workbench_trusted(Some(kind)));
     }
 }

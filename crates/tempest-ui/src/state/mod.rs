@@ -250,3 +250,5 @@ pub(crate) mod bookmarks_window;
 pub(crate) mod navigation_bar;
 pub mod scratch;
 pub(crate) mod todo;
+
+pub(crate) mod code_vision;

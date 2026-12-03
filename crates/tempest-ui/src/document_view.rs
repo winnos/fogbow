@@ -533,6 +533,7 @@ impl Foundation {
                             this.todo_document_saved(key.path(), &bookmark_buffer, cx);
                         }
                         this.save_bookmarks(id, clean, &bookmark_buffer, bookmark_positions);
+                        this.invalidate_code_vision(cx);
                         if clean && !pipeline_write {
                             this.clear_save_actions_report(id);
                         }

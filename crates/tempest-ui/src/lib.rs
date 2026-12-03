@@ -598,3 +598,7 @@ mod navigation_bar_tests;
 mod scratch;
 #[cfg(test)]
 mod scratch_tests;
+
+mod code_vision;
+#[cfg(test)]
+mod code_vision_tests;

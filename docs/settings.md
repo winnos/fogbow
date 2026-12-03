@@ -96,6 +96,7 @@ use their defaults. For example:
 | `emmet.jsx` | `true` | Expand Emmet abbreviations with Tab in JSX and TSX. |
 | `todo.patterns` | `[]` | Array of additional comment regexes. Each entry has a nonempty `pattern` string and a `caseSensitive` boolean. |
 | `navigationBar.enabled` | `false` | Boolean. Show project, folders, file and symbols above the editor area. **View → Navigation Bar** updates this setting. |
+| `editor.codeVision.enabled` | `true` | Show usage and implementation counts above JavaScript and TypeScript declarations. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

@@ -193,6 +193,7 @@ settings_schema! {
     emmet_jsx: bool, "emmet.jsx", Boolean, true, None, "Expand Emmet abbreviations with Tab in JSX and TSX.";
     todo_patterns: Vec<TodoPattern>, "todo.patterns", TodoPatterns, Vec::new(), None, "Additional regular expressions to match in comments alongside TODO and FIXME.";
     navigation_bar_enabled: bool, "navigationBar.enabled", Boolean, false, None, "Show the Navigation Bar above the editor area.";
+    code_vision_enabled: bool, "editor.codeVision.enabled", Boolean, true, None, "Show usage and implementation counts above JavaScript and TypeScript declarations.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -454,6 +455,7 @@ mod tests {
             "emmet.jsx",
             "todo.patterns",
             "navigationBar.enabled",
+            "editor.codeVision.enabled",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
