@@ -195,6 +195,36 @@ fn a_conflicted_file_opens_three_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn lens_rows_at_the_top_align_merge_sides_with_the_result_text(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, two_conflicts(60), true);
+    let line = 8;
+    h.update(|view, cx| {
+        let pane = view.documents.groups.focused();
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.set_view_lens_lines(pane, vec![line]);
+        cx.notify();
+    });
+    h.paint();
+    let (height, padding) = h.owner.read_with(&h.visual, |_, cx| {
+        let scales = &cx.global::<ThemeAdapter>().scales;
+        (scales.typography.code_md.line, scales.space.step_1)
+    });
+    h.update(|view, cx| view.scroll_editor(0., (line as f32 + 0.25) * height, cx));
+    h.paint();
+    for (side, row) in [
+        ("merge-ours", "merge-ours-row-9"),
+        ("merge-theirs", "merge-theirs-row-8"),
+    ] {
+        let pane = h.visual.debug_bounds(side).unwrap();
+        let text = h.visual.debug_bounds(row).unwrap();
+        assert_eq!(text.top() - pane.top(), length(padding + 0.75 * height));
+    }
+}
+
+#[gpui::test]
 fn accept_left_right_and_both_edit_the_result(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, two_conflicts(16), true);
     h.click("merge-accept-left-0");

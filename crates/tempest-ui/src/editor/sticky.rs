@@ -85,15 +85,26 @@ impl View<'_> {
         );
         let byte_at_row = |display| {
             self.wrap.map_or_else(
-                || buffer.line_to_byte(self.folds.to_buffer(display)),
-                |map| map.row_at(buffer, display).bytes.start,
+                || {
+                    self.folds
+                        .text_line(display)
+                        .map(|line| buffer.line_to_byte(line))
+                },
+                |map| {
+                    let slice = map.row_at(buffer, display);
+                    (!slice.lens).then_some(slice.bytes.start)
+                },
             )
         };
         let mut scopes = |display| {
             if display >= row_count {
                 return Vec::new();
             }
-            tempest_syntax::sticky::scopes_at(tree, language.id, byte_at_row(display))
+            // Keep the enclosing scopes when the probe crosses the blank row
+            // above a declaration. Header positions still refer to text rows.
+            let byte = byte_at_row(display).or_else(|| byte_at_row(display + 1));
+            let Some(byte) = byte else { return Vec::new() };
+            tempest_syntax::sticky::scopes_at(tree, language.id, byte)
                 .into_iter()
                 .filter_map(|scope| {
                     let header = buffer.byte_to_line(scope.header);
@@ -111,7 +122,7 @@ impl View<'_> {
         };
         let headers = stack(&mut scopes, top, max)
             .into_iter()
-            .map(byte_at_row)
+            .filter_map(byte_at_row)
             .collect::<Vec<_>>();
         v.sticky.bytes.clone_from(&headers);
         headers

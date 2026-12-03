@@ -358,7 +358,7 @@ impl Foundation {
             return None;
         }
         let display = (y / line).floor() as usize;
-        let row = map.to_buffer(display);
+        let row = map.text_line(display)?;
         let has_change = !enabled_only
             && changes::row_change(
                 &doc.changes,

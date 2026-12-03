@@ -3039,6 +3039,7 @@ impl Element for EditorElement {
         let annotate_hitbox = layout.annotate_hitbox.clone();
         let click_cells = annotation_cells.clone();
         let lens_rows = std::mem::take(&mut layout.lens_rows);
+        let drag_lens_rows = lens_rows.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
                 && event.position.x < bounds.origin.x
@@ -3397,6 +3398,13 @@ impl Element for EditorElement {
                     let v = viewport.borrow();
                     let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
                     let index = (y.max(0.) / line_height).floor() as usize;
+                    if y >= 0.
+                        && drag_lens_rows
+                            .binary_search_by_key(&index, |&(display, _)| display)
+                            .is_ok()
+                    {
+                        return;
+                    }
                     let row = rows
                         .iter()
                         .min_by_key(|r| r.display.abs_diff(index))
@@ -5193,3 +5201,7 @@ impl Foundation {
         self.open_color_picker(range, anchor, editor, window, cx)
     }
 }
+
+#[cfg(test)]
+#[path = "lens_gutter_tests.rs"]
+mod lens_gutter_tests;

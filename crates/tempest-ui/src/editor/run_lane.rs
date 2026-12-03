@@ -126,7 +126,7 @@ impl Foundation {
                 bounds.origin.y + length(scales.space.step_1 + display as f32 * line - viewport.y);
             let strip = chevron_strip(bounds.origin.x + length(lanes.width), top, a);
             Some((
-                map.to_buffer(display),
+                map.text_line(display)?,
                 lane_bounds(bounds.origin.x, strip, &lanes),
             ))
         })();
