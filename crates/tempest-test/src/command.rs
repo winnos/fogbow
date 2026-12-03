@@ -46,7 +46,7 @@ pub fn debug_command(
     } else {
         args.push(file.into_os_string());
     }
-    if !chains.is_empty() && playwright_line.is_none() {
+    if !chains.is_empty() {
         let (flag, pattern) = match runner.kind {
             RunnerKind::Mocha => ("--grep", name_filter(runner.kind, chains)),
             RunnerKind::Playwright => ("-g", playwright_grep(chains)),

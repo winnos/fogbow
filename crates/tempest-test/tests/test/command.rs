@@ -771,7 +771,49 @@ test.describe('outer', () => {
             .ends_with(r"/auth \[draft\]\.spec\.ts:2"),
         "{args:?}"
     );
-    assert!(!args.iter().any(|arg| arg == "-g"), "{args:?}");
+    assert_eq!(args[2..4], ["-g", r"(^| )(group case)( @\S+)*$"]);
+}
+
+#[test]
+fn playwright_debug_uses_the_selected_parameter_title_at_a_shared_line() {
+    let (root, runner, file, _) = playwright_debug_fixture();
+    std::fs::write(
+        &file,
+        "for (const n of [1, 2]) test(`case ${n}`, () => {});\n",
+    )
+    .unwrap();
+    let (_, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        Some(1),
+        &[names(&["case 2"])],
+        &tempest_test::RunnerOptions::default(),
+    )
+    .unwrap();
+    assert!(args[1].to_str().unwrap().ends_with(":1"));
+    assert_eq!(args[2..4], ["-g", r"(^| )(case 2)( @\S+)*$"]);
+}
+
+#[test]
+fn playwright_debug_keeps_the_selected_title_when_the_line_is_stale() {
+    let (root, runner, file, _) = playwright_debug_fixture();
+    std::fs::write(
+        &file,
+        "test('replacement', () => {});\ntest('selected', () => {});\n",
+    )
+    .unwrap();
+    let (_, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        Some(1),
+        &[names(&["selected"])],
+        &tempest_test::RunnerOptions::default(),
+    )
+    .unwrap();
+    assert!(args[1].to_str().unwrap().ends_with(":1"));
+    assert_eq!(args[2..4], ["-g", r"(^| )(selected)( @\S+)*$"]);
 }
 
 #[test]

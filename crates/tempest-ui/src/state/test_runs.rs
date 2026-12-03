@@ -866,6 +866,23 @@ impl TestRuns {
         Some(chain)
     }
 
+    pub(crate) fn has_concrete_result_title(&self, row: &ResultRow) -> bool {
+        if !matches!(row.kind, RowKind::Test | RowKind::Project) {
+            return false;
+        }
+        let Some((&file, indices)) = row.indices.split_first() else {
+            return false;
+        };
+        let mut children = self.tree.files[file].children.as_slice();
+        let mut concrete = false;
+        for &index in indices {
+            let node = &children[index];
+            concrete = !node.dynamic;
+            children = &node.children;
+        }
+        concrete
+    }
+
     pub(crate) fn scope_for_result(&self, row: &ResultRow) -> Option<Scope> {
         let file = self.file_for(row)?;
         let mut chain = self.source_chain(row)?;

@@ -80,6 +80,14 @@ struct TestDebugKey {
     last: Option<(PathBuf, RunnerKind)>,
 }
 
+#[derive(Default)]
+struct DebugTestSelection {
+    chain: Vec<String>,
+    line: Option<u32>,
+    line_on_disk: Option<u32>,
+    title_from_result: bool,
+}
+
 pub(crate) enum MenuTarget {
     Gutter {
         document: DocumentId,
@@ -1138,8 +1146,12 @@ impl Foundation {
             let (file, line, project) = (file.to_owned(), row.line, row.project.clone());
             self.debug_test_with_project(
                 &file,
-                &chain,
-                line,
+                DebugTestSelection {
+                    chain,
+                    line,
+                    title_from_result: state.has_concrete_result_title(row),
+                    ..Default::default()
+                },
                 self.tests.last_runner,
                 project,
                 window,
@@ -1305,9 +1317,13 @@ impl Foundation {
                     let config_cache = config_cache.clone();
                     let result = executor
                         .spawn(async move {
-                            debug_test_target(&key, &[], None, None, None, &config_cache, |_, _| {
-                                RunnerOptions::default()
-                            })
+                            debug_test_target(
+                                &key,
+                                &DebugTestSelection::default(),
+                                None,
+                                &config_cache,
+                                |_, _| RunnerOptions::default(),
+                            )
                             .map(|_| ())
                         })
                         .await;
@@ -1371,14 +1387,24 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.debug_test_with_project(file, chain, line, kind, None, window, cx);
+        self.debug_test_with_project(
+            file,
+            DebugTestSelection {
+                chain: chain.to_vec(),
+                line,
+                ..Default::default()
+            },
+            kind,
+            None,
+            window,
+            cx,
+        );
     }
 
     fn debug_test_with_project(
         &mut self,
         file: &Path,
-        chain: &[String],
-        line: Option<u32>,
+        mut selection: DebugTestSelection,
         kind: Option<RunnerKind>,
         project: Option<String>,
         window: &mut Window,
@@ -1393,14 +1419,13 @@ impl Foundation {
         let ticket = self.debug.next_lookup_ticket();
         let lookup_key = key.clone();
         // The runner reads the file from disk, and debug does not save the editor buffer.
-        let line_on_disk = line.filter(|_| {
+        selection.line_on_disk = selection.line.filter(|_| {
             !self
                 .documents
                 .tabs
                 .iter()
                 .any(|doc| !doc.is_diff() && doc.dirty && doc.path.as_path() == file)
         });
-        let chain = chain.to_vec();
         let nodes = self.tests.state.listed_nodes(file);
         let config_cache = self.tests.config_cache.clone();
         let selected_package = self.tests.project_selection_package.clone();
@@ -1417,9 +1442,7 @@ impl Foundation {
             }
             debug_test_target(
                 &lookup_key,
-                &chain,
-                line,
-                line_on_disk,
+                &selection,
                 nodes.as_deref(),
                 &config_cache,
                 |package, kind| {
@@ -1467,9 +1490,7 @@ impl Foundation {
 
 fn debug_test_target(
     key: &TestDebugKey,
-    chain: &[String],
-    line: Option<u32>,
-    line_on_disk: Option<u32>,
+    selection: &DebugTestSelection,
     nodes: Option<&[TestNode]>,
     config_cache: &ConfigCache,
     options: impl FnOnce(&Path, RunnerKind) -> RunnerOptions,
@@ -1512,14 +1533,26 @@ fn debug_test_target(
     if matches!(runner.kind, RunnerKind::Karma | RunnerKind::Cypress) {
         return Err("Debug is available for Jest, Vitest, Mocha and Playwright");
     }
-    let chains = match TestRuns::debug_scope_for(&file, chain, line, nodes, runner.kind) {
-        Scope::Test { names, .. } => vec![names],
-        Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
-        Scope::File(_) | Scope::All | Scope::PlaywrightFailed(_) => Vec::new(),
+    let chain = &selection.chain;
+    let chains = if selection.title_from_result && runner.kind == RunnerKind::Playwright {
+        vec![chain.clone()]
+    } else {
+        match TestRuns::debug_scope_for(&file, chain, selection.line, nodes, runner.kind) {
+            Scope::Test { names, .. } => vec![names],
+            Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
+            Scope::File(_) | Scope::All | Scope::PlaywrightFailed(_) => Vec::new(),
+        }
     };
     let options = options(&runner.package_dir, runner.kind);
-    let (entry, args) = debug_command(&root, &runner, &file, line_on_disk, &chains, &options)
-        .ok_or("The runner entry is missing or the runner is outside the project")?;
+    let (entry, args) = debug_command(
+        &root,
+        &runner,
+        &file,
+        selection.line_on_disk,
+        &chains,
+        &options,
+    )
+    .ok_or("The runner entry is missing or the runner is outside the project")?;
     let args = args
         .iter()
         .map(|arg| arg.to_str().map(str::to_owned))

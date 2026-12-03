@@ -706,7 +706,83 @@ fn debugging_a_playwright_test_launches_cli_js(cx: &mut TestAppContext) {
             "{:?}",
             request.args
         );
-        assert_eq!(&request.args[2..], ["--workers=1", "--timeout=0"]);
+        assert_eq!(
+            &request.args[2..],
+            [
+                "-g",
+                r"(^| )(math adds)( @\S+)*$",
+                "--workers=1",
+                "--timeout=0"
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn debugging_a_playwright_result_keeps_the_title_for_a_stale_line(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, _, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    view.update(cx, |view, cx| {
+        view.close_document(view.documents.active.unwrap(), cx);
+        view.sync_test_discovery(cx);
+    });
+    fs::write(
+        &file,
+        "test('replacement', () => {});\ntest('selected', () => {});\n",
+    )
+    .unwrap();
+    let key = vec![
+        "results".into(),
+        file.to_string_lossy().into_owned(),
+        "selected".into(),
+    ];
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.show_tool_window(crate::state::dock::ToolWindowId::Tests, window, cx);
+            let epoch = view.tests.state.begin(crate::state::test_runs::LastRun {
+                package_dir: fixture.project.clone(),
+                scope: Scope::File(file.clone()),
+                options: Default::default(),
+                coverage: false,
+            });
+            view.tests.last_runner = Some(RunnerKind::Playwright);
+            let mut report = tempest_test::parse_report(
+                serde_json::json!({"testResults": [{
+                    "name": file, "status": "passed", "assertionResults": [
+                        {"title": "selected", "status": "passed", "project": "chromium"}
+                    ]
+                }]})
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+            report.files[0].tests[0].line = Some(1);
+            view.update_test_run(
+                epoch,
+                Ok(tempest_test::TestEvent::Completed {
+                    report: Some(report),
+                    code: Some(0),
+                    signal: None,
+                }),
+                cx,
+            );
+            view.tests.state.flush_rows();
+            view.tests.state.rows.select(Some(key.clone()));
+            cx.notify();
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, app| {
+        view.update(app, |view, cx| view.debug_test_result(&key, window, cx));
+    });
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert!(request.args[1].ends_with(r"/example\.test\.js:1"));
+        assert_eq!(&request.args[2..4], ["-g", r"(^| )(selected)( @\S+)*$"]);
     });
 }
 
