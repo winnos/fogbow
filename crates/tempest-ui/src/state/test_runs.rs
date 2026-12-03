@@ -171,6 +171,18 @@ pub struct LastRun {
     pub coverage: bool,
 }
 
+impl LastRun {
+    fn project_selection(&self) -> Option<(&Path, &[String])> {
+        if matches!(self.scope, Scope::PlaywrightFailed(_)) {
+            Some((&self.package_dir, &[]))
+        } else if !self.options.projects.is_empty() {
+            Some((&self.package_dir, &self.options.projects))
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GutterTest {
     pub row: usize,
@@ -522,22 +534,42 @@ impl TestRuns {
                 report: Some(report),
                 ..
             } => {
-                if report.all_files {
+                let project_limited = last.project_selection().is_some();
+                if project_limited && !report.partial {
+                    self.failure_owners.retain(|file, owners| {
+                        if file.starts_with(&owner.package_dir)
+                            && (report.all_files
+                                || report.files.iter().any(|entry| entry.path == *file))
+                        {
+                            let node = self.tree.file(file);
+                            owners.retain(|names, previous| {
+                                previous.runner != owner.runner
+                                    || previous.package_dir != owner.package_dir
+                                    || names.is_empty()
+                                    || node
+                                        .is_some_and(|file| has_failed_node(&file.children, names))
+                            });
+                        }
+                        !owners.is_empty()
+                    });
+                } else if report.all_files {
                     let paths: HashSet<_> = report.files.iter().map(|file| &file.path).collect();
                     self.failure_owners.retain(|file, _| paths.contains(file));
                 }
                 for file in &report.files {
-                    if !report.partial {
+                    if !report.partial && !project_limited {
                         self.failure_owners.remove(&file.path);
                     }
                     self.record_failure(&file.path, &[], file.failed, &owner);
                     for test in file.tests.iter().filter(|test| !test.names.is_empty()) {
-                        self.record_failure(
-                            &file.path,
-                            &test.names,
-                            test.status == Status::Failed,
-                            &owner,
-                        );
+                        let failed = if project_limited {
+                            self.tree
+                                .file(&file.path)
+                                .is_some_and(|node| has_failed_node(&node.children, &test.names))
+                        } else {
+                            test.status == Status::Failed
+                        };
+                        self.record_failure(&file.path, &test.names, failed, &owner);
                     }
                 }
             }
@@ -682,7 +714,8 @@ impl TestRuns {
                 {
                     self.remaining_output += node.output.first().map_or(0, String::len);
                 }
-                self.tree.apply(event);
+                let selection = self.last.as_ref().and_then(LastRun::project_selection);
+                self.tree.apply_with_project_selection(event, selection);
                 self.rows_dirty = true;
                 true
             }
@@ -1264,6 +1297,88 @@ mod tests {
             options: Default::default(),
             coverage: false,
         })
+    }
+
+    #[test]
+    fn a_project_limited_run_keeps_the_other_projects_failures_and_attachments() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let read = |entries: serde_json::Value| {
+            tempest_test::parse_report(
+                serde_json::json!({"testResults": [{
+                    "name": FILE, "status": "passed", "assertionResults": entries,
+                }]})
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let firefox = serde_json::json!({
+            "ancestorTitles": ["math"], "title": "adds", "status": "passed", "project": "firefox"
+        });
+        let complete = |state: &mut TestRuns, epoch, report| {
+            state.apply_from_runner(
+                epoch,
+                &TestEvent::Completed {
+                    report: Some(report),
+                    code: Some(0),
+                    signal: None,
+                },
+                RunnerKind::Playwright,
+            );
+        };
+        complete(
+            &mut state,
+            epoch,
+            read(serde_json::json!([
+                {
+                    "ancestorTitles": ["math"], "title": "adds", "status": "failed",
+                    "project": "chromium", "failureMessages": ["failed"],
+                    "attachments": [{"name": "trace", "contentType": "application/zip", "path": "/project/trace.zip"}]
+                },
+                firefox,
+            ])),
+        );
+        assert_eq!(
+            state.playwright_failure_groups(&[])[0].projects,
+            ["chromium"]
+        );
+
+        let mut request = state.last.clone().unwrap();
+        request.options.projects = vec!["firefox".into()];
+        let epoch = state.begin(request);
+        let report = read(serde_json::json!([firefox]));
+        state.apply_from_runner(
+            epoch,
+            &TestEvent::Started {
+                file: FILE.into(),
+                names: names(&["math", "adds"]),
+            },
+            RunnerKind::Playwright,
+        );
+        state.apply_from_runner(
+            epoch,
+            &TestEvent::Finished {
+                file: FILE.into(),
+                test: report.files[0].tests[0].clone(),
+            },
+            RunnerKind::Playwright,
+        );
+        complete(&mut state, epoch, report);
+
+        assert_eq!(
+            state.playwright_failure_groups(&[]),
+            [PlaywrightFailureGroup {
+                projects: vec!["chromium".into()],
+                tests: vec![(FILE.into(), names(&["math", "adds"]))],
+            }]
+        );
+        let leaf = &state.tree.file(Path::new(FILE)).unwrap().children[0].children[0];
+        assert_eq!(leaf.status, Status::Failed);
+        assert_eq!(
+            leaf.projects[0].attachments[0].path,
+            Path::new("/project/trace.zip")
+        );
     }
 
     #[test]

@@ -144,6 +144,16 @@ impl TestTree {
     }
 
     pub fn apply(&mut self, event: &TestEvent) {
+        self.apply_with_project_selection(event, None);
+    }
+
+    /// Retain outcomes outside a Playwright project selection. An empty selection here
+    /// means the partial run carries per-test project groups in its scope.
+    pub fn apply_with_project_selection(
+        &mut self,
+        event: &TestEvent,
+        selection: Option<(&Path, &[String])>,
+    ) {
         match event {
             TestEvent::Started { file, names } => {
                 let has_project_result = self
@@ -152,7 +162,7 @@ impl TestTree {
                     .is_some_and(|results| results.contains(names));
                 let file = self.file_mut(file);
                 if let Some(node) = ensure_chain(&mut file.children, names) {
-                    if !has_project_result {
+                    if !has_project_result && selection.is_none() {
                         node.projects.clear();
                         node.status = Status::Running;
                         node.duration_ms = None;
@@ -171,7 +181,7 @@ impl TestTree {
                         .or_default()
                         .insert(test.names.clone());
                 let file = self.file_mut(file);
-                apply_test(&mut file.children, test, merge);
+                apply_test(&mut file.children, test, merge || selection.is_some());
                 file.derive_status();
             }
             TestEvent::TestOutput {
@@ -200,7 +210,17 @@ impl TestTree {
                 self.complete = report.is_some();
                 self.project_results_in_run.clear();
                 if let Some(report) = report {
-                    if report.all_files {
+                    if let Some((package, projects)) = selection.filter(|_| !report.partial) {
+                        for file in &mut self.files {
+                            if file.path.starts_with(package)
+                                && (report.all_files
+                                    || report.files.iter().any(|entry| entry.path == file.path))
+                            {
+                                clear_project_results(&mut file.children, projects);
+                                file.derive_status();
+                            }
+                        }
+                    } else if report.all_files {
                         let reported: HashSet<_> =
                             report.files.iter().map(|file| &file.path).collect();
                         for file in &mut self.files {
@@ -216,9 +236,9 @@ impl TestTree {
                         let file = self.file_mut(&entry.path);
                         file.failed = entry.failed;
                         file.message.clone_from(&entry.message);
-                        if report.partial {
+                        if report.partial || selection.is_some() {
                             for test in &entry.tests {
-                                apply_test(&mut file.children, test, false);
+                                apply_test(&mut file.children, test, selection.is_some());
                             }
                         } else {
                             let mut children = Vec::new();
@@ -230,7 +250,8 @@ impl TestTree {
                         }
                         file.derive_status();
                     }
-                } else {
+                }
+                if report.is_none() || selection.is_some() {
                     for file in &mut self.files {
                         clear_running(&mut file.children);
                         file.derive_status();
@@ -405,6 +426,18 @@ fn clear_running(nodes: &mut [TreeNode]) {
             node.status = summarize_projects(&node.projects).0;
         }
         clear_running(&mut node.children);
+    }
+}
+
+fn clear_project_results(nodes: &mut [TreeNode], projects: &[String]) {
+    for node in nodes {
+        let previous = node.projects.len();
+        node.projects
+            .retain(|outcome| !projects.contains(&outcome.name));
+        if node.projects.len() != previous {
+            (node.status, node.duration_ms, node.failures) = summarize_projects(&node.projects);
+        }
+        clear_project_results(&mut node.children, projects);
     }
 }
 
