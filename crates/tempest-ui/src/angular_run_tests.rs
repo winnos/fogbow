@@ -367,3 +367,97 @@ fn editing_angular_json_refreshes_run_choices(cx: &mut TestAppContext) {
     assert!(updated.iter().any(|row| row.title() == "ng: app:bundle"));
     assert!(!updated.iter().any(|row| row.title() == LABEL));
 }
+
+fn edit_build_target(work: &mut Workbench, root: &Path, target: &str) {
+    use crate::tree::ProjectFilesChanged;
+    use tempest_project::{ChangeKind, ProjectChange};
+
+    fs::write(
+        root.join("angular.json"),
+        ANGULAR.replacen("\"build\"", &format!("\"{target}\""), 1),
+    )
+    .unwrap();
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |_, cx| {
+            cx.emit(ProjectFilesChanged(
+                [ProjectChange {
+                    path: "angular.json".into(),
+                    kind: ChangeKind::Changed,
+                }]
+                .into(),
+            ));
+        });
+    });
+}
+
+fn has_build_target(work: &Workbench, label: &str) -> bool {
+    work.read(|view, _| {
+        view.angular_targets
+            .iter()
+            .filter_map(tempest_run::AngularTarget::configuration)
+            .any(|target| target.name == label)
+    })
+}
+
+#[gpui::test]
+fn refreshing_run_targets_keeps_pending_template_classification(cx: &mut TestAppContext) {
+    use futures::channel::oneshot;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("angular");
+    write_angular(&root);
+    let mut work = open(&root, &dir.path().join("support"), true, cx);
+    let (release, held) = oneshot::channel();
+    let (classified, mut completed) = oneshot::channel();
+    work.update(|view, _, cx| {
+        view.web_lsp.angular_scan = Some(cx.spawn(async move |_, _| {
+            if held.await.is_ok() {
+                let _ = classified.send(());
+            }
+        }));
+    });
+    edit_build_target(&mut work, &root, "bundle");
+    work.until(
+        "Run targets did not refresh while classification was held",
+        |work| has_build_target(work, "ng: app:bundle"),
+    );
+    assert!(
+        release.send(()).is_ok(),
+        "Run refresh cancelled classification"
+    );
+    work.settle();
+    assert_eq!(completed.try_recv(), Ok(Some(())));
+}
+
+#[gpui::test]
+fn passive_angular_run_refresh_waits_for_resume_or_the_run_selector(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("angular");
+    write_angular(&root);
+    let mut work = open(&root, &dir.path().join("support"), true, cx);
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    show_selector(&mut work);
+    edit_build_target(&mut work, &root, "bundle");
+    // The passive event must leave both the published choices and language task alone.
+    work.settle();
+    assert!(work.read(|view, _| view.web_lsp.angular_scan.is_none() && view.run_menu_target));
+    assert!(has_build_target(&work, LABEL));
+
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    work.until("resume did not refresh Run targets", |work| {
+        has_build_target(work, "ng: app:bundle")
+    });
+
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    edit_build_target(&mut work, &root, "compile");
+    show_selector(&mut work);
+    work.until(
+        "the explicit Run selector did not refresh targets",
+        |work| has_build_target(work, "ng: app:compile"),
+    );
+    assert!(
+        rows(&work)
+            .iter()
+            .any(|row| row.title() == "ng: app:compile")
+    );
+}

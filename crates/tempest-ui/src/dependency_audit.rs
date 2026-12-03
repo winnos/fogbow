@@ -13,7 +13,7 @@ use gpui::{
 use tempest_audit::{AuditRequest, Relation, audit_cancellable};
 use tempest_npm::{
     Lockfile,
-    advisories::{Advisory, Report, Store},
+    advisories::{Advisory, Report, Store, matches_alias_target},
 };
 
 use crate::{
@@ -76,7 +76,10 @@ impl Request {
                 finding
                     .hits
                     .iter()
-                    .filter(|hit| hit.relation == Some(Relation::Direct))
+                    .filter(|hit| {
+                        hit.relation == Some(Relation::Direct)
+                            && matches_alias_target(&finding.dependency.declared, &hit.package)
+                    })
                     .map(|hit| Advisory {
                         package: finding.dependency.name.clone(),
                         vulnerable_range: hit.advisory.vulnerable_range.clone(),
@@ -140,13 +143,9 @@ impl Foundation {
     }
 
     fn root_dependency_manifest_listed(&self, cx: &App) -> bool {
-        let (Some(project), Some(root)) = (&self.project, &self.project_root) else {
-            return false;
-        };
-        let tree = &project.read(cx).state;
-        tree.key_for_path(&root.join("package.json"))
-            .and_then(|key| tree.row_for_key(&key))
-            .is_some_and(|entry| !entry.is_dir)
+        self.project
+            .as_ref()
+            .is_some_and(|project| project.read(cx).root_manifest_listed)
     }
 
     fn active_dependency_manifest(&self, root: &Path) -> Option<&Path> {

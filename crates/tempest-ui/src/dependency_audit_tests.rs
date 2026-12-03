@@ -325,9 +325,11 @@ fn retargeting_an_audited_alias_clears_its_candidate(cx: &mut TestAppContext) {
     fs::write(lockfile, lock).unwrap();
     fs::write(
         fixture.root.join("audit-report.json"),
-        include_str!("../../../fixtures/npm-hints-sample/audit-report.json")
-            .replace("react", "react-compat")
-            .replace("<18.3.1 || >=19.0.0", "<4.17.21"),
+        r#"{"advisories":{"1":{
+            "module_name":"lodash","title":"Fixture advisory","severity":"high",
+            "vulnerable_versions":"<4.17.21",
+            "findings":[{"version":"4.17.20","paths":["react-compat"]}]
+        }}}"#,
     )
     .unwrap();
     run(&mut work, cx);
@@ -346,5 +348,66 @@ fn retargeting_an_audited_alias_clears_its_candidate(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(alias.latest.as_deref(), Some("19.1.0"));
     assert_eq!(alias.safe, None, "the audit covered lodash");
+    assert_eq!(alias.advisory_checked_at, None);
+}
+
+#[gpui::test]
+fn an_ignored_root_manifest_enables_the_audit_from_an_unrelated_file(cx: &mut TestAppContext) {
+    let (fixture, mut work) = project(cx, true, FINDINGS);
+    fs::write(fixture.root.join(".gitignore"), "/package.json\n").unwrap();
+    work.open(&fixture.root.join("audit-report.json"));
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(Ok(tempest_project::ProjectEvent::Rescan), cx);
+        });
+    });
+    work.until("the ignored manifest was not pruned", |work| {
+        work.read(|view, cx| {
+            let tree = view.project.as_ref().unwrap().read(cx);
+            tree.state.root_loaded()
+                && tree.is_ignored(&fixture.root.join("package.json"), false)
+                && tree
+                    .state
+                    .key_for_path(&fixture.root.join("package.json"))
+                    .is_none()
+        })
+    });
+    assert!(
+        action_enabled(&work),
+        "ignoring a manifest disabled the audit"
+    );
+    prompt(&mut work);
+    assert!(cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Cancel");
+}
+
+#[gpui::test]
+fn an_audit_hit_for_a_different_package_is_not_cached_for_an_alias(cx: &mut TestAppContext) {
+    let (fixture, mut work) = project(cx, true, FINDINGS);
+    let audited = MANIFEST.replace("npm:react@^18", "npm:lodash@~4.17.20");
+    let manifest = fixture.root.join("package.json");
+    fs::write(&manifest, &audited).unwrap();
+    fs::write(
+        fixture.root.join("audit-report.json"),
+        r#"{"advisories":{"1":{
+            "module_name":"react","title":"Fixture advisory","severity":"high",
+            "vulnerable_versions":"<18.3.1",
+            "findings":[{"version":"18.2.0","paths":["react-compat"]}]
+        }}}"#,
+    )
+    .unwrap();
+    run(&mut work, cx);
+    wait_for_summary(&mut work, "Dependency check complete");
+    let lockfile = Lockfile::for_audit(&fixture.root, &fixture.root).unwrap();
+    let report = Store::new(&fixture.sources.cache_dir)
+        .load(&manifest, &lockfile, SystemTime::now())
+        .unwrap();
+    assert!(report.advisories.is_empty(), "{:?}", report.advisories);
+    let hints = fixture.hints(&audited);
+    let alias = hints
+        .iter()
+        .find(|hint| hint.name == "react-compat")
+        .unwrap();
+    assert_eq!(alias.safe, None);
     assert_eq!(alias.advisory_checked_at, None);
 }

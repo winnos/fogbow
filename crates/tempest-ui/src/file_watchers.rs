@@ -66,6 +66,7 @@ struct Controls {
     watchers: Option<Watchers>,
     stopping: bool,
     started_engine: bool,
+    done: Option<oneshot::Sender<()>>,
 }
 
 enum Input {
@@ -97,14 +98,27 @@ impl Session {
             watchers: None,
             stopping: false,
             started_engine: false,
+            done: Some(done),
         }));
         let background_controls = controls.clone();
+        #[cfg(test)]
+        let diagnostic_gate = host_tests::DIAGNOSTIC_GATE.take();
         std::thread::spawn(move || {
             let trust = TrustStore::load(trust_directory);
-            Host::new(root, trust, path, wake).run(input, updates, &background_controls);
-            let watchers = background_controls.lock().unwrap().watchers.take();
+            let mut host = Host::new(root, trust, path, wake);
+            #[cfg(test)]
+            {
+                host.diagnostic_gate = diagnostic_gate;
+            }
+            host.run(input, updates, &background_controls);
+            let (watchers, done) = {
+                let mut controls = background_controls.lock().unwrap();
+                (controls.watchers.take(), controls.done.take())
+            };
             drop(watchers);
-            let _ = done.send(());
+            if let Some(done) = done {
+                let _ = done.send(());
+            }
         });
         (
             Self {
@@ -130,9 +144,15 @@ impl Session {
     fn stop(&self) -> bool {
         let mut controls = self.controls.lock().unwrap();
         controls.stopping = true;
-        controls.paused = true;
-        if let Some(watchers) = &controls.watchers {
+        if let Some(watchers) = controls.watchers.take() {
             watchers.set_paused(true);
+            watchers.request_stop();
+            let done = controls.done.take().expect("watcher exit sender");
+            // The host can be inside a blocking path lookup. Join the engine independently.
+            std::thread::spawn(move || {
+                drop(watchers);
+                let _ = done.send(());
+            });
         }
         let _ = self.sender.send(Input::Wake);
         controls.started_engine
@@ -150,6 +170,8 @@ struct Host {
     wake: Weak<mpsc::Sender<Input>>,
     #[cfg(test)]
     waits: usize,
+    #[cfg(test)]
+    diagnostic_gate: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Host {
@@ -170,6 +192,8 @@ impl Host {
             wake,
             #[cfg(test)]
             waits: 0,
+            #[cfg(test)]
+            diagnostic_gate: None,
         }
     }
 
@@ -334,6 +358,12 @@ impl Host {
                 }
             }
             WatcherEvent::Finished { rule, problems, .. } => {
+                #[cfg(test)]
+                if !problems.is_empty()
+                    && let Some(gate) = self.diagnostic_gate.take()
+                {
+                    gate();
+                }
                 problems.retain_mut(|problem| {
                     let Ok(path) = self.root.join(&problem.path).canonicalize() else {
                         return false;
@@ -941,12 +971,18 @@ mod host_tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, thread, time::Duration};
 
+    thread_local! {
+        pub(super) static DIAGNOSTIC_GATE: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     fn controls(paused: bool) -> Mutex<Controls> {
         Mutex::new(Controls {
             paused,
             watchers: None,
             stopping: false,
             started_engine: false,
+            done: None,
         })
     }
 
@@ -1025,5 +1061,89 @@ mod host_tests {
             let waits = worker.join().unwrap();
             assert_eq!(waits, 1, "the idle host did not block");
         });
+    }
+
+    #[test]
+    fn stopping_reaps_other_process_groups_while_diagnostics_are_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join(".tempest")).unwrap();
+        fs::write(root.join("check.ts"), "").unwrap();
+        fs::write(
+            root.join(CONFIG_PATH),
+            r#"{"watchers":[
+                {"name":"hold","files":["hold.ts"],"program":"/bin/sh","debounce_ms":0,
+                 "args":["-c","trap '' TERM; printf '%s\\n' \"$$\" > process-id; exec /bin/sleep 60"]},
+                {"name":"check","files":["check.ts"],"program":"/bin/echo","debounce_ms":0,
+                 "args":["check.ts:1:1: error"],"output_filter":"$FILE_PATH$:$LINE$:$COLUMN$: $MESSAGE$"}
+            ]}"#,
+        )
+        .unwrap();
+        let mut trust = TrustStore::load(root.join("trust"));
+        trust.trust(&root).unwrap();
+        let (entered, blocked) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        DIAGNOSTIC_GATE.set(Some(Box::new(move || {
+            entered.send(()).unwrap();
+            let _ = held.recv();
+        })));
+        let (mut session, _updates) = Session::start(
+            root.clone(),
+            trust.directory().to_owned(),
+            "/bin".into(),
+            false,
+        );
+        let change = |path: &str| {
+            session
+                .sender
+                .send(Input::Project(ProjectEvent::Changes(vec![ProjectChange {
+                    path: path.into(),
+                    kind: ChangeKind::Changed,
+                }])))
+                .unwrap();
+        };
+        change("hold.ts");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let group: libc::pid_t = loop {
+            if let Ok(text) = fs::read_to_string(root.join("process-id"))
+                && text.ends_with('\n')
+            {
+                break text.trim().parse().unwrap();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the remaining watcher did not start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        change("check.ts");
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(session.stop());
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let acknowledged = loop {
+            if session.exit.try_recv() == Ok(Some(())) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        // SAFETY: Signal zero only probes the test watcher's process group.
+        let reaped = (unsafe { libc::killpg(group, 0) }) == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        drop(release);
+        if !acknowledged {
+            let _ = futures::executor::block_on(session.exit);
+        }
+        assert!(
+            reaped,
+            "the process group survived while the host was blocked"
+        );
+        assert!(
+            acknowledged,
+            "reaping was not acknowledged independently of the host"
+        );
     }
 }

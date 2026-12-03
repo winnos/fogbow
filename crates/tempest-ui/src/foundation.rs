@@ -268,6 +268,7 @@ pub struct Foundation {
     pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) npm_hints: crate::npm_hints::Host,
+    pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
 }
 
 impl Foundation {
@@ -516,6 +517,7 @@ impl Foundation {
             watcher_settings_scroll: Default::default(),
             angular_targets: Vec::new(),
             npm_hints: Default::default(),
+            angular_run_refresh: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {

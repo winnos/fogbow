@@ -75,6 +75,14 @@ impl Report {
     }
 }
 
+/// An alias hit is cacheable only if the audit names the declared target.
+pub fn matches_alias_target(declared: &str, reported: &str) -> bool {
+    match Spec::parse(declared) {
+        Spec::Alias { target, .. } => target == reported,
+        _ => true,
+    }
+}
+
 pub(crate) fn affects(version: &str, advisories: &[&Advisory]) -> bool {
     Version::parse(version).is_ok_and(|version| {
         advisories.iter().any(|advisory| {

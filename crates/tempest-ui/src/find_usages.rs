@@ -269,15 +269,14 @@ impl Foundation {
                     let mut alias_capped = false;
                     let mut spellings = AliasUsageSpellings::new();
                     if let Some((project, query, encoding)) = alias_lookup {
-                        let (aliases, limited) = project.usage_targets_with_spellings(
+                        alias_capped = project.extend_usage_targets(
                             &query,
                             &open,
                             encoding,
                             &cancelled,
+                            &mut targets,
                             Some(&mut spellings),
                         );
-                        targets.extend(aliases);
-                        alias_capped = limited;
                     }
                     Ok(ClassifiedUsages {
                         files: classify_with_spellings(

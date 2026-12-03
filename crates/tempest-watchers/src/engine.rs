@@ -205,11 +205,16 @@ impl Watchers {
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
     }
+
+    /// Begin termination without waiting for the engine to reap its tools.
+    pub fn request_stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Watchers {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.request_stop();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

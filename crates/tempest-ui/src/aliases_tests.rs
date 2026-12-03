@@ -867,3 +867,100 @@ fn assert_renamed_alias_jump(work: &ServerWorkbench, call: usize, cx: &mut TestA
     });
     cx.quit();
 }
+
+#[gpui::test]
+fn find_usages_caps_the_combined_server_and_alias_results(cx: &mut TestAppContext) {
+    use crate::state::{
+        find_results::{Status, UsageValidity},
+        lsp::USAGE_LIMIT,
+    };
+    use gpui::VisualTestContext;
+    use tempest_lsp::sync::path_to_uri;
+
+    let work = ServerWorkbench::new(cx, true, &["typescript-language-server"]);
+    let root = &work.fixture.root;
+    copy_fixture(root);
+    fs::write(
+        root.join(MAIN),
+        format!(
+            "import {{ Button as Action }} from '@/components/Button';\n{}",
+            "Action();\n".repeat(USAGE_LIMIT - 1),
+        ),
+    )
+    .unwrap();
+    let server_only = "src/direct.ts";
+    fs::write(
+        root.join(server_only),
+        "import { Button } from './components/Button';\n",
+    )
+    .unwrap();
+    let locations = [
+        (MAIN, 0, 9, 15),
+        (server_only, 0, 9, 15),
+        (MAIN, USAGE_LIMIT - 1, 0, 6),
+    ]
+    .map(|(path, line, start, end)| {
+        serde_json::json!({
+            "uri": path_to_uri(root.join(path)).unwrap(),
+            "range": {
+                "start": {"line": line, "character": start},
+                "end": {"line": line, "character": end},
+            },
+        })
+    });
+    fs::write(
+        root.join("alias-references.json"),
+        serde_json::to_vec(&locations).unwrap(),
+    )
+    .unwrap();
+    let id = work.open(BUTTON, cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.active_syntax_ready()
+                && view.action_context().can_references
+                && view.lsp_attached.contains_key(&id)
+        })
+    });
+    select(&work, "export function But", cx);
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner
+            .update(cx, |view, cx| view.find_usages(window, cx));
+    });
+    wait(cx, |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        work.owner.read_with(cx, |view, _| {
+            view.find_window
+                .window
+                .active()
+                .is_some_and(|tab| matches!(&tab.run.status, Status::Done(_) | Status::Failed(_)))
+        })
+    });
+    work.owner.read_with(cx, |view, _| {
+        let tab = view.find_window.window.active().unwrap();
+        let summary = match &tab.run.status {
+            Status::Done(summary) => summary,
+            Status::Failed(message) => panic!("{message}"),
+            _ => unreachable!(),
+        };
+        assert_eq!(summary.matches, USAGE_LIMIT);
+        assert!(tab.results_capped());
+        assert!(
+            tab.tree
+                .files()
+                .any(|file| file.path.ends_with(server_only))
+        );
+        let renamed = tab
+            .tree
+            .files()
+            .find(|file| file.path.ends_with(MAIN))
+            .unwrap()
+            .occurrences
+            .last()
+            .unwrap();
+        assert_eq!(renamed.line, USAGE_LIMIT - 1);
+        assert_eq!(&*renamed.matched, "Action");
+        assert!(renamed.usage_validity == UsageValidity::Current);
+    });
+}

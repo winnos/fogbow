@@ -582,6 +582,7 @@ impl Foundation {
         {
             return;
         }
+        self.refresh_pending_angular_run_targets(true, cx);
         self.recheck_run_selection();
         let saved = &self.run_configs.saved;
         let mut rows: Vec<_> = saved

@@ -100,6 +100,7 @@ pub struct ProjectTree {
     pub(crate) watcher_ready: bool,
     pub(crate) sveltekit_manifest_dirty: bool,
     pub(crate) sveltekit_manifest_task: Option<Task<()>>,
+    pub(crate) root_manifest_listed: bool,
 }
 impl EventEmitter<OpenFileRequest> for ProjectTree {}
 impl EventEmitter<ContextMenuRequest> for ProjectTree {}
@@ -159,6 +160,7 @@ impl ProjectTree {
             watcher_ready: false,
             sveltekit_manifest_dirty: false,
             sveltekit_manifest_task: None,
+            root_manifest_listed: false,
         };
         if let Some(request) = tree.state.request_root() {
             tree.load(request, true, cx);
@@ -227,10 +229,15 @@ impl ProjectTree {
             ) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let first_root = request.key.is_empty() && !this.state.root_loaded();
+                let listed_root_manifest =
+                    (request.key.is_empty() && result.is_ok()).then_some(root_manifest_listed);
                 let to_prune = result.as_ref().ok().filter(|_| needs_prune).cloned();
                 let entries = result.as_ref().map_or(0, |entries| entries.len());
                 match this.state.complete(&request, result) {
                     ListingCompletion::Applied(remap) => {
+                        if let Some(listed) = listed_root_manifest {
+                            this.root_manifest_listed = listed;
+                        }
                         if let Some(requested) = requested {
                             let completed = crate::measurement::now();
                             crate::measurement::record(|m| {

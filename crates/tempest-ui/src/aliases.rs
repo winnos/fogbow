@@ -21,6 +21,7 @@ use crate::{
         find_usages::{AliasUsageSpellings, UsageQuery},
         lsp::{
             Additional, Command, DefinitionTarget, ItemAnswer, ItemPayload, ItemRanges, MainEdit,
+            USAGE_LIMIT, UsageTarget,
         },
     },
     tree::{ProjectFilesChanged, ProjectTree, TailwindInputsRescan},
@@ -596,20 +597,24 @@ impl AliasProject {
         open: &std::collections::HashMap<DocumentKey, tempest_text::Buffer>,
         encoding: Encoding,
         cancelled: &std::sync::atomic::AtomicBool,
-    ) -> (Vec<crate::state::lsp::UsageTarget>, bool) {
-        self.usage_targets_with_spellings(query, open, encoding, cancelled, None)
+    ) -> (Vec<UsageTarget>, bool) {
+        let mut targets = Vec::new();
+        let capped =
+            self.extend_usage_targets(query, open, encoding, cancelled, &mut targets, None);
+        (targets, capped)
     }
 
-    pub(crate) fn usage_targets_with_spellings(
+    pub(crate) fn extend_usage_targets(
         &self,
         query: &UsageQuery,
         open: &std::collections::HashMap<DocumentKey, tempest_text::Buffer>,
         encoding: Encoding,
         cancelled: &std::sync::atomic::AtomicBool,
+        targets: &mut Vec<UsageTarget>,
         mut spellings: Option<&mut AliasUsageSpellings>,
-    ) -> (Vec<crate::state::lsp::UsageTarget>, bool) {
+    ) -> bool {
         use std::{
-            collections::BTreeSet,
+            collections::{BTreeSet, HashMap},
             sync::{Mutex, atomic::Ordering},
         };
         use tempest_project::{SearchRequest, search_project_with_overlay};
@@ -619,10 +624,10 @@ impl AliasProject {
         let stop = || cancelled.load(Ordering::Relaxed);
         let trust = TrustStore::load(&self.trust_directory);
         if stop() || !query.origin.path().starts_with(&self.root) || !trust.is_trusted(&self.root) {
-            return (Vec::new(), false);
+            return false;
         }
         let Some((origin, exported)) = self.usage_declaration(query, open) else {
-            return (Vec::new(), false);
+            return false;
         };
 
         let mut directories = BTreeSet::from([self.root.clone()]);
@@ -637,7 +642,7 @@ impl AliasProject {
             }
         });
         if scanned.is_err() || stop() {
-            return (Vec::new(), false);
+            return false;
         }
         let mut terms = BTreeSet::new();
         let mut catch_all = false;
@@ -656,7 +661,7 @@ impl AliasProject {
             patterns.push(r"\b(?:import|export)\b".to_owned());
         }
         if patterns.is_empty() || stop() {
-            return (Vec::new(), false);
+            return false;
         }
         let request = SearchRequest {
             root: self.root.clone(),
@@ -686,10 +691,16 @@ impl AliasProject {
             },
         );
         let Ok(summary) = summary else {
-            return (Vec::new(), false);
+            return false;
         };
-        let mut targets = Vec::new();
-        for relative in hits
+        let mut capped = summary.capped;
+        let mut seen = HashMap::<_, HashSet<_>>::new();
+        for target in targets.iter() {
+            seen.entry(target.key.clone())
+                .or_default()
+                .insert(target.range);
+        }
+        'importers: for relative in hits
             .into_inner()
             .unwrap()
             .into_iter()
@@ -699,6 +710,12 @@ impl AliasProject {
                 continue;
             };
             if importer == origin || !importer.path().starts_with(&self.root) {
+                continue;
+            }
+            if capped
+                && targets.len() == USAGE_LIMIT
+                && (spellings.is_none() || !seen.contains_key(&importer))
+            {
                 continue;
             }
             let Some(buffer) = alias_source(&importer, open) else {
@@ -713,6 +730,8 @@ impl AliasProject {
             let Some(table) = self.table(directory) else {
                 continue;
             };
+            let seen = seen.entry(importer.clone()).or_default();
+            let preserve_spellings = spellings.is_some() && !seen.is_empty();
             for (specifier, ranges) in module_refs::named_import_sites(&tree, &buffer, &exported) {
                 if table.resolve(&specifier).is_some_and(|resolved| {
                     resolved.path == origin.path()
@@ -721,30 +740,40 @@ impl AliasProject {
                             Via::TsconfigPaths { .. } | Via::BundlerAlias { .. }
                         )
                 }) {
-                    targets.extend(ranges.into_iter().map(|range| {
-                        let target = crate::state::lsp::UsageTarget {
-                            key: importer.clone(),
-                            range: tempest_lsp::sync::Range {
-                                start: encoding.position(&buffer, range.start),
-                                end: encoding.position(&buffer, range.end),
-                            },
-                            encoding,
+                    for bytes in ranges.into_iter().take_while(|_| !stop()) {
+                        let range = tempest_lsp::sync::Range {
+                            start: encoding.position(&buffer, bytes.start),
+                            end: encoding.position(&buffer, bytes.end),
                         };
+                        if targets.len() == USAGE_LIMIT && !seen.contains(&range) {
+                            capped = true;
+                            // Server rows may still need their alias spelling for navigation.
+                            if !preserve_spellings {
+                                continue 'importers;
+                            }
+                            continue;
+                        }
                         if let Some(spellings) = spellings.as_deref_mut()
-                            && let Ok(text) = buffer.slice(range)
+                            && let Ok(text) = buffer.slice(bytes)
                             && !text.chunks().flat_map(str::bytes).eq(query.symbol.bytes())
                         {
                             spellings
                                 .entry(importer.path().to_owned())
                                 .or_default()
-                                .insert(target.range, Arc::from(text.to_string()));
+                                .insert(range, Arc::from(text.to_string()));
                         }
-                        target
-                    }));
+                        if seen.insert(range) {
+                            targets.push(UsageTarget {
+                                key: importer.clone(),
+                                range,
+                                encoding,
+                            });
+                        }
+                    }
                 }
             }
         }
-        (targets, summary.capped)
+        capped
     }
 
     fn usage_declaration(

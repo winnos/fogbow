@@ -10,7 +10,7 @@ use crate::{
     web_completion::Target,
 };
 use futures::future::{Either, select};
-use gpui::{BackgroundExecutor, Context, Entity};
+use gpui::{BackgroundExecutor, Context, Entity, Task};
 use std::path::Path;
 use tempest_lsp::web::ServerKind;
 use tempest_syntax::angular_templates;
@@ -62,6 +62,12 @@ fn resource_position(doc: &Document, byte: usize) -> bool {
         .is_some_and(|(tree, buffer)| angular_templates::resource_at(tree, buffer, byte))
 }
 
+#[derive(Default)]
+pub(crate) struct RunTargetRefresh {
+    dirty: bool,
+    task: Option<Task<()>>,
+}
+
 impl Foundation {
     pub(crate) fn attach_angular_detection(
         &mut self,
@@ -70,6 +76,7 @@ impl Foundation {
     ) {
         self.web_lsp.angular = Detection::default();
         self.web_lsp.angular_scan = None;
+        self.angular_run_refresh = RunTargetRefresh::default();
         cx.subscribe(project, |this, project, _: &PackageManifestChanged, cx| {
             if this.project.as_ref() == Some(&project) {
                 this.invalidate_angular_detection();
@@ -106,18 +113,46 @@ impl Foundation {
         packages: Option<Vec<tempest_run::Package>>,
         cx: &mut Context<Self>,
     ) {
+        if self.power_save() {
+            self.angular_run_refresh.dirty = true;
+        } else {
+            self.start_angular_run_refresh(packages, false, cx);
+        }
+    }
+
+    pub(crate) fn refresh_pending_angular_run_targets(
+        &mut self,
+        refresh_selector: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.angular_run_refresh.dirty {
+            self.start_angular_run_refresh(None, refresh_selector, cx);
+        }
+    }
+
+    fn start_angular_run_refresh(
+        &mut self,
+        packages: Option<Vec<tempest_run::Package>>,
+        refresh_selector: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.project_root.clone() else {
             return;
         };
+        self.angular_run_refresh.dirty = false;
         let job = cx.background_executor().spawn(async move {
             let packages = packages.unwrap_or_else(|| tempest_run::discover_scripts(&root));
             tempest_run::discover_angular_targets(&root, &packages)
         });
-        self.web_lsp.angular_scan = Some(cx.spawn(async move |this, cx| {
+        self.angular_run_refresh.task = Some(cx.spawn(async move |this, cx| {
             let targets = job.await;
             let _ = this.update(cx, |this, cx| {
-                this.web_lsp.angular_scan = None;
+                this.angular_run_refresh.task = None;
+                let reopen_selector = refresh_selector && this.run_menu_target;
                 this.replace_angular_run_targets(targets, cx);
+                if reopen_selector && !this.run_menu_target {
+                    this.toggle_run_menu(cx);
+                }
                 this.sync_language_server(cx);
                 cx.notify();
             });
@@ -129,11 +164,11 @@ impl Foundation {
     }
 
     pub(crate) fn sync_angular_detection(&mut self, cx: &mut Context<Self>) {
-        if self.power_save()
-            || self.project_switch_waiting
-            || self.web_lsp.seeded_features
-            || self.web_lsp.angular_scan.is_some()
-        {
+        if self.power_save() || self.project_switch_waiting {
+            return;
+        }
+        self.refresh_pending_angular_run_targets(false, cx);
+        if self.web_lsp.seeded_features || self.web_lsp.angular_scan.is_some() {
             return;
         }
         let Some(root) = self.project_root.clone() else {

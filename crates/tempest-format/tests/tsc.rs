@@ -683,4 +683,58 @@ module.exports = {
         .unwrap();
         assert!(rows.is_empty(), "{rows:?}");
     }
+
+    #[test]
+    fn the_consumer_checks_types_from_a_references_own_aliases() {
+        let fixture = isolated_compiler();
+        let root = fixture.path().canonicalize().unwrap();
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(
+            a.join("tsconfig.json"),
+            r#"{"compilerOptions":{"composite":true},"include":["*.ts"]}"#,
+        )
+        .unwrap();
+        fs::write(a.join("index.ts"), "export { value } from '@alias';").unwrap();
+        fs::write(a.join("value.ts"), "export const value: number = 1;").unwrap();
+        fs::write(
+            b.join("tsconfig.json"),
+            r#"{"references":[{"path":"../a"}],"include":["*.ts"]}"#,
+        )
+        .unwrap();
+        fs::write(b.join("value.ts"), "export const value: string = 'local';").unwrap();
+        fs::write(
+            b.join("index.ts"),
+            "import { value as local } from '@alias';\n\
+             import { value } from '../a';\n\
+             const valid: string = local;\n\
+             const invalid: string = value;\n",
+        )
+        .unwrap();
+        let overlays = [a, b.clone()].map(|project| {
+            (
+                project.join("tsconfig.json"),
+                BTreeMap::from([("@alias".into(), vec![project.join("value.ts")])]),
+            )
+        });
+        let rows = check_typescript_project_with_paths(
+            &root,
+            Path::new("b/tsconfig.json"),
+            None,
+            true,
+            &env::var_os("PATH").unwrap(),
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+            &BTreeMap::from(overlays),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].code, "TS2322");
+        let location = rows[0].location.as_ref().unwrap();
+        assert_eq!(location.path, b.join("index.ts"));
+        assert_eq!(location.line, 4);
+        assert!(!root.join("a/index.d.ts").exists());
+    }
 }
