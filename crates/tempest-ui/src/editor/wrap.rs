@@ -620,7 +620,7 @@ pub(super) fn fold_press(
     press: Point<Pixels>,
     y: f32,
     bounds: Bounds<Pixels>,
-    gutter: f32,
+    lanes: &GutterLanes,
     v: &Viewport,
     doc: &Document,
     a: &ThemeAdapter,
@@ -632,8 +632,9 @@ pub(super) fn fold_press(
     }
     let slice = wrap.row_at(buffer, (y / line).floor() as usize);
     let local_y = length(y - slice.display as f32 * line);
-    let text_left = bounds.left() + length(gutter);
-    let in_strip = slice.first && chevron_strip(text_left, press.y - local_y, a).contains(&press);
+    let text_left = bounds.left() + length(lanes.width);
+    let fold_right = bounds.left() + length(lanes.fold.end);
+    let in_strip = slice.first && chevron_strip(fold_right, press.y - local_y, a).contains(&press);
     if let Some(fold) = folds.header(slice.line) {
         if in_strip {
             return Some(FoldPress::Unfold(slice.line));

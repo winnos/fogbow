@@ -14,6 +14,10 @@ mod inlays;
 
 mod annotate;
 
+pub(crate) mod inline_values;
+
+mod coverage;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -271,6 +275,7 @@ struct DisplayRow {
     continuation: bool,
     slice: Option<Range<usize>>,
     ends_line: bool,
+    coverage: Option<tempest_test::LineState>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -1177,7 +1182,9 @@ impl Foundation {
     ) -> GutterLanes {
         let change = doc.map_or(0., |doc| self.change_lane_width(doc, a));
         let run = doc.map_or(0., |doc| self.run_lane_width(doc, a));
+        let coverage = doc.map_or(0., |doc| self.coverage_lane_width(doc, a));
         GutterLanes::new(line_count, cell, gutter_metrics(a), run, change)
+            .with_coverage_lane(coverage)
     }
 
     fn fold_press_at(
@@ -1195,9 +1202,8 @@ impl Foundation {
             let scales = &a.scales;
             let cell =
                 f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-            let gutter = self
-                .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
-                .width;
+            let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+            let gutter = lanes.width;
             let mut v = doc.viewport.borrow_mut();
             v.sync_segments(
                 (doc.version, self.input.composition_generation),
@@ -1218,7 +1224,7 @@ impl Foundation {
             let y = f32::from(press.y - bounds.origin.y) - scales.space.step_1 + v.y;
             if let Some(wrap) = wrap.as_deref() {
                 return wrap::fold_press(
-                    wrap, buffer, &map, press, y, bounds, gutter, &v, doc, a, window,
+                    wrap, buffer, &map, press, y, bounds, &lanes, &v, doc, a, window,
                 );
             }
             if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
@@ -1228,7 +1234,8 @@ impl Foundation {
             let row = map.to_buffer(display);
             let top = bounds.origin.y + length(scales.space.step_1 + display as f32 * line - v.y);
             let text_left = bounds.origin.x + length(gutter);
-            let in_strip = chevron_strip(text_left, top, a).contains(&press);
+            let in_strip =
+                chevron_strip(bounds.left() + length(lanes.fold.end), top, a).contains(&press);
             if let Some(fold) = map.header(row) {
                 if in_strip {
                     return Some(FoldPress::Unfold(row));
@@ -1628,6 +1635,7 @@ impl Element for EditorElement {
         let annotate_hitbox = (annotate_bounds.size.width > Pixels::ZERO)
             .then(|| window.insert_hitbox(annotate_bounds, HitboxBehavior::Normal));
         let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
+        let coverage = doc.and_then(|doc| owner.coverage_marks(doc));
         let gutter = lanes.width;
         let test_file = doc
             .filter(|_| !lanes.run.is_empty())
@@ -2012,6 +2020,11 @@ impl Element for EditorElement {
                     continuation,
                     slice: source.slice.map(|slice| slice.bytes),
                     ends_line,
+                    coverage: coverage.and_then(|entry| {
+                        entry
+                            .coverage
+                            .line_state(u32::try_from(index).ok()?.checked_add(1)?)
+                    }),
                 }
             })
             .collect::<Vec<_>>();
@@ -2557,6 +2570,7 @@ impl Element for EditorElement {
                             }
                         }
                         self.paint_inline_author(layout, text_bounds, a, window, cx);
+                        self.paint_inline_values(layout, text_bounds, a, window, cx);
                         if self.focused && self.caret_visible {
                             let virtual_carets = column::VirtualCarets::new(
                                 column::block_for_element(self, cx),
@@ -2635,7 +2649,7 @@ impl Element for EditorElement {
                             row.index,
                         );
                     }
-                    let strip = chevron_strip(text_left, y, a);
+                    let strip = chevron_strip(origin.x + length(layout.lanes.fold.end), y, a);
                     if let Some(change) = row
                         .change
                         .as_ref()
@@ -2650,6 +2664,17 @@ impl Element for EditorElement {
                             window,
                         );
                     }
+                    if let Some(mark) = row.coverage {
+                        coverage::paint(
+                            mark,
+                            coverage::lane_bounds(origin.x, y, layout.line_height, &layout.lanes),
+                            row.index,
+                            a,
+                            window,
+                        );
+                    }
+                    #[cfg(test)]
+                    crate::coverage_gutter_tests::observe_text_left(text_left);
                     if row.continuation {
                         continue;
                     }
@@ -3093,10 +3118,15 @@ impl Element for EditorElement {
             let within_row =
                 y >= row.display as f32 * line_height && y < (row.display + 1) as f32 * line_height;
             let strip = chevron_strip(
-                bounds.origin.x + length(gutter),
+                bounds.origin.x + length(lanes.fold.end),
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );
+            let coverage_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && within_row
+                && row.coverage.is_some()
+                && lanes.hits(false).coverage.contains(&gutter_x);
             let run_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
@@ -3160,6 +3190,15 @@ impl Element for EditorElement {
                         this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.run_press_at(event.position, bounds, window, cx);
                     window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if coverage_target {
+                    this.focus_editor(window, cx);
+                    this.open_coverage_mark(
+                        row.index,
+                        coverage::lane_bounds(bounds.left(), row_top, line_height, &lanes),
+                        cx,
+                    );
                     return;
                 }
                 if change_target {

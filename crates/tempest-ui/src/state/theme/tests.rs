@@ -1155,3 +1155,26 @@ fn vcs_tokens_match_the_approved_delta() {
         );
     }
 }
+
+#[test]
+fn coverage_gutter_tokens_are_defined_in_both_themes() {
+    assert_eq!(Scales::load().unwrap().metric.coverage_lane_width, 4.);
+    for (appearance, values) in [
+        (Appearance::Dark, ["#58B376", "#D9AC57", "#E67D88"]),
+        (Appearance::Light, ["#218345", "#996800", "#BC404C"]),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let entries = theme.color.entries();
+        for (key, expected) in ["coverage.covered", "coverage.partial", "coverage.uncovered"]
+            .into_iter()
+            .zip(values)
+        {
+            assert_eq!(
+                entries
+                    .iter()
+                    .find_map(|(name, color)| (*name == key).then_some(*color)),
+                Some(Color::parse(expected).unwrap()),
+            );
+        }
+    }
+}

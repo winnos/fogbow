@@ -2,10 +2,15 @@ use std::{
     env,
     ffi::OsString,
     fs,
+    io::{BufRead, BufReader, Write},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{OnceLock, mpsc::RecvTimeoutError},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -13,8 +18,8 @@ use std::{
 use serde_json::{Value, json};
 use tempest_project::TrustStore;
 use tempest_test::{
-    Coverage, NodeKind, RunnerKind, Scope, Status, TestError, TestEvent, TestNode, TestRequest,
-    TestRun, TestTree, run,
+    Coverage, NodeKind, PlaywrightFailureGroup, RunnerKind, RunnerOptions, Scope, Status,
+    TestError, TestEvent, TestNode, TestRequest, TestRun, TestTree, playwright_projects, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -30,6 +35,13 @@ for arg do
         fi
         test -f "$scratch/playwright-root" || exit 2
         printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$(cat "$scratch/playwright-root")"
+        if [ -f "$scratch/playwright-projects" ]; then
+            printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$(cat "$scratch/playwright-projects")"
+        fi
+        if [ -p "$scratch/preflight-started" ]; then
+            printf '%s\n' "$$" > "$scratch/preflight-started"
+            kill -STOP "$$"
+        fi
         exit 0
     fi
 done
@@ -192,6 +204,7 @@ impl Fixture {
             scope,
             runner: None,
             coverage: false,
+            options: Default::default(),
             invocation_events: false,
             path_env: &self.path,
         }
@@ -513,6 +526,296 @@ fn cancelling_playwright_preflight_prevents_the_test_process() {
         })
     ));
     assert!(!fixture.scratch.join("args").exists());
+}
+
+fn playwright_stub_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1.65.0"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("playwright"), RUNNER);
+    fixture.write(
+        "playwright-root",
+        json!({"event": "root", "path": fixture.package}).to_string(),
+    );
+    fixture
+}
+
+fn assert_playwright_failed_file_fallback(list_exit: i32, project: &str) {
+    let fixture = playwright_stub_fixture();
+    let runner = RUNNER
+        .replace(
+            r#"test -f "$scratch/playwright-root" || exit 2"#,
+            &format!("exit {list_exit}"),
+        )
+        .replace(
+            r#"printf '%s\n' "$@" > "$scratch/args""#,
+            r#"printf '%s\n' "$@" >> "$scratch/args""#,
+        );
+    executable(&fixture.bin.with_file_name("playwright"), &runner);
+    let events =
+        until_completed(
+            &fixture.start(Scope::PlaywrightFailed(vec![PlaywrightFailureGroup {
+                projects: vec![project.into()],
+                tests: vec![(fixture.file.clone(), vec!["selected".into()])],
+            }])),
+        );
+    assert!(
+        matches!(
+            events.last(),
+            Some(TestEvent::Completed { code: Some(0), .. })
+        ),
+        "{events:?}"
+    );
+    let args = fixture.read("args");
+    assert_eq!(
+        args.lines().filter(|arg| *arg == "test").count(),
+        1,
+        "{args}"
+    );
+    let projects: Vec<_> = args
+        .lines()
+        .filter(|arg| arg.starts_with("--project="))
+        .collect();
+    assert_eq!(
+        projects,
+        if project.is_empty() {
+            vec![]
+        } else {
+            vec![format!("--project={project}")]
+        }
+    );
+    assert_eq!(fixture.read("preflights"), "list\n");
+    assert!(
+        args.lines().any(|arg| arg.starts_with("/^")
+            && arg.ends_with(&format!(
+                "{}$(?![\\s\\S])/",
+                fixture
+                    .file
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('.', "\\.")
+            ))),
+        "{args}"
+    );
+    assert!(!args.contains("--test-list="), "{args}");
+}
+
+#[test]
+fn failed_playwright_listing_reruns_the_file_in_its_failing_project() {
+    assert_playwright_failed_file_fallback(1, "firefox");
+}
+
+#[test]
+fn config_free_playwright_reruns_the_unnamed_project_without_a_flag() {
+    assert_playwright_failed_file_fallback(0, "");
+}
+
+#[test]
+fn a_playwright_run_reports_projects_and_attachments() {
+    let fixture = playwright_stub_fixture();
+    let attachment = fixture.package.join("trace.zip");
+    fs::write(&attachment, "").unwrap();
+    let attachments =
+        json!([{"name": "trace", "contentType": "application/zip", "path": "trace.zip"}]);
+    let projects = json!({"event": "projects", "names": ["chromium", "webkit"]});
+    let chromium = json!({
+        "event": "result", "file": fixture.file, "names": ["selected"], "status": "failed", "line": 1,
+        "messages": ["[chromium] failed"], "project": "chromium", "duration": 12, "attachments": attachments,
+    });
+    let webkit = json!({
+        "event": "result", "file": fixture.file, "names": ["selected"], "status": "passed",
+        "messages": [], "project": "webkit", "duration": 4,
+    });
+    fixture.records(&[projects, chromium, webkit]);
+    fixture.report(&[json!({
+        "name": fixture.file, "status": "failed", "assertionResults": [
+            {"title": "selected", "status": "failed", "project": "chromium", "duration": 12, "failureMessages": ["[chromium] failed"], "attachments": attachments},
+            {"title": "selected", "status": "passed", "project": "webkit", "duration": 4},
+        ],
+    })]);
+    let run = fixture.start(Scope::All);
+    let events = until_completed(&run);
+    assert_eq!(
+        events[0],
+        TestEvent::Projects(vec!["chromium".into(), "webkit".into()])
+    );
+    let TestEvent::Finished { test, .. } = &events[1] else {
+        panic!("expected a streamed result: {events:?}");
+    };
+    assert_eq!(test.projects[0].attachments[0].path, attachment);
+    let Some(TestEvent::Completed {
+        report: Some(report),
+        ..
+    }) = events.last()
+    else {
+        panic!("expected a completed report: {events:?}");
+    };
+    let [test] = report.files[0].tests.as_slice() else {
+        panic!("expected one test key: {report:?}");
+    };
+    assert_eq!(test.projects.len(), 2);
+    assert_eq!(test.projects[0].attachments[0].path, attachment);
+    assert_eq!(test.projects[0].failures[0].message, "failed");
+    assert_eq!(test.status, Status::Failed);
+    assert_eq!(test.duration_ms, Some(16));
+}
+
+#[test]
+fn an_attachment_outside_the_project_is_dropped() {
+    let fixture = playwright_stub_fixture();
+    let outside = fixture.scratch.join("outside.png");
+    fs::write(&outside, "").unwrap();
+    symlink(&outside, fixture.package.join("aliased.png")).unwrap();
+    let attachments = json!([
+        {"name": "absolute", "contentType": "image/png", "path": outside},
+        {"name": "symlink", "contentType": "image/png", "path": "aliased.png"},
+    ]);
+    fixture.records(&[json!({
+        "event": "result", "file": fixture.file, "names": ["selected"], "status": "passed",
+        "messages": [], "project": "chromium", "attachments": attachments,
+    })]);
+    fixture.report(&[json!({
+        "name": fixture.file, "status": "passed", "assertionResults": [
+            {"title": "selected", "status": "passed", "project": "chromium", "attachments": attachments},
+        ],
+    })]);
+    let events = until_completed(&fixture.start(Scope::All));
+    let [
+        TestEvent::Finished { test, .. },
+        TestEvent::Completed {
+            report: Some(report),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected a streamed and final result: {events:?}");
+    };
+    assert!(test.projects[0].attachments.is_empty());
+    assert!(report.files[0].tests[0].projects[0].attachments.is_empty());
+}
+
+#[test]
+fn playwright_options_add_headed_and_project_flags() {
+    let fixture = playwright_stub_fixture();
+    let request = TestRequest {
+        options: RunnerOptions {
+            headed: true,
+            projects: vec!["Desktop Chrome".into(), "webkit".into()],
+        },
+        ..fixture.request(Scope::File(fixture.file.clone()))
+    };
+    until_completed(&run(&request, &fixture.trust).unwrap());
+    let args = fixture.read("args");
+    let flags: Vec<_> = args
+        .lines()
+        .filter(|arg| *arg == "--headed" || arg.starts_with("--project="))
+        .collect();
+    assert_eq!(
+        flags,
+        ["--headed", "--project=Desktop Chrome", "--project=webkit"]
+    );
+}
+
+#[test]
+fn default_options_add_no_flags() {
+    let fixture = playwright_stub_fixture();
+    until_completed(&fixture.start(Scope::All));
+    let args = fixture.read("args");
+    assert!(
+        !args
+            .lines()
+            .any(|arg| arg == "--headed" || arg.starts_with("--project="))
+    );
+}
+
+#[test]
+fn the_list_preflight_returns_project_names() {
+    let fixture = playwright_stub_fixture();
+    fixture.write(
+        "playwright-projects",
+        json!({"event": "projects", "names": ["Desktop Chrome", "webkit"]}).to_string(),
+    );
+    let result = playwright_projects(
+        &fixture.request(Scope::All),
+        &fixture.trust,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(result, ["Desktop Chrome", "webkit"]);
+    assert_eq!(fixture.read("preflights"), "list\n");
+    assert!(!fixture.scratch.join("args").exists());
+}
+
+#[test]
+fn the_list_preflight_does_not_start_in_an_untrusted_project() {
+    let fixture = playwright_stub_fixture();
+    let untrusted = TrustStore::load(fixture.scratch.join("untrusted"));
+    assert!(matches!(
+        playwright_projects(
+            &fixture.request(Scope::All),
+            &untrusted,
+            &AtomicBool::new(false)
+        ),
+        Err(TestError::Untrusted)
+    ));
+    assert!(!fixture.scratch.join("preflights").exists());
+}
+
+#[test]
+fn the_list_preflight_is_cancellable() {
+    let fixture = playwright_stub_fixture();
+    let fifo_path = fixture.scratch.join("preflight-started");
+    assert!(
+        Command::new("/usr/bin/mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut fifo = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(fifo_path)
+        .unwrap();
+    let mut reader = BufReader::new(fifo.try_clone().unwrap());
+    let (ready, started) = mpsc::channel();
+    let cancelled = AtomicBool::new(false);
+    thread::scope(|threads| {
+        threads.spawn(move || {
+            let mut pid = String::new();
+            reader.read_line(&mut pid).unwrap();
+            let _ = ready.send(pid);
+        });
+        let list = threads.spawn(|| {
+            playwright_projects(&fixture.request(Scope::All), &fixture.trust, &cancelled)
+        });
+        let pid = started.recv_timeout(TIMEOUT);
+        cancelled.store(true, Ordering::Release);
+        if pid.is_err() {
+            // Let the readiness reader exit even when the stub fails to start.
+            writeln!(fifo).unwrap();
+        }
+        let result = list.join().unwrap();
+        let pid = pid
+            .expect("the Playwright list process did not start")
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            matches!(result, Err(TestError::Process(tempest_process::ProcessError::Io(ref error))) if error.kind() == std::io::ErrorKind::Interrupted),
+            "{result:?}"
+        );
+        assert!(
+            !pid_exists(pid),
+            "Playwright list process {pid} survived cancellation"
+        );
+        assert!(!fixture.scratch.join("args").exists());
+    });
 }
 
 #[test]
@@ -2022,5 +2325,124 @@ fn vitest_coverage_selects_istanbul_when_v8_is_absent() {
         !run_tests()
             .lines()
             .any(|arg| arg.starts_with("--coverage.provider="))
+    );
+}
+
+const WRITE_COVERAGE: &str = r#"for arg do
+    case "$arg" in
+        --coverageDirectory=*) coverage_json="${arg#*=}/coverage-final.json" ;;
+    esac
+done
+"#;
+
+fn coverage_events(fixture: &Fixture, body: &str) -> Vec<TestEvent> {
+    fixture.report(&[report_file(
+        &fixture.file,
+        "passed",
+        &[("selected", "passed")],
+    )]);
+    fixture.write("body", format!("{WRITE_COVERAGE}{body}"));
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    until_completed(&run(&request, &fixture.trust).unwrap())
+}
+
+#[test]
+fn an_empty_coverage_report_is_complete_with_no_files() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let events = coverage_events(&fixture, "printf '{}' > \"$coverage_json\"\n");
+    assert!(
+        matches!(
+            events.as_slice(),
+            [TestEvent::Coverage(Coverage { files, complete: true }), TestEvent::Completed { report: Some(report), code: Some(0), .. }]
+                if files.is_empty() && report.files.len() == 1
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn an_oversized_coverage_report_is_incomplete_and_keeps_the_test_report() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    // Valid JSON (an empty report plus 64 MiB of spaces), just over the coverage limit.
+    let events = coverage_events(
+        &fixture,
+        "{ printf '{}'; head -c 67108864 /dev/zero | tr '\\0' ' '; } > \"$coverage_json\"\n",
+    );
+    assert!(
+        matches!(
+            events.as_slice(),
+            [TestEvent::Coverage(Coverage { files, complete: false }), TestEvent::Completed { report: Some(report), code: Some(0), .. }]
+                if files.is_empty() && report.files.len() == 1
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_mocha_run_with_no_tests_completes_with_an_empty_report() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"mocha":"12"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("mocha"), RUNNER);
+    fixture.report(&[]);
+    let events = until_completed(&fixture.start(Scope::All));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [TestEvent::Completed { code: Some(0), signal: None, report: Some(report) }]
+                if report.files.is_empty() && !report.partial
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn an_attachment_through_a_symlinked_project_root_keeps_its_real_path() {
+    let fixture = playwright_stub_fixture();
+    let alias = fixture.scratch.join("alias");
+    symlink(&fixture.project, &alias).unwrap();
+    let aliased_package = alias.join("member");
+    let attachment = fixture.package.join("trace.zip");
+    fs::write(&attachment, "").unwrap();
+    let attachments =
+        json!([{"name": "trace", "contentType": "application/zip", "path": "trace.zip"}]);
+    fixture.records(&[json!({
+        "event": "result", "file": fixture.file, "names": ["selected"], "status": "passed",
+        "messages": [], "project": "chromium", "attachments": attachments,
+    })]);
+    fixture.report(&[json!({
+        "name": fixture.file, "status": "passed", "assertionResults": [
+            {"title": "selected", "status": "passed", "project": "chromium", "attachments": attachments},
+        ],
+    })]);
+    let request = TestRequest {
+        project_root: &alias,
+        package_dir: &aliased_package,
+        ..fixture.request(Scope::All)
+    };
+    let events = until_completed(&run(&request, &fixture.trust).unwrap());
+    let [
+        TestEvent::Finished { test, .. },
+        TestEvent::Completed {
+            report: Some(report),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected a streamed and final result: {events:?}");
+    };
+    assert_eq!(test.projects[0].attachments[0].path, attachment);
+    assert_eq!(
+        report.files[0].tests[0].projects[0].attachments[0].path,
+        attachment
     );
 }

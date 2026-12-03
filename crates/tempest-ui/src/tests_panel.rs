@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -7,7 +8,7 @@ use std::{
 
 use gpui::{prelude::*, *};
 use tempest_project::DocumentKey;
-use tempest_test::{Failure, Location, Status};
+use tempest_test::{Attachment, Failure, Location, StackLine, Status};
 
 use crate::{
     actions,
@@ -21,8 +22,8 @@ use crate::{
         line_input::LineInput,
         measurement::Target,
         navigation,
-        test_runs::{ResultRow, format_duration},
-        tooltip::Content,
+        test_runs::{ResultRow, format_duration, project_frame},
+        tooltip::{Content, Rect},
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -33,6 +34,8 @@ struct OutputCache {
     revision: Option<u64>,
     selection: Option<Key>,
     failures: Vec<Failure>,
+    attachments: Vec<Attachment>,
+    expanded_stacks: BTreeSet<usize>,
     console: Option<ConsoleText>,
 }
 
@@ -157,6 +160,38 @@ impl Panel {
     }
 }
 
+fn test_stack_label(
+    frame: &StackLine,
+    canonical_root: Option<&Path>,
+    opened_root: Option<&Path>,
+) -> String {
+    let location = frame.location.as_ref();
+    let relative = location.and_then(|location| {
+        let path = [opened_root, canonical_root]
+            .into_iter()
+            .flatten()
+            .find_map(|root| location.file.strip_prefix(root).ok())?;
+        Some((location, path))
+    });
+    if let Some((location, path)) = relative {
+        let mut target = format!("{}:{}", path.display(), location.line);
+        if let Some(column) = location.column {
+            target.push_str(&format!(":{column}"));
+        }
+        match frame
+            .text
+            .strip_suffix(')')
+            .and_then(|text| text.rsplit_once(" ("))
+        {
+            Some((name, _)) => format!("{name} ({target})"),
+            None if frame.text.starts_with("at async ") => format!("at async {target}"),
+            None => format!("at {target}"),
+        }
+    } else {
+        frame.text.clone()
+    }
+}
+
 impl Foundation {
     pub(crate) fn sync_tests_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.tests_panel.open_on_render)
@@ -169,6 +204,7 @@ impl Foundation {
             self.tests.state.flush_rows();
             self.tests.state.filter(&self.tests_panel.search.text());
         }
+        self.sync_playwright_projects(cx);
     }
 
     pub(crate) fn tests_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
@@ -253,7 +289,8 @@ impl Foundation {
                         )
                     })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if !event.keystroke.modifiers.modified()
+                        if this.menu.is_none()
+                            && !event.keystroke.modifiers.modified()
                             && this.test_tree_key(&event.keystroke.key, window, cx)
                         {
                             cx.stop_propagation();
@@ -274,6 +311,7 @@ impl Foundation {
         let selected = tree.selected() == Some(&row.key);
         let key = row.key.clone();
         let toggle = key.clone();
+        let context_key = key.clone();
         let (icon, tint, status) = match result.status {
             Status::Unknown => ("icons/play.svg", c.test_idle, "idle"),
             Status::Running => ("icons/loader-circle.svg", c.test_running, "running"),
@@ -352,6 +390,22 @@ impl Foundation {
                     .text_color(color(c.test_duration))
                     .child(format_duration(ms))
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    view.focus_test_row(&context_key, window, cx);
+                    view.open_test_result_menu(
+                        &context_key,
+                        Rect {
+                            x: event.position.x.into(),
+                            y: event.position.y.into(),
+                            ..Rect::default()
+                        },
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 view.focus_test_row(&key, window, cx);
                 if event.click_count() == 2 {
@@ -413,8 +467,12 @@ impl Foundation {
             let root = vec!["results".to_owned()];
             let output = state.output_for(selected.unwrap_or(&root));
             cached.revision = Some(revision);
-            cached.selection = selected.cloned();
-            cached.failures = output.failures;
+            cached.attachments = output.attachments;
+            if cached.selection.as_ref() != selected || cached.failures != output.failures {
+                cached.expanded_stacks.clear();
+                cached.selection = selected.cloned();
+                cached.failures = output.failures;
+            }
             if output.console.is_empty() {
                 cached.console = None;
             } else if !cached
@@ -425,7 +483,10 @@ impl Foundation {
                 cached.console = Some(ConsoleText::new(output.console));
             }
         }
-        let empty = cached.console.is_none() && cached.failures.is_empty() && state.error.is_none();
+        let empty = cached.console.is_none()
+            && cached.failures.is_empty()
+            && cached.attachments.is_empty()
+            && state.error.is_none();
         div()
             .id("tests-output")
             .debug_selector(|| "tests-output".into())
@@ -444,24 +505,55 @@ impl Foundation {
             })
             .children(state.error.as_ref().map(|error| {
                 div()
+                    .debug_selector(|| "tests-run-error".into())
                     .text_color(color(c.text_secondary))
                     .child(error.clone())
             }))
-            .children(
-                cached
-                    .failures
-                    .iter()
-                    .cloned()
-                    .enumerate()
-                    .map(|(index, failure)| {
+            .children(cached.failures.iter().enumerate().map(|(index, failure)| {
+                let shown = if cached.expanded_stacks.contains(&index) {
+                    failure.stack.len()
+                } else {
+                    failure.stack.len().min(10)
+                };
+                div()
+                    .font_family(a.code_family())
+                    .child(
                         div()
-                            .font_family(a.code_family())
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("tests-failure-{index}"))
-                                    .child(failure.message),
-                            )
-                            .children(failure.location.map(|location| {
+                            .debug_selector(move || format!("tests-failure-{index}"))
+                            .child(failure.message.clone()),
+                    )
+                    .children(
+                        failure
+                            .stack
+                            .iter()
+                            .take(shown)
+                            .enumerate()
+                            .map(|(frame, line)| self.test_stack_line(index, frame, line, a, cx)),
+                    )
+                    .when(shown < failure.stack.len(), |el| {
+                        el.child(
+                            div()
+                                .id(("tests-failure-more", index))
+                                .debug_selector(move || format!("tests-failure-{index}-more"))
+                                .text_color(color(c.accent_fg))
+                                .cursor_pointer()
+                                .child(format!("Show {} more", failure.stack.len() - shown))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.tests_panel
+                                        .output
+                                        .borrow_mut()
+                                        .expanded_stacks
+                                        .insert(index);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .children(
+                        failure
+                            .location
+                            .clone()
+                            .filter(|_| failure.stack.is_empty())
+                            .map(|location| {
                                 let label = location
                                     .file
                                     .file_name()
@@ -482,7 +574,16 @@ impl Foundation {
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         view.open_test_location(location.clone(), window, cx);
                                     }))
-                            }))
+                            }),
+                    )
+            }))
+            .children(
+                cached
+                    .attachments
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, attachment)| {
+                        self.test_attachment(index, attachment, a, cx)
                     }),
             )
             .children(cached.console.clone().map(|console| {
@@ -491,6 +592,76 @@ impl Foundation {
                     .font_family(a.code_family())
                     .child(console)
             }))
+    }
+
+    fn test_attachment(
+        &self,
+        index: usize,
+        attachment: &Attachment,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let path = attachment.path.clone();
+        let relative = path
+            .strip_prefix(self.canonical_file_operation_root.as_deref()?)
+            .ok()?;
+        let trace = attachment.name == "trace" && path.extension().is_some_and(|ext| ext == "zip");
+        let media = attachment_media_url(&path);
+        let label = single_line(&relative.to_string_lossy());
+        let label = if trace || media.is_some() {
+            label
+        } else {
+            format!("Reveal {label}")
+        };
+        Some(
+            div()
+                .id(("tests-attachment", index))
+                .debug_selector(move || format!("tests-attachment-{index}"))
+                .text_color(color(a.theme.color.accent_fg))
+                .cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if trace {
+                        view.open_test_trace(&path, window, cx);
+                    } else if let Some(url) = &media {
+                        cx.open_url(url);
+                    } else {
+                        cx.reveal_path(&path);
+                    }
+                })),
+        )
+    }
+
+    fn test_stack_line(
+        &self,
+        failure: usize,
+        index: usize,
+        frame: &StackLine,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let c = &a.theme.color;
+        let root = self.canonical_file_operation_root.as_deref();
+        let location = frame.location.as_ref();
+        let label = test_stack_label(frame, root, self.project_root.as_deref());
+        let link = location
+            .filter(|_| root.is_some_and(|root| project_frame(root, frame)))
+            .cloned();
+        div()
+            .id(format!("tests-failure-{failure}-frame-{index}"))
+            .debug_selector(move || format!("tests-failure-{failure}-frame-{index}"))
+            .text_color(color(if link.is_some() {
+                c.accent_fg
+            } else {
+                c.text_muted
+            }))
+            .child(single_line(&label))
+            .when_some(link, |row, location| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_test_location(location.clone(), window, cx);
+                    }))
+            })
     }
 
     fn open_test_row(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
@@ -517,6 +688,16 @@ impl Foundation {
         let rerun = self.tests_can_rerun();
         let failed = rerun && self.tests_have_failures();
         let running = self.tests.state.running;
+        let run_reason = self.test_result_run_disabled_reason(self.selected_test_to_debug());
+        let can_run = run_reason.is_none();
+        let run =
+            header_control("tests-run", "Run", "icons/play.svg", can_run, a).when(can_run, |el| {
+                el.on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(key) = view.tests.state.visible_rows().selected().cloned() {
+                        view.run_test_result(&key, cx);
+                    }
+                }))
+            });
         let debug_reason = self
             .selected_test_to_debug()
             .map_or(Some("Select a test or test file to debug"), |(file, _)| {
@@ -527,15 +708,26 @@ impl Foundation {
             can_debug,
             |el| {
                 el.on_click(cx.listener(|view, _, window, cx| {
-                    if let Some((file, row)) = view.selected_test_to_debug()
-                        && let Some(chain) = view.tests.state.source_chain(row)
-                    {
-                        let (file, line) = (file.to_owned(), row.line);
-                        view.debug_test(&file, &chain, line, view.tests.last_runner, window, cx);
+                    if let Some(key) = view.tests.state.visible_rows().selected().cloned() {
+                        view.debug_test_result(&key, window, cx);
                     }
                 }))
             },
         );
+        let coverage_reason = self.coverage_rerun_disabled_reason();
+        let can_cover = coverage_reason.is_none();
+        let coverage = header_control(
+            "tests-rerun-coverage",
+            "Coverage",
+            "icons/shield-check.svg",
+            can_cover,
+            a,
+        )
+        .when(can_cover, |el| {
+            el.on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(actions::RunTestsWithCoverage), cx);
+            })
+        });
         div()
             .id("tests-toolbar")
             .debug_selector(|| "tests-toolbar".into())
@@ -579,11 +771,68 @@ impl Foundation {
                     }),
             )
             .child(self.tooltips.anchor(
+                "tests-run",
+                Content::Text(run_reason.unwrap_or("Run selected test").into()),
+                run,
+                a,
+            ))
+            .child(self.tooltips.anchor(
                 "tests-debug",
                 Content::Text(debug_reason.unwrap_or("Debug selected test").into()),
                 debug,
                 a,
             ))
+            .child(self.tooltips.anchor(
+                "tests-rerun-coverage",
+                Content::Text(coverage_reason.unwrap_or("Run Tests with Coverage").into()),
+                coverage,
+                a,
+            ))
+            .children(self.playwright_package().map(|package| {
+                let enabled = self.server_trust() == Some(true) && !running;
+                let selected = self
+                    .selected_playwright_project(package)
+                    .unwrap_or("All projects");
+                let projects = header_control(
+                    "tests-project-select",
+                    "",
+                    "icons/chevron-down.svg",
+                    enabled,
+                    a,
+                )
+                .child(single_line(selected))
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
+                        let position = event.position();
+                        view.open_playwright_projects(
+                            Rect {
+                                x: position.x.into(),
+                                y: position.y.into(),
+                                ..Rect::default()
+                            },
+                            cx,
+                        );
+                    }))
+                });
+                let headed = header_control(
+                    "tests-headed",
+                    if self.tests.state.headed {
+                        "Headed"
+                    } else {
+                        "Headless"
+                    },
+                    "icons/globe.svg",
+                    enabled,
+                    a,
+                )
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(|view, _, _, cx| {
+                        view.tests.state.headed = !view.tests.state.headed;
+                        cx.notify();
+                    }))
+                });
+                div().flex().items_center().children([projects, headed])
+            }))
             .child(self.tests_search_view(a, cx))
     }
 
@@ -805,5 +1054,59 @@ impl Foundation {
             self.history.jumped(origin, target);
         }
         self.place_navigation(id, byte, cx);
+    }
+}
+
+pub(crate) fn attachment_media_url(path: &Path) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !path.is_absolute()
+        || !matches!(
+            extension.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "webm" | "mp4"
+        )
+    {
+        return None;
+    }
+    let mut url = "file://".to_owned();
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            write!(url, "%{byte:02X}").expect("writing a string");
+        }
+    }
+    Some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Location, Path, StackLine, test_stack_label};
+
+    #[test]
+    fn a_library_stack_frame_is_relative_to_the_symlinked_project_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let canonical_root = temp.path().join("project");
+        std::fs::create_dir(&canonical_root).unwrap();
+        let canonical_root = canonical_root.canonicalize().unwrap();
+        let opened_root = canonical_root.with_file_name("alias");
+        std::os::unix::fs::symlink(&canonical_root, &opened_root).unwrap();
+        let relative = Path::new("node_modules/mocha/runner.js");
+        let file = opened_root.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let frame = StackLine {
+            text: format!("at runner ({}:1:2)", file.display()),
+            location: Some(Location {
+                file,
+                line: 1,
+                column: Some(2),
+            }),
+        };
+        assert_eq!(
+            test_stack_label(&frame, Some(&canonical_root), Some(&opened_root)),
+            "at runner (node_modules/mocha/runner.js:1:2)"
+        );
     }
 }

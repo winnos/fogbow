@@ -152,6 +152,16 @@ pub(crate) fn edit_inline_author(
     Ok((edited, after))
 }
 
+pub(crate) fn edit_inline_values(
+    source: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, "debugger.inlineValues", Some(enabled.to_string()))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 pub(crate) fn edit_tailwind_unknown_class(
     source: &str,
     value: super::tailwind_unknown::Lint,
@@ -285,5 +295,14 @@ mod tests {
         assert_eq!(settings.theme, super::super::settings::Theme::Dark);
         assert!(edit_number(r#"{"editor.tabSize":99}"#, key, Some(6144)).is_err());
         assert!(edit_number(source, key, Some(65537)).is_err());
+    }
+
+    #[test]
+    fn editing_inline_values_replaces_only_its_value() {
+        let before = "{\n  // Keep this\n  \"debugger.inlineValues\": true,\n  \"git.annotate.inlineAuthor\": true\n}\n";
+        let (edited, settings) = edit_inline_values(before, false).unwrap();
+        assert_eq!(edited, before.replacen("true", "false", 1));
+        assert!(!settings.debugger_inline_values);
+        assert!(settings.git_annotate_inline_author);
     }
 }

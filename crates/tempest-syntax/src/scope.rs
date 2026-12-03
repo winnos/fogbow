@@ -604,6 +604,116 @@ fn is_hook_name(name: &str) -> bool {
         .is_some_and(|first| first.is_ascii_uppercase())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InlineLines {
+    pub key_line: u32,
+    pub lines: Vec<(u32, Vec<String>)>,
+}
+
+/// Return the value names on zero-based lines through the line at `paused_byte`.
+pub fn inline_value_lines(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    paused_byte: usize,
+) -> Option<InlineLines> {
+    const MODULE_LOOKBACK: usize = 50;
+    const MAX_LINES: usize = 400;
+    const MAX_NAMES: usize = 5;
+
+    let root = tree.0.root_node();
+    if paused_byte > buffer.len_bytes() || root.end_byte() != buffer.len_bytes() {
+        return None;
+    }
+
+    let paused = root.named_descendant_for_byte_range(
+        paused_byte,
+        paused_byte.saturating_add(1).min(buffer.len_bytes()),
+    );
+    let enclosing = std::iter::successors(paused, Node::parent).find(|node| function(*node));
+    let paused_line = buffer.byte_to_line(paused_byte);
+    u32::try_from(paused_line).ok()?;
+    let key_line = enclosing.map_or_else(
+        || paused_line.saturating_sub(MODULE_LOOKBACK),
+        |node| node.start_position().row,
+    );
+    let start_line = key_line.max(paused_line.saturating_sub(MAX_LINES - 1));
+    let range = buffer.line_to_byte(start_line)..buffer.line_to_byte(paused_line + 1);
+
+    // Count declarations throughout the paused function, even outside the displayed lines.
+    // Nested function bodies belong to other frames.
+    let search = enclosing.map_or_else(|| range.clone(), |node| node.byte_range());
+    let mut declarations = HashMap::<String, usize>::new();
+    let mut occurrences = Vec::new();
+    let mut nodes = vec![enclosing.unwrap_or(root)];
+    while let Some(node) = nodes.pop() {
+        let nested = function(node) && Some(node) != enclosing;
+        let mut record = |name: Node<'_>, reference: bool| {
+            let displayed = contains(&range, name);
+            let declaration = !reference && enclosing.is_some();
+            if (displayed || declaration)
+                && let Ok(text) = buffer.slice(name.byte_range())
+            {
+                let text = text.to_string();
+                if declaration {
+                    *declarations.entry(text.clone()).or_default() += 1;
+                }
+                if displayed && (!reference || is_reference(name, &text)) {
+                    occurrences.push((name.start_byte(), name.start_position().row as u32, text));
+                }
+            }
+        };
+        declare(node, &mut |name, scope, _| {
+            // A nested function declaration binds its name in the enclosing scope.
+            if !nested || scope != node {
+                record(name, false);
+            }
+        });
+        if nested {
+            continue;
+        }
+        if matches!(node.kind(), "identifier" | "shorthand_property_identifier")
+            && !crate::class_shape::is_type_reference(node)
+        {
+            record(node, true);
+        }
+
+        let mut cursor = node.walk();
+        if cursor.goto_first_child_for_byte(search.start).is_some() {
+            loop {
+                let child = cursor.node();
+                if child.start_byte() >= search.end {
+                    break;
+                }
+                if child.is_named() && !child.is_extra() {
+                    nodes.push(child);
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+
+    occurrences.sort_unstable_by_key(|(byte, _, _)| *byte);
+    let mut lines: Vec<(u32, Vec<String>)> = Vec::new();
+    for (_, line, name) in occurrences {
+        if declarations.get(&name).is_some_and(|count| *count > 1) {
+            continue;
+        }
+        if lines.last().is_none_or(|(previous, _)| *previous != line) {
+            lines.push((line, Vec::new()));
+        }
+        let (_, names) = lines.last_mut().unwrap();
+        if names.len() < MAX_NAMES && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Some(InlineLines {
+        key_line: key_line as u32,
+        lines,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,5 +789,150 @@ mod tests {
             "({ item = fallback }: { item?: number }) => { const inner = item; return inner + outer; }",
             &[("fallback", Binding::Module), ("outer", Binding::Parameter)],
         );
+    }
+
+    fn inline_lines(path: &str, source: &str, paused: &str) -> InlineLines {
+        let buffer = Buffer::new(source);
+        let syntax =
+            SyntaxState::new(language_for_path(Path::new(path)).unwrap(), &buffer).unwrap();
+        inline_value_lines(&syntax.snapshot(), &buffer, source.find(paused).unwrap()).unwrap()
+    }
+
+    fn names(lines: &InlineLines) -> Vec<(u32, Vec<&str>)> {
+        lines
+            .lines
+            .iter()
+            .map(|(row, names)| (*row, names.iter().map(String::as_str).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn inline_lines_cover_the_function_start_through_the_paused_line() {
+        let lines = inline_lines(
+            "main.ts",
+            "const before = 0;\nfunction run(initial: number) {\n  const delta = 2;\n  return initial + delta;\n  const after = 3;\n}",
+            "return initial",
+        );
+        assert_eq!(lines.key_line, 1);
+        assert_eq!(
+            names(&lines),
+            [
+                (1, vec!["run", "initial"]),
+                (2, vec!["delta"]),
+                (3, vec!["initial", "delta"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_lines_include_declared_names_and_parameters() {
+        let lines = inline_lines(
+            "main.ts",
+            "function add({left, right: amount}: Pair, extra = fallback) {\n  const total = left + amount + extra + left;\n  return total;\n}",
+            "return total",
+        );
+        assert_eq!(
+            names(&lines),
+            [
+                (0, vec!["add", "left", "amount", "extra", "fallback"]),
+                (1, vec!["total", "left", "amount", "extra"]),
+                (2, vec!["total"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_lines_exclude_property_names_keys_and_type_positions() {
+        let lines = inline_lines(
+            "main.ts",
+            "function main(input: Schema.Item) {\n  type T = typeof schemaInstance;\n  const item: T = { key: input.member, input, computed: input[index] };\n  return item;\n}",
+            "return item",
+        );
+        assert_eq!(
+            names(&lines),
+            [
+                (0, vec!["main", "input"]),
+                (2, vec!["item", "input", "index"]),
+                (3, vec!["item"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_lines_skip_identifiers_inside_nested_functions() {
+        let source = "function outer(input) {\n  function nested(privateValue) {\n    const hidden = privateValue;\n    return hidden;\n  }\n  const callback = () => input + closureOnly;\n  return input + callback();\n}";
+        let outer = inline_lines("main.js", source, "return input");
+        assert_eq!(outer.key_line, 0);
+        assert_eq!(
+            names(&outer),
+            [
+                (0, vec!["outer", "input"]),
+                (1, vec!["nested"]),
+                (5, vec!["callback"]),
+                (6, vec!["input", "callback"]),
+            ]
+        );
+        let nested = inline_lines("main.js", source, "return hidden");
+        assert_eq!(nested.key_line, 1);
+        assert_eq!(
+            names(&nested),
+            [
+                (1, vec!["nested", "privateValue"]),
+                (2, vec!["hidden", "privateValue"]),
+                (3, vec!["hidden"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_lines_at_module_level_use_the_50_lines_above() {
+        let mut source = (0..60)
+            .map(|row| format!("useValue(line{row});\n"))
+            .collect::<String>();
+        source.push_str("useValue(paused);\nafter();\n");
+        let lines = inline_lines("main.js", &source, "paused");
+        assert_eq!(lines.key_line, 10);
+        assert_eq!(lines.lines.len(), 51);
+        let names = names(&lines);
+        assert_eq!(names.first(), Some(&(10, vec!["useValue", "line10"])));
+        assert_eq!(names.last(), Some(&(60, vec!["useValue", "paused"])));
+    }
+
+    #[test]
+    fn inline_lines_are_capped_at_400_lines_and_5_names_per_line() {
+        let mut source = String::from("function long() {\n");
+        for row in 1..=420 {
+            source.push_str(&format!("  useValue(line{row}, a, a, b, c, d, e);\n"));
+        }
+        source.push_str("  return paused;\n}\n");
+        let lines = inline_lines("main.js", &source, "return paused");
+        assert_eq!(lines.key_line, 0);
+        assert_eq!(lines.lines.len(), 400);
+        let names = names(&lines);
+        assert_eq!(
+            names.first(),
+            Some(&(22, vec!["useValue", "line22", "a", "b", "c"]))
+        );
+        assert_eq!(names.last(), Some(&(421, vec!["paused"])));
+    }
+
+    #[test]
+    fn inline_lines_work_in_tsx_and_plain_js() {
+        let tsx = inline_lines(
+            "main.tsx",
+            "const render = (props: Props) => {\n  return <div><Widget value={props.value} /></div>;\n};",
+            "return <div>",
+        );
+        assert_eq!(
+            names(&tsx),
+            [(0, vec!["props"]), (1, vec!["Widget", "props"])]
+        );
+        let js = inline_lines(
+            "main.js",
+            "const before = outside;\nconst render = item => item.label;\n",
+            "item.label",
+        );
+        assert_eq!(js.key_line, 1);
+        assert_eq!(names(&js), [(1, vec!["item"])]);
     }
 }

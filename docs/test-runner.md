@@ -91,8 +91,7 @@ containing a delimiter, newline or surrounding whitespace use the
 whole-file form. Test lists require a Playwright config in the package
 directory. If the preflight fails or the path cannot be expressed in a
 list under the reported root, Tempest uses a whole-file selection and
-filters the results by exact path and title. Playwright's `--grep` is
-unused.
+filters the results by exact path and title. Playwright's `--grep` is used only for debug launches.
 
 Cypress runs headlessly with Tempest's embedded reporter in place of the
 feature spec's `--reporter json`. Each selected file gets a separate `--spec`
@@ -316,15 +315,16 @@ case prints a `skipped:` line if a prerequisite is missing.
 
 ## Out of scope
 
-Watch mode, snapshot updates, saved coverage suites,
-cross-run coverage merging and navigation from a test to its subject
-are outside the scope of this backend.
+Watch mode, snapshot updates, saved coverage suites and cross-run coverage
+merging are outside this backend. Directory and glob selection for Mocha debug,
+the Playwright locator inspector, and project-tree coverage badges are outside
+the current UI.
 
 ## Test UI
 
 ### Gutter run icons
 
-Open a test file in a trusted project with Vitest or Jest installed. Click the
+Open a test file in a trusted project with Jest, Vitest, Mocha or Playwright installed. Click the
 gutter icon beside a `describe`, `it` or `test` and choose its Run command.
 A describe command selects its statically named descendant tests. If a
 descendant has a dynamic name, the command runs the file. To run the entire
@@ -354,6 +354,46 @@ console lines and failures. A Jest test shows its failures and the output of
 the invocation that selected its file. When Jest runs all files in one
 invocation, each selected test shows that run's output.
 
+Select a file, suite or test and choose **Run** in the toolbar or **Run Selected**
+from its row menu. The menu also offers Debug and Run with Coverage where the
+runner supports them. The failure output shows stack frames and links
+project-local frames to the source. Use **Show N more** to expand a long stack.
+
+When a package contains both Playwright and another runner, Tempest chooses per
+file. Files that import `@playwright/test` or are under Playwright's configured
+`testDir` use Playwright.
+
+### Playwright projects and attachments
+
+The Tests toolbar lists discovered Playwright projects and offers **Headed** for
+the current session. A trusted project can list projects before the first run.
+Power Save skips that background preflight. A result with more than one project
+shows project rows under the test. Failing project rows are visible by default
+and rerunning failures preserves which projects failed.
+
+Open a trace link to start a **Playwright Trace** Run through the installed
+Playwright CLI. Screenshot and video links open externally. Other attachments
+show a project-relative path and offer Reveal. Headed debugger and trace viewer
+shutdown are pending manual verification.
+
+### Coverage in the workbench
+
+Run Jest, Vitest or Mocha with coverage from the gutter menu or a Tests row.
+Use **Rerun with Coverage** in Tests or find **Run Tests with Coverage** in the
+command palette. A rerun retains coverage mode and replaces the previous report
+when the new run completes. Ordinary test runs leave that report in place.
+
+Open **Coverage** from the Right dock or the command palette. The list shows
+covered lines and branches per file and folder. Folder percentages are weighted
+by the number of lines or branches. Click a chevron or use Left and Right to
+collapse and expand. Enter or double-click opens a file. **Close** clears the
+report and removes its gutter lane.
+
+The editor marks covered, partially covered and uncovered lines. Click a mark
+to see the hit count or branches taken. Editing the document hides the marks and
+preserves the text column. Opening or reloading a file changed on disk also hides
+stale marks.
+
 ### Rerun and search
 
 **Rerun** repeats the last request, even with a different editor tab active.
@@ -378,6 +418,11 @@ Choose **Debug** under the gutter's run icon or select a result and click
 dynamic descendant requires debugging the whole file. Debugging leaves the
 Tests tree and its recorded results unchanged. The Debug window's Console tab
 shows messages captured by the debugger.
+
+Mocha and Playwright debug use the project-local runner CLI through js-debug.
+Playwright runs with one worker and restricts the debug launch to the selected
+file and selected test titles. The project selector and Headed toggle apply to
+Playwright debug launches too.
 
 #### Vitest file selection
 

@@ -216,6 +216,7 @@ pub struct Foundation {
     pub(crate) debug: crate::debug::Host,
     pub(crate) tests: crate::test_runs::Host,
     pub(crate) tests_panel: crate::tests_panel::Panel,
+    pub(crate) coverage_window: crate::coverage_window::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
     pub(crate) welcome: Option<crate::welcome::Welcome>,
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
@@ -461,6 +462,7 @@ impl Foundation {
             debug: crate::debug::Host::new(cx),
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
+            coverage_window: Default::default(),
             test_subject_notice: None,
             welcome: None,
             workspace_history: Default::default(),
@@ -1865,6 +1867,7 @@ impl Foundation {
         context.can_run_tests_in_file = self.test_run_disabled_reason().is_none();
         context.tests_can_rerun = self.tests_can_rerun();
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
+        context.tests_can_rerun_with_coverage = self.coverage_rerun_disabled_reason().is_none();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
         self.dock_action_context(&mut context);
@@ -2660,6 +2663,18 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(
+                ActionId::RunTestsWithCoverage
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::RunTestsWithCoverage, _, cx| {
+                            this.rerun_tests_with_coverage(cx);
+                        }),
+                    )
+                },
+            )
             .map(|el| self.register_dock_actions(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::CloseProject.spec(), cx),
@@ -2727,6 +2742,11 @@ impl Render for Foundation {
                     }))
                 },
             )
+            .when(ActionId::Coverage.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Coverage, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Coverage, window, cx);
+                }))
+            })
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3023,6 +3043,7 @@ impl Render for Foundation {
                     || this.problems_window_key(event, window, cx)
                     || this.structure_window_key(event, window, cx)
                     || this.call_hierarchy_key(event, window, cx)
+                    || this.coverage_window_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();

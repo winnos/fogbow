@@ -1,3 +1,4 @@
+use crate::browser::{BrowserGuard, BrowserKind};
 use crate::connection::{Connection, Incoming};
 use crate::js_logpoint;
 use crate::protocol::{
@@ -47,6 +48,10 @@ pub enum SessionError {
     Untrusted,
     NodeNotFound,
     RuntimeNotFound(String),
+    BrowserNotFound {
+        browser: BrowserKind,
+        checked: Vec<PathBuf>,
+    },
     SocketPath,
     Adapter(String),
     AdapterTimeout,
@@ -62,6 +67,19 @@ impl fmt::Display for SessionError {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
             Self::RuntimeNotFound(name) => write!(f, "Runtime {name} is not on PATH"),
+            Self::BrowserNotFound { browser, checked } => {
+                let checked = checked
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    f,
+                    "{} was not found. Checked: {checked}. Install it, or choose {} in the configuration.",
+                    browser.label(),
+                    browser.alternative().label()
+                )
+            }
             Self::SocketPath => f.write_str("Debug adapter socket path is too long"),
             Self::Adapter(message) => write!(f, "Debug adapter failed: {message}"),
             Self::AdapterTimeout => f.write_str("Debug adapter did not start listening in time"),
@@ -97,9 +115,11 @@ pub(crate) struct Transport {
     pub process: Option<Running>,
     pub socket_dir: Option<tempfile::TempDir>,
     pub js_debug: bool,
+    pub browser: Option<Arc<BrowserGuard>>,
 }
 
 pub(crate) struct Start {
+    pub adapter_id: &'static str,
     pub request: &'static str,
     pub arguments: Value,
     pub breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
@@ -150,6 +170,8 @@ struct Shared {
     emitter: Emitter,
     disconnecting: AtomicBool,
     js_debug: bool,
+    adapter_id: &'static str,
+    browser: Option<Arc<BrowserGuard>>,
 }
 
 impl Shared {
@@ -314,6 +336,9 @@ impl SessionShutdown {
         if let Some(killer) = &self.killer {
             killer.kill();
         }
+        if let Some(browser) = &self.shared.browser {
+            browser.signal();
+        }
         let _ = self.incoming.send(Incoming::End(EndReason::Disconnected));
     }
 
@@ -398,6 +423,8 @@ impl Session {
             },
             disconnecting: AtomicBool::new(false),
             js_debug: transport.js_debug,
+            adapter_id: start.adapter_id,
+            browser: transport.browser,
         });
         let supervisor = Supervisor {
             shared: Arc::clone(&shared),
@@ -666,6 +693,9 @@ impl Session {
                 |_| Ok(()),
             )
             .wait(Duration::from_secs(2));
+        if let Some(browser) = &self.shared.browser {
+            browser.signal();
+        }
         let _ = self.incoming.send(Incoming::End(EndReason::Disconnected));
         match result {
             Err(RequestError::Timeout) => Ok(()),
@@ -722,7 +752,15 @@ impl Supervisor {
     fn end(&mut self, reason: EndReason) {
         self.shared.close_connections();
         if let Some(killer) = &self.killer {
-            killer.kill();
+            if self.shared.browser.is_some() {
+                // Stop new detached spawns before the final profile scan.
+                killer.kill_now_and_wait(Duration::from_millis(500));
+            } else {
+                killer.kill();
+            }
+        }
+        if let Some(browser) = &self.shared.browser {
+            browser.finish();
         }
         self.socket_dir.take();
         self.shared.emitter.end(reason);
@@ -950,7 +988,7 @@ fn handshake(
         connection.request(
             "initialize",
             json!({
-                "clientID": "tempest", "clientName": "Tempest", "adapterID": "pwa-node",
+                "clientID": "tempest", "clientName": "Tempest", "adapterID": shared.adapter_id,
                 "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
                 "supportsStartDebuggingRequest": true,
             }),
@@ -1258,8 +1296,10 @@ mod tests {
                     process,
                     socket_dir: None,
                     js_debug: false,
+                    browser: None,
                 },
                 Start {
+                    adapter_id: "pwa-node",
                     request,
                     arguments: json!({"name": "Tempest"}),
                     breakpoints,
@@ -1652,6 +1692,192 @@ mod tests {
         assert_eq!(child.received("launch"), [child_configuration()]);
     }
 
+    fn start_browser(
+        project: &Project,
+        connect: Box<dyn FnMut() -> io::Result<UnixStream> + Send>,
+        browser: BrowserKind,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    ) -> (Session, mpsc::Receiver<SessionEvent>) {
+        Session::start(
+            Transport {
+                connect,
+                process: None,
+                socket_dir: None,
+                js_debug: true,
+                browser: None,
+            },
+            Start {
+                adapter_id: browser.adapter_id(),
+                request: "launch",
+                arguments: json!({"type": browser.adapter_id(), "url": "http://localhost:5173"}),
+                breakpoints,
+                exception_filters: Vec::new(),
+                project_root: project.root.path().canonicalize().unwrap(),
+                trust_directory: project.support.path().to_owned(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn browser_child(root: &FakeConnection, browser: BrowserKind) {
+        root.wait_for("launch");
+        assert_eq!(
+            root.received("launch"),
+            [json!({"type": browser.adapter_id(), "url": "http://localhost:5173"})]
+        );
+        let reply = root.send_reverse("startDebugging", json!({
+            "request": "attach",
+            "configuration": {
+                "type": browser.adapter_id(), "name": "Browser tab", "__pendingTargetId": "tab-1",
+            },
+        }));
+        assert!(reply.success, "{reply:?}");
+    }
+
+    #[test]
+    fn a_browser_session_initializes_root_and_child_with_its_adapter_id() {
+        for (browser, adapter_id) in [
+            (BrowserKind::Chrome, "pwa-chrome"),
+            (BrowserKind::Edge, "pwa-msedge"),
+        ] {
+            let project = Project::trusted();
+            let (fake, connect) = FakeAdapter::new();
+            let (_session, _events) = start_browser(&project, connect, browser, Vec::new());
+            let root = fake.connection(0);
+            browser_child(&root, browser);
+            let child = fake.connection(1);
+            child.wait_for("attach");
+            for connection in [root, child] {
+                assert_eq!(
+                    connection.received("initialize")[0]["adapterID"],
+                    adapter_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_browser_child_verifies_a_typescript_breakpoint_and_reports_the_ts_pause() {
+        use crate::framing::{FrameReader, write_frame};
+        use crate::protocol::{Message, Response};
+
+        const TS_SOURCE: &str = "/work/src/main.ts";
+        let project = Project::trusted();
+        let (fake, mut connect) = FakeAdapter::new();
+        let (child_stream, mut peer) = UnixStream::pair().unwrap();
+        let mut reader = FrameReader::new(peer.try_clone().unwrap());
+        // FakeAdapter's stackTrace response is fixed to app.js. Script the child wire here.
+        let child = thread::spawn(move || {
+            let mut seq = 1;
+            while let Some(frame) = reader.read_frame().unwrap() {
+                let Message::Request(request) = serde_json::from_slice(&frame).unwrap() else {
+                    panic!("expected a child request");
+                };
+                let body = match request.command.as_str() {
+                    "setBreakpoints" => {
+                        assert_eq!(
+                            request.arguments,
+                            json!({
+                                "source": {"path": TS_SOURCE}, "breakpoints": [{"line": 4}],
+                            })
+                        );
+                        json!({"breakpoints": [{
+                            "id": 1, "verified": false, "line": 4, "source": {"path": TS_SOURCE},
+                        }]})
+                    }
+                    "attach" => {
+                        assert_eq!(request.arguments["__pendingTargetId"], "tab-1");
+                        json!({})
+                    }
+                    "stackTrace" => {
+                        assert_eq!(request.arguments["threadId"], 1);
+                        json!({"stackFrames": [{
+                            "id": 0, "name": "render", "line": 5, "column": 1,
+                            "source": {"path": TS_SOURCE},
+                        }]})
+                    }
+                    "initialize" | "setExceptionBreakpoints" | "configurationDone" => json!({}),
+                    command => panic!("unexpected child command: {command}"),
+                };
+                let response = Message::Response(Response {
+                    seq,
+                    request_seq: request.seq,
+                    command: request.command.clone(),
+                    success: true,
+                    message: None,
+                    body,
+                });
+                write_frame(&mut peer, &serde_json::to_vec(&response).unwrap()).unwrap();
+                seq += 1;
+                match request.command.as_str() {
+                    "attach" => {
+                        for (event, body) in [
+                            (
+                                "breakpoint",
+                                json!({"reason": "changed", "breakpoint": {
+                                    "id": 1, "verified": true, "line": 5, "source": {"path": TS_SOURCE},
+                                }}),
+                            ),
+                            ("stopped", json!({"reason": "breakpoint", "threadId": 1})),
+                        ] {
+                            let event = Message::Event(crate::protocol::Event {
+                                seq,
+                                event: event.into(),
+                                body,
+                            });
+                            write_frame(&mut peer, &serde_json::to_vec(&event).unwrap()).unwrap();
+                            seq += 1;
+                        }
+                    }
+                    "stackTrace" => break,
+                    _ => {}
+                }
+            }
+        });
+        let mut child_stream = Some(child_stream);
+        let mut root_pending = true;
+        let (session, events) = start_browser(
+            &project,
+            Box::new(move || {
+                if std::mem::take(&mut root_pending) {
+                    connect()
+                } else {
+                    Ok(child_stream.take().expect("one browser child"))
+                }
+            }),
+            BrowserKind::Chrome,
+            vec![(TS_SOURCE.into(), vec![line_breakpoint(4)])],
+        );
+        browser_child(&fake.connection(0), BrowserKind::Chrome);
+        assert!(matches!(
+            event(&events),
+            SessionEvent::Breakpoints { session: ROOT, .. }
+        ));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::ChildStarted { session: CHILD, .. }
+        ));
+        assert!(
+            matches!(event(&events), SessionEvent::Breakpoints { session: CHILD, source, breakpoints }
+            if source == Path::new(TS_SOURCE) && breakpoints[0].line == Some(4) && !breakpoints[0].verified)
+        );
+        assert!(
+            matches!(event(&events), SessionEvent::BreakpointChanged { session: CHILD, reason, breakpoint }
+            if reason == "changed" && breakpoint.verified && breakpoint.line == Some(5))
+        );
+        assert!(
+            matches!(event(&events), SessionEvent::Stopped { session: CHILD, reason, thread_id: Some(1), .. }
+            if reason == "breakpoint")
+        );
+        let frames = session.stack_trace(CHILD, 1).wait(WAIT).unwrap();
+        assert_eq!(frames[0].line, 5);
+        assert_eq!(
+            frames[0].source.as_ref().unwrap().path.as_deref(),
+            Some(TS_SOURCE)
+        );
+        child.join().unwrap();
+    }
+
     #[test]
     fn child_events_carry_the_child_session_id() {
         let (_project, fake, _session, events) = launch();
@@ -1974,8 +2200,10 @@ mod tests {
                     process: None,
                     socket_dir: None,
                     js_debug: false,
+                    browser: None,
                 },
                 Start {
+                    adapter_id: "pwa-node",
                     request: "launch",
                     arguments: json!({}),
                     breakpoints: Vec::new(),
@@ -2011,8 +2239,10 @@ mod tests {
                         process: None,
                         socket_dir: None,
                         js_debug: false,
+                        browser: None,
                     },
                     Start {
+                        adapter_id: "pwa-node",
                         request: "attach",
                         arguments: json!({}),
                         breakpoints: Vec::new(),

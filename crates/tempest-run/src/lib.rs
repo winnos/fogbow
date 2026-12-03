@@ -9,8 +9,8 @@ mod run;
 mod scripts;
 
 pub use config::{
-    CONFIG_PATH, ConfigurationFile, ConfigurationsError, RunConfiguration, Target,
-    load_configurations, save_configurations,
+    Browser, BrowserDebug, CONFIG_PATH, ConfigurationFile, ConfigurationsError, DEFAULT_DEBUG_PORT,
+    DebugRequest, RunConfiguration, Target, load_configurations, save_configurations,
 };
 pub use manager::{
     Detected, PackageManager, YarnFlavor, command_line, detect, detect_package_manager,

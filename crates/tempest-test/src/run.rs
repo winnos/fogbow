@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
+        atomic::AtomicBool,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
@@ -18,12 +19,15 @@ use std::{
 use tempest_interpreter::{
     InterpreterError, PathMap, Remote, RemoteCommand, RemoteKiller, RemoteRunning,
 };
-use tempest_process::{Event, ExitStatus, ProcessError, Spec, find_executable_in, spawn};
+use tempest_process::{
+    Event, ExitStatus, Limits, ProcessError, Spec, Termination, collect_cancellable,
+    find_executable_in, spawn,
+};
 use tempest_project::{TrustStore, read_bounded, resolve_path};
 
 use crate::{
-    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope, Status,
-    StreamSplitter, TestEvent, TestReport,
+    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, RunnerOptions,
+    Scope, Status, StreamSplitter, TestEvent, TestReport,
     command::{Invocation, MochaCoverage, invocations, playwright_arguments},
     coverage::MAX_COVERAGE_BYTES,
     cypress::{self, Mode},
@@ -42,6 +46,7 @@ pub struct TestRequest<'a> {
     pub scope: Scope,
     pub runner: Option<RunnerKind>,
     pub coverage: bool,
+    pub options: RunnerOptions,
     /// Emit invocation boundaries around process output. Set to false for the standard stream.
     pub invocation_events: bool,
     pub path_env: &'a OsStr,
@@ -59,6 +64,8 @@ pub enum TestError {
     ConfigNotFound(RunnerKind),
     CoverageUnavailable(RunnerKind),
     NodeNotFound,
+    PlaywrightListFailed(Option<i32>),
+    PlaywrightFailedSelectionUnavailable,
     Io(io::Error),
     Process(ProcessError),
 }
@@ -84,6 +91,13 @@ impl fmt::Display for TestError {
                 write!(f, "Coverage is unavailable for {}", kind.name())
             }
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
+            Self::PlaywrightListFailed(Some(code)) => {
+                write!(f, "Playwright --list exited with code {code}")
+            }
+            Self::PlaywrightListFailed(None) => f.write_str("Playwright --list was terminated"),
+            Self::PlaywrightFailedSelectionUnavailable => f.write_str(
+                "Playwright could not select the failed files. Run the desired files directly.",
+            ),
             Self::Io(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
         }
@@ -103,6 +117,15 @@ impl std::error::Error for TestError {
 impl From<io::Error> for TestError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<DetectError> for TestError {
+    fn from(error: DetectError) -> Self {
+        match error {
+            DetectError::OutsideProject => Self::OutsideProject,
+            DetectError::Io(error) => Self::Io(error),
+        }
     }
 }
 
@@ -201,6 +224,78 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     })
 }
 
+/// List configured Playwright projects in a trusted package without running tests.
+pub fn playwright_projects(
+    request: &TestRequest<'_>,
+    trust: &TrustStore,
+    cancelled: &AtomicBool,
+) -> Result<Vec<String>, TestError> {
+    let root = request
+        .project_root
+        .canonicalize()
+        .map_err(|_| TestError::Untrusted)?;
+    let trust_directory = trust.directory();
+    require_trust(trust_directory, &root)?;
+    let runner = detect_all(&root, request.package_dir)?
+        .into_iter()
+        .find(|runner| runner.kind == RunnerKind::Playwright)
+        .ok_or(TestError::NoRunner)?;
+    let program = runner
+        .bin
+        .ok_or(TestError::RunnerNotInstalled(RunnerKind::Playwright))?;
+    if find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none() {
+        return Err(TestError::NodeNotFound);
+    }
+    let directory = RunDirectory::new(&root, false)?;
+    let (filename, source) = reporter_source(RunnerKind::Playwright);
+    let reporter = directory.path().join(filename);
+    fs::write(&reporter, source)?;
+    let marker = new_marker()?;
+    let mut spec = Spec {
+        program,
+        args: Vec::new(),
+        cwd: runner.package_dir,
+        env: vec![
+            ("PATH".into(), request.path_env.to_owned()),
+            (MARKER_ENV.into(), marker.clone().into()),
+        ],
+        env_remove: Vec::new(),
+    };
+    prepare_playwright_preflight(
+        &mut spec,
+        &reporter,
+        &directory.path().join("preflight.json"),
+        &RunnerOptions::default(),
+    );
+    require_trust(trust_directory, &root)?;
+    let output = collect_cancellable(
+        &spec,
+        b"",
+        PLAYWRIGHT_PREFLIGHT_TIMEOUT,
+        Limits {
+            stdout: MAX_REPORT_BYTES,
+            stderr: 1024 * 1024,
+        },
+        Termination::Immediate,
+        cancelled,
+    )
+    .map_err(TestError::Process)?;
+    if output.code != Some(0) {
+        return Err(TestError::PlaywrightListFailed(output.code));
+    }
+    let mut splitter = StreamSplitter::new(&marker);
+    let mut projects = Vec::new();
+    // Bound the events retained while splitting ordinary CLI output.
+    for chunk in output.stdout.chunks(8192) {
+        for event in splitter.push(chunk) {
+            if let TestEvent::Projects(names) = event {
+                projects = names;
+            }
+        }
+    }
+    Ok(projects)
+}
+
 /// Start the detected runner for a trusted package on the selected interpreter.
 pub fn run_on(
     request: &TestRequest<'_>,
@@ -234,7 +329,11 @@ fn run_inner(
         }
         paths.to_remote(&root).map_err(InterpreterError::Path)?;
     }
-    if matches!(&request.scope, Scope::Failed(tests) if tests.is_empty()) {
+    if match &request.scope {
+        Scope::Failed(tests) => tests.is_empty(),
+        Scope::PlaywrightFailed(groups) => groups.iter().all(|group| group.tests.is_empty()),
+        _ => false,
+    } {
         return Err(TestError::EmptyFailedSelection.into());
     }
     let runner = match request.runner {
@@ -242,11 +341,12 @@ fn run_inner(
         Some(kind) => detect_all(&root, request.package_dir)
             .map(|runners| runners.into_iter().find(|runner| runner.kind == kind)),
     }
-    .map_err(|error| match error {
-        DetectError::OutsideProject => TestError::OutsideProject,
-        DetectError::Io(error) => TestError::Io(error),
-    })?
+    .map_err(TestError::from)?
     .ok_or(TestError::NoRunner)?;
+    if matches!(&request.scope, Scope::PlaywrightFailed(_)) && runner.kind != RunnerKind::Playwright
+    {
+        return Err(TestError::PlaywrightFailedSelectionUnavailable.into());
+    }
     if paths.is_some() && request.runner.is_none() {
         require_remote_runner(runner.kind)?;
     }
@@ -301,6 +401,7 @@ fn run_inner(
     let report_directory = directory.path().to_owned();
     let coverage_requested = request.coverage;
     let invocation_events = request.invocation_events;
+    let options = Arc::new(request.options.clone());
     let mut jobs = planned
         .into_iter()
         .enumerate()
@@ -315,6 +416,7 @@ fn run_inner(
                 mode,
                 output: report_directory.join(filename),
                 vitest_istanbul,
+                options: options.clone(),
                 coverage: coverage_requested
                     .then(|| report_directory.join(format!("coverage-{index}"))),
             }
@@ -323,7 +425,10 @@ fn run_inner(
     let mut preflight = runner.kind == RunnerKind::Playwright && !matches!(scope, Scope::All);
     let mut aggregate = Some(Report {
         files: Vec::new(),
-        partial: matches!(scope, Scope::Test { .. } | Scope::Failed(_)),
+        partial: matches!(
+            scope,
+            Scope::Test { .. } | Scope::Failed(_) | Scope::PlaywrightFailed(_)
+        ),
         all_files: matches!(scope, Scope::All),
     });
     let mut spec = Spec {
@@ -363,13 +468,16 @@ fn run_inner(
         }
     }
     if preflight {
-        spec.args = playwright_arguments(&reporter);
-        spec.args.push("--list".into());
-        set_report_path(&mut spec, &job.output.with_file_name("preflight.json"));
+        prepare_playwright_preflight(
+            &mut spec,
+            &reporter,
+            &job.output.with_file_name("preflight.json"),
+            &request.options,
+        );
     } else {
         prepare_invocation(
             &mut spec,
-            &job,
+            &mut job,
             runner.kind,
             &reporter,
             None,
@@ -382,7 +490,7 @@ fn run_inner(
             preflight = false;
             prepare_invocation(
                 &mut spec,
-                &job,
+                &mut job,
                 runner.kind,
                 &reporter,
                 None,
@@ -454,7 +562,12 @@ fn run_inner(
                 (!preflight).then_some(&job.invocation),
                 preflight_deadline.take(),
                 karma.as_mut(),
-                &mut normalize_path,
+                (
+                    paths
+                        .is_none()
+                        .then_some((root.as_path(), spec.cwd.as_path())),
+                    &mut normalize_path,
+                ),
             );
             if invocation_events {
                 let _ = sender.send(TestEvent::InvocationEnded);
@@ -506,10 +619,16 @@ fn run_inner(
                             &job.output,
                             &job.invocation,
                             runner.kind,
+                            None,
                             &mut normalize_path,
                         )
                     } else {
-                        read_report(&job.output, &job.invocation, runner.kind)
+                        read_report(
+                            &job.output,
+                            &job.invocation,
+                            runner.kind,
+                            (&root, &spec.cwd),
+                        )
                     };
                     if let Some(TestEvent::FileFinished {
                         file,
@@ -602,7 +721,7 @@ fn run_inner(
 
             match prepare_invocation(
                 &mut spec,
-                &job,
+                &mut job,
                 runner.kind,
                 &reporter,
                 playwright_root.as_deref(),
@@ -750,6 +869,18 @@ struct Job {
     output: PathBuf,
     coverage: Option<PathBuf>,
     vitest_istanbul: bool,
+    options: Arc<RunnerOptions>,
+}
+
+fn prepare_playwright_preflight(
+    spec: &mut Spec,
+    reporter: &Path,
+    output: &Path,
+    options: &RunnerOptions,
+) {
+    spec.args = playwright_arguments(reporter, options.headed, &options.projects);
+    spec.args.push("--list".into());
+    set_report_path(spec, output);
 }
 
 fn planned_invocations(
@@ -778,6 +909,7 @@ fn planned_invocations(
                     Invocation {
                         file: None,
                         names: Vec::new(),
+                        projects: None,
                     },
                     Some(mode),
                 )
@@ -798,7 +930,7 @@ fn planned_invocations(
 
 fn prepare_invocation(
     spec: &mut Spec,
-    job: &Job,
+    job: &mut Job,
     kind: RunnerKind,
     reporter: &Path,
     playwright_root: Option<&Path>,
@@ -810,9 +942,10 @@ fn prepare_invocation(
         let invocation = Invocation {
             file: job.invocation.file.as_deref().map(map).transpose()?,
             names: job.invocation.names.clone(),
+            projects: None,
         };
         let output = map(&job.output)?;
-        spec.args = invocation.arguments(kind, &map(reporter)?, &output, None, None);
+        spec.args = invocation.arguments(kind, &map(reporter)?, &output, None, None, &job.options);
         if kind == RunnerKind::Mocha {
             set_report_path(spec, &output);
         }
@@ -831,6 +964,12 @@ fn prepare_invocation(
     } else {
         None
     };
+    if list.is_none() && job.invocation.projects.is_some() {
+        if job.invocation.playwright_file_pattern().is_none() {
+            return Err(TestError::PlaywrightFailedSelectionUnavailable.into());
+        }
+        job.invocation.names.clear();
+    }
     if let Some(directory) = &job.coverage {
         fs::create_dir(directory).map_err(TestError::Io)?;
     }
@@ -842,6 +981,7 @@ fn prepare_invocation(
             &job.output,
             list.as_deref(),
             job.coverage.as_deref(),
+            &job.options,
         ),
     };
     if job.vitest_istanbul {
@@ -968,6 +1108,13 @@ fn scoped_paths(
                 resolve(file)?;
             }
         }
+        Scope::PlaywrightFailed(groups) => {
+            for group in groups {
+                for (file, _) in &mut group.tests {
+                    resolve(file)?;
+                }
+            }
+        }
     }
     Ok(scope)
 }
@@ -1000,7 +1147,10 @@ fn pump(
     invocation: Option<&Invocation>,
     mut deadline: Option<Instant>,
     mut karma: Option<&mut karma::Results<'_>>,
-    normalize_path: &mut impl FnMut(&mut PathBuf) -> bool,
+    (local, normalize_path): (
+        Option<(&Path, &Path)>,
+        &mut impl FnMut(&mut PathBuf) -> bool,
+    ),
 ) -> Option<Pumped> {
     let mut splitter = StreamSplitter::new(marker);
     if let Some(results) = &karma {
@@ -1047,7 +1197,9 @@ fn pump(
         for mut event in events {
             let include = match (&mut karma, invocation) {
                 (Some(results), _) => results.record(&event),
-                (_, Some(invocation)) => normalize_event(&mut event, invocation, normalize_path),
+                (_, Some(invocation)) => {
+                    normalize_event(&mut event, invocation, local, normalize_path)
+                }
                 _ => matches!(event, TestEvent::Output { .. }),
             };
             if let Some(invocation) = named {
@@ -1083,6 +1235,7 @@ fn pump(
 fn normalize_event(
     event: &mut TestEvent,
     invocation: &Invocation,
+    local: Option<(&Path, &Path)>,
     normalize_path: &mut impl FnMut(&mut PathBuf) -> bool,
 ) -> bool {
     match event {
@@ -1090,11 +1243,11 @@ fn normalize_event(
             normalize_path(file) && invocation.includes(file, names)
         }
         TestEvent::Finished { file, test } => {
-            if !normalize_path(file) {
+            if !normalize_path(file) || !invocation.includes(file, &test.names) {
                 return false;
             }
-            normalize_locations(file, test);
-            invocation.includes(file, &test.names)
+            normalize_test(file, test, local);
+            true
         }
         TestEvent::FileFinished { file, .. } => {
             normalize_path(file) && invocation.includes_file(file)
@@ -1107,8 +1260,9 @@ fn read_report(
     output: &Path,
     invocation: &Invocation,
     kind: RunnerKind,
+    local: (&Path, &Path),
 ) -> Option<Vec<FileReport>> {
-    read_report_with_paths(output, invocation, kind, |file| {
+    read_report_with_paths(output, invocation, kind, Some(local), |file| {
         canonicalize(file);
         true
     })
@@ -1118,6 +1272,7 @@ fn read_report_with_paths(
     output: &Path,
     invocation: &Invocation,
     kind: RunnerKind,
+    local: Option<(&Path, &Path)>,
     mut normalize_path: impl FnMut(&mut PathBuf) -> bool,
 ) -> Option<Vec<FileReport>> {
     let bytes = read_bounded(output, MAX_REPORT_BYTES).ok()?;
@@ -1139,8 +1294,11 @@ fn read_report_with_paths(
         }
         let load_failed = file.failed && file.tests.is_empty();
         file.tests.retain_mut(|test| {
-            normalize_locations(&file.path, test);
-            invocation.includes(&file.path, &test.names)
+            let included = invocation.includes(&file.path, &test.names);
+            if included {
+                normalize_test(&file.path, test, local);
+            }
+            included
         });
         if invocation.names.is_empty() || load_failed {
             return true;
@@ -1160,12 +1318,51 @@ fn canonicalize(file: &mut PathBuf) {
     }
 }
 
-fn normalize_locations(file: &Path, test: &mut TestReport) {
-    for failure in &mut test.failures {
+fn normalize_locations(file: &Path, test: &mut TestReport, local: bool) {
+    for failure in test.failures.iter_mut().chain(
+        test.projects
+            .iter_mut()
+            .flat_map(|project| &mut project.failures),
+    ) {
         if let Some(location) = &mut failure.location {
-            // The report parser only returns locations within the test file.
+            // The fallback and the primary stack location refer to the test file.
             location.file = file.to_owned();
         }
+        if local {
+            for location in failure
+                .stack
+                .iter_mut()
+                .filter_map(|frame| frame.location.as_mut())
+            {
+                // A dependency remains a library frame when its path contains a symlink.
+                if !location
+                    .file
+                    .components()
+                    .any(|part| part.as_os_str() == "node_modules")
+                {
+                    canonicalize(&mut location.file);
+                }
+            }
+        }
+    }
+}
+
+fn normalize_test(file: &Path, test: &mut TestReport, local: Option<(&Path, &Path)>) {
+    normalize_locations(file, test, local.is_some());
+    for project in &mut test.projects {
+        project.attachments.retain_mut(|attachment| {
+            let Some((root, cwd)) = local else {
+                return false;
+            };
+            let Ok(path) = cwd.join(&attachment.path).canonicalize() else {
+                return false;
+            };
+            if !path.starts_with(root) || !path.is_file() {
+                return false;
+            }
+            attachment.path = path;
+            true
+        });
     }
 }
 
@@ -1210,13 +1407,49 @@ mod tests {
                 &Invocation {
                     file: Some(file.clone()),
                     names: vec![vec![title.into()]],
+                    projects: None,
                 },
                 RunnerKind::Playwright,
+                (temp.path(), temp.path()),
             )
             .unwrap();
             assert_eq!(files[0].tests.len(), 1);
             assert_eq!(files[0].tests[0].names, [title]);
             assert_eq!(files[0].failed, expected, "{title}: {files:?}");
+        }
+    }
+
+    #[test]
+    fn local_stack_paths_follow_symlinks_and_remote_stack_paths_keep_their_spelling() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("project");
+        fs::create_dir(&root).unwrap();
+        let helper = root.join("helper.js");
+        fs::write(&helper, "throw new Error();").unwrap();
+        let alias = root.with_file_name("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let reported = alias.join("helper.js");
+        let file = root.join("example.test.js");
+        let output = json!({
+            "testResults": [{
+                "name": file,
+                "status": "failed",
+                "assertionResults": [{
+                    "title": "fails",
+                    "status": "failed",
+                    "failureMessages": [format!("failed\n    at {}:1:1", reported.display())],
+                }],
+            }]
+        });
+
+        for (local, expected) in [(true, helper), (false, reported)] {
+            let mut report = parse_report(output.to_string().as_bytes()).unwrap();
+            let test = &mut report.files[0].tests[0];
+            normalize_locations(&file, test, local);
+            assert_eq!(
+                test.failures[0].stack[0].location.as_ref().unwrap().file,
+                expected
+            );
         }
     }
 }

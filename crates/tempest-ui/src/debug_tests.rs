@@ -11,8 +11,8 @@ use crate::{
 use futures::FutureExt;
 use gpui::{TestAppContext, VisualTestContext};
 use std::{ffi::OsStr, fs, sync::Mutex, time::Duration};
-use tempest_dap::{EndReason, JS_DEBUG_ENV, SessionEvent, SessionId};
-use tempest_run::{RunConfiguration, Target};
+use tempest_dap::{BrowserKind, EndReason, JS_DEBUG_ENV, SessionEvent, SessionId};
+use tempest_run::{Browser, BrowserDebug, DebugRequest, RunConfiguration, Target};
 
 const DEBUGGEE: &str = include_str!("../../../fixtures/node-debuggee/app.js");
 const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -47,6 +47,310 @@ pub(crate) fn launch(fixture: &Fixture, cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_keystrokes(fixture.window.into(), "shift-f9");
     cx.run_until_parked();
+}
+
+pub(super) fn select_browser(fixture: &Fixture, cx: &mut TestAppContext, browser: BrowserDebug) {
+    fixture.view(cx).update(cx, |view, cx| {
+        view.run_configs.saved[0] = RunConfiguration {
+            name: "Example browser".into(),
+            target: Target::JavaScriptDebug(Box::new(browser)),
+        };
+        view.recheck_run_selection();
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+pub(super) fn browser_config(fixture: &Fixture) -> BrowserDebug {
+    BrowserDebug {
+        browser: Browser::Chrome,
+        request: DebugRequest::Launch,
+        url: Some("http://localhost:5173/app".into()),
+        web_root: fixture.project.clone(),
+        before_launch: None,
+    }
+}
+
+#[gpui::test]
+fn a_javascript_debug_configuration_builds_a_browser_launch(cx: &mut TestAppContext) {
+    use crate::state::debug::{BrowserLaunch, BrowserLaunchRequest};
+
+    let fixture = node_fixture(cx, true);
+    let mut config = browser_config(&fixture);
+    config.browser = Browser::Edge;
+    config.request = DebugRequest::Attach { port: 9333 };
+    config.web_root = fixture.project.join("web");
+    select_browser(&fixture, cx, config.clone());
+    launch(&fixture, cx);
+    fixture.view(cx).read_with(cx, |view, _| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one browser attach");
+        };
+        assert_eq!(request.name, "Edge — attach :9333");
+        assert_eq!(
+            view.debug
+                .controller
+                .state
+                .session(SessionId::ROOT)
+                .unwrap()
+                .name,
+            request.name,
+        );
+        assert_eq!(
+            request.target,
+            LaunchKind::Browser(BrowserLaunch {
+                browser: BrowserKind::Edge,
+                request: BrowserLaunchRequest::Attach {
+                    port: 9333,
+                    url: config.url
+                },
+                web_root: config.web_root,
+            })
+        );
+    });
+}
+
+#[gpui::test]
+fn run_and_debug_both_start_a_browser_session(cx: &mut TestAppContext) {
+    for run in [true, false] {
+        let fixture = node_fixture(cx, true);
+        select_browser(&fixture, cx, browser_config(&fixture));
+        if run {
+            cx.dispatch_action(fixture.window.into(), crate::actions::RunSelected);
+            cx.run_until_parked();
+        } else {
+            launch(&fixture, cx);
+        }
+        fixture.view(cx).read_with(cx, |view, _| {
+            let [DebugCommand::Launch(request)] = view.debug_commands() else {
+                panic!("expected one browser launch, Run action: {run}");
+            };
+            assert!(matches!(request.target, LaunchKind::Browser(_)));
+            assert_eq!(request.name, "Chrome — localhost:5173");
+            assert!(view.runs.model.entries().is_empty());
+            assert_eq!(view.debug.controller.phase, Phase::Starting);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_missing_browser_shows_the_checked_paths(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    select_browser(&fixture, cx, browser_config(&fixture));
+    fixture.view(cx).update(cx, |view, _| {
+        view.debug.spawn_worker = true;
+        view.debug.adapter_env = Some(fixture.project.join("missing-adapter").into());
+        view.debug.browser_paths = Some([None, None]);
+    });
+    launch(&fixture, cx);
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(
+        &view,
+        cx,
+        |debug| debug.phase == Phase::Idle,
+        WORKER_TIMEOUT,
+    );
+    view.read_with(cx, |view, _| {
+        let message = view.debug.controller.failure.as_deref().unwrap();
+        assert!(
+            message.starts_with("Google Chrome was not found. Checked: "),
+            "{message}"
+        );
+        for path in
+            tempest_dap::browser_candidates(BrowserKind::Chrome, &std::env::home_dir().unwrap())
+        {
+            assert!(message.contains(path.to_str().unwrap()), "{message}");
+        }
+    });
+}
+
+fn before_launch_fixture(cx: &mut TestAppContext) -> Fixture {
+    let fixture = node_fixture(cx, true);
+    let mut config = browser_config(&fixture);
+    config.url = None;
+    config.before_launch = Some("dev".into());
+    let path = std::ffi::CString::new(fixture.project.join("hold").as_os_str().as_encoded_bytes())
+        .unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    fixture.view(cx).update(cx, |view, _| {
+        view.run_configs.saved.push(RunConfiguration {
+            name: "dev".into(),
+            target: Target::Command {
+                line: "exec /bin/cat hold".into(),
+                cwd: fixture.project.clone(),
+            },
+        });
+    });
+    select_browser(&fixture, cx, config);
+    fixture
+}
+
+fn seed_dev_server(
+    fixture: &Fixture,
+    cx: &mut TestAppContext,
+    url: Option<&str>,
+) -> crate::state::runs::RunId {
+    use crate::state::runs::{Identity, State};
+    fixture.view(cx).update(cx, |view, cx| {
+        let id = view
+            .runs
+            .model
+            .start(
+                Identity::Saved("dev".into()),
+                "dev",
+                view.run_configs.saved[1].target.clone(),
+                cx.background_executor().now(),
+            )
+            .unwrap();
+        let run = view.runs.model.get_mut(id).unwrap();
+        run.url = url.map(str::to_owned);
+        run.state = State::Running;
+        id
+    })
+}
+
+fn launched_url(fixture: &Fixture, cx: &mut TestAppContext) -> Option<String> {
+    use crate::state::debug::BrowserLaunchRequest;
+    fixture.view(cx).read_with(cx, |view, _| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!(
+                "expected one browser launch, got {:?}",
+                view.debug_commands()
+            );
+        };
+        let LaunchKind::Browser(browser) = &request.target else {
+            panic!("expected a browser request");
+        };
+        let BrowserLaunchRequest::Launch { url } = &browser.request else {
+            panic!("expected a browser launch");
+        };
+        url.clone()
+    })
+}
+
+#[gpui::test]
+fn before_launch_reuses_a_live_run_with_a_url(cx: &mut TestAppContext) {
+    let fixture = before_launch_fixture(cx);
+    let url = "http://localhost:5173/page";
+    let id = seed_dev_server(&fixture, cx, Some(url));
+    launch(&fixture, cx);
+    assert_eq!(launched_url(&fixture, cx).as_deref(), Some(url));
+    fixture.view(cx).read_with(cx, |view, _| {
+        let [run] = view.runs.model.entries() else {
+            panic!("expected the original run");
+        };
+        assert_eq!(run.id, id);
+        assert_eq!(run.url.as_deref(), Some(url));
+        assert_eq!(run.state, crate::state::runs::State::Running);
+    });
+}
+
+#[gpui::test]
+fn before_launch_waits_for_a_live_run_without_a_url(cx: &mut TestAppContext) {
+    let fixture = before_launch_fixture(cx);
+    let id = seed_dev_server(&fixture, cx, None);
+    launch(&fixture, cx);
+    let view = fixture.view(cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.debug.controller.phase, Phase::WaitingForDevServer);
+        assert!(view.debug_commands().is_empty());
+        assert_eq!(
+            view.debug.before_launch_status().as_deref(),
+            Some("Waiting for 'dev' to print a URL…")
+        );
+    });
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    assert!(visual.debug_bounds("debug-before-launch-status").is_some());
+    let url = "http://localhost:5173/";
+    view.update(cx, |view, cx| view.inject_run_url(id, url.into(), cx));
+    assert_eq!(launched_url(&fixture, cx).as_deref(), Some(url));
+}
+
+#[gpui::test]
+fn before_launch_starts_the_dependency_when_none_is_live(cx: &mut TestAppContext) {
+    use crate::state::runs::Identity;
+
+    let fixture = before_launch_fixture(cx);
+    launch(&fixture, cx);
+    let view = fixture.view(cx);
+    let id = view.read_with(cx, |view, _| {
+        let [run] = view.runs.model.entries() else {
+            panic!("expected one dependency run");
+        };
+        assert_eq!(run.identity, Identity::Saved("dev".into()));
+        assert_eq!(run.target, view.run_configs.saved[1].target);
+        assert!(run.state.can_stop());
+        assert!(view.runs.consoles.contains_key(&run.id));
+        assert_eq!(view.debug.controller.phase, Phase::WaitingForDevServer);
+        run.id
+    });
+    let url = "http://localhost:5173/";
+    view.update(cx, |view, cx| view.inject_run_url(id, url.into(), cx));
+    assert_eq!(launched_url(&fixture, cx).as_deref(), Some(url));
+    cx.quit();
+}
+
+#[gpui::test]
+fn stop_debugging_cancels_the_wait_and_leaves_the_dev_server_running(cx: &mut TestAppContext) {
+    let fixture = before_launch_fixture(cx);
+    let id = seed_dev_server(&fixture, cx, None);
+    launch(&fixture, cx);
+    cx.dispatch_action(fixture.window.into(), crate::actions::DebugStop);
+    fixture.view(cx).update(cx, |view, cx| {
+        assert_eq!(view.debug.controller.phase, Phase::Idle);
+        assert!(view.debug.before_launch_status().is_none());
+        assert_eq!(
+            view.runs.model.get(id).unwrap().state,
+            crate::state::runs::State::Running
+        );
+        view.inject_run_url(id, "http://localhost:5173/".into(), cx);
+        assert!(view.debug_commands().is_empty());
+        assert_eq!(view.debug.controller.phase, Phase::Idle);
+    });
+}
+
+#[gpui::test]
+fn ending_the_debug_session_keeps_the_dev_server(cx: &mut TestAppContext) {
+    let fixture = before_launch_fixture(cx);
+    let url = "http://localhost:5173/";
+    let id = seed_dev_server(&fixture, cx, Some(url));
+    launch(&fixture, cx);
+    assert_eq!(launched_url(&fixture, cx).as_deref(), Some(url));
+    fixture.view(cx).update(cx, |view, cx| {
+        view.debug_inject(
+            SessionEvent::Ended {
+                reason: EndReason::Terminated,
+            },
+            cx,
+        );
+        assert_eq!(view.debug.controller.phase, Phase::Idle);
+        assert_eq!(
+            view.runs.model.get(id).unwrap().state,
+            crate::state::runs::State::Running
+        );
+    });
+}
+
+#[gpui::test]
+fn before_launch_expires_on_the_debug_timer(cx: &mut TestAppContext) {
+    let fixture = before_launch_fixture(cx);
+    let id = seed_dev_server(&fixture, cx, None);
+    launch(&fixture, cx);
+    cx.executor()
+        .advance_clock(crate::state::browser_debug::URL_WAIT);
+    cx.run_until_parked();
+    fixture.view(cx).read_with(cx, |view, _| {
+        assert_eq!(view.debug.controller.phase, Phase::Idle);
+        assert_eq!(
+            view.debug.controller.failure.as_deref(),
+            Some("'dev' printed no URL within 60 s")
+        );
+        assert!(view.debug_commands().is_empty());
+        assert_eq!(
+            view.runs.model.get(id).unwrap().state,
+            crate::state::runs::State::Running
+        );
+    });
 }
 
 #[gpui::test]
@@ -1616,7 +1920,15 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str, prefix_co
     let runner = detect(&root, &root).unwrap().unwrap();
     assert_eq!(runner.kind, kind);
     let chain = ["math", "add", "adds two numbers"].map(str::to_owned);
-    let (entry, args) = debug_command(&root, &runner, &file, &[chain.to_vec()]).unwrap();
+    let (entry, args) = debug_command(
+        &root,
+        &runner,
+        &file,
+        None,
+        &[chain.to_vec()],
+        &Default::default(),
+    )
+    .unwrap();
     let mut args = args
         .into_iter()
         .map(|arg| arg.into_string().unwrap())
@@ -2106,4 +2418,77 @@ fn real_js_debug_completes_a_member_in_a_multiline_console_input(cx: &mut TestAp
         tempest_dap::completion_range(text, bracketed),
         Some(dot..dot + 1)
     );
+}
+
+#[gpui::test]
+fn inline_values_expire_on_the_debug_timer(cx: &mut TestAppContext) {
+    use tempest_dap::protocol::{Scope, Variable};
+
+    let fixture = node_fixture(cx, true);
+    launch(&fixture, cx);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("app.js");
+    view.update(cx, |view, cx| {
+        stopped(view, cx);
+        frames_at(view, &path, 4, cx);
+        let controller = &view.debug.controller;
+        let ticket = controller.ticket(controller.selected_session().unwrap());
+        assert!(
+            view.debug_commands()
+                .contains(&DebugCommand::InlineScopes { ticket, frame: 1 })
+        );
+        view.debug_reply(
+            DebugReply::InlineScopes {
+                ticket,
+                frame: 1,
+                result: Ok(vec![Scope {
+                    name: "Local".into(),
+                    variables_reference: 2,
+                    expensive: false,
+                }]),
+            },
+            cx,
+        );
+        assert!(
+            view.debug_commands()
+                .contains(&DebugCommand::InlineVariables {
+                    ticket,
+                    scope: 0,
+                    reference: 2,
+                })
+        );
+        view.debug_reply(
+            DebugReply::InlineVariables {
+                ticket,
+                scope: 0,
+                result: Ok(vec![Variable {
+                    name: "count".into(),
+                    value: "1".into(),
+                    type_name: None,
+                    variables_reference: 0,
+                }]),
+            },
+            cx,
+        );
+        view.debug.controller.inline_values.publish(path.clone(), 0);
+        view.debug_reply(
+            DebugReply::Control {
+                ticket,
+                thread: 7,
+                action: DebugAction::StepInto,
+                result: Ok(()),
+            },
+            cx,
+        );
+    });
+    cx.executor().advance_clock(Duration::from_millis(249));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| {
+        view.debug.controller.inline_values.shown().is_some()
+    }));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| {
+        view.debug.controller.inline_values.shown().is_none()
+    }));
 }

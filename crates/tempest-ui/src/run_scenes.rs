@@ -225,7 +225,8 @@ impl Foundation {
             let id = self
                 .runs
                 .model
-                .start(Identity::Saved(name.into()), name, target, started);
+                .start(Identity::Saved(name.into()), name, target, started)
+                .unwrap();
             let mut emulator = Emulator::new(10, 108, true);
             emulator.feed_scene_once(transcript.as_bytes());
             self.runs.consoles.insert(id, Console::new(emulator));

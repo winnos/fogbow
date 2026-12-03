@@ -138,6 +138,7 @@ impl LiveJest {
                     scope,
                     runner: Some(RunnerKind::Jest),
                     coverage: false,
+                    options: Default::default(),
                     invocation_events: false,
                     path_env: &self.host_path,
                 },

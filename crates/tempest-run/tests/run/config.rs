@@ -2,8 +2,8 @@ use std::{fs, io::Read, path::Path};
 
 use tempest_project::jsonc::ConfigError;
 use tempest_run::{
-    CONFIG_PATH, ConfigurationsError, RunConfiguration, Target, load_configurations,
-    save_configurations,
+    Browser, BrowserDebug, CONFIG_PATH, ConfigurationsError, DebugRequest, RunConfiguration,
+    Target, load_configurations, save_configurations,
 };
 use tempfile::tempdir;
 
@@ -279,5 +279,180 @@ fn wrong_shapes_and_types_are_rejected_with_a_message() {
         ),
     ] {
         assert_eq!(error(project.path(), source).message, message, "{source}");
+    }
+}
+
+fn browser_source(fields: &str) -> String {
+    format!(r#"{{"configurations":[{{"name":"Web","type":"javascript-debug",{fields}}}]}}"#)
+}
+
+fn load_browser(root: &Path, fields: &str) -> BrowserDebug {
+    write(root, &browser_source(fields));
+    let Target::JavaScriptDebug(browser) = load_configurations(root).unwrap().remove(0).target
+    else {
+        panic!("expected a JavaScript Debug configuration");
+    };
+    *browser
+}
+
+#[test]
+fn a_javascript_debug_entry_round_trips() {
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let browser = load_browser(
+        &root,
+        r#""browser":"edge","request":"attach","url":"https://localhost:5173/app","port":9333,"webRoot":"web","beforeLaunch":"dev""#,
+    );
+    assert_eq!(
+        browser,
+        BrowserDebug {
+            browser: Browser::Edge,
+            request: DebugRequest::Attach { port: 9333 },
+            url: Some("https://localhost:5173/app".into()),
+            web_root: root.join("web"),
+            before_launch: Some("dev".into()),
+        }
+    );
+    let entries = load_configurations(&root).unwrap();
+    save_configurations(&root, &entries).unwrap();
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(CONFIG_PATH)).unwrap()).unwrap();
+    let entry = &written["configurations"][0];
+    assert_eq!(entry["webRoot"], "web");
+    assert_eq!(entry["beforeLaunch"], "dev");
+    assert_eq!(load_configurations(&root).unwrap(), entries);
+}
+
+#[test]
+fn an_old_format_file_is_written_back_byte_for_byte() {
+    let project = tempdir().unwrap();
+    let source = r#"{
+  "configurations": [
+    {
+      "name": "dev",
+      "type": "script",
+      "package": ".",
+      "script": "dev"
+    },
+    {
+      "name": "lint",
+      "type": "command",
+      "command": "npm run lint",
+      "cwd": "packages/web"
+    }
+  ]
+}
+"#;
+    write(project.path(), source);
+    let entries = load_configurations(project.path()).unwrap();
+    save_configurations(project.path(), &entries).unwrap();
+    assert_eq!(
+        fs::read(project.path().join(CONFIG_PATH)).unwrap(),
+        source.as_bytes()
+    );
+}
+
+#[test]
+fn launch_requires_a_url_unless_before_launch_is_set() {
+    let project = tempdir().unwrap();
+    let fields = r#""browser":"chrome","request":"launch""#;
+    assert_eq!(
+        error(project.path(), &browser_source(fields)).message,
+        BrowserDebug::URL_ERROR
+    );
+    let browser = load_browser(project.path(), &format!(r#"{fields},"beforeLaunch":"dev""#));
+    assert_eq!(browser.request, DebugRequest::Launch);
+    assert_eq!(browser.url, None);
+    let entries = load_configurations(project.path()).unwrap();
+    save_configurations(project.path(), &entries).unwrap();
+    let source = fs::read_to_string(project.path().join(CONFIG_PATH)).unwrap();
+    assert!(!source.contains("\"url\"") && !source.contains("\"port\""));
+}
+
+#[test]
+fn attach_defaults_to_port_9222() {
+    let project = tempdir().unwrap();
+    let browser = load_browser(project.path(), r#""browser":"chrome","request":"attach""#);
+    assert_eq!(browser.request, DebugRequest::Attach { port: 9222 });
+    assert_eq!(browser.web_root, project.path().canonicalize().unwrap());
+    for port in ["0", "65536", "-1", "1.5", "\"9222\""] {
+        let source = browser_source(&format!(
+            r#""browser":"chrome","request":"attach","port":{port}"#
+        ));
+        assert_eq!(
+            error(project.path(), &source).message,
+            BrowserDebug::PORT_ERROR
+        );
+    }
+}
+
+#[test]
+fn a_port_on_a_launch_entry_is_rejected() {
+    let project = tempdir().unwrap();
+    let source = browser_source(
+        r#""browser":"chrome","request":"launch","url":"http://localhost","port":9222"#,
+    );
+    assert_eq!(
+        error(project.path(), &source).message,
+        "Port is only supported for attach"
+    );
+}
+
+#[test]
+fn only_http_and_https_urls_are_accepted() {
+    let project = tempdir().unwrap();
+    for url in ["http://localhost", "https://[::1]:5173/a?q=1"] {
+        let fields = format!(r#""browser":"chrome","request":"launch","url":"{url}""#);
+        assert_eq!(
+            load_browser(project.path(), &fields).url.as_deref(),
+            Some(url)
+        );
+    }
+    for url in [
+        "file:///index.html",
+        "ws://localhost",
+        "http://",
+        "http://localhost:bad",
+    ] {
+        let source = browser_source(&format!(
+            r#""browser":"chrome","request":"launch","url":"{url}""#
+        ));
+        assert_eq!(
+            error(project.path(), &source).message,
+            BrowserDebug::URL_ERROR
+        );
+    }
+}
+
+#[test]
+fn an_unknown_browser_is_rejected_with_its_position() {
+    let project = tempdir().unwrap();
+    let source = browser_source("\n  \"browser\": \"firefox\", \"request\": \"attach\"");
+    let error = error(project.path(), &source);
+    assert_eq!(error.message, "Unknown browser");
+    assert_eq!((error.line, error.column), (2, 14));
+}
+
+#[test]
+fn an_unknown_before_launch_name_still_loads() {
+    let project = tempdir().unwrap();
+    let browser = load_browser(
+        project.path(),
+        r#""browser":"chrome","request":"launch","beforeLaunch":"missing""#,
+    );
+    assert_eq!(browser.before_launch.as_deref(), Some("missing"));
+}
+
+#[test]
+fn web_root_must_stay_inside_the_project() {
+    let project = tempdir().unwrap();
+    for path in ["../web", "/tmp"] {
+        let source = browser_source(&format!(
+            r#""browser":"chrome","request":"attach","webRoot":"{path}""#
+        ));
+        assert_eq!(
+            error(project.path(), &source).message,
+            "Expected a project-relative path"
+        );
     }
 }

@@ -572,3 +572,15 @@ mod html_tags_tests;
 mod emmet;
 #[cfg(test)]
 mod emmet_tests;
+
+#[cfg(test)]
+mod inline_values_tests;
+
+#[cfg(test)]
+mod coverage_gutter_tests;
+
+mod coverage_window;
+#[cfg(test)]
+mod coverage_window_tests;
+
+pub mod test_debug_scenes;

@@ -37,6 +37,7 @@ impl Foundation {
         context.run_can_stop = run.is_some_and(|run| run.state.can_stop());
         context.run_has_url = run.is_some_and(|run| run.url.is_some());
         context.run_can_rerun = run.is_some_and(|run| self.run_can_rerun(run));
+        context.run_can_debug_url = self.debug_start_disabled_reason().is_none();
     }
 
     pub(crate) fn run_action_context(&self, context: &mut ActionContext) {
@@ -107,6 +108,18 @@ impl Foundation {
                         this.open_run_url(run.id, cx);
                     }
                 }))
+            },
+        )
+        .when(
+            ActionId::DebugInBrowser.spec().enabled(context, true),
+            |node| {
+                node.on_action(
+                    cx.listener(|this, _: &actions::DebugInBrowser, window, cx| {
+                        if let Some(run) = this.action_run() {
+                            this.debug_run_url(run.id, window, cx);
+                        }
+                    }),
+                )
             },
         )
         .map(|node| crate::run_typescript::register_run_file_actions(node, context, cx))
@@ -237,14 +250,23 @@ impl Foundation {
         });
         let control = |id, title, icon, action: ActionId| {
             let enabled = action.spec().enabled(&context, true);
+            let tooltip = if action == ActionId::DebugInBrowser {
+                self.debug_start_disabled_reason()
+                    .map_or(Content::Action(action), |reason| {
+                        Content::Text(reason.into())
+                    })
+            } else {
+                Content::Action(action)
+            };
             self.tooltips.anchor(
                 id,
-                Content::Action(action),
+                tooltip,
                 header_control(id, title, icon, enabled, a).when(enabled, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| match action {
+                    el.on_click(cx.listener(move |this, _, window, cx| match action {
                         ActionId::Stop => this.stop_run(run_id, cx),
                         ActionId::Rerun => this.rerun(run_id, cx),
                         ActionId::OpenInBrowser => this.open_run_url(run_id, cx),
+                        ActionId::DebugInBrowser => this.debug_run_url(run_id, window, cx),
                         _ => unreachable!("Run panel control"),
                     }))
                 }),
@@ -326,6 +348,12 @@ impl Foundation {
                             "Open in Browser",
                             "icons/globe.svg",
                             ActionId::OpenInBrowser,
+                        ))
+                        .child(control(
+                            "run-debug-in-browser",
+                            "Debug in Browser",
+                            "icons/bug.svg",
+                            ActionId::DebugInBrowser,
                         ))
                     }),
             )

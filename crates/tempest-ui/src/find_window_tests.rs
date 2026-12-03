@@ -488,7 +488,8 @@ fn cmd_r_outside_the_find_window_still_reruns_the_run_configuration(cx: &mut Tes
         let run = view
             .runs
             .model
-            .start((&target).into(), "Local run", target, Instant::now());
+            .start((&target).into(), "Local run", target, Instant::now())
+            .unwrap();
         let model = view.runs.model.get_mut(run).unwrap();
         model.state = crate::state::runs::State::Stopped;
         model.url = Some("http://localhost:8000/".into());

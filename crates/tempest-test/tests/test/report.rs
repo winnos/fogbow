@@ -142,3 +142,97 @@ fn rejects_json_without_test_results() {
             .contains("testResults")
     );
 }
+
+#[test]
+fn a_failure_keeps_every_stack_frame_in_order() {
+    for (source, frames) in [
+        (
+            JEST,
+            [
+                "at Object.toBe (/p/src/math.test.js:7:21)",
+                "at Promise.finally.completed (/p/node_modules/jest-circus/build/jestAdapterInit.js:1557:28)",
+            ],
+        ),
+        (
+            VITEST,
+            [
+                "at /p/src/math.test.js:8:21",
+                "at file:///p/node_modules/vitest/dist/chunks/run.CjdgFZiW.js:1632:35",
+            ],
+        ),
+    ] {
+        let report = parse_report(source.as_bytes()).unwrap();
+        let failure = &report.files[0].tests[1].failures[0];
+        assert_eq!(
+            failure
+                .stack
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            frames
+        );
+    }
+}
+
+fn failure_with(text: &str) -> tempest_test::Failure {
+    let source = serde_json::json!({"testResults":[{
+        "name":"/p/test.js","status":"failed","assertionResults":[{
+            "title":"test","status":"failed","location":{"line":2},"failureMessages":[text]
+        }]
+    }]});
+    parse_report(source.to_string().as_bytes())
+        .unwrap()
+        .files
+        .remove(0)
+        .tests
+        .remove(0)
+        .failures
+        .remove(0)
+}
+
+#[test]
+fn a_frame_outside_the_test_file_keeps_its_own_location() {
+    let failure = failure_with(
+        "failed\n    at async file:///p/src/other.js:11:12\n    at Array.map (<anonymous>)",
+    );
+    assert_eq!(
+        failure.stack[0].location,
+        Some(Location {
+            file: "/p/src/other.js".into(),
+            line: 11,
+            column: Some(12),
+        })
+    );
+    assert_eq!(failure.stack[1].location, None);
+    assert_eq!(failure.stack[1].text, "at Array.map (<anonymous>)");
+}
+
+#[test]
+fn the_stack_is_capped_at_64_frames() {
+    let mut trace = "failed".to_owned();
+    for line in 1..=70 {
+        trace.push_str(&format!("\n    at /p/src/other.js:{line}:1"));
+    }
+    trace.push_str("\n    at /p/test.js:16:9");
+    let failure = failure_with(&trace);
+    assert_eq!(failure.stack.len(), 64);
+    assert_eq!(failure.stack[63].location.as_ref().unwrap().line, 64);
+    assert_eq!(failure.location.as_ref().unwrap().line, 16);
+}
+
+#[test]
+fn the_first_frame_in_the_test_file_is_still_the_failure_location() {
+    let failure =
+        failure_with("failed\n    at /p/lib.js:5:2\n    at /p/test.js:7:3\n    at /p/test.js:8:6");
+    assert_eq!(failure.location, failure.stack[1].location);
+    assert_eq!(failure.location.unwrap().line, 7);
+}
+
+#[test]
+fn a_message_without_frames_has_an_empty_stack() {
+    let text = "Assertion failed\nExpected 2";
+    let failure = failure_with(text);
+    assert_eq!(failure.message, text);
+    assert!(failure.stack.is_empty());
+    assert_eq!(failure.location.unwrap().line, 2);
+}

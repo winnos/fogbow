@@ -74,6 +74,17 @@ mod tests {
     use tempest_process::ExitStatus;
     use tempest_run::Target;
 
+    #[test]
+    fn a_javascript_debug_target_cannot_create_a_services_row() {
+        let mut runs = Runs::default();
+        let target = crate::state::runs::browser_target();
+        assert_eq!(
+            runs.start(Identity::from(&target), "Web", target, Instant::now()),
+            Err(crate::state::runs::NotRunnable)
+        );
+        assert_eq!(rows(&runs).count(), 0);
+    }
+
     fn start(runs: &mut Runs, label: &str, kind: Kind) -> RunId {
         let target = match kind {
             Kind::Script => Target::Script {
@@ -86,6 +97,7 @@ mod tests {
             },
         };
         runs.start(Identity::from(&target), label, target, Instant::now())
+            .unwrap()
     }
 
     #[test]

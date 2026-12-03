@@ -309,6 +309,9 @@ macro_rules! action_table {
             WebLanguageSettings, "WebLanguageSettings", "Web Languages Settings…", None, None, 3, Some(always), true;
             StylelintFixAll, "StylelintFixAll", "Fix All Stylelint Problems", None, None, 6, Some(stylelint_fix), true;
             ExpandEmmetAbbreviation, "ExpandEmmetAbbreviation", "Expand Emmet Abbreviation", None, None, 6, Some(expand_emmet), true;
+            DebugInBrowser, "DebugInBrowser", "Debug in Browser", None, None, 4, Some(run_debug_url), true;
+            RunTestsWithCoverage, "RunTestsWithCoverage", "Run Tests with Coverage", None, None, 5, Some(tests_rerun), true;
+            Coverage, "Coverage", "Coverage", None, None, 5, Some(always), true;
         }
     };
 }

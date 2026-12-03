@@ -1838,3 +1838,35 @@ expand `div.foo`, and fifty fall through to indentation.
 | Reading | Measurement | Status |
 |---|---|---|
 | `web_emmet_tab_p95` | Tab to the first submitted frame with the expected expansion or indentation, nearest-rank p95 | Informational |
+
+## Inline debugger values
+
+Run `scripts/perf.sh <label> perf-inline-values` on the frozen release.
+The in-process workload opens a 400-line JavaScript function, supplies 200
+variables through injected debugger replies, then records 100 stop-to-submission
+samples and 300 submitted scroll frames. The harness requires a complete record
+with at least those counts.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `inline_values_step_p95` | Stop event to submission with the refreshed inline values | Report above 16 ms |
+| `inline_values_scroll_frame_p95` | Draw start to submission while scrolling the labeled editor | Report above 10 ms |
+
+Both readings are informational. The separate manual Chrome check covers
+adapter latency on large bundles, which the injected replies bypass.
+
+## Coverage tree and gutter
+
+Run `scripts/perf.sh <label> perf-coverage` on the frozen release. The
+in-process workload uses at least 20,000 files in 1,000 folders and a
+20,000-line covered buffer. It publishes 20 prepared reports and records
+300 submitted scroll frames each for the Coverage tree and the editor.
+The harness requires a complete record with at least those counts.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `coverage_tree_scroll_frame_p95` | Draw start to submission while scrolling the Coverage tree | Report above 10 ms |
+| `coverage_apply_p95` | Prepared coverage event to submitted frame with the updated tree | Report above 16 ms |
+| `coverage_gutter_scroll_frame_p95` | Draw start to submission while scrolling the covered editor | Report above 10 ms |
+
+All three readings are informational.

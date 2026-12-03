@@ -187,6 +187,7 @@ settings_schema! {
     actions_on_save_stylelint_fix: bool, "actionsOnSave.stylelintFix", Boolean, false, None, "Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S.";
     emmet_enabled: bool, "emmet.enabled", Boolean, true, None, "Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less.";
     emmet_jsx: bool, "emmet.jsx", Boolean, true, None, "Expand Emmet abbreviations with Tab in JSX and TSX.";
+    debugger_inline_values: bool, "debugger.inlineValues", Boolean, true, None, "Show variable values at the ends of lines while paused in the debugger.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -446,6 +447,7 @@ mod tests {
             "actionsOnSave.stylelintFix",
             "emmet.enabled",
             "emmet.jsx",
+            "debugger.inlineValues",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
@@ -698,5 +700,18 @@ mod tests {
             assert!(error.message.contains(key));
             assert!(error.message.contains("unknown variant"));
         }
+    }
+
+    #[test]
+    fn debugger_inline_values_defaults_to_true() {
+        assert!(Settings::default().debugger_inline_values);
+        assert!(
+            !load(
+                &Settings::default(),
+                Some(r#"{"debugger.inlineValues":false}"#)
+            )
+            .unwrap()
+            .debugger_inline_values
+        );
     }
 }

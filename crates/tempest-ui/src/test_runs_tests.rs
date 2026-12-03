@@ -477,7 +477,9 @@ fn the_run_menu_keeps_tests_that_share_a_line_reachable_after_horizontal_scroll(
                 "Run 'first'",
                 "Run 'second'",
                 "Debug 'first'",
-                "Debug 'second'"
+                "Debug 'second'",
+                "Run 'first' with Coverage",
+                "Run 'second' with Coverage",
             ]
         );
     });
@@ -613,6 +615,455 @@ fn debug_gutter_menu(
     visual
 }
 
+fn debug_runner_fixture(
+    fixture: &Fixture,
+    kind: RunnerKind,
+    cx: &mut TestAppContext,
+) -> (PathBuf, PathBuf, Entity<Foundation>) {
+    let package = kind.package();
+    fs::write(
+        fixture.project.join("package.json"),
+        format!(r#"{{"devDependencies":{{"{package}":"*"}}}}"#),
+    )
+    .unwrap();
+    let modules = fixture.project.join("node_modules");
+    let dir = modules.join(package);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("package.json"),
+        format!(r#"{{"bin":{{"{}":"cli.js"}}}}"#, kind.name()),
+    )
+    .unwrap();
+    let entry = dir.join("cli.js");
+    fs::write(&entry, "").unwrap();
+    fs::create_dir_all(modules.join(".bin")).unwrap();
+    symlink("/usr/bin/true", modules.join(".bin").join(kind.name())).unwrap();
+    let file = example(fixture);
+    let source = match kind {
+        RunnerKind::Mocha => Some("describe('math', () => {\n  it('adds', () => {});\n});\n"),
+        RunnerKind::Playwright => {
+            Some("test.describe('math', () => {\n  test('adds', () => {});\n});\n")
+        }
+        RunnerKind::Karma => Some("describe('math', () => {\n  it('adds', () => {});\n});\n"),
+        _ => None,
+    };
+    if let Some(source) = source {
+        fs::write(&file, source).unwrap();
+    }
+    let view = open(fixture, &file, cx);
+    (file, entry, view)
+}
+
+#[gpui::test]
+fn debugging_a_mocha_test_launches_the_mocha_entry(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, entry, view) = debug_runner_fixture(&fixture, RunnerKind::Mocha, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.target,
+            crate::state::debug::LaunchKind::Program(entry)
+        );
+        assert_eq!(
+            request.args,
+            [
+                file.to_str().unwrap(),
+                "--grep",
+                "^math adds$",
+                "--timeout",
+                "0"
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn debugging_a_playwright_test_launches_cli_js(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, entry, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap().lines().nth(1),
+        Some("  test('adds', () => {});")
+    );
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.target,
+            crate::state::debug::LaunchKind::Program(entry)
+        );
+        assert!(
+            request.args[1].ends_with(r"/example\.test\.js:2"),
+            "{:?}",
+            request.args
+        );
+        assert_eq!(
+            &request.args[2..],
+            [
+                "-g",
+                r"(^| )(math adds)( @\S+)*$",
+                "--workers=1",
+                "--timeout=0"
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn debugging_a_playwright_result_keeps_the_title_for_a_stale_line(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, _, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    view.update(cx, |view, cx| {
+        view.close_document(view.documents.active.unwrap(), cx);
+        view.sync_test_discovery(cx);
+    });
+    fs::write(
+        &file,
+        "test('replacement', () => {});\ntest('selected', () => {});\n",
+    )
+    .unwrap();
+    let key = vec![
+        "results".into(),
+        file.to_string_lossy().into_owned(),
+        "selected".into(),
+    ];
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.show_tool_window(crate::state::dock::ToolWindowId::Tests, window, cx);
+            let epoch = view.tests.state.begin(crate::state::test_runs::LastRun {
+                package_dir: fixture.project.clone(),
+                scope: Scope::File(file.clone()),
+                options: Default::default(),
+                coverage: false,
+            });
+            view.tests.last_runner = Some(RunnerKind::Playwright);
+            let mut report = tempest_test::parse_report(
+                serde_json::json!({"testResults": [{
+                    "name": file, "status": "passed", "assertionResults": [
+                        {"title": "selected", "status": "passed", "project": "chromium"}
+                    ]
+                }]})
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+            report.files[0].tests[0].line = Some(1);
+            view.update_test_run(
+                epoch,
+                Ok(tempest_test::TestEvent::Completed {
+                    report: Some(report),
+                    code: Some(0),
+                    signal: None,
+                }),
+                cx,
+            );
+            view.tests.state.flush_rows();
+            view.tests.state.rows.select(Some(key.clone()));
+            cx.notify();
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, app| {
+        view.update(app, |view, cx| view.debug_test_result(&key, window, cx));
+    });
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert!(request.args[1].ends_with(r"/example\.test\.js:1"));
+        assert_eq!(&request.args[2..4], ["-g", r"(^| )(selected)( @\S+)*$"]);
+    });
+}
+
+#[gpui::test]
+fn debugging_a_dirty_playwright_test_keeps_the_title_filter(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, _, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    let original = fs::read_to_string(&file).unwrap();
+    view.update(cx, |view, cx| {
+        let id = view.documents.active.unwrap();
+        let doc = view.documents.get_mut(id).unwrap();
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..0, "\n")],
+                doc.selections.clone(),
+                SelectionSet::caret(1),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(DISCOVERY_DEBOUNCE);
+    cx.run_until_parked();
+
+    let mut visual = debug_gutter_menu(&fixture, &view, 2, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert!(view.documents.active().unwrap().dirty);
+        assert!(request.args[1].ends_with(r"/example\.test\.js"));
+        assert_eq!(
+            &request.args[2..],
+            [
+                "-g",
+                r"(^| )(math adds)( @\S+)*$",
+                "--workers=1",
+                "--timeout=0"
+            ]
+        );
+    });
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+}
+
+#[gpui::test]
+fn the_gutter_menu_enables_debug_for_mocha_and_playwright(cx: &mut TestAppContext) {
+    for kind in [RunnerKind::Mocha, RunnerKind::Playwright] {
+        let fixture = Fixture::new(cx, true);
+        let (_, _, view) = debug_runner_fixture(&fixture, kind, cx);
+        let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+        view.read_with(&visual, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[1];
+            assert_eq!(row.title(), "Debug 'adds'");
+            assert!(row.enabled, "{kind:?}: {:?}", row.disabled_reason);
+        });
+    }
+}
+
+#[gpui::test]
+fn debug_stays_disabled_for_karma_with_the_new_reason(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (_, _, view) = debug_runner_fixture(&fixture, RunnerKind::Karma, cx);
+    let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[1];
+        assert_eq!(row.title(), "Debug 'adds'");
+        assert!(!row.enabled);
+        assert_eq!(
+            row.disabled_reason,
+            Some("Debug is available for Jest, Vitest, Mocha and Playwright")
+        );
+    });
+}
+
+#[gpui::test]
+fn a_playwright_spec_in_a_vite_package_lists_and_runs_with_playwright(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (_, entry, _) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"vitest":"5","@playwright/test":"1"}}"#,
+    )
+    .unwrap();
+    let file = fixture.project.join("auth.spec.js");
+    fs::write(&file, "import { test } from '@playwright/test';\ntest.describe('auth', () => {\n  test('logs in', () => {});\n});\n").unwrap();
+    let view = open(&fixture, &file, cx);
+    view.read_with(cx, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(view.test_runner(doc).unwrap().kind, RunnerKind::Playwright);
+        assert_eq!(
+            view.tests.state.gutter_tests(&file)[1].chain,
+            ["auth", "logs in"]
+        );
+    });
+    let mut visual = debug_gutter_menu(&fixture, &view, 2, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.target,
+            crate::state::debug::LaunchKind::Program(entry)
+        );
+    });
+    view.update(&mut visual, |view, cx| {
+        let scope = view
+            .tests
+            .state
+            .scope_for(&file, &["auth".into(), "logs in".into()], Some(3));
+        view.run_tests(scope, cx).unwrap();
+        assert_eq!(view.tests.last_runner, Some(RunnerKind::Playwright));
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Test {
+                file,
+                names: vec!["auth".into(), "logs in".into()]
+            }
+        );
+    });
+}
+
+fn tests_window_fixture(
+    source: &str,
+    cx: &mut TestAppContext,
+) -> (Fixture, PathBuf, Entity<Foundation>, VisualTestContext) {
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = fixture.project.join("example.test.js");
+    fs::write(&file, source).unwrap();
+    let view = open(&fixture, &file, cx);
+    view.update(cx, |view, cx| {
+        view.run_tests(Scope::All, cx).unwrap();
+        view.stop_tests(cx);
+        view.tests.requests.clear();
+    });
+    let visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.run_until_parked();
+    (fixture, file, view, visual)
+}
+
+fn click_tests_control(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual.debug_bounds(selector).expect(selector).center();
+    visual.simulate_click(at, Default::default());
+    visual.run_until_parked();
+}
+
+fn right_click_tests_control(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual.debug_bounds(selector).expect(selector).center();
+    visual.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+    visual.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+    visual.run_until_parked();
+}
+
+const TESTS_WINDOW_SOURCE: &str =
+    "describe('math', () => {\n  test('adds', () => {});\n  test('subtracts', () => {});\n});\n";
+
+#[gpui::test]
+fn the_tests_toolbar_runs_the_selected_test(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-3");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        let [request] = view.tests.requests.as_slice() else {
+            panic!("expected one run: {:?}", view.tests.requests);
+        };
+        assert_eq!(request.package_dir, fixture.project);
+        assert_eq!(
+            request.scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()]
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn a_selected_suite_runs_its_descendant_leaves(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-2");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Failed(vec![
+                (file.clone(), vec!["math".into(), "adds".into()]),
+                (file, vec!["math".into(), "subtracts".into()]),
+            ])
+        );
+    });
+}
+
+#[gpui::test]
+fn a_selected_suite_with_a_dynamic_test_runs_the_file(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(
+        "const title = 'adds';\ndescribe('math', () => { test(title, () => {}); });\n",
+        cx,
+    );
+    click_tests_control(&mut visual, "tests-row-2");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.tests.requests[0].scope, Scope::File(file));
+    });
+}
+
+#[gpui::test]
+fn a_selected_file_row_runs_the_file(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-1");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.tests.requests[0].scope, Scope::File(file));
+    });
+}
+
+#[gpui::test]
+fn run_is_disabled_without_a_selection_with_a_reason(cx: &mut TestAppContext) {
+    let (_fixture, _, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-0");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert!(view.tests.requests.is_empty());
+        assert_eq!(
+            view.tooltips.content_for("tests-run").unwrap().lines(),
+            ["Select a test or test file to run"]
+        );
+    });
+}
+
+#[gpui::test]
+fn the_row_menu_offers_run_and_debug(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    right_click_tests_control(&mut visual, "tests-row-3");
+    view.read_with(&visual, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.title(), row.enabled))
+                .collect::<Vec<_>>(),
+            [
+                ("Run 'adds'", true),
+                ("Debug 'adds'", true),
+                ("Run 'adds' with Coverage", true)
+            ],
+        );
+    });
+    click_tests_control(&mut visual, "menu-row-0-0");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()]
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn the_row_menu_debug_uses_the_rows_source_chain(cx: &mut TestAppContext) {
+    let (_fixture, _, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-3");
+    right_click_tests_control(&mut visual, "tests-row-4");
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(&request.args[2..4], ["-t", "^math subtracts$"]);
+        assert!(view.tests.requests.is_empty());
+    });
+}
+
 #[gpui::test]
 fn a_stopped_newer_test_debug_launch_cannot_be_replaced_by_an_older_lookup(
     cx: &mut TestAppContext,
@@ -684,7 +1135,14 @@ fn the_gutter_menu_offers_debug_after_run(cx: &mut TestAppContext) {
             .iter()
             .map(|row| (row.title(), row.enabled))
             .collect::<Vec<_>>();
-        assert_eq!(rows, [("Run 'adds'", true), ("Debug 'adds'", true)]);
+        assert_eq!(
+            rows,
+            [
+                ("Run 'adds'", true),
+                ("Debug 'adds'", true),
+                ("Run 'adds' with Coverage", true)
+            ]
+        );
     });
 }
 
@@ -710,7 +1168,12 @@ fn the_typescript_test_gutter_also_runs_the_file_with_node(cx: &mut TestAppConte
             let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
             assert_eq!(
                 rows.iter().map(|row| row.title()).collect::<Vec<_>>(),
-                ["Run 'adds'", "Debug 'adds'", "Run File with Node"]
+                [
+                    "Run 'adds'",
+                    "Debug 'adds'",
+                    "Run File with Node",
+                    "Run 'adds' with Coverage"
+                ]
             );
             assert!(rows[2].enabled);
             view.menu_effect(Effect::Pick(2), window, cx);
@@ -962,5 +1425,888 @@ fn debugging_a_test_carries_breakpoint_options(cx: &mut TestAppContext) {
         let mut breakpoint = SourceBreakpoint::line(2);
         breakpoint.hit_condition = Some("3".into());
         assert_eq!(request.breakpoints, [(file, vec![breakpoint])]);
+    });
+}
+
+fn failure_with_frames(
+    cx: &mut TestAppContext,
+) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    let fixture = Fixture::new(cx, true);
+    fs::write(
+        fixture.project.join(crate::test_scenes::RESULTS_FILE),
+        crate::test_scenes::RESULTS_SOURCE,
+    )
+    .unwrap();
+    let helper = fixture.project.join("helper.js");
+    fs::write(&helper, "\n  helper();\n").unwrap();
+    let library = fixture.project.join("node_modules/mocha/runner.js");
+    fs::create_dir_all(library.parent().unwrap()).unwrap();
+    fs::write(&library, "internal();\n").unwrap();
+    let file = fixture.project.join(crate::test_scenes::RESULTS_FILE);
+    let mut message = format!(
+        "Assertion failed\n    at helper ({}:2:3)\n    at runner ({}:1:1)",
+        helper.display(),
+        library.display()
+    );
+    for line in 3..=12 {
+        message.push_str(&format!("\n    at /external/tool.js:{line}:1"));
+    }
+    let raw = serde_json::json!({"testResults":[{
+        "name":file, "status":"failed", "assertionResults":[{
+            "ancestorTitles":[], "title":"fails", "status":"failed", "failureMessages":[message]
+        }]
+    }]});
+    let report = tempest_test::parse_report(raw.to_string().as_bytes()).unwrap();
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.simulate_resize(gpui::size(
+        crate::theme_adapter::length(980.),
+        crate::theme_adapter::length(760.),
+    ));
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            use crate::state::{
+                dock::{Limits, Side, ToolWindowId},
+                test_runs::LastRun,
+            };
+            view.show_tool_window(ToolWindowId::Tests, window, cx);
+            view.dock.resize(
+                Side::Bottom,
+                530.,
+                700.,
+                Limits {
+                    min: 100.,
+                    editor_min: 100.,
+                },
+            );
+            let state = &mut view.tests.state;
+            let epoch = state.begin(LastRun {
+                package_dir: fixture.project.clone(),
+                scope: Scope::File(file.clone()),
+                options: Default::default(),
+                coverage: false,
+            });
+            state.apply(
+                epoch,
+                &tempest_test::TestEvent::Completed {
+                    report: Some(report),
+                    code: Some(1),
+                    signal: None,
+                },
+            );
+            state.flush_rows();
+            state.rows.select(Some(vec![
+                "results".into(),
+                file.to_string_lossy().into_owned(),
+                "fails".into(),
+            ]));
+            cx.notify();
+        });
+    });
+    visual.run_until_parked();
+    (fixture, owner, visual)
+}
+
+fn click_failure_frame(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual.debug_bounds(selector).unwrap().center();
+    visual.simulate_click(at, Default::default());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_failure_lists_ten_frames_and_show_more_reveals_the_rest(cx: &mut TestAppContext) {
+    let (_fixture, _owner, mut visual) = failure_with_frames(cx);
+    for selector in [
+        "tests-failure-0-frame-0",
+        "tests-failure-0-frame-1",
+        "tests-failure-0-frame-2",
+        "tests-failure-0-frame-3",
+        "tests-failure-0-frame-4",
+        "tests-failure-0-frame-5",
+        "tests-failure-0-frame-6",
+        "tests-failure-0-frame-7",
+        "tests-failure-0-frame-8",
+        "tests-failure-0-frame-9",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    assert!(visual.debug_bounds("tests-failure-0-frame-10").is_none());
+    click_failure_frame(&mut visual, "tests-failure-0-more");
+    assert!(visual.debug_bounds("tests-failure-0-frame-11").is_some());
+    assert!(visual.debug_bounds("tests-failure-0-more").is_none());
+    assert!(visual.debug_bounds("tests-failure-location-0").is_none());
+}
+
+#[gpui::test]
+fn clicking_a_project_frame_opens_its_location(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut visual) = failure_with_frames(cx);
+    click_failure_frame(&mut visual, "tests-failure-0-frame-0");
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.name(), "helper.js");
+        assert_eq!(doc.selections.selections[0].head, 3);
+    });
+}
+
+#[gpui::test]
+fn library_frames_are_not_links(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut visual) = failure_with_frames(cx);
+    let active = owner.read_with(&visual, |view, _| view.documents.active);
+    click_failure_frame(&mut visual, "tests-failure-0-frame-1");
+    assert_eq!(
+        owner.read_with(&visual, |view, _| view.documents.active),
+        active
+    );
+}
+
+fn playwright_panel(
+    cx: &mut TestAppContext,
+    trusted: bool,
+    runner: &str,
+) -> (Fixture, PathBuf, Entity<Foundation>, VisualTestContext) {
+    let fixture = Fixture::new(cx, trusted);
+    let bin = fixture.project.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink("/bin/sh", bin.join("node")).unwrap();
+    fs::write(bin.join("playwright"), runner).unwrap();
+    fs::set_permissions(bin.join("playwright"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1"}}"#,
+    )
+    .unwrap();
+    let file = fixture.project.join("auth.spec.js");
+    fs::write(
+        &file,
+        "import { test } from '@playwright/test';\ntest('login', () => {});\n",
+    )
+    .unwrap();
+    let view = open(&fixture, &file, cx);
+    view.update(cx, |view, cx| {
+        if !trusted {
+            view.answer_folder_trust(false, cx);
+        }
+        view.run_environment = Some(bin.into());
+    });
+    let visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    (fixture, file, view, visual)
+}
+
+fn show_playwright_tests(view: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.show_tool_window(crate::state::dock::ToolWindowId::Tests, window, cx);
+        });
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn running_a_retained_playwright_row_uses_its_runner_after_a_mocha_run(cx: &mut TestAppContext) {
+    let (fixture, file, view, _) = playwright_panel(
+        cx,
+        true,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = --list ]; then
+        exit 0
+    fi
+done
+printf 'playwright\n' >> invocations
+printf '{"testResults":[{"name":"%s/auth.spec.js","status":"passed","assertionResults":[{"title":"login","status":"passed","project":"chromium"}]}]}' "$PWD" > "$TEMPEST_TEST_REPORT"
+"#,
+    );
+    let mocha = fixture.project.join("node_modules/.bin/mocha");
+    fs::write(&mocha, "#!/bin/sh\nprintf 'mocha\n' >> invocations\n").unwrap();
+    fs::set_permissions(&mocha, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1","mocha":"1"}}"#,
+    )
+    .unwrap();
+    let mocha_file = fixture.project.join("unit.test.js");
+    fs::write(
+        &mocha_file,
+        "import { it } from 'mocha';\nit('unit', () => {});\n",
+    )
+    .unwrap();
+
+    view.update(cx, |view, cx| {
+        view.set_power_save(true, cx);
+        view.tests.spawn_worker = true;
+        view.run_tests(Scope::File(file.clone()), cx).unwrap();
+    });
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    view.update(cx, |view, cx| {
+        view.close_document(view.documents.active.unwrap(), cx);
+        view.sync_test_discovery(cx);
+        view.open_document(mocha_file.clone(), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.run_tests(Scope::File(mocha_file), cx).unwrap()
+    });
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    view.update(cx, |view, cx| {
+        assert_eq!(view.tests.last_runner, Some(RunnerKind::Mocha));
+        let key = vec![
+            "results".into(),
+            file.to_string_lossy().into_owned(),
+            "login".into(),
+        ];
+        view.tests.state.flush_rows();
+        assert!(view.tests.state.visible_rows().get(&key).is_some());
+        view.run_test_result(&key, cx);
+    });
+    cx.run_until_parked();
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    assert_eq!(
+        fs::read_to_string(fixture.project.join("invocations")).unwrap(),
+        "playwright\nmocha\nplaywright\n"
+    );
+}
+
+#[gpui::test]
+fn the_project_selector_and_headed_toggle_show_only_for_playwright(cx: &mut TestAppContext) {
+    let (_fixture, _, _, mut jest) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    assert!(jest.debug_bounds("tests-project-select").is_none());
+    assert!(jest.debug_bounds("tests-headed").is_none());
+    let (_fixture, _, view, mut playwright) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut playwright, |view, cx| view.set_power_save(true, cx));
+    show_playwright_tests(&view, &mut playwright);
+    assert!(playwright.debug_bounds("tests-project-select").is_some());
+    assert!(playwright.debug_bounds("tests-headed").is_some());
+}
+
+#[gpui::test]
+fn selecting_a_project_and_headed_reaches_the_request(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        let epoch = view.tests.state.current_epoch();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Projects(vec![
+                "chromium".into(),
+                "webkit".into(),
+            ])),
+            cx,
+        );
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    click_tests_control(&mut visual, "tests-project-select");
+    click_tests_control(&mut visual, "menu-row-0-2");
+    click_tests_control(&mut visual, "tests-headed");
+    view.update(&mut visual, |view, cx| {
+        view.run_tests(Scope::File(file), cx).unwrap();
+        let options = &view.tests.requests.last().unwrap().options;
+        assert!(options.headed);
+        assert_eq!(options.projects, ["webkit"]);
+    });
+}
+
+#[gpui::test]
+fn rerun_failed_only_runs_each_test_in_its_failing_projects(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = playwright_panel(
+        cx,
+        true,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = --list ]; then
+        printf '%s{"event":"root","path":"%s"}\n' "$TEMPEST_TEST_MARKER" "$PWD"
+        exit 0
+    fi
+done
+for arg do
+    case "$arg" in
+        --project=*) printf '%s\n' "$arg" >> rerun-jobs ;;
+        --test-list=*) /bin/cat "${arg#*=}" >> rerun-jobs ;;
+    esac
+done
+"#,
+    );
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        let report = tempest_test::parse_report(
+            serde_json::json!({"testResults": [{
+                "name": file,
+                "status": "failed",
+                "assertionResults": [
+                    {"ancestorTitles":[], "title":"Alpha", "status":"failed", "project":"chromium"},
+                    {"ancestorTitles":[], "title":"Alpha", "status":"passed", "project":"firefox"},
+                    {"ancestorTitles":[], "title":"Beta", "status":"passed", "project":"chromium"},
+                    {"ancestorTitles":[], "title":"Beta", "status":"failed", "project":"firefox"}
+                ]
+            }]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let epoch = view.tests.state.current_epoch();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Completed {
+                report: Some(report),
+                code: Some(1),
+                signal: None,
+            }),
+            cx,
+        );
+        view.tests.spawn_worker = true;
+        view.rerun_tests(true, cx);
+    });
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    assert_eq!(
+        fs::read_to_string(fixture.project.join("rerun-jobs")).unwrap(),
+        "--project=chromium\nauth.spec.js › Alpha\n--project=firefox\nauth.spec.js › Beta\n"
+    );
+}
+
+#[gpui::test]
+fn the_project_list_preflight_is_skipped_in_power_save(cx: &mut TestAppContext) {
+    let (fixture, _, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\n: > listed\n");
+    view.update(&mut visual, |view, cx| view.set_power_save(true, cx));
+    show_playwright_tests(&view, &mut visual);
+    assert!(!view.read_with(&visual, |view, _| view.project_preflight_pending()));
+    assert!(!fixture.project.join("listed").exists());
+}
+
+#[gpui::test]
+fn the_project_list_preflight_does_not_run_in_an_untrusted_folder(cx: &mut TestAppContext) {
+    let (fixture, _, view, mut visual) = playwright_panel(cx, false, "#!/bin/sh\n: > listed\n");
+    view.update(&mut visual, |view, cx| {
+        view.tests.last_runner = Some(RunnerKind::Playwright);
+        view.tests.state.begin(crate::state::test_runs::LastRun {
+            package_dir: fixture.project.clone(),
+            scope: Scope::All,
+            options: Default::default(),
+            coverage: false,
+        });
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    assert!(!view.read_with(&visual, |view, _| view.project_preflight_pending()));
+    assert!(!fixture.project.join("listed").exists());
+}
+
+fn live_playwright_preflight(
+    cx: &mut TestAppContext,
+) -> (Fixture, Entity<Foundation>, RunnerProcess) {
+    use std::io::{BufRead, BufReader, Write};
+
+    let (fixture, _, view, mut visual) = playwright_panel(
+        cx,
+        true,
+        r#"#!/bin/sh
+case " $* " in
+  *" --list "*)
+    printf '%s\n' "$$" > preflight-started
+    exec 3<>preflight-hold
+    exec /bin/cat <&3
+    ;;
+esac
+exit 2
+"#,
+    );
+    let fifo_path = fixture.project.join("preflight-started");
+    assert!(
+        std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo_path)
+            .arg(fixture.project.join("preflight-hold"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut fifo = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(fifo_path)
+        .unwrap();
+    let mut reader = BufReader::new(fifo.try_clone().unwrap());
+    let (ready, started) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut pid = String::new();
+        reader.read_line(&mut pid).unwrap();
+        let _ = ready.send(pid);
+    });
+    show_playwright_tests(&view, &mut visual);
+    let pid = started.recv_timeout(WORKER_TIMEOUT);
+    if pid.is_err() {
+        writeln!(fifo).unwrap();
+    }
+    reader.join().unwrap();
+    let pid = pid
+        .expect("the Playwright preflight did not start")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 1);
+    let process = RunnerProcess(pid);
+    assert!(process.alive());
+    (fixture, view, process)
+}
+
+#[gpui::test]
+fn switching_projects_cancels_the_project_list_preflight(cx: &mut TestAppContext) {
+    let (fixture, view, process) = live_playwright_preflight(cx);
+    cx.update(|app| {
+        app.dispatch_action(&OpenRecentProject {
+            path: fixture.next.clone(),
+        })
+    });
+    assert!(view.read_with(cx, |view, _| view.project_switch_waiting));
+    let deadline = Instant::now() + WORKER_TIMEOUT;
+    while fixture.view(cx).read_with(cx, |view, _| {
+        view.project_root.as_ref() != Some(&fixture.next)
+    }) {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "project switch did not complete");
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        fixture
+            .view(cx)
+            .read_with(cx, |view, _| view.project_root.clone()),
+        Some(fixture.next.clone())
+    );
+    assert!(!process.alive());
+}
+
+#[gpui::test]
+fn quitting_cancels_the_project_list_preflight(cx: &mut TestAppContext) {
+    let (_fixture, _view, process) = live_playwright_preflight(cx);
+    cx.quit();
+    assert!(!process.alive());
+}
+
+fn trace_package(installed_at: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let cwd = root.join("packages/app");
+    let runner = root
+        .join(installed_at)
+        .join("node_modules/@playwright/test");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&runner).unwrap();
+    fs::write(
+        runner.join("package.json"),
+        r#"{"bin":{"playwright":"cli.js"}}"#,
+    )
+    .unwrap();
+    fs::write(runner.join("cli.js"), "").unwrap();
+    (temp, root, cwd)
+}
+
+#[test]
+fn a_trace_link_composes_a_show_trace_run() {
+    use crate::test_runs::trace_target;
+    let (_temp, root, cwd) = trace_package("packages/app");
+    assert_eq!(
+        trace_target(&root, &cwd, &cwd.join("test-results/trace.zip")),
+        Some(tempest_run::Target::Command {
+            cwd: cwd.clone(),
+            line: "node './node_modules/@playwright/test/cli.js' show-trace './test-results/trace.zip'"
+                .into(),
+        }),
+    );
+    assert!(trace_target(&root, &cwd, &cwd.join("line\nbreak.zip")).is_none());
+}
+
+#[test]
+fn a_trace_path_with_a_quote_is_quoted_not_executed() {
+    use crate::test_runs::trace_target;
+    let (_temp, root, cwd) = trace_package("packages/app");
+    assert_eq!(
+        trace_target(&root, &cwd, &root.join("test-results/bob's $(test).zip")),
+        Some(tempest_run::Target::Command {
+            cwd,
+            line: r"node './node_modules/@playwright/test/cli.js' show-trace '../../test-results/bob'\''s $(test).zip'".into(),
+        }),
+    );
+}
+
+#[test]
+fn a_screenshot_uses_an_encoded_file_url_and_other_files_are_reveal_only() {
+    use crate::tests_panel::attachment_media_url;
+    assert_eq!(
+        attachment_media_url(Path::new("/project/test results/a #é.PNG")).as_deref(),
+        Some("file:///project/test%20results/a%20%23%C3%A9.PNG"),
+    );
+    for name in [
+        "run.command",
+        "App.app",
+        "notes.txt",
+        "trace.zip",
+        "photo.png.sh",
+    ] {
+        assert_eq!(
+            attachment_media_url(&Path::new("/project").join(name)),
+            None
+        );
+    }
+}
+
+fn send_coverage(
+    view: &mut Foundation,
+    package: &Path,
+    files: Vec<PathBuf>,
+    cx: &mut gpui::Context<Foundation>,
+) -> u64 {
+    use crate::state::coverage::CoverageResult;
+    use tempest_test::{Coverage, FileCoverage, LineHits};
+    let epoch = view.tests.state.current_epoch();
+    let result = CoverageResult::collect_for_run(
+        package,
+        Coverage {
+            complete: true,
+            files: files
+                .into_iter()
+                .map(|path| FileCoverage {
+                    path,
+                    lines: vec![LineHits { line: 1, hits: 3 }],
+                    branches: Vec::new(),
+                })
+                .collect(),
+        },
+        view.tests.state.coverage_started_at.unwrap(),
+    );
+    view.tests.state.receive_coverage(epoch, result);
+    cx.notify();
+    epoch
+}
+
+fn complete_tests(view: &mut Foundation, epoch: u64, cx: &mut gpui::Context<Foundation>) {
+    view.update_test_run(
+        epoch,
+        Ok(tempest_test::TestEvent::Completed {
+            report: None,
+            code: Some(0),
+            signal: None,
+        }),
+        cx,
+    );
+}
+
+#[gpui::test]
+fn run_with_coverage_sets_the_request_flag(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-rerun-coverage");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.tests.requests[0].scope, Scope::All);
+        assert!(view.tests.requests[0].coverage);
+    });
+    view.update(&mut visual, |view, cx| view.stop_tests(cx));
+    visual.run_until_parked();
+    right_click_tests_control(&mut visual, "tests-row-3");
+    click_tests_control(&mut visual, "menu-row-0-2");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tests.requests[1].scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()],
+            }
+        );
+        assert!(view.tests.requests[1].coverage);
+    });
+}
+
+#[gpui::test]
+fn a_coverage_result_replaces_the_previous_one_on_completed(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    let other = fixture.project.join("other.js");
+    fs::write(&other, "export const x = 1;").unwrap();
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        assert!(view.tests.state.coverage.files.is_empty());
+        complete_tests(view, epoch, cx);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        view.rerun_tests(false, cx);
+        let epoch = send_coverage(view, &fixture.project, vec![other.clone()], cx);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        complete_tests(view, epoch, cx);
+        assert_eq!(
+            view.tests.state.coverage.files.keys().collect::<Vec<_>>(),
+            [&other]
+        );
+    });
+}
+
+#[gpui::test]
+fn a_run_without_coverage_keeps_the_previous_result(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        complete_tests(view, epoch, cx);
+        let coverage_epoch = view.tests.state.coverage.epoch;
+        view.run_tests(Scope::File(file.clone()), cx).unwrap();
+        let epoch = view.tests.state.current_epoch();
+        complete_tests(view, epoch, cx);
+        assert_eq!(view.tests.state.coverage.epoch, coverage_epoch);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+    });
+}
+
+#[gpui::test]
+fn rerun_and_rerun_failed_repeat_coverage_mode(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = view.tests.state.current_epoch();
+        let report = tempest_test::parse_report(
+            serde_json::json!({"testResults": [{
+                "name": file,
+                "status": "failed",
+                "assertionResults": [
+                    {"ancestorTitles":["math"], "title":"adds", "status":"failed"}
+                ]
+            }]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Completed {
+                report: Some(report),
+                code: Some(1),
+                signal: None,
+            }),
+            cx,
+        );
+        view.rerun_tests(false, cx);
+        view.rerun_tests(true, cx);
+        assert_eq!(view.tests.requests.len(), 3);
+        assert!(view.tests.requests.iter().all(|request| request.coverage));
+        assert_eq!(
+            view.tests.requests[2].scope,
+            Scope::Failed(vec![(file, vec!["math".into(), "adds".into()])])
+        );
+    });
+}
+
+#[gpui::test]
+fn the_gutter_menu_offers_run_with_coverage(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, _, view) = debug_runner_fixture(&fixture, RunnerKind::Mocha, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[2];
+        assert_eq!(row.title(), "Run 'adds' with Coverage");
+        assert!(row.enabled);
+    });
+    click_tests_control(&mut visual, "menu-row-0-2");
+    view.read_with(&visual, |view, _| {
+        assert!(view.tests.requests[0].coverage);
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()],
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn coverage_rows_are_disabled_for_playwright_with_a_reason(cx: &mut TestAppContext) {
+    let (fixture, _, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    assert_eq!(
+        view.read_with(&visual, |view, _| {
+            view.tooltips
+                .content_for("tests-rerun-coverage")
+                .unwrap()
+                .lines()
+                .to_vec()
+        }),
+        ["Coverage is available for Jest, Vitest and Mocha"]
+    );
+    right_click_tests_control(&mut visual, "tests-row-2");
+    view.read_with(&visual, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[2];
+        assert!(!row.enabled);
+        assert_eq!(
+            row.disabled_reason,
+            Some("Coverage is available for Jest, Vitest and Mocha")
+        );
+    });
+    let gutter = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&gutter, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[2];
+        assert!(!row.enabled);
+        assert_eq!(
+            row.disabled_reason,
+            Some("Coverage is available for Jest, Vitest and Mocha")
+        );
+    });
+}
+
+#[gpui::test]
+fn coverage_unavailable_shows_in_the_tests_error_line(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (_, _, view) = debug_runner_fixture(&fixture, RunnerKind::Mocha, cx);
+    let bin = fixture.project.join("node_modules/.bin");
+    symlink("/bin/sh", bin.join("node")).unwrap();
+    view.update(cx, |view, cx| {
+        view.run_tests(Scope::All, cx).unwrap();
+        view.stop_tests(cx);
+        view.run_environment = Some(bin.into());
+        view.tests.spawn_worker = true;
+        view.rerun_tests_with_coverage(cx);
+    });
+    wait_for_worker(&view, cx, |view| view.tests.state.error.is_some());
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.tests.state.error.as_deref(),
+            Some("Coverage is unavailable for mocha")
+        );
+    });
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("tests-run-error").is_some());
+}
+
+#[gpui::test]
+fn a_file_changed_on_disk_after_the_run_is_stale_without_paint_io(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        complete_tests(view, epoch, cx);
+    });
+    visual.run_until_parked();
+    let has_marks = |visual: &VisualTestContext| {
+        view.read_with(visual, |view, _| {
+            view.coverage_marks(view.documents.active().unwrap())
+                .is_some()
+        })
+    };
+    assert!(has_marks(&visual));
+    fs::remove_file(&file).unwrap();
+    assert!(has_marks(&visual), "a cached coverage lookup touched disk");
+    fs::write(&file, "// changed on disk\n").unwrap();
+    view.update(&mut visual, |view, cx| {
+        view.reload_document(view.documents.active.unwrap(), cx)
+    });
+    visual.run_until_parked();
+    assert!(!has_marks(&visual));
+    view.read_with(&visual, |view, _| {
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        assert!(!view.documents.active().unwrap().dirty);
+    });
+}
+
+#[gpui::test]
+fn the_project_selector_does_not_offer_the_unnamed_default_project(cx: &mut TestAppContext) {
+    // A Playwright config without `projects` runs one project named "".
+    let (_fixture, file, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        let epoch = view.tests.state.current_epoch();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Projects(vec![String::new()])),
+            cx,
+        );
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    click_tests_control(&mut visual, "tests-project-select");
+    assert!(visual.debug_bounds("menu-row-0-0").is_some());
+    assert!(
+        visual.debug_bounds("menu-row-0-1").is_none(),
+        "an empty project row is offered"
+    );
+    view.update(&mut visual, |view, cx| {
+        view.run_tests(Scope::File(file), cx).unwrap();
+        assert!(
+            view.tests
+                .requests
+                .last()
+                .unwrap()
+                .options
+                .projects
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn a_trace_link_resolves_playwright_installed_at_the_workspace_root() {
+    let (_temp, root, cwd) = trace_package("");
+
+    assert_eq!(
+        crate::test_runs::trace_target(&root, &cwd, &cwd.join("test-results/trace.zip")),
+        Some(tempest_run::Target::Command {
+            cwd,
+            line: "node '../../node_modules/@playwright/test/cli.js' show-trace './test-results/trace.zip'"
+                .into(),
+        }),
+    );
+}
+
+#[gpui::test]
+fn a_file_saved_during_a_coverage_run_does_not_show_marks(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| view.rerun_tests_with_coverage(cx));
+    let mut saved = fs::File::options()
+        .write(true)
+        .truncate(true)
+        .open(&file)
+        .unwrap();
+    use std::io::Write as _;
+    saved.write_all(b"// saved during the run\n").unwrap();
+    saved
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(1))
+        .unwrap();
+    view.update(&mut visual, |view, cx| {
+        view.reload_document(view.documents.active.unwrap(), cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        complete_tests(view, epoch, cx);
+    });
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let document = view.documents.active().unwrap();
+        assert!(!document.dirty);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        assert!(
+            view.coverage_marks(document).is_none(),
+            "stale marks are visible"
+        );
+    });
+}
+
+#[gpui::test]
+fn the_coverage_action_matches_the_run_handlers_eligibility(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+    let (_fixture, _file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        let enabled = |view: &Foundation| {
+            ActionId::RunTestsWithCoverage
+                .spec()
+                .enabled(&view.action_context(), true)
+        };
+        assert!(enabled(view));
+        view.rerun_tests_with_coverage(cx);
+        assert!(view.tests.state.running);
+        assert!(
+            !enabled(view),
+            "coverage is enabled while tests are running"
+        );
+        view.stop_tests(cx);
+        view.tests.last_runner = Some(RunnerKind::Playwright);
+        assert!(!enabled(view), "coverage is enabled for Playwright");
     });
 }

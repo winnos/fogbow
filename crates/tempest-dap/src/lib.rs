@@ -33,3 +33,13 @@ pub use inspect::{
     Inspector, InspectorPort, InspectorProcess, ProcessFacts, candidates, inspector,
     normalise_host, parse_target, process_facts, scan,
 };
+
+#[cfg(unix)]
+mod browser;
+#[cfg(unix)]
+pub use browser::{BrowserKind, candidates as browser_candidates, discover};
+#[cfg(unix)]
+pub use launch::{BrowserConfig, BrowserRequest, BrowserTarget};
+
+/// The default Chromium remote debugging port used for browser attach.
+pub const DEFAULT_BROWSER_ATTACH_PORT: u16 = 9222;

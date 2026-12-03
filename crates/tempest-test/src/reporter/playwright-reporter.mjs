@@ -20,6 +20,7 @@ export default class TempestReporter {
 
   onBegin(config) {
     if (config.configFile) write({ event: 'root', path: config.rootDir });
+    write({ event: 'projects', names: [...new Set(config.projects.map(project => project.name))] });
   }
 
   onTestBegin(test) {
@@ -37,8 +38,12 @@ export default class TempestReporter {
       const text = stripVTControlCharacters(errorText(error));
       return project ? `[${project}] ${text}` : text;
     });
-    this.attempts.set(test.id, { file, names, line, status, messages });
-    write({ event: 'result', file, names, status, line, messages });
+    const attachments = result.attachments
+      .filter(attachment => attachment.path)
+      .map(({ name, contentType, path }) => ({ name, contentType, path }));
+    const outcome = { file, names, line, status, messages, project, duration: result.duration, attachments };
+    this.attempts.set(test.id, outcome);
+    write({ event: 'result', ...outcome });
   }
 
   onStdOut(chunk) {
@@ -56,16 +61,18 @@ export default class TempestReporter {
 
   onEnd() {
     const files = new Map();
-    for (const { file, names, line, status, messages } of this.attempts.values()) {
-      if (!files.has(file)) files.set(file, new Map());
-      const results = files.get(file);
-      const key = JSON.stringify(names);
+    for (const outcome of this.attempts.values()) {
+      if (!files.has(outcome.file)) files.set(outcome.file, new Map());
+      const results = files.get(outcome.file);
+      const key = JSON.stringify([outcome.project, ...outcome.names]);
       const existing = results.get(key);
       if (!existing) {
-        results.set(key, { names, line, status, messages: [...messages] });
+        results.set(key, { ...outcome, messages: [...outcome.messages], attachments: [...outcome.attachments] });
       } else {
-        if (priority[status] > priority[existing.status]) existing.status = status;
-        existing.messages.push(...messages);
+        if (priority[outcome.status] > priority[existing.status]) existing.status = outcome.status;
+        existing.duration += outcome.duration;
+        existing.messages.push(...outcome.messages);
+        existing.attachments.push(...outcome.attachments);
       }
     }
 
@@ -77,11 +84,14 @@ export default class TempestReporter {
       testResults.push({
         name: file,
         status: failed ? 'failed' : 'passed',
-        assertionResults: tests.map(({ names, line, status, messages }) => ({
+        assertionResults: tests.map(({ names, line, status, messages, project, duration, attachments }) => ({
           ancestorTitles: names.slice(0, -1),
           title: names.at(-1),
           location: { line },
           status,
+          project,
+          duration,
+          attachments,
           failureMessages: status === 'failed' ? messages : [],
         })),
       });
