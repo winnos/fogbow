@@ -763,8 +763,8 @@ fn debug_test_target(
             .flatten()
             .ok_or("No test runner for this file")?,
     };
-    if !matches!(runner.kind, RunnerKind::Jest | RunnerKind::Vitest) {
-        return Err("Debug is available for Jest and Vitest");
+    if matches!(runner.kind, RunnerKind::Karma | RunnerKind::Cypress) {
+        return Err("Debug is available for Jest, Vitest, Mocha and Playwright");
     }
     let chains = match TestRuns::debug_scope_for(&file, chain, line, nodes, runner.kind) {
         Scope::Test { names, .. } => vec![names],

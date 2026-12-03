@@ -9,7 +9,7 @@ use crate::{Runner, RunnerKind, cypress::Mode, detect::ancestry};
 pub const DEBUG_TEST_TIMEOUT_MS: u64 = 86_400_000;
 const MAX_DEBUG_MANIFEST_BYTES: u64 = 1024 * 1024;
 
-/// Build a Node entry and arguments for debugging a Jest or Vitest test file.
+/// Build a Node entry and arguments for debugging a supported test file.
 /// The runner entry must resolve within the project, including through symlinks.
 pub fn debug_command(
     project_root: &Path,
@@ -20,7 +20,9 @@ pub fn debug_command(
     let mut args = match runner.kind {
         RunnerKind::Jest => vec!["--runTestsByPath".into()],
         RunnerKind::Vitest => vec!["run".into()],
-        _ => return None,
+        RunnerKind::Mocha => Vec::new(),
+        RunnerKind::Playwright => vec!["test".into()],
+        RunnerKind::Karma | RunnerKind::Cypress => return None,
     };
     let root = project_root.canonicalize().ok()?;
     let package_dir = runner.package_dir.canonicalize().ok()?;
@@ -30,9 +32,20 @@ pub fn debug_command(
     }
     let entry =
         ancestry(&root, &package_dir).find_map(|dir| debug_entry(&root, dir, runner.kind))?;
-    args.push(file.into_os_string());
+    if runner.kind == RunnerKind::Playwright {
+        let mut pattern = String::new();
+        regex_literal(&mut pattern, file.to_str()?);
+        args.push(pattern.into());
+    } else {
+        args.push(file.into_os_string());
+    }
     if !chains.is_empty() {
-        args.extend(["-t".into(), name_filter(runner.kind, chains).into()]);
+        let (flag, pattern) = match runner.kind {
+            RunnerKind::Mocha => ("--grep", name_filter(runner.kind, chains)),
+            RunnerKind::Playwright => ("-g", playwright_grep(chains)),
+            _ => ("-t", name_filter(runner.kind, chains)),
+        };
+        args.extend([flag.into(), pattern.into()]);
     }
     match runner.kind {
         RunnerKind::Jest => args.extend([
@@ -40,7 +53,9 @@ pub fn debug_command(
             format!("--testTimeout={DEBUG_TEST_TIMEOUT_MS}").into(),
         ]),
         RunnerKind::Vitest => args.push("--testTimeout=0".into()),
-        _ => unreachable!("only Jest and Vitest build debug commands"),
+        RunnerKind::Mocha => args.extend(["--timeout".into(), "0".into()]),
+        RunnerKind::Playwright => args.extend(["--workers=1".into(), "--timeout=0".into()]),
+        RunnerKind::Karma | RunnerKind::Cypress => return None,
     }
     Some((entry, args))
 }
@@ -74,6 +89,20 @@ pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
         RunnerKind::Vitest => " > ",
         RunnerKind::Playwright => " › ",
     };
+    let patterns = name_patterns(chains, joiner);
+    match patterns.as_slice() {
+        [] => "^$".into(),
+        [one] => format!("^{one}$"),
+        several => format!("^({})$", several.join("|")),
+    }
+}
+
+fn playwright_grep(chains: &[Vec<String>]) -> String {
+    let titles = name_patterns(chains, " ").join("|");
+    format!(r"(^| )({titles})( @\S+)*$")
+}
+
+fn name_patterns(chains: &[Vec<String>], joiner: &str) -> Vec<String> {
     let mut patterns = Vec::new();
     for names in chains {
         let mut pattern = String::new();
@@ -87,11 +116,7 @@ pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
             patterns.push(pattern);
         }
     }
-    match patterns.as_slice() {
-        [] => "^$".into(),
-        [one] => format!("^{one}$"),
-        several => format!("^({})$", several.join("|")),
-    }
+    patterns
 }
 
 pub(crate) struct Invocation {

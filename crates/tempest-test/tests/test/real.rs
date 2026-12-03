@@ -15,8 +15,8 @@ use tempest_process::{Limits, Spec, Termination, collect, find_executable_in};
 use tempest_project::TrustStore;
 use tempest_test::{
     Coverage, LineState, Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent,
-    TestNode, TestRequest, TestRun, TestTree, TreeNode, detect, list_tests, list_tests_for,
-    parse_istanbul, parse_lcov, run,
+    TestNode, TestRequest, TestRun, TestTree, TreeNode, debug_command, detect, list_tests,
+    list_tests_for, parse_istanbul, parse_lcov, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -2690,6 +2690,65 @@ fn playwright_scratch(fixture: &Prepared, config: &str) -> Prepared {
 }
 
 const PLAYWRIGHT_SCRATCH_CONFIG: &str = "export default { testDir: './tests', workers: 1 };";
+
+#[test]
+fn playwright_debug_arguments_list_exactly_the_selected_test() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_debug_arguments_list_exactly_the_selected_test",
+        |fixture, _| {
+            let specs = tempfile::Builder::new()
+                .prefix("debug-list-")
+                .tempdir_in(fixture.root.join("tests"))
+                .unwrap();
+            let file = specs.path().join("auth [draft].spec.ts");
+            fs::write(
+                &file,
+                "
+            import { test } from '@playwright/test';
+            test.describe('auth', () => {
+                test('login', { tag: '@smoke' }, () => {});
+                test('login fails', () => {});
+            });
+        ",
+            )
+            .unwrap();
+            let runner = detect(&fixture.root, &fixture.root).unwrap().unwrap();
+            let (entry, mut args) =
+                debug_command(&fixture.root, &runner, &file, &[names(&["auth", "login"])]).unwrap();
+            args.insert(0, entry.into_os_string());
+            args.push("--list".into());
+            let output = collect(
+                &Spec {
+                    program: find_executable_in(OsStr::new("node"), &fixture.path, &fixture.root)
+                        .unwrap(),
+                    args,
+                    cwd: fixture.root.clone(),
+                    env: vec![("PATH".into(), fixture.path.clone())],
+                    env_remove: Vec::new(),
+                },
+                b"",
+                TIMEOUT,
+                Limits {
+                    stdout: 1024 * 1024,
+                    stderr: 1024 * 1024,
+                },
+                Termination::Immediate,
+            )
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.code,
+                Some(0),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(stdout.contains("Total: 1 test in 1 file"), "{stdout}");
+            assert!(stdout.contains("auth › login"), "{stdout}");
+            assert!(!stdout.contains("login fails"), "{stdout}");
+        },
+    );
+}
 
 #[test]
 fn playwright_reports_expected_failures_and_unexpected_passes() {

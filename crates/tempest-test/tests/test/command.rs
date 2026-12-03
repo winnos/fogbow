@@ -544,10 +544,91 @@ fn debug_command_rejects_an_oversized_runner_manifest() {
 }
 
 #[test]
-fn debug_command_is_none_for_other_runners() {
+fn karma_and_cypress_have_no_debug_command() {
+    for kind in [RunnerKind::Karma, RunnerKind::Cypress] {
+        let (root, runner, file) = debug_fixture(kind);
+        install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
+        assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+    }
+}
+
+#[test]
+fn mocha_debug_runs_its_bin_with_grep_and_no_timeout() {
     let (root, runner, file) = debug_fixture(RunnerKind::Mocha);
-    install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
-    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+    let entry = install_debug_bin(
+        root.path(),
+        runner.kind,
+        r#"{"bin":{"mocha":"bin/cli.js"}}"#,
+    );
+    let (actual, args) =
+        debug_command(root.path(), &runner, &file, &[names(&["math", "adds"])]).unwrap();
+    assert_eq!(actual, entry);
+    assert_eq!(
+        args,
+        [
+            file.to_str().unwrap(),
+            "--grep",
+            "^math adds$",
+            "--timeout",
+            "0"
+        ]
+    );
+}
+
+fn playwright_debug_fixture() -> (
+    tempfile::TempDir,
+    Runner,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let (root, runner, file) = debug_fixture(RunnerKind::Playwright);
+    let package = root.path().join("node_modules/@playwright/test");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"bin":{"playwright":"cli.js"}}"#,
+    )
+    .unwrap();
+    let entry = package.join("cli.js");
+    std::fs::write(&entry, "").unwrap();
+    (root, runner, file, entry.canonicalize().unwrap())
+}
+
+#[test]
+fn playwright_debug_runs_cli_test_with_one_worker_and_no_timeout() {
+    let (root, runner, file, entry) = playwright_debug_fixture();
+    let (actual, args) = debug_command(root.path(), &runner, &file, &[]).unwrap();
+    assert_eq!(actual, entry);
+    assert_eq!(args[0], "test");
+    assert_eq!(args[2..], ["--workers=1", "--timeout=0"]);
+}
+
+#[test]
+fn playwright_debug_filters_by_a_space_joined_title() {
+    let (root, runner, file, _) = playwright_debug_fixture();
+    let chains = [
+        names(&["auth", "login"]),
+        names(&["auth", "logs out (admin)"]),
+    ];
+    let (_, args) = debug_command(root.path(), &runner, &file, &chains).unwrap();
+    assert_eq!(
+        args[2..4],
+        ["-g", r"(^| )(auth login|auth logs out \(admin\))( @\S+)*$"]
+    );
+}
+
+#[test]
+fn a_playwright_file_path_is_regex_escaped() {
+    let (root, runner, file, _) = playwright_debug_fixture();
+    let selected = file.with_file_name("auth [draft].spec.ts");
+    std::fs::rename(file, &selected).unwrap();
+    let (_, args) = debug_command(root.path(), &runner, &selected, &[]).unwrap();
+    assert!(
+        args[1]
+            .to_str()
+            .unwrap()
+            .ends_with(r"/auth \[draft\]\.spec\.ts")
+    );
 }
 
 #[test]

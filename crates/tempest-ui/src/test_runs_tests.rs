@@ -613,6 +613,130 @@ fn debug_gutter_menu(
     visual
 }
 
+fn debug_runner_fixture(
+    fixture: &Fixture,
+    kind: RunnerKind,
+    cx: &mut TestAppContext,
+) -> (PathBuf, PathBuf, Entity<Foundation>) {
+    let package = kind.package();
+    fs::write(
+        fixture.project.join("package.json"),
+        format!(r#"{{"devDependencies":{{"{package}":"*"}}}}"#),
+    )
+    .unwrap();
+    let modules = fixture.project.join("node_modules");
+    let dir = modules.join(package);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("package.json"),
+        format!(r#"{{"bin":{{"{}":"cli.js"}}}}"#, kind.name()),
+    )
+    .unwrap();
+    let entry = dir.join("cli.js");
+    fs::write(&entry, "").unwrap();
+    fs::create_dir_all(modules.join(".bin")).unwrap();
+    symlink("/usr/bin/true", modules.join(".bin").join(kind.name())).unwrap();
+    let file = example(fixture);
+    let source = match kind {
+        RunnerKind::Mocha => Some("describe('math', () => {\n  it('adds', () => {});\n});\n"),
+        RunnerKind::Playwright => {
+            Some("test.describe('math', () => {\n  test('adds', () => {});\n});\n")
+        }
+        RunnerKind::Karma => Some("describe('math', () => {\n  it('adds', () => {});\n});\n"),
+        _ => None,
+    };
+    if let Some(source) = source {
+        fs::write(&file, source).unwrap();
+    }
+    let view = open(fixture, &file, cx);
+    (file, entry, view)
+}
+
+#[gpui::test]
+fn debugging_a_mocha_test_launches_the_mocha_entry(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, entry, view) = debug_runner_fixture(&fixture, RunnerKind::Mocha, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.target,
+            crate::state::debug::LaunchKind::Program(entry)
+        );
+        assert_eq!(
+            request.args,
+            [
+                file.to_str().unwrap(),
+                "--grep",
+                "^math adds$",
+                "--timeout",
+                "0"
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn debugging_a_playwright_test_launches_cli_js(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (_, entry, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.target,
+            crate::state::debug::LaunchKind::Program(entry)
+        );
+        assert_eq!(
+            &request.args[2..],
+            [
+                "-g",
+                r"(^| )(math adds)( @\S+)*$",
+                "--workers=1",
+                "--timeout=0"
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn the_gutter_menu_enables_debug_for_mocha_and_playwright(cx: &mut TestAppContext) {
+    for kind in [RunnerKind::Mocha, RunnerKind::Playwright] {
+        let fixture = Fixture::new(cx, true);
+        let (_, _, view) = debug_runner_fixture(&fixture, kind, cx);
+        let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+        view.read_with(&visual, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[1];
+            assert_eq!(row.title(), "Debug 'adds'");
+            assert!(row.enabled, "{kind:?}: {:?}", row.disabled_reason);
+        });
+    }
+}
+
+#[gpui::test]
+fn debug_stays_disabled_for_karma_with_the_new_reason(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (_, _, view) = debug_runner_fixture(&fixture, RunnerKind::Karma, cx);
+    let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[1];
+        assert_eq!(row.title(), "Debug 'adds'");
+        assert!(!row.enabled);
+        assert_eq!(
+            row.disabled_reason,
+            Some("Debug is available for Jest, Vitest, Mocha and Playwright")
+        );
+    });
+}
+
 #[gpui::test]
 fn a_stopped_newer_test_debug_launch_cannot_be_replaced_by_an_older_lookup(
     cx: &mut TestAppContext,
