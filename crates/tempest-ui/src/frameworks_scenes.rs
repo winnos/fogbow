@@ -33,15 +33,20 @@ impl Foundation {
         } else if self.web_document_ready(scene.file()) {
             self.arrange_framework_server_scene(scene, window, cx);
             self.arrange_vue_feature_scene(scene, window, cx);
+            self.arrange_angular_scene(scene, window, cx);
         }
     }
 
     pub fn frameworks_scene_ready(&self, scene: FrameworksScene) -> bool {
         self.web_document_ready(scene.file())
-            && self
+            && (matches!(
+                scene,
+                FrameworksScene::AngularTemplateCompletion
+                    | FrameworksScene::AngularInlineTemplateDiagnostics
+            ) || self
                 .documents
                 .active()
-                .is_some_and(|doc| doc.syntax.blocks(doc.version).is_some())
+                .is_some_and(|doc| doc.syntax.blocks(doc.version).is_some()))
             && match scene {
                 FrameworksScene::VueStatusNotInstalled | FrameworksScene::VueStatusUntrusted => {
                     self.web_language_server_menu_visible()
@@ -63,6 +68,18 @@ impl Foundation {
                 FrameworksScene::VueHover => {
                     self.arrange_hover_scene_ready(false)
                         && self.diagnostic_card_bounds.get().width > 0.
+                }
+                FrameworksScene::AngularTemplateCompletion => {
+                    self.json_completion_ready("hero", false)
+                }
+                FrameworksScene::AngularInlineTemplateDiagnostics => {
+                    self.problems_window_showing()
+                        && self.documents.active().is_some_and(|doc| {
+                            doc.diagnostics
+                                .entries
+                                .iter()
+                                .any(|entry| entry.message.contains("missingTitle"))
+                        })
                 }
                 _ => true,
             }
@@ -213,5 +230,94 @@ impl Foundation {
             _ => return,
         }
         self.hold_scene_caret(cx);
+    }
+}
+
+impl Foundation {
+    fn arrange_angular_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            scene,
+            FrameworksScene::AngularTemplateCompletion
+                | FrameworksScene::AngularInlineTemplateDiagnostics
+        ) {
+            return;
+        }
+        use tempest_lsp::{
+            diagnostics::{Batch, Diagnostic},
+            lifecycle::{Encoding, ServerId},
+            sync::{Range, key_to_uri},
+        };
+        let doc = self.documents.active().unwrap();
+        let text = doc.buffer.as_ref().unwrap().to_string();
+        match scene {
+            FrameworksScene::AngularTemplateCompletion
+                if doc.completion.showing.is_none() && doc.completion.requesting.is_none() =>
+            {
+                let byte = text.find("hero.name").unwrap();
+                self.focus_editor(window, cx);
+                self.select_at(byte, false, false, cx);
+                self.seed_web_completion(
+                    crate::web_completion::scene_answer(
+                        self.documents.active().unwrap().version,
+                        &["hero", "hero.name", "hero.role", "article"],
+                        10,
+                    ),
+                    byte,
+                    cx,
+                );
+                self.hold_scene_caret(cx);
+            }
+            FrameworksScene::AngularInlineTemplateDiagnostics
+                if !self.problems_window_showing() =>
+            {
+                let byte = text.find("{{ title }}").unwrap() + 3;
+                self.select_at(byte, false, false, cx);
+                self.select_at(byte + "title".len(), true, false, cx);
+                self.edit(
+                    tempest_text::EditCommand::Insert("missingTitle"),
+                    tempest_text::EditKind::Isolated,
+                    cx,
+                );
+                let doc = self.documents.active().unwrap();
+                let key = doc.key().unwrap().clone();
+                let buffer = doc.buffer.as_ref().unwrap().snapshot();
+                let version = doc.version;
+                let encoding = Encoding::Utf16;
+                self.receive_diagnostics(
+                    key.clone(),
+                    Batch {
+                        server: ServerId(1),
+                        uri: key_to_uri(&key).unwrap(),
+                        version: None,
+                        diagnostics: vec![Diagnostic {
+                            range: Range {
+                                start: encoding.position(&buffer, byte),
+                                end: encoding.position(&buffer, byte + "missingTitle".len()),
+                            },
+                            severity: Some(1),
+                            code: Some(2339.into()),
+                            source: Some("ngtsc".into()),
+                            message:
+                                "Property 'missingTitle' does not exist on type 'AppComponent'."
+                                    .into(),
+                            tags: Vec::new(),
+                            data: None,
+                        }],
+                    },
+                    version,
+                    buffer,
+                    encoding,
+                );
+                self.toggle_tool_window(crate::state::dock::ToolWindowId::Problems, window, cx);
+                self.sync_problems_window();
+                self.hold_scene_caret(cx);
+            }
+            _ => {}
+        }
     }
 }

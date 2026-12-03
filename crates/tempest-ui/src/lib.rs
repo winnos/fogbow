@@ -583,5 +583,6 @@ mod frameworks_settings_page;
 
 mod framework_lsp;
 
+mod angular;
 mod framework_definition;
 mod vue_bridge;

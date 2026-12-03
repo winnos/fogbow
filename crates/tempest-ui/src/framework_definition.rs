@@ -41,6 +41,7 @@ impl Foundation {
         if primary(&doc.path)
             .and_then(|(kind, _)| tempest_lsp::framework::name(kind))
             .is_none()
+            && !self.web_lsp.angular.angular(&doc.path)
         {
             return false;
         }
@@ -52,7 +53,10 @@ impl Foundation {
         };
         let byte = doc.selections.selections[0].head;
         let script = is_vue(doc) && script_position(doc, byte) == Some(true);
-        let Some(target) = self.framework_definition_target(id) else {
+        let Some(target) = self
+            .angular_definition_target(id)
+            .or_else(|| self.framework_definition_target(id))
+        else {
             return false;
         };
         let Some(generation) = target.definition_generation() else {

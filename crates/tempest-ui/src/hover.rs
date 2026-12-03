@@ -360,6 +360,12 @@ impl Foundation {
             self.json_schema_for(key.document)?;
             return Some(key.current(self.lsp_epoch, Some(JSON_GENERATION)));
         }
+        if let Some((server, generation)) = self
+            .inline_angular_target(doc.id, key.range.start)
+            .and_then(|target| target.origin)
+        {
+            return Some(key.current(server.0, Some(generation)));
+        }
         if crate::vue_bridge::is_vue(doc)
             && crate::vue_bridge::script_position(doc, key.range.start)?
         {
@@ -607,6 +613,24 @@ impl Foundation {
             }
             return;
         }
+        if let Some(target) = self.inline_angular_target(key.document, key.range.start) {
+            if target.supports_hover() {
+                let incoming = target.send(
+                    key.version,
+                    Query::Hover {
+                        byte: key.range.start,
+                    },
+                );
+                let ticket = self.hover_documentation.slot.begin(&current);
+                self.await_hover_answer(
+                    key,
+                    ticket,
+                    async move { hover_answer(incoming.await, invoked) },
+                    cx,
+                );
+            }
+            return;
+        }
         if let Some(doc) = self.documents.get(key.document)
             && crate::vue_bridge::is_vue(doc)
             && crate::vue_bridge::script_position(doc, key.range.start) != Some(false)
@@ -632,6 +656,34 @@ impl Foundation {
             return;
         }
         let routes = self.hover_routes(&key);
+        if let Some(target) = self
+            .external_angular_target(key.document)
+            .filter(|target| target.supports_hover())
+        {
+            let incoming = target.send(
+                key.version,
+                Query::Hover {
+                    byte: key.range.start,
+                },
+            );
+            let executor = cx.background_executor().clone();
+            let ticket = self.hover_documentation.slot.begin(&current);
+            self.await_hover_answer(
+                key,
+                ticket,
+                async move {
+                    let base =
+                        crate::web_hover::merge_hover(routes, invoked, executor.clone()).await;
+                    let angular =
+                        crate::angular::receive_secondary(incoming, base.is_some(), &executor)
+                            .await
+                            .and_then(|answer| hover_answer(Ok(Ok(answer)), invoked));
+                    crate::web_hover::merge_answers(base, angular)
+                },
+                cx,
+            );
+            return;
+        }
         if routes.iter().any(Option::is_some) {
             let ticket = self.hover_documentation.slot.begin(&current);
             self.await_hover_answer(

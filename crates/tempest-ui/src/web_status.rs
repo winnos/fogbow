@@ -70,6 +70,11 @@ impl Foundation {
     pub(crate) fn active_web_server_kind(&self) -> Option<ServerKind> {
         self.project_root.as_ref()?;
         let doc = self.documents.active()?;
+        if crate::angular::language(&doc.path) == Some("typescript")
+            && self.web_lsp.angular.angular(&doc.path)
+        {
+            return Some(ServerKind::Angular);
+        }
         primary(&doc.path).map(|(kind, _)| kind).or_else(|| {
             (self.web_server_state(ServerKind::Tailwind).is_some()
                 && crate::state::tailwind::language(&doc.path).is_some())
@@ -182,6 +187,19 @@ impl Foundation {
                 "Tailwind CSS · {}",
                 server_detail(Some(state))
             )));
+        }
+        if kind == ServerKind::Html
+            && self
+                .documents
+                .active()
+                .is_some_and(|doc| self.web_lsp.angular.angular(&doc.path))
+        {
+            let detail = if self.settings.angular_language_server {
+                server_detail(self.web_server_state(ServerKind::Angular))
+            } else {
+                "disabled"
+            };
+            rows.push(info_row(format!("Angular · {detail}")));
         }
         rows.extend([
             Row::separator(),

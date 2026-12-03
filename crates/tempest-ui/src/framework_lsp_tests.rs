@@ -27,7 +27,7 @@ const VUE: &str = "App.vue";
 const SVELTE: &str = "Counter.svelte";
 const TS: &str = "script.ts";
 
-fn fake_server(binary: &str) -> PathBuf {
+pub(crate) fn fake_server(binary: &str) -> PathBuf {
     static BINARIES: OnceLock<tempfile::TempDir> = OnceLock::new();
     let binaries = BINARIES.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
@@ -35,6 +35,8 @@ fn fake_server(binary: &str) -> PathBuf {
             "vue-language-server",
             "svelteserver",
             "ngserver",
+            "vscode-html-language-server",
+            "tailwindcss-language-server",
             "typescript-language-server",
         ] {
             let path = dir.path().join(name);

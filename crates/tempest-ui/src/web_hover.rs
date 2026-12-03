@@ -22,6 +22,17 @@ impl Foundation {
                 .vue_guest_target(id)
                 .is_some_and(|target| target.supports_hover());
         }
+        if let Some(doc) = self.documents.get(id)
+            && [
+                self.inline_angular_target(id, doc.selections.selections[0].head),
+                self.external_angular_target(id),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|target| target.supports_hover())
+        {
+            return true;
+        }
         self.web_document_server(id)
             .is_some_and(|(_, connection, _, _)| connection.capabilities.hover)
             || self

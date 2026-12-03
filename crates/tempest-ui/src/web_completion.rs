@@ -92,6 +92,13 @@ impl Foundation {
         self.primary_completion_target(id)
             .and_then(|target| target.connection.capabilities.completion.as_ref())
             .or_else(|| {
+                self.external_angular_target(id)?
+                    .connection
+                    .capabilities
+                    .completion
+                    .as_ref()
+            })
+            .or_else(|| {
                 self.tailwind_document_server(id)?
                     .1
                     .capabilities
@@ -107,6 +114,9 @@ impl Foundation {
 
     fn primary_completion_target(&self, id: DocumentId) -> Option<Target<'_>> {
         let doc = self.documents.get(id)?;
+        if let Some(target) = self.inline_angular_target(id, doc.selections.selections[0].head) {
+            return Some(target);
+        }
         if crate::vue_bridge::is_vue(doc)
             && crate::vue_bridge::script_position(doc, doc.selections.selections[0].head)?
         {
@@ -150,6 +160,10 @@ impl Foundation {
                 self.tailwind_completion_target(id)
                     .filter(|target| target.origin == origin)
             })
+            .or_else(|| {
+                self.angular_target(id)
+                    .filter(|target| target.origin == origin)
+            })
     }
 
     pub(crate) fn tailwind_context(&self, doc: &Document, byte: usize) -> Option<TailwindContext> {
@@ -167,12 +181,25 @@ impl Foundation {
     pub(crate) fn completion_has_trigger(&self, id: DocumentId, ch: char) -> bool {
         self.completion_targets(id)
             .into_iter()
+            .chain([self.external_angular_target(id)])
             .flatten()
             .any(|target| {
                 target
                     .completion()
                     .is_some_and(|options| options.trigger.contains(&ch))
             })
+    }
+
+    pub(crate) fn angular_completion(
+        &self,
+        id: DocumentId,
+        trigger: Trigger,
+    ) -> Option<Target<'_>> {
+        self.external_angular_target(id).filter(|target| {
+            target.completion().is_some_and(|options| {
+            !matches!(trigger, Trigger::Character(ch) if !options.trigger.contains(&ch))
+        })
+        })
     }
 
     fn completion_targets(&self, id: DocumentId) -> [Option<Target<'_>>; 2] {

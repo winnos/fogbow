@@ -476,6 +476,7 @@ pub mod color;
 pub mod css_index;
 pub mod web_symbols;
 
+pub mod angular_templates;
 pub mod emmet_context;
 pub mod html_tags;
 pub mod sfc;

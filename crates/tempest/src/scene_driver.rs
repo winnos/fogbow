@@ -3503,6 +3503,8 @@ mod tests {
             ("fw-vue-completion", "vue-sample"),
             ("fw-vue-diagnostics", "vue-sample"),
             ("fw-vue-hover", "vue-sample"),
+            ("fw-angular-template-completion", "angular-sample"),
+            ("fw-angular-inline-template-diagnostics", "angular-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let (owner, mut visual) = analysis_test_window(root, cx);

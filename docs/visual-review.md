@@ -1989,3 +1989,7 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-vue-diagnostics` | Squall Light | The template has a squiggle and the matching diagnostic appears in Problems. | pending-manager |
 | `fw-vue-hover` | Squall Dark | The hover card on HelloCard shows the component and its name prop. | pending-manager |
 | `fw-vue-hover` | Squall Light | The hover card on HelloCard shows the component and its name prop. | pending-manager |
+| `fw-angular-template-completion` | Squall Dark | Angular completions lead the HTML rows in the external template. | pending-manager |
+| `fw-angular-template-completion` | Squall Light | Angular completions lead the HTML rows in the external template. | pending-manager |
+| `fw-angular-inline-template-diagnostics` | Squall Dark | The inline template squiggle matches the Angular diagnostic in Problems. | pending-manager |
+| `fw-angular-inline-template-diagnostics` | Squall Light | The inline template squiggle matches the Angular diagnostic in Problems. | pending-manager |

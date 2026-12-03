@@ -77,9 +77,10 @@ while header := sys.stdin.buffer.readline():
             wait_for_release("hold-typescript-initialize")
         metadata["initializationOptions"] = params.get("initializationOptions")
         Path("server.json").write_text(json.dumps(metadata))
+        Path(f"server-{personality}.json").write_text(json.dumps(metadata))
         capabilities = {
             "textDocumentSync": 2, "positionEncoding": "utf-16",
-            "completionProvider": {"triggerCharacters": [".", "<", ":"]},
+            "completionProvider": {"triggerCharacters": [".", "<", ":"], "resolveProvider": True},
             "hoverProvider": True, "definitionProvider": True,
         }
         if personality == "typescript-language-server":
@@ -142,10 +143,18 @@ while header := sys.stdin.buffer.readline():
                 names = (body or {}).get("names", [])
                 send(id=pending_completions.pop(bridge_id),
                      result=[{"label": names[0]}] if names else [])
+    elif method == "completionItem/resolve":
+        send(id=request_id, result=dict(params, detail=f"Resolved by {personality}"))
     elif method == "textDocument/hover":
         send(id=request_id, result={"contents": {"kind": "markdown", "value": f"**{personality} hover**"}})
     elif method == "textDocument/definition":
         target = Path(unquote(urlsplit(params["textDocument"]["uri"]).path)).with_name("server-target.ts")
+        if personality == "ngserver" and uri.endswith(".ts"):
+            text, language = documents[uri]
+            byte = offset(text, params["position"])
+            if any(match.start(1) <= byte <= match.end(1)
+                   for match in re.finditer(r"templateUrl\s*:\s*[\x27\x22]([^\x27\x22]+)", text)):
+                target = target.with_name("hero.component.html")
         start = {"line": 0, "character": 0}
         location = {"uri": target.as_uri(), "range": {"start": start, "end": start}}
         if Path("multiple-framework-definitions").exists():

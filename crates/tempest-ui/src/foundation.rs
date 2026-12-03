@@ -907,6 +907,7 @@ impl Foundation {
         .detach();
         self.attach_history_events(&project, cx);
         self.attach_tailwind_watcher(&project, cx);
+        self.attach_angular_detection(&project, cx);
         self.reset_git_project();
         cx.subscribe(
             &project,
@@ -1917,6 +1918,12 @@ impl Foundation {
         self.stylelint_action_context(&mut context);
         self.emmet_action_context(&mut context);
         context.local_definition |= self.framework_definition_generation().is_some();
+        context.local_definition |= self
+            .documents
+            .active
+            .and_then(|id| self.angular_definition_target(id))
+            .and_then(|target| target.definition_generation())
+            .is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {

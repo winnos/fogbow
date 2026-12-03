@@ -246,4 +246,5 @@ pub mod frameworks_scenes;
 pub(crate) mod html_tags;
 pub(crate) mod sfc_syntax;
 
+pub(crate) mod framework_detect;
 pub(crate) mod vue_bridge;

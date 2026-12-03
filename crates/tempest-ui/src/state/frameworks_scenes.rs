@@ -8,6 +8,8 @@ pub enum FrameworksScene {
     VueCompletion,
     VueDiagnostics,
     VueHover,
+    AngularTemplateCompletion,
+    AngularInlineTemplateDiagnostics,
 }
 
 impl FrameworksScene {
@@ -19,6 +21,8 @@ impl FrameworksScene {
                 "src/App.vue"
             }
             Self::VueCompletion | Self::VueDiagnostics | Self::VueHover => "src/App.vue",
+            Self::AngularTemplateCompletion => "src/app/hero.component.html",
+            Self::AngularInlineTemplateDiagnostics => "src/app/app.component.ts",
         }
     }
 }

@@ -933,3 +933,22 @@ features and script completion and diagnostics are unavailable.
 After installing or removing the plugin, restart the TypeScript and web language
 servers to apply the change and refresh Vue’s project information. The hybrid
 setup is verified with Volar 3.x. Volar 1.x is unsupported.
+
+### Angular
+
+Install the Angular language server in the trusted project with
+`npm i -D @angular/language-server`. Tempest identifies Angular files by the
+nearest applicable manifest declaring `@angular/core` or a matching project
+framework rule in `.tempest/frameworks.json`.
+
+In an external HTML template, Angular completion leads the HTML and Tailwind
+suggestions, Angular hover is added to the HTML card, and Go to Definition
+tries Angular first. In a TypeScript component, Angular handles completion,
+hover and definition inside a string or backtick `template` value. TypeScript
+handles the surrounding code. Go to Definition can also follow component
+`templateUrl` and `styleUrls` references. Angular template diagnostics appear in
+Problems.
+
+The Angular server runs a second TypeScript program and increases memory use
+in large workspaces. Angular rename, form checks and template intentions are
+deferred.

@@ -7371,6 +7371,7 @@ dependencies = [
  "tempest-diff",
  "tempest-emmet",
  "tempest-format",
+ "tempest-frameworks",
  "tempest-git",
  "tempest-history",
  "tempest-json",

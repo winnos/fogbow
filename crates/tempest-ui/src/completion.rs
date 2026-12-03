@@ -479,7 +479,10 @@ impl Foundation {
         }
         if let Some(doc) = self.documents.active()
             && (crate::state::web_lsp::primary(&doc.path).is_some()
-                || self.tailwind_document_server(doc.id).is_some())
+                || self.tailwind_document_server(doc.id).is_some()
+                || self
+                    .inline_angular_target(doc.id, doc.selections.selections[0].head)
+                    .is_some())
         {
             return self.web_completion_available(doc);
         }
@@ -1135,7 +1138,8 @@ impl Foundation {
         }
         let id = doc.id;
         let [primary, tailwind] = self.completion_routes(id, trigger, tailwind_context);
-        if primary.is_none() && tailwind.is_none() {
+        let angular = self.angular_completion(id, trigger);
+        if primary.is_none() && tailwind.is_none() && angular.is_none() {
             return;
         }
         let query = || Query::Completion {
@@ -1146,6 +1150,11 @@ impl Foundation {
         let tailwind_origin = tailwind.as_ref().and_then(|target| target.origin);
         let primary = primary.map(|target| target.send(current.version, query()));
         let tailwind = tailwind.map(|target| target.send(current.version, query()));
+        let angular = angular
+            .and_then(|target| Some((target.send(current.version, query()), target.origin?)));
+        if angular.is_some() || self.inline_angular_target(id, caret).is_some() {
+            self.completion_ui.seen = Some(current.clone());
+        }
         // A Vue caret can switch servers before the next frame has seen the new block.
         if crate::vue_bridge::is_vue(doc) {
             self.completion_ui.seen = Some(current.clone());
@@ -1170,21 +1179,36 @@ impl Foundation {
                 |answer| !answer.items.is_empty(),
             )
             .await;
-            let mut answer = if primary.is_some() || tailwind.is_some() {
+            let leading = if let Some((incoming, origin)) = angular {
+                let bounded = [&primary, &tailwind]
+                    .into_iter()
+                    .flatten()
+                    .any(|reply| !reply.items.is_empty());
+                match crate::angular::receive_secondary(incoming, bounded, cx.background_executor())
+                    .await
+                {
+                    Some(Answer::Completion(answer)) => Some((answer, origin)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let mut answer = if primary.is_some() || tailwind.is_some() || leading.is_some() {
                 crate::measurement::record(|m| {
                     m.completion_reply(list_id, crate::measurement::now())
                 });
                 let request = request.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        List::with_tailwind(
+                        let list = List::with_tailwind(
                             list_id,
                             &request,
                             primary,
                             primary_origin,
                             tailwind.zip(tailwind_origin),
                             tailwind_anchor,
-                        )
+                        );
+                        List::adopt_leading_group(list, list_id, &request, leading)
                     })
                     .await
             } else {
@@ -1201,6 +1225,15 @@ impl Foundation {
     fn completion_current(&self) -> Option<Current> {
         let mut current = self.signature_current()?;
         let id = current.document?;
+        if let Some(doc) = self.documents.get(id)
+            && let Some((server, generation)) = self
+                .inline_angular_target(id, doc.selections.selections[0].head)
+                .and_then(|target| target.origin)
+        {
+            current.session = server.0;
+            current.generation = Some(generation);
+            return Some(current);
+        }
         if self.json_dialect_for(id).is_some() {
             current.generation = Some(JSON_GENERATION);
         } else if self

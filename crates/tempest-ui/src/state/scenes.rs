@@ -4065,6 +4065,28 @@ pub const SCENES: &[Scene] = &[
             Step::Frameworks(super::frameworks_scenes::FrameworksScene::VueHover),
         ],
     },
+    Scene {
+        name: "fw-angular-template-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AngularTemplateCompletion),
+        ],
+    },
+    Scene {
+        name: "fw-angular-inline-template-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(
+                super::frameworks_scenes::FrameworksScene::AngularInlineTemplateDiagnostics,
+            ),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

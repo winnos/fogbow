@@ -26,6 +26,34 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn angular() -> Self {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let modules = fixtures.join("frameworks-live/angular/node_modules");
+        assert!(
+            modules.join(".bin/ngserver").is_file(),
+            "Run fixtures/frameworks-live/prepare.sh first"
+        );
+        let modules = modules.canonicalize().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
+        fs::create_dir_all(root.join("src/app")).unwrap();
+        for file in [
+            "tsconfig.json",
+            "angular.json",
+            "package.json",
+            "src/app/hero.component.ts",
+            "src/app/hero.component.html",
+        ] {
+            fs::copy(fixtures.join("angular-sample").join(file), root.join(file)).unwrap();
+        }
+        Self {
+            _project: project,
+            root,
+            modules,
+        }
+    }
+
     fn vue() -> Self {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
         let modules = fixtures.join("frameworks-live/vue/node_modules");
@@ -68,9 +96,19 @@ struct Server {
 
 impl Server {
     fn spawn(fixture: &Fixture, name: &str, extra_arg: Option<&str>) -> Self {
+        let angular_args = (name == "ngserver").then(|| {
+            tempest_lsp::web::options(
+                tempest_lsp::web::ServerKind::Angular,
+                fixture.root.clone(),
+                fixture.uri(""),
+                true,
+            )
+            .launch_args
+        });
         let mut child = Command::new(fixture.modules.join(".bin").join(name))
             .arg("--stdio")
             .args(extra_arg)
+            .args(angular_args.into_iter().flatten())
             .current_dir(&fixture.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -301,5 +339,57 @@ fn typescript_server_serves_a_vue_document_with_the_plugin() {
     assert!(has_completion, "{completions}");
     assert!(diagnostic, "TypeScript published no TS2322 diagnostic for App.vue");
     server.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires the prepared pinned Angular and TypeScript installs"]
+fn ngserver_starts_beside_a_typescript_session_and_reports_its_diagnostics() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let fixture = Fixture::angular();
+        let ts_launcher = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/frameworks-live/vue/node_modules/.bin/typescript-language-server");
+        assert!(ts_launcher.is_file(), "Run fixtures/frameworks-live/prepare.sh first");
+        let ts_launcher = ts_launcher.canonicalize().unwrap();
+        let mut ts = Server::spawn(&fixture, ts_launcher.to_str().unwrap(), None);
+        let mut ng = Server::spawn(&fixture, "ngserver", None);
+        let options = json!({"tsserver":{"path":fixture.modules.join("typescript/lib/tsserver.js")}});
+        let ts_ready = ts.initialize(&fixture, options).await;
+        let ng_ready = ng.initialize(&fixture, json!({})).await;
+        println!("TypeScript: {}; Angular: {}", ts_ready["serverInfo"], ng_ready["serverInfo"]);
+        let path = "src/app/app.component.ts";
+        let text = "import { Component } from '@angular/core';\nconst probe: string = 42;\n@Component({selector: 'app-root', template: `{{ missing }}`})\nexport class AppComponent {}\n";
+        fs::write(fixture.root.join(path), text).unwrap();
+        let uri = fixture.uri(path);
+        for server in [&mut ts, &mut ng] {
+            server.write(json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":uri, "text":text, "version":1, "languageId":"typescript"
+            }}})).await;
+        }
+        let deadline = Instant::now() + DEADLINE;
+        let mut ts_error = false;
+        let mut template_error = false;
+        let mut duplicate = false;
+        while let Some(frame) = ts.next(deadline).await {
+            if frame["method"] == "textDocument/publishDiagnostics" && frame["params"]["uri"] == uri {
+                println!("TypeScript diagnostics: {}", frame["params"]["diagnostics"]);
+                ts_error |= frame["params"]["diagnostics"].as_array().unwrap().iter().any(|item| item["code"] == 2322);
+                if ts_error { break; }
+            }
+        }
+        while let Some(frame) = ng.next(deadline).await {
+            println!("Angular {}: {}", frame["method"], frame["params"]);
+            if frame["method"] == "textDocument/publishDiagnostics" && frame["params"]["uri"] == uri {
+                let diagnostics = frame["params"]["diagnostics"].as_array().unwrap();
+                template_error |= diagnostics.iter().any(|item| item["message"].as_str().is_some_and(|message| message.contains("missing")));
+                duplicate |= diagnostics.iter().any(|item| item["code"] == 2322 && item["range"]["start"]["line"] == 1);
+                if template_error { break; }
+            }
+        }
+        println!("TypeScript TS2322: {ts_error}; Angular missing template property: {template_error}; Angular duplicate TS2322: {duplicate}");
+        assert!(ts_error && template_error);
+        assert!(!duplicate, "the pinned ngserver started duplicating TypeScript diagnostics");
+        ts.shutdown().await;
+        ng.shutdown().await;
     });
 }

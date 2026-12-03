@@ -326,8 +326,11 @@ pub struct List {
     pub(crate) postfix_start: Option<usize>,
     pub(crate) web_origin: Option<WebOrigin>,
     tailwind_origin: Option<WebOrigin>,
+    /// End of the secondary prefix, including its leading framework rows.
     tailwind_count: usize,
     pub(crate) tailwind_anchor: bool,
+    framework_origin: Option<WebOrigin>,
+    framework_count: usize,
 }
 impl List {
     pub fn ranking(&self) -> Ranking {
@@ -339,6 +342,7 @@ impl List {
             prepared: self.prepared.clone(),
             postfix_start: self.postfix_start,
             tailwind_count: self.tailwind_count,
+            framework_count: self.framework_count,
         }
     }
     /// Run this preparation, and rank(), on the caller's background executor.
@@ -382,6 +386,8 @@ impl List {
             tailwind_origin: None,
             tailwind_count: 0,
             tailwind_anchor: false,
+            framework_origin: None,
+            framework_count: 0,
         }
     }
     pub fn set_query(&mut self, buffer: &Buffer, caret: usize) -> bool {
@@ -389,7 +395,7 @@ impl List {
             buffer,
             self.word_start,
             caret,
-            self.web_origin.is_some() || self.tailwind_anchor,
+            self.web_origin.is_some() || self.tailwind_anchor || self.framework_origin.is_some(),
         ) else {
             return false;
         };
@@ -410,11 +416,16 @@ impl List {
             .rows
             .first()
             .is_some_and(|row| (row.item as usize) < self.tailwind_count);
+        let framework_first = ranked
+            .rows
+            .first()
+            .is_some_and(|row| (row.item as usize) < self.framework_count);
         self.selected = ranked
             .rows
             .iter()
             .position(|row| {
                 self.payload[row.item as usize].preselect
+                    && (!framework_first || (row.item as usize) < self.framework_count)
                     && (!tailwind_first || (row.item as usize) < self.tailwind_count)
             })
             .unwrap_or(0);
@@ -474,11 +485,62 @@ impl List {
     }
 
     pub(crate) fn origin_at(&self, item: u32) -> Option<WebOrigin> {
+        if (item as usize) < self.framework_count {
+            return self.framework_origin;
+        }
         if (item as usize) < self.tailwind_count {
             self.tailwind_origin
         } else {
             self.web_origin
         }
+    }
+    pub(crate) fn adopt_leading_group(
+        list: Option<Self>,
+        id: u64,
+        request: &Requesting,
+        leading: Option<(CompletionAnswer, WebOrigin)>,
+    ) -> Option<Self> {
+        let Some((answer, origin)) = leading else {
+            return list;
+        };
+        if list
+            .as_ref()
+            .is_some_and(|list| list.request_version != answer.version)
+        {
+            return list;
+        }
+        let mut first = Self::prepare(id, request, answer);
+        let count = first.payload.len();
+        first.framework_origin = Some(origin);
+        first.framework_count = count;
+        first.tailwind_count = count;
+        if let Some(rest) = list {
+            first.web_origin = rest.web_origin;
+            first.tailwind_origin = rest.tailwind_origin;
+            first.tailwind_count += rest.tailwind_count;
+            first.tailwind_anchor = rest.tailwind_anchor;
+            first.incomplete |= rest.incomplete;
+            first.truncated |= rest.truncated;
+            first.payload = first
+                .payload
+                .iter()
+                .chain(rest.payload.iter())
+                .cloned()
+                .collect();
+            first.ranges = first
+                .ranges
+                .iter()
+                .chain(rest.ranges.iter())
+                .cloned()
+                .collect();
+            // Both lists have just been prepared on this worker.
+            let mut prepared = Arc::into_inner(first.prepared).expect("unpublished leading list");
+            prepared.extend(Arc::into_inner(rest.prepared).expect("unpublished secondary list"));
+            first.prepared = Arc::new(prepared);
+        } else {
+            first.web_origin = Some(origin);
+        }
+        Some(first)
     }
 }
 pub struct Ranking {
@@ -489,6 +551,7 @@ pub struct Ranking {
     prepared: Arc<Vec<PreparedCandidate>>,
     postfix_start: Option<usize>,
     tailwind_count: usize,
+    framework_count: usize,
 }
 impl Ranking {
     pub fn run(self, cancelled: impl Fn() -> bool) -> Option<RankedView> {
@@ -496,6 +559,9 @@ impl Ranking {
         matches.sort_by(|a, b| {
             (b.index < self.tailwind_count)
                 .cmp(&(a.index < self.tailwind_count))
+                .then_with(|| {
+                    (b.index < self.framework_count).cmp(&(a.index < self.framework_count))
+                })
                 .then_with(|| b.matched.score.cmp(&a.matched.score))
                 .then_with(|| {
                     if self.postfix_start.is_some() && !self.query.is_empty() {

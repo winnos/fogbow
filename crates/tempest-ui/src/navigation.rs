@@ -415,6 +415,15 @@ impl Foundation {
             )
     }
     pub(crate) fn definition_generation(&self, request: &Request) -> Option<u64> {
+        if let Some(generation) = self
+            .documents
+            .active
+            .and_then(|id| self.angular_definition_target(id))
+            .and_then(|target| target.definition_generation())
+            .filter(|generation| *generation == request.generation)
+        {
+            return Some(generation);
+        }
         if request.generation != crate::web_definition::LOCAL_DEFINITION_GENERATION
             && let Some(generation) = self.framework_definition_generation()
         {
