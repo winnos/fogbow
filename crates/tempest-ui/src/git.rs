@@ -733,8 +733,10 @@ impl Foundation {
                 changes.queued = changes.generation;
                 edited |= changes.tracked();
             }
+            // A conflicted file opening in the merge view has no change markers.
             if active == Some(doc.id)
                 && !changes.filter_noticed
+                && !self.merge.is_opening(doc.id)
                 && self.dialog.is_none()
                 && self.save_batch.is_none()
                 && !self.quit_started
