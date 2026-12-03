@@ -37,7 +37,7 @@ pub struct FileEntry {
 }
 
 impl FileEntry {
-    fn new(coverage: FileCoverage) -> Self {
+    fn new(coverage: FileCoverage, started_at: SystemTime) -> Self {
         Self {
             lines_total: coverage.lines.len(),
             lines_covered: coverage.lines.iter().filter(|line| line.hits > 0).count(),
@@ -47,7 +47,7 @@ impl FileEntry {
                 .iter()
                 .filter(|branch| branch.hits.is_some_and(|hits| hits > 0))
                 .count(),
-            stamp: FileStamp::read(&coverage.path),
+            stamp: FileStamp::read(&coverage.path).filter(|stamp| stamp.modified <= started_at),
             coverage,
         }
     }
@@ -126,12 +126,21 @@ pub struct CoverageResult {
 
 impl CoverageResult {
     pub fn collect(root: &Path, coverage: Coverage) -> Self {
+        Self::collect_for_run(root, coverage, SystemTime::now())
+    }
+
+    pub(crate) fn collect_for_run(root: &Path, coverage: Coverage, started_at: SystemTime) -> Self {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
         let files: BTreeMap<_, _> = coverage
             .files
             .into_iter()
             .filter(|file| file.path.starts_with(&root))
-            .map(|file| (file.path.clone(), Arc::new(FileEntry::new(file))))
+            .map(|file| {
+                (
+                    file.path.clone(),
+                    Arc::new(FileEntry::new(file, started_at)),
+                )
+            })
             .collect();
         let mut folders = FolderEntry::default();
         for (path, file) in &files {
@@ -296,7 +305,7 @@ mod tests {
             },
         ];
         assert_eq!(report.line_state(1), Some(tempest_test::LineState::Partial));
-        let totals = FileEntry::new(report).totals();
+        let totals = FileEntry::new(report, SystemTime::now()).totals();
         assert_eq!(totals.line_percent(), Some(50.0));
         assert_eq!(totals.branch_percent(), Some(50.0));
     }

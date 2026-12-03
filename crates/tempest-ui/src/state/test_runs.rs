@@ -3,6 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use tempest_test::{
@@ -200,6 +201,7 @@ pub struct TestRuns {
     pub headed: bool,
     pub coverage: CoverageState,
     pending_coverage: Option<CoverageResult>,
+    pub(crate) coverage_started_at: Option<SystemTime>,
     pub last: Option<LastRun>,
     pub running: bool,
     pub error: Option<String>,
@@ -394,6 +396,7 @@ impl TestRuns {
             self.projects.clear();
         }
         self.coverage.running = run.coverage;
+        self.coverage_started_at = run.coverage.then(SystemTime::now);
         self.last = Some(run);
         self.running = true;
         self.error = None;

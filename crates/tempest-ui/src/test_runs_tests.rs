@@ -1770,7 +1770,7 @@ fn send_coverage(
     use crate::state::coverage::CoverageResult;
     use tempest_test::{Coverage, FileCoverage, LineHits};
     let epoch = view.tests.state.current_epoch();
-    let result = CoverageResult::collect(
+    let result = CoverageResult::collect_for_run(
         package,
         Coverage {
             complete: true,
@@ -1783,6 +1783,7 @@ fn send_coverage(
                 })
                 .collect(),
         },
+        view.tests.state.coverage_started_at.unwrap(),
     );
     view.tests.state.receive_coverage(epoch, result);
     cx.notify();
@@ -2067,4 +2068,35 @@ fn a_trace_link_resolves_playwright_installed_at_the_workspace_root() {
                 .into(),
         }),
     );
+}
+
+#[gpui::test]
+fn a_file_saved_during_a_coverage_run_does_not_show_marks(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| view.rerun_tests_with_coverage(cx));
+    let mut saved = fs::File::options()
+        .write(true)
+        .truncate(true)
+        .open(&file)
+        .unwrap();
+    use std::io::Write as _;
+    saved.write_all(b"// saved during the run\n").unwrap();
+    saved
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(1))
+        .unwrap();
+    view.update(&mut visual, |view, cx| {
+        view.reload_document(view.documents.active.unwrap(), cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        complete_tests(view, epoch, cx);
+    });
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let document = view.documents.active().unwrap();
+        assert!(!document.dirty);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        assert!(
+            view.coverage_marks(document).is_none(),
+            "stale marks are visible"
+        );
+    });
 }

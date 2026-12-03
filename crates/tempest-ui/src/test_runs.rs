@@ -552,6 +552,7 @@ impl Foundation {
             self.tests.state.projects.clear();
         }
         let epoch = self.tests.state.begin(request.clone());
+        let coverage_started_at = self.tests.state.coverage_started_at;
         self.tests.last_runner = Some(kind);
         self.tests_panel.open_on_render = true;
         cx.notify();
@@ -623,9 +624,14 @@ impl Foundation {
                                 Ok(event) => {
                                     let completed = matches!(event, TestEvent::Completed { .. });
                                     let update = match event {
-                                        TestEvent::Coverage(coverage) => RunUpdate::Coverage(
-                                            CoverageResult::collect(&root, coverage),
-                                        ),
+                                        TestEvent::Coverage(coverage) => {
+                                            RunUpdate::Coverage(CoverageResult::collect_for_run(
+                                                &root,
+                                                coverage,
+                                                coverage_started_at
+                                                    .expect("coverage was requested"),
+                                            ))
+                                        }
                                         event => RunUpdate::Event(event),
                                     };
                                     if !forward(Ok(update)) || completed {
