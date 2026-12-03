@@ -252,6 +252,16 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         ConvertToFunctionComponent,
         ConvertToClassComponent,
         WebLanguageServerMenu,
+        JumpToBookmark0,
+        JumpToBookmark1,
+        JumpToBookmark2,
+        JumpToBookmark3,
+        JumpToBookmark4,
+        JumpToBookmark5,
+        JumpToBookmark6,
+        JumpToBookmark7,
+        JumpToBookmark8,
+        JumpToBookmark9,
     ]
     .into_iter()
     .collect();
@@ -422,6 +432,11 @@ fn enabled_rule_table() {
         PostfixTemplateSettings,
         WebLanguageSettings,
         Coverage,
+        Bookmarks,
+        TodoWindow,
+        ToggleNavigationBar,
+        ToggleFullScreen,
+        QuickSwitch,
     ]
     .into_iter()
     .collect();
@@ -471,6 +486,11 @@ fn enabled_rule_table() {
         PostfixTemplateSettings,
         WebLanguageSettings,
         Coverage,
+        Bookmarks,
+        TodoWindow,
+        ToggleNavigationBar,
+        ToggleFullScreen,
+        QuickSwitch,
     ]
     .into_iter()
     .collect();
@@ -912,6 +932,9 @@ fn enabled_rule_table() {
                 .chain([DebugAttach])
                 .chain([TogglePowerSave])
                 .chain([TypeScriptServerMenu])
+                .chain([JumpToNavigationBar])
+                .chain([NewScratchFile])
+                .chain([ToggleDistractionFree, ToggleZen, TogglePresentation])
                 .collect(),
         ),
         (
@@ -1230,6 +1253,9 @@ fn enabled_rule_table() {
                 .chain([FindInFiles, ReplaceInFiles, ShowBreakpoints])
                 .chain([DebugAttach, TogglePowerSave, RefreshProjectErrors])
                 .chain([TypeScriptServerMenu])
+                .chain([JumpToNavigationBar])
+                .chain([NewScratchFile])
+                .chain([ToggleDistractionFree, ToggleZen, TogglePresentation])
                 .collect(),
         ),
         (
@@ -1448,6 +1474,24 @@ fn enabled_rule_table() {
             DebugInBrowser,
             RunTestsWithCoverage,
             Coverage,
+            ToggleBookmark,
+            ToggleBookmarkWithMnemonic,
+            ShowBookmarks,
+            JumpToBookmark0,
+            JumpToBookmark1,
+            JumpToBookmark2,
+            JumpToBookmark3,
+            JumpToBookmark4,
+            JumpToBookmark5,
+            JumpToBookmark6,
+            JumpToBookmark7,
+            JumpToBookmark8,
+            JumpToBookmark9,
+            JumpToNavigationBar,
+            NewScratchFile,
+            ToggleDistractionFree,
+            ToggleZen,
+            TogglePresentation,
         ]))
         .copied()
         .collect()
@@ -1536,7 +1580,7 @@ fn open_folder_is_built_and_listed_and_open_recent_is_built_but_not_listed() {
 #[test]
 fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     use ActionId::*;
-    let expected: HashSet<_> = [
+    let expected = [
         LastEditLocation,
         ReindentLines,
         ToggleBlockComment,
@@ -1843,13 +1887,40 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         DebugInBrowser,
         RunTestsWithCoverage,
         Coverage,
-    ]
-    .into_iter()
-    .collect();
+        ToggleBookmark,
+        ToggleBookmarkWithMnemonic,
+        ShowBookmarks,
+        JumpToBookmark0,
+        JumpToBookmark1,
+        JumpToBookmark2,
+        JumpToBookmark3,
+        JumpToBookmark4,
+        JumpToBookmark5,
+        JumpToBookmark6,
+        JumpToBookmark7,
+        JumpToBookmark8,
+        JumpToBookmark9,
+        Bookmarks,
+        TodoWindow,
+        ToggleNavigationBar,
+        JumpToNavigationBar,
+        NewScratchFile,
+        ToggleFullScreen,
+        ToggleDistractionFree,
+        ToggleZen,
+        TogglePresentation,
+        QuickSwitch,
+    ];
     assert_eq!(
         ACTIONS.iter().map(|spec| spec.id).collect::<HashSet<_>>(),
-        expected
+        expected.into_iter().collect()
     );
+    let actual: Vec<_> = ACTIONS.iter().map(|spec| spec.id).collect();
+    let append_start = expected
+        .iter()
+        .position(|&id| id == DebugInBrowser)
+        .unwrap();
+    assert!(actual.ends_with(&expected[append_start..]));
     assert_eq!(CloseTab.spec().context_title, Some("Close"));
     assert_eq!(NewFile.spec().context_title, Some("File…"));
     assert_eq!(NewFolder.spec().context_title, Some("Folder…"));
@@ -1888,7 +1959,12 @@ fn every_default_with_shift_names_a_letter_or_a_named_key() {
 }
 #[test]
 fn no_extra_default_repeats_a_table_shortcut() {
-    let mut keys: HashSet<_> = ACTIONS.iter().filter_map(|s| s.shortcut).collect();
+    let mut keys = HashSet::new();
+    for spec in ACTIONS {
+        if let Some(shortcut) = spec.shortcut {
+            assert!(keys.insert(shortcut), "{:?}: {shortcut:?}", spec.id);
+        }
+    }
     for (_, shortcut) in crate::state::keymap::EXTRA_DEFAULTS {
         assert!(keys.insert(*shortcut), "{shortcut:?}");
     }
@@ -2465,4 +2541,51 @@ fn debug_in_browser_needs_a_url_and_an_idle_debugger() {
             enabled
         );
     }
+}
+
+#[test]
+fn bookmark_actions_follow_workbench_focus() {
+    let editor = ActionContext {
+        bookmark_target: true,
+        bookmarks_available: true,
+        editor_region: true,
+        ..ActionContext::default()
+    };
+    assert!(
+        ActionId::ToggleBookmarkWithMnemonic
+            .spec()
+            .enabled(&editor, true)
+    );
+    assert!(ActionId::ShowBookmarks.spec().enabled(&editor, true));
+    let terminal = ActionContext {
+        dock_focused: true,
+        terminal_focused: true,
+        ..editor
+    };
+    assert!(
+        !ActionId::ToggleBookmarkWithMnemonic
+            .spec()
+            .enabled(&terminal, true)
+    );
+    assert!(!ActionId::ShowBookmarks.spec().enabled(&terminal, true));
+    for digit in '0'..='9' {
+        let id = ActionId::from_identifier(&format!("JumpToBookmark{digit}")).unwrap();
+        assert!(id.spec().enabled(&editor, true));
+        assert!(!id.spec().enabled(&terminal, true));
+        assert!(!id.spec().palette_listable);
+    }
+}
+
+#[test]
+fn new_scratch_file_requires_an_open_project() {
+    let action = ActionId::NewScratchFile.spec();
+    assert!(!action.enabled(&ActionContext::default(), true));
+    assert!(action.enabled(
+        &ActionContext {
+            has_project: true,
+            ..ActionContext::default()
+        },
+        true,
+    ));
+    assert_eq!(action.shortcut.unwrap().text(), "⇧⌘N");
 }

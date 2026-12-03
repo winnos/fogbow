@@ -26,18 +26,20 @@ use crate::{
 
 struct Snapshot {
     buffer: Buffer,
+    bookmarks: crate::state::bookmarks::Positions,
     // Disk cleanliness uses the undo identity. Staleness uses the monotonic edit version.
     history_version: u64,
     version: EditVersion,
 }
 
 impl Snapshot {
-    fn capture(view: &Foundation, id: DocumentId) -> Option<Self> {
+    fn capture(view: &mut Foundation, id: DocumentId) -> Option<Self> {
         let doc = view.documents.get(id)?;
         Some(Self {
             buffer: doc.buffer.as_ref()?.snapshot(),
             history_version: doc.history.version(),
             version: view.quality_edit_version(id)?,
+            bookmarks: view.bookmark_save_positions(id),
         })
     }
 }
@@ -467,7 +469,13 @@ impl Foundation {
             });
         }
         self.save_actions.insert(id, State::Done { reports });
-        self.write_save_actions(id, snapshot.buffer, snapshot.history_version, cx);
+        self.write_save_actions(
+            id,
+            snapshot.buffer,
+            snapshot.history_version,
+            snapshot.bookmarks,
+            cx,
+        );
         cx.notify();
     }
 }

@@ -859,6 +859,24 @@ impl Theme {
                 add(name, ink, background, fill, 4.5);
             }
         }
+        for (name, tint) in [
+            ("annotate.tint-1", self.color.annotate_tint_1),
+            ("annotate.tint-2", self.color.annotate_tint_2),
+            ("annotate.tint-3", self.color.annotate_tint_3),
+            ("annotate.tint-4", self.color.annotate_tint_4),
+            ("annotate.tint-5", self.color.annotate_tint_5),
+        ] {
+            add("text.secondary", self.color.text_secondary, name, tint, 4.5);
+        }
+        for background in ["surface.editor", "fill.hover", "fill.selected"] {
+            add(
+                "todo.marker",
+                self.color.todo_marker,
+                background,
+                color(background),
+                4.5,
+            );
+        }
         pairs
     }
 }

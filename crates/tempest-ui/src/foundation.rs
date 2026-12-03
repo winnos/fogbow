@@ -263,6 +263,17 @@ pub struct Foundation {
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
     pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
+    pub(crate) bookmarks: Option<tempest_bookmarks::BookmarkStore>,
+    pub(crate) bookmark_discards: std::collections::HashMap<PathBuf, Task<()>>,
+    pub(crate) bookmark_notice: Option<(PathBuf, String, Task<()>)>,
+    pub(crate) bookmarks_window: crate::bookmarks_window::Panel,
+    pub(crate) todo_window: crate::todo_window::Panel,
+    pub(crate) navigation_bar: crate::navigation_bar::NavigationBar,
+    pub(crate) scratches_root: Option<PathBuf>,
+    pub(crate) scratch_create: Option<Task<()>>,
+    pub(crate) view_mode: crate::state::view_mode::ViewModeState,
+    pub(crate) native_fullscreen: crate::view_mode::NativeFullscreen,
+    pub(crate) code_vision: crate::code_vision::Host,
 }
 
 impl Foundation {
@@ -297,6 +308,12 @@ impl Foundation {
             if window.is_window_active() {
                 crate::clipboard_history::sync(cx);
             }
+        })
+        .detach();
+        cx.observe_window_bounds(window, Self::sync_view_mode)
+            .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.sync_view_mode_menu(window, cx);
         })
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
@@ -506,6 +523,17 @@ impl Foundation {
             color_picker: None,
             web_lsp: Default::default(),
             css_definitions: None,
+            bookmarks: None,
+            bookmark_discards: Default::default(),
+            bookmark_notice: None,
+            bookmarks_window: Default::default(),
+            todo_window: Default::default(),
+            navigation_bar: Default::default(),
+            scratches_root: None,
+            scratch_create: None,
+            view_mode: Default::default(),
+            native_fullscreen: Default::default(),
+            code_vision: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -540,6 +568,7 @@ impl Foundation {
         let mut view = Self::new(window, cx);
         view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::new(&directory));
         view.config_directory = Some(directory.clone());
+        view.scratches_root = Some(crate::state::scratch::directory(&directory));
         let identities = cx
             .background_executor()
             .spawn(async move { tempest_syntax::CommentConfigPaths::resolve(&directory) });
@@ -684,6 +713,7 @@ impl Foundation {
                 let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 let tailwind_lint_changed =
                     settings.tailwind_unknown_class != self.settings.tailwind_unknown_class;
+                let todo_patterns_changed = settings.todo_patterns != self.settings.todo_patterns;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 crate::clipboard_history::apply_settings(&settings, cx);
                 if self.code_style_settings_changed(&settings) {
@@ -698,10 +728,18 @@ impl Foundation {
                 if tailwind_lint_changed {
                     self.sync_tailwind_unknown_classes(cx);
                 }
+                crate::analysis::set_menu_check(
+                    ActionId::ToggleNavigationBar,
+                    self.settings.navigation_bar_enabled,
+                    cx,
+                );
                 self.settings_error = None;
                 if tsdk_changed && self.lsp_session.is_some() {
                     self.lsp_tsdk_restart_pending = true;
                     self.restart_for_pending_tsdk(cx);
+                }
+                if todo_patterns_changed {
+                    self.todo_project_rescan(cx);
                 }
             }
             Err(error) => self.settings_error = Some(error),
@@ -855,7 +893,9 @@ impl Foundation {
         self.refactor.cancel_pending_preview();
         self.close_intentions(cx);
         self.cancel_symbol_rename(cx);
+        self.sync_bookmarks(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
+        self.open_bookmarks(&root);
         self.load_dock_layout(cx);
         self.load_analysis(cx);
         self.load_run_configurations(root.clone(), cx);
@@ -927,6 +967,7 @@ impl Foundation {
         )
         .detach();
         self.project = Some(project);
+        self.attach_nav_workbench_project(cx);
         cx.notify();
     }
 
@@ -1377,6 +1418,9 @@ impl Foundation {
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
         if let Some(dialog) = &self.settings_dialog {
+            if dialog.page == crate::state::settings_dialog::Page::Todo {
+                return Some(&dialog.todo_input);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1435,6 +1479,9 @@ impl Foundation {
         let color_picker_focused = self.color_picker_focused();
         if self.settings_dialog.is_some() {
             let dialog = self.settings_dialog.as_mut()?;
+            if dialog.page == crate::state::settings_dialog::Page::Todo {
+                return Some(&mut dialog.todo_input);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&mut dialog.memory);
@@ -1914,6 +1961,8 @@ impl Foundation {
         self.refactor_gen_action_context(&mut context);
         self.stylelint_action_context(&mut context);
         self.emmet_action_context(&mut context);
+        context.bookmark_target = self.bookmark_target().is_some();
+        context.bookmarks_available = self.bookmarks.is_some();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1982,6 +2031,7 @@ impl Foundation {
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_view_mode(window, cx);
         self.sync_color_picker();
         self.sync_analysis(cx);
         self.sync_syntax_errors();
@@ -2002,6 +2052,7 @@ impl Render for Foundation {
         self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
         let adapter = cx.global::<ThemeAdapter>();
+        let adapter = adapter.for_view_mode(self.view_mode.mode());
         let font = (
             adapter.code_family(),
             adapter.scales.typography.code_md.size,
@@ -2064,6 +2115,11 @@ impl Render for Foundation {
         self.sync_breadcrumbs();
         self.sync_call_hierarchy(window.viewport_size().width, cx);
         self.sync_inlay_hints(cx);
+        self.sync_bookmarks(cx);
+        self.sync_bookmarks_window(cx);
+        self.sync_todo_window(cx);
+        self.sync_navigation_bar(window, cx);
+        self.sync_code_vision(cx);
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
         self.sync_code_style(cx);
@@ -2083,6 +2139,7 @@ impl Render for Foundation {
         self.sync_run_header_timer(cx);
         self.ensure_npm_scripts(cx);
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.view_mode.mode());
         if self.specimen {
             if !self.font_sample_recorded {
                 specimen::record_font_runs(a, window, cx);
@@ -2094,6 +2151,9 @@ impl Render for Foundation {
         context.tree_item_selected |= self.selected_move_source(cx).is_some();
         self.terminal_action_context(&mut context, cx);
         self.focused_git_history_action_context(&mut context, cx);
+        context.bookmark_file_target = self.file_bookmark_target(cx).is_some();
+        let can_zoom_editor =
+            self.view_mode.mode() != crate::state::view_mode::ViewMode::Presentation;
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
@@ -2141,6 +2201,8 @@ impl Render for Foundation {
             "Tempest Find"
         } else if self.focus.owns(FocusRegion::Tree) && !context.dialog_open {
             "Tempest ProjectTree"
+        } else if self.focus.owns(FocusRegion::NavigationBar) && !context.dialog_open {
+            "Tempest NavigationBar"
         } else {
             "Tempest"
         };
@@ -2301,16 +2363,25 @@ impl Render for Foundation {
                 }))
             })
             .when(ActionId::ZoomIn.spec().enabled(&context, true), |el| {
+                if !can_zoom_editor {
+                    return el;
+                }
                 el.on_action(cx.listener(|_, _: &actions::ZoomIn, _, cx| {
                     crate::theme_adapter::zoom_editor(Some(1), cx)
                 }))
             })
             .when(ActionId::ZoomOut.spec().enabled(&context, true), |el| {
+                if !can_zoom_editor {
+                    return el;
+                }
                 el.on_action(cx.listener(|_, _: &actions::ZoomOut, _, cx| {
                     crate::theme_adapter::zoom_editor(Some(-1), cx)
                 }))
             })
             .when(ActionId::ActualSize.spec().enabled(&context, true), |el| {
+                if !can_zoom_editor {
+                    return el;
+                }
                 el.on_action(cx.listener(|_, _: &actions::ActualSize, _, cx| {
                     crate::theme_adapter::zoom_editor(None, cx)
                 }))
@@ -2747,6 +2818,54 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::Coverage, window, cx);
                 }))
             })
+            .map(|el| crate::bookmarks::register(el, &context, cx))
+            .map(|el| crate::bookmark_popups::register(el, &context, cx))
+            .when(ActionId::Bookmarks.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Bookmarks, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Bookmarks, window, cx);
+                }))
+            })
+            .when(ActionId::TodoWindow.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::TodoWindow, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Todo, window, cx);
+                }))
+            })
+            .when(
+                ActionId::ToggleNavigationBar.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::ToggleNavigationBar, _, cx| {
+                            this.toggle_navigation_bar(cx);
+                        }),
+                    )
+                },
+            )
+            .when(
+                ActionId::JumpToNavigationBar.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::JumpToNavigationBar, window, cx| {
+                            this.jump_to_navigation_bar(window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::NewScratchFile.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::NewScratchFile, window, cx| {
+                            this.open_scratch_language_picker(window, cx);
+                        }),
+                    )
+                },
+            )
+            .map(|el| crate::view_mode::register(el, &context, cx))
+            .when(ActionId::QuickSwitch.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::QuickSwitch, window, cx| {
+                    this.open_quick_switch(window, cx);
+                }))
+            })
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3018,6 +3137,7 @@ impl Render for Foundation {
                                 this.submit_tree_edit(false, cx);
                             }
                         }
+                        "escape" if this.cancel_scratch_rename_composition(cx) => (),
                         "escape" => this.cancel_tree_edit(cx),
                         _ => {
                             if this.line_input_key(event, cx) {
@@ -3028,6 +3148,10 @@ impl Render for Foundation {
                         }
                     }
                     window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.focused_navigation_bar_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -3120,6 +3244,10 @@ impl Render for Foundation {
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
+                if this.scratch_tree_key(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 window.notify_text_input_changed(&this.focus_handle);
             }))
             .size_full()
@@ -3138,6 +3266,7 @@ impl Render for Foundation {
                     .capture_key_up(|event, _, _| crate::ime::key_up(event))
             })
             .child(self.toolbar(a, window))
+            .children(self.navigation_bar(a, cx))
             .child(self.dock_body(a, window, cx))
             .child(
                 div()
@@ -3149,6 +3278,7 @@ impl Render for Foundation {
                     .border_color(color(a.theme.color.border_subtle))
                     .px(length(a.scales.space.step_3))
                     .flex()
+                    .when(self.view_mode.hides_chrome(), |el| el.hidden())
                     .items_center()
                     .justify_between()
                     .gap(length(a.scales.space.step_4))
@@ -3182,6 +3312,13 @@ impl Render for Foundation {
                                     .min_w(length(a.scales.space.step_0))
                                     .text_ellipsis()
                                     .child(text)
+                            }))
+                            .children(self.bookmark_status().map(|text| {
+                                div()
+                                    .debug_selector(|| "bookmark-status".into())
+                                    .min_w(length(a.scales.space.step_0))
+                                    .text_ellipsis()
+                                    .child(text.to_owned())
                             }))
                             .children(self.debug.controller.failure.as_ref().map(|failure| {
                                 self.tooltips.anchor(
@@ -3947,5 +4084,62 @@ mod untracked_status_note_edge_tests {
             None
         );
         assert!(visual.debug_bounds("untracked-status-note").is_none());
+    }
+}
+
+impl Foundation {
+    pub(crate) fn open_quick_switch_keymap(&mut self, cx: &mut Context<Self>) {
+        self.open_configuration("keymap.json", "[]\n".into(), cx);
+    }
+}
+
+impl Foundation {
+    fn attach_nav_workbench_project(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.as_ref().unwrap();
+        cx.subscribe(
+            project,
+            |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
+                if this.project.as_ref() == Some(&project)
+                    && this.bookmarks.as_ref().is_some_and(|store| {
+                        store.bookmarks().iter().any(|mark| {
+                            event
+                                .0
+                                .iter()
+                                .any(|change| mark.path.starts_with(&change.path))
+                        })
+                    })
+                {
+                    this.invalidate_bookmarks_window_files();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.todo_window = Default::default();
+        cx.subscribe(
+            project,
+            |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.todo_files_changed(&event.0, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            project,
+            |this, project, _: &crate::tree::ProjectRescan, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.todo_project_rescan(cx);
+                }
+            },
+        )
+        .detach();
+        self.refresh_project_scratches(cx);
+        self.reset_code_vision();
+        self.watch_code_vision(cx);
+    }
+
+    pub(crate) fn todo_ignore_matcher(&self) -> Option<Arc<tempest_project::IgnoreMatcher>> {
+        self.project_ignore.clone()
     }
 }

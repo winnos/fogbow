@@ -174,6 +174,26 @@ pub(crate) fn edit_tailwind_unknown_class(
     Ok((edited, after))
 }
 
+pub(crate) fn edit_todo_patterns(
+    source: &str,
+    current: &[super::settings::TodoPattern],
+    updated: &[super::settings::TodoPattern],
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    if before.todo_patterns != current {
+        return Err(ConfigError::at(
+            FILE,
+            source,
+            0,
+            "TODO patterns changed on disk. Try again after Settings reloads.",
+        ));
+    }
+    let value = serde_json::to_string(updated).expect("JSON TODO patterns");
+    let edited = edit_key(source, "todo.patterns", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 pub(crate) fn edit_stylelint_enabled(
     source: &str,
     enabled: bool,
@@ -196,9 +216,67 @@ pub(crate) fn edit_emmet(
     Ok((edited, after))
 }
 
+pub(crate) fn toggle_navigation_bar(source: &str) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let value = (!before.navigation_bar_enabled).to_string();
+    let edited = edit_key(source, "navigationBar.enabled", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todo_patterns_array_edit_replaces_only_the_array_value() {
+        use super::super::settings::TodoPattern;
+
+        let source = r#"{
+  // Keep this explanation next to the setting.
+  "todo.patterns": [
+    // Explanation for NOTE.
+    {"pattern":"NOTE","caseSensitive":false},
+  ],
+}"#;
+        let current = load(&Settings::default(), Some(source))
+            .unwrap()
+            .todo_patterns;
+        let mut updated = current.clone();
+        updated.push(TodoPattern {
+            pattern: "REVIEW".into(),
+            case_sensitive: false,
+        });
+        let (edited, settings) = edit_todo_patterns(source, &current, &updated).unwrap();
+        assert_eq!(settings.todo_patterns, updated);
+        assert!(edited.contains("// Keep this explanation next to the setting."));
+        assert!(!edited.contains("// Explanation for NOTE."), "{edited}");
+    }
+
+    #[test]
+    fn todo_patterns_write_updates_only_the_setting_and_rejects_stale_rows() {
+        use super::super::settings::TodoPattern;
+
+        let source = "{\n  // keep\n  \"theme\": \"dark\",\n}";
+        let note = TodoPattern {
+            pattern: r"\bNOTE\b".into(),
+            case_sensitive: false,
+        };
+        let (added, settings) =
+            edit_todo_patterns(source, &[], std::slice::from_ref(&note)).unwrap();
+        assert_eq!(settings.todo_patterns, [note.clone()]);
+        assert_eq!(
+            added,
+            source.replace("{\n", "{\n  \"todo.patterns\": [{\"pattern\":\"\\\\bNOTE\\\\b\",\"caseSensitive\":false}],\n")
+        );
+        assert!(edit_todo_patterns(&added, &[], &[]).is_err());
+        let (removed, settings) = edit_todo_patterns(&added, &[note], &[]).unwrap();
+        assert!(settings.todo_patterns.is_empty());
+        assert_eq!(
+            removed,
+            source.replace("{\n", "{\n  \"todo.patterns\": [],\n")
+        );
+    }
 
     #[test]
     fn setting_a_key_replaces_only_its_value_and_keeps_comments() {
@@ -305,4 +383,43 @@ mod tests {
         assert!(!settings.debugger_inline_values);
         assert!(settings.git_annotate_inline_author);
     }
+}
+
+pub(crate) fn edit_code_vision(
+    source: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(
+        source,
+        "editor.codeVision.enabled",
+        Some(enabled.to_string()),
+    )?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn edit_theme(
+    source: &str,
+    theme: super::settings::Theme,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let value = serde_json::to_string(&theme).expect("fixed theme setting");
+    let edited = edit_key(source, "theme", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn toggle_look(
+    source: &str,
+    look: super::quick_switch::Look,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(
+        source,
+        look.key(),
+        Some((!look.enabled(&before)).to_string()),
+    )?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
 }

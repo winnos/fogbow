@@ -157,6 +157,23 @@ mod tests {
             Some(MenuItem::Separator)
         ));
     }
+
+    #[test]
+    fn view_mode_menu_checks_only_the_selected_mode() {
+        use ActionId::{ToggleDistractionFree, TogglePresentation, ToggleZen};
+        let modes = [ToggleDistractionFree, ToggleZen, TogglePresentation];
+        for active in modes {
+            let native = rows(MENUS[3].rows, &Keymap::default(), &[], &[active]);
+            for mode in modes {
+                assert!(native.iter().any(|item| matches!(
+                    item,
+                    MenuItem::Action { action, checked, disabled: false, .. }
+                        if action.partial_eq(actions::action(mode).as_ref())
+                            && *checked == (mode == active)
+                )));
+            }
+        }
+    }
     #[test]
     fn automatic_system_menu_groups_supply_their_own_separator() {
         for menu in MENUS {
@@ -261,7 +278,7 @@ mod tests {
             PathBuf::from("/opt/code/old"),
         ];
         let file = rows(MENUS[1].rows, &Keymap::default(), &recent, &[]);
-        let MenuItem::Submenu(menu) = &file[2] else {
+        let MenuItem::Submenu(menu) = &file[3] else {
             panic!("expected Open Recent submenu");
         };
         assert_eq!(menu.name.as_ref(), "Open Recent");
@@ -302,7 +319,7 @@ mod tests {
             .map(|i| PathBuf::from(format!("/opt/code/project-{i}")))
             .collect();
         let file = rows(MENUS[1].rows, &Keymap::default(), &recent, &[]);
-        let MenuItem::Submenu(menu) = &file[2] else {
+        let MenuItem::Submenu(menu) = &file[3] else {
             panic!("expected Open Recent submenu");
         };
         let paths = menu.items.iter().map(|row| {
@@ -322,12 +339,34 @@ mod tests {
     #[test]
     fn open_recent_is_disabled_when_the_list_is_empty() {
         let file = rows(MENUS[1].rows, &Keymap::default(), &[], &[]);
-        let MenuItem::Submenu(menu) = &file[2] else {
+        let MenuItem::Submenu(menu) = &file[3] else {
             panic!("expected Open Recent submenu");
         };
         assert_eq!(menu.name.as_ref(), "Open Recent");
         assert!(menu.items.is_empty());
         assert!(menu.disabled);
+    }
+
+    #[test]
+    fn navigation_bar_follows_soft_wrap_and_reflects_its_checkmark() {
+        let view = MENUS.iter().find(|menu| menu.title == "View").unwrap();
+        let keymap = Keymap::default();
+        for checked in [&[][..], &[ActionId::ToggleNavigationBar][..]] {
+            let rows = rows(view.rows, &keymap, &[], checked);
+            let pair = rows.windows(2).find(|pair| {
+                matches!(&pair[0], MenuItem::Action { action, .. } if action.partial_eq(&actions::ToggleSoftWrap))
+            }).unwrap();
+            let MenuItem::Action {
+                action,
+                checked: mark,
+                ..
+            } = &pair[1]
+            else {
+                panic!("expected Navigation Bar after Soft Wrap");
+            };
+            assert!(action.partial_eq(&actions::ToggleNavigationBar));
+            assert_eq!(*mark, !checked.is_empty());
+        }
     }
 }
 

@@ -119,6 +119,7 @@ impl Foundation {
             .collect::<Vec<_>>();
         self.problems_window.model.rebuild(&Inputs {
             canonical_root: self.canonical_file_operation_root.as_deref(),
+            scratches_root: self.scratches_root.as_deref(),
             active: self.documents.active,
             documents: &documents,
             project: &self.code_quality.project.problems,
@@ -563,7 +564,7 @@ impl Foundation {
     }
 }
 
-fn header_button(id: &'static str, selected: bool, a: &ThemeAdapter) -> Stateful<Div> {
+pub(crate) fn header_button(id: &'static str, selected: bool, a: &ThemeAdapter) -> Stateful<Div> {
     let c = &a.theme.color;
     let s = &a.scales;
     div()

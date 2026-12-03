@@ -92,7 +92,7 @@ impl Foundation {
             let doc = self.documents.active()?;
             let buffer = doc.buffer.as_ref()?;
             let map = self.visible_display_map(None)?;
-            let a = cx.global::<ThemeAdapter>();
+            let a = self.editor_theme(cx);
             let scales = &a.scales;
             let cell = shape("0".into(), color(a.theme.color.text_primary), a, window)
                 .width()
@@ -126,7 +126,7 @@ impl Foundation {
                 bounds.origin.y + length(scales.space.step_1 + display as f32 * line - viewport.y);
             let strip = chevron_strip(bounds.origin.x + length(lanes.width), top, a);
             Some((
-                map.to_buffer(display),
+                map.text_line(display)?,
                 lane_bounds(bounds.origin.x, strip, &lanes),
             ))
         })();
@@ -144,7 +144,7 @@ impl Foundation {
         let (id, bounds) = self.input.bounds?;
         let doc = self.documents.active().filter(|doc| doc.id == id)?;
         let buffer = doc.buffer.as_ref()?;
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell = shape("0".into(), color(a.theme.color.text_primary), a, window)
             .width()
             .into();

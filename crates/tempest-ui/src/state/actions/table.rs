@@ -312,6 +312,30 @@ macro_rules! action_table {
             DebugInBrowser, "DebugInBrowser", "Debug in Browser", None, None, 4, Some(run_debug_url), true;
             RunTestsWithCoverage, "RunTestsWithCoverage", "Run Tests with Coverage", None, None, 5, Some(tests_rerun), true;
             Coverage, "Coverage", "Coverage", None, None, 5, Some(always), true;
+
+            ToggleBookmark, "ToggleBookmark", "Toggle Bookmark", None, key("f3", 0), 6, Some(bookmark_target), true;
+            ToggleBookmarkWithMnemonic, "ToggleBookmarkWithMnemonic", "Toggle Bookmark with Mnemonic", None, key("f3", ALT), 6, Some(bookmark_target), true;
+            ShowBookmarks, "ShowBookmarks", "Show Bookmarks", None, key("f3", CMD), 6, Some(bookmarks_available), true;
+            JumpToBookmark0, "JumpToBookmark0", "Jump to Bookmark 0", None, key("0", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark1, "JumpToBookmark1", "Jump to Bookmark 1", None, key("1", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark2, "JumpToBookmark2", "Jump to Bookmark 2", None, key("2", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark3, "JumpToBookmark3", "Jump to Bookmark 3", None, key("3", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark4, "JumpToBookmark4", "Jump to Bookmark 4", None, key("4", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark5, "JumpToBookmark5", "Jump to Bookmark 5", None, key("5", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark6, "JumpToBookmark6", "Jump to Bookmark 6", None, key("6", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark7, "JumpToBookmark7", "Jump to Bookmark 7", None, key("7", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark8, "JumpToBookmark8", "Jump to Bookmark 8", None, key("8", CTRL), 6, Some(bookmarks_available), false;
+            JumpToBookmark9, "JumpToBookmark9", "Jump to Bookmark 9", None, key("9", CTRL), 6, Some(bookmarks_available), false;
+            Bookmarks, "Bookmarks", "Bookmarks", None, key("2", CMD), 6, Some(always), true;
+            TodoWindow, "TodoWindow", "TODO", None, None, 6, Some(always), true;
+            ToggleNavigationBar, "ToggleNavigationBar", "Navigation Bar", None, None, 6, Some(always), true;
+            JumpToNavigationBar, "JumpToNavigationBar", "Jump to Navigation Bar", None, key("home", ALT), 6, Some(|context| context.has_project && !context.text_field_target), true;
+            NewScratchFile, "NewScratchFile", "New Scratch File…", None, key("n", SHIFT | CMD), 2, Some(|context| context.has_project), true;
+            ToggleFullScreen, "ToggleFullScreen", "Full Screen", None, None, 6, Some(always), true;
+            ToggleDistractionFree, "ToggleDistractionFree", "Distraction-Free Mode", None, None, 6, Some(|context| context.has_project), true;
+            ToggleZen, "ToggleZen", "Zen Mode", None, None, 6, Some(|context| context.has_project), true;
+            TogglePresentation, "TogglePresentation", "Presentation Mode", None, None, 6, Some(|context| context.has_project), true;
+            QuickSwitch, "QuickSwitch", "Quick Switch…", None, key("`", CTRL), 6, Some(always), true;
         }
     };
 }

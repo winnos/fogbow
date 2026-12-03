@@ -49,14 +49,26 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.render_line_popup("put-label", TITLE, "Label name", a, window, cx)
+    }
+
+    pub(crate) fn render_line_popup(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        placeholder: &'static str,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let s = &a.scales;
         let c = &a.theme.color;
         let ring = a.theme.shadow.popover.ring;
         let size = window.viewport_size();
         let width = length(s.metric.go_to_line_width).min(size.width);
         let panel = div()
-            .id("put-label-card")
-            .debug_selector(|| "put-label-card".into())
+            .id(SharedString::from(format!("{id}-card")))
+            .debug_selector(move || format!("{id}-card"))
             .absolute()
             .left((size.width - width) / 2.)
             .top(length(
@@ -72,7 +84,7 @@ impl Foundation {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .debug_selector(|| TITLE.into())
+                    .debug_selector(move || title.into())
                     .h(length(s.metric.picker_row_height))
                     .px(length(s.metric.picker_input_padding_x))
                     .flex()
@@ -80,12 +92,12 @@ impl Foundation {
                     .border_b(length(s.border.hairline))
                     .border_color(color(c.border_default))
                     .text_color(color(c.text_primary))
-                    .child(TITLE),
+                    .child(title),
             )
             .child(
                 div()
-                    .id("put-label-input")
-                    .debug_selector(|| "put-label-input".into())
+                    .id(SharedString::from(format!("{id}-input")))
+                    .debug_selector(move || format!("{id}-input"))
                     .relative()
                     .h(length(s.metric.picker_input_height))
                     .overflow_hidden()
@@ -105,14 +117,14 @@ impl Foundation {
                             }
                         }),
                     )
-                    .child(self.owned_popup_query("Label name", true, cx)),
+                    .child(self.owned_popup_query(placeholder, true, cx)),
             );
         let dismiss = cx.listener(|this, _: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             this.close_popup(window, cx);
         });
         div()
-            .id("put-label-overlay")
+            .id(SharedString::from(format!("{id}-overlay")))
             .absolute()
             .size_full()
             .on_mouse_down(MouseButton::Left, dismiss)

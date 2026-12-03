@@ -57,6 +57,8 @@ pub(crate) fn filter_entries(
 }
 
 pub type NodeKey = Vec<usize>;
+// A reserved first component keeps scratch keys independent of project listing indices.
+pub(crate) const SCRATCHES_KEY: &[usize] = &[usize::MAX];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListingRequest {
     pub key: NodeKey,
@@ -86,6 +88,9 @@ impl KeyRemap {
     }
 
     pub fn key(&self, mut key: NodeKey) -> Option<NodeKey> {
+        if key.starts_with(SCRATCHES_KEY) && self.parent.is_empty() {
+            return Some(key);
+        }
         if let Some(rest) = key.strip_prefix(self.parent.as_slice())
             && let Some((&index, suffix)) = rest.split_first()
         {
@@ -189,6 +194,8 @@ pub struct TreeState {
     root: Branch,
     selected: Option<NodeKey>,
     listing_generation: u64,
+    scratches: Option<DirectoryEntry>,
+    scratch_files: Branch,
 }
 impl TreeState {
     pub fn new(root: PathBuf) -> Self {
@@ -200,6 +207,8 @@ impl TreeState {
             },
             selected: None,
             listing_generation: 0,
+            scratches: None,
+            scratch_files: Branch::default(),
         }
     }
     pub fn request_root(&mut self) -> Option<ListingRequest> {
@@ -216,12 +225,29 @@ impl TreeState {
     }
     pub fn len(&self) -> usize {
         self.root.visible_len()
+            + usize::from(self.has_scratches())
+            + self.scratch_files.visible_len()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
     pub fn row(&self, index: usize) -> Option<TreeRow<'_>> {
-        self.root.at(index, &mut vec![])
+        if let Some(row) = self.root.at(index, &mut vec![]) {
+            return Some(row);
+        }
+        let folder = self.scratches.as_ref()?;
+        match index.checked_sub(self.root.visible_len())? {
+            0 => Some(TreeRow {
+                key: SCRATCHES_KEY.to_vec(),
+                entry: folder,
+                depth: 0,
+                expanded: self.scratch_files.open,
+                pending: false,
+            }),
+            offset => self
+                .scratch_files
+                .at(offset - 1, &mut SCRATCHES_KEY.to_vec()),
+        }
     }
     pub fn selected(&self) -> Option<&[usize]> {
         self.selected.as_deref()
@@ -230,6 +256,15 @@ impl TreeState {
         self.selected = Some(key);
     }
     pub fn index_for_key(&self, key: &[usize]) -> Option<usize> {
+        if let Some(rest) = key.strip_prefix(SCRATCHES_KEY) {
+            self.scratches.as_ref()?;
+            let start = self.root.visible_len();
+            return match rest {
+                [] => Some(start),
+                [index] if *index < self.scratch_files.visible_len() => Some(start + index + 1),
+                _ => None,
+            };
+        }
         let mut branch = &self.root;
         let mut index = 0;
         for (depth, &part) in key.iter().enumerate() {
@@ -250,6 +285,15 @@ impl TreeState {
         (!key.is_empty()).then_some(index)
     }
     pub fn row_for_key(&self, key: &[usize]) -> Option<&DirectoryEntry> {
+        if let Some(rest) = key.strip_prefix(SCRATCHES_KEY) {
+            // The synthetic header is not an item that file commands can target.
+            return match rest {
+                [index] if self.scratch_files.open => {
+                    self.scratch_files.entries.as_ref()?.get(*index)
+                }
+                _ => None,
+            };
+        }
         let (last, parent) = key.split_last()?;
         let mut branch = &self.root;
         for index in parent {
@@ -343,6 +387,71 @@ impl TreeState {
         Some(remap)
     }
 
+    pub(crate) fn has_scratches(&self) -> bool {
+        self.scratches.is_some()
+    }
+
+    pub(crate) fn toggle_scratches(&mut self) -> bool {
+        if !self.has_scratches() {
+            return false;
+        }
+        self.scratch_files.open = !self.scratch_files.open;
+        if !self.scratch_files.open
+            && self
+                .selected()
+                .is_some_and(|key| key.starts_with(SCRATCHES_KEY) && key != SCRATCHES_KEY)
+        {
+            self.select(SCRATCHES_KEY.to_vec());
+        }
+        self.scratch_files.open
+    }
+
+    pub(crate) fn set_scratches(
+        &mut self,
+        root: PathBuf,
+        entries: Vec<DirectoryEntry>,
+    ) -> Option<KeyRemap> {
+        self.scratches = (!entries.is_empty()).then(|| DirectoryEntry {
+            name: super::scratch::NAME.into(),
+            path: root,
+            is_dir: true,
+        });
+        if !self.has_scratches() {
+            self.scratch_files.open = false;
+            if self
+                .selected()
+                .is_some_and(|key| key.starts_with(SCRATCHES_KEY))
+            {
+                self.selected = None;
+            }
+        }
+        let next = Arc::new(entries);
+        let previous = self.scratch_files.entries.replace(next.clone())?;
+        let remap = KeyRemap {
+            parent: SCRATCHES_KEY.to_vec(),
+            previous,
+            next,
+        };
+        if let Some(key) = self.selected.take() {
+            self.selected = remap
+                .key(key)
+                .or_else(|| self.has_scratches().then(|| SCRATCHES_KEY.to_vec()));
+        }
+        Some(remap)
+    }
+
+    pub(crate) fn step_selection(&mut self, forward: bool) -> Option<usize> {
+        let current = self.selected().and_then(|key| self.index_for_key(key));
+        let index = match current {
+            Some(index) if forward => (index + 1).min(self.len() - 1),
+            Some(index) => index.saturating_sub(1),
+            None if forward => 0,
+            None => self.len().checked_sub(1)?,
+        };
+        self.select(self.row(index)?.key);
+        Some(index)
+    }
+
     pub(crate) fn prune(
         &mut self,
         path: &Path,
@@ -391,6 +500,19 @@ impl TreeState {
 
     /// Resolves only a requested visible path. It never scans unrelated subtrees.
     pub fn key_for_path(&self, path: &Path) -> Option<NodeKey> {
+        if let Some(folder) = &self.scratches
+            && let Some(name) = super::scratch::relative(&folder.path, path)
+        {
+            if !self.scratch_files.open {
+                return None;
+            }
+            let index = entry_index(
+                self.scratch_files.entries.as_ref()?,
+                name.as_os_str(),
+                false,
+            )?;
+            return Some(vec![SCRATCHES_KEY[0], index]);
+        }
         self.resolve_path(path, true).filter(|key| !key.is_empty())
     }
 
@@ -419,6 +541,9 @@ impl TreeState {
             .is_some_and(|branch| branch.entries.is_some())
     }
     pub fn is_expanded(&self, key: &[usize]) -> bool {
+        if key == SCRATCHES_KEY {
+            return self.scratch_files.open;
+        }
         self.root.branch(key).is_some_and(|branch| branch.open)
     }
 }
@@ -801,5 +926,66 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn scratches_follow_expanded_project_rows_and_selection_crosses_the_boundary() {
+        let mut state = loaded();
+        let request = state.toggle(&[0]).unwrap();
+        state.complete(&request, Ok(Arc::new(vec![entry("nested.ts", false)])));
+        let root = PathBuf::from("/scratches");
+        let first = root.join("a.txt");
+        assert_eq!(state.len(), 3);
+        assert_eq!(state.index_for_key(SCRATCHES_KEY), None);
+
+        state.set_scratches(
+            root.clone(),
+            vec![DirectoryEntry {
+                name: "a.txt".into(),
+                path: first.clone(),
+                is_dir: false,
+            }],
+        );
+        assert_eq!(state.len(), 4);
+        assert_eq!(state.index_for_key(SCRATCHES_KEY), Some(3));
+        let folder = state.row(3).unwrap();
+        assert_eq!(folder.entry.name, "Scratches");
+        assert_eq!(folder.depth, 0);
+        assert!(!folder.expanded);
+        assert!(state.row(4).is_none());
+        assert!(state.key_for_path(&first).is_none());
+
+        state.select(vec![1]);
+        assert_eq!(state.step_selection(true), Some(3));
+        assert_eq!(state.selected(), Some(SCRATCHES_KEY));
+        assert!(state.toggle_scratches());
+        let key = state.key_for_path(&first).unwrap();
+        assert_eq!(state.len(), 5);
+        assert_eq!(state.index_for_key(&key), Some(4));
+        assert_eq!(state.row(4).unwrap().depth, 1);
+        assert_eq!(state.step_selection(true), Some(4));
+        assert_eq!(state.selected(), Some(key.as_slice()));
+        let request = state.refresh("/project".into()).unwrap();
+        state.complete(
+            &request,
+            Ok(Arc::new(vec![
+                entry("src", true),
+                entry("a.ts", false),
+                entry("b.ts", false),
+            ])),
+        );
+        assert_eq!(state.selected(), Some(key.as_slice()));
+        assert_eq!(state.index_for_key(&key), Some(5));
+        assert_eq!(state.step_selection(false), Some(4));
+        assert_eq!(state.step_selection(false), Some(3));
+        assert_eq!(state.selected(), Some([2].as_slice()));
+
+        state.select(key);
+        assert!(!state.toggle_scratches());
+        assert_eq!(state.selected(), Some(SCRATCHES_KEY));
+        state.set_scratches(root, Vec::new());
+        assert_eq!(state.len(), 4);
+        assert!(state.row(4).is_none());
+        assert!(state.selected().is_none());
     }
 }

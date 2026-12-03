@@ -147,6 +147,7 @@ pub struct DocumentInput<'a> {
 
 pub struct Inputs<'a> {
     pub canonical_root: Option<&'a Path>,
+    pub scratches_root: Option<&'a Path>,
     pub active: Option<DocumentId>,
     pub documents: &'a [DocumentInput<'a>],
     pub project: &'a ProjectProblems,
@@ -158,6 +159,7 @@ struct Stamp {
     filters: Filters,
     active: Option<DocumentId>,
     root: Option<PathBuf>,
+    scratches_root: Option<PathBuf>,
     documents: Vec<(DocumentId, Option<PathBuf>, u64, bool)>,
     project_revision: u64,
     explicit_compile: bool,
@@ -239,6 +241,7 @@ impl Model {
                 && stamp.filters == self.filters
                 && stamp.active == active
                 && stamp.root.as_deref() == root
+                && stamp.scratches_root.as_deref() == inputs.scratches_root
                 && stamp.project_revision == project_revision
                 && stamp.explicit_compile == explicit_compile
                 && stamp
@@ -272,6 +275,7 @@ impl Model {
             filters: self.filters,
             active,
             root: root.map(Path::to_owned),
+            scratches_root: inputs.scratches_root.map(Path::to_owned),
             project_revision,
             explicit_compile,
             documents: inputs
@@ -343,7 +347,7 @@ impl Model {
                 continue;
             }
             if !children.is_empty() {
-                let label = relative_label(root, doc.canonical_path.unwrap_or(doc.path));
+                let label = relative_label(inputs, doc.canonical_path.unwrap_or(doc.path));
                 let part = doc
                     .canonical_path
                     .map_or_else(|| doc.id.to_string(), file_group_key);
@@ -373,7 +377,7 @@ impl Model {
                 file_counts.add_errors(rows.len());
                 let (part, label) = path.as_deref().map_or_else(
                     || ("project".into(), "Project".into()),
-                    |path| (file_group_key(path), relative_label(root, path)),
+                    |path| (file_group_key(path), relative_label(inputs, path)),
                 );
                 groups.push(problem_group(
                     Severity::Error,
@@ -517,8 +521,16 @@ fn diagnostic_identity(
     )
 }
 
-fn relative_label(root: Option<&Path>, canonical_path: &Path) -> String {
-    root.and_then(|root| canonical_path.strip_prefix(root).ok())
+fn relative_label(inputs: &Inputs<'_>, canonical_path: &Path) -> String {
+    if let Some(label) = inputs
+        .scratches_root
+        .and_then(|root| super::scratch::display(root, canonical_path))
+    {
+        return label;
+    }
+    inputs
+        .canonical_root
+        .and_then(|root| canonical_path.strip_prefix(root).ok())
         .unwrap_or_else(|| canonical_path.file_name().map_or(canonical_path, Path::new))
         .to_string_lossy()
         .into_owned()

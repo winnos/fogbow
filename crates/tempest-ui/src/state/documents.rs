@@ -7,8 +7,8 @@ use std::{
 use tempest_project::editorconfig::{EditorConfig, IndentSize};
 use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
 use tempest_text::{
-    AppliedTransaction, Buffer, EditKind, LineEnding, SelectionSet, Transaction, UndoGroupToken,
-    UndoHistory,
+    AppliedEdit, AppliedTransaction, Buffer, EditKind, LineEnding, SelectionSet, Transaction,
+    UndoGroupToken, UndoHistory,
 };
 
 pub type DocumentId = u64;
@@ -81,6 +81,7 @@ pub struct Document {
     pub completion: super::completion::Completion,
     pub snippet: Option<super::snippet::SnippetSession>,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
+    pub(crate) bookmark_edits: Option<Vec<AppliedEdit>>,
     pub(crate) editorconfig: Option<EditorConfig>,
     pub changes: super::git_markers::Markers,
     pub view: Option<super::git_view::GitView>,
@@ -394,6 +395,13 @@ impl Document {
                     pending.extend(records.first().cloned());
                 }
             }
+            if let Some(pending) = &mut self.bookmark_edits {
+                pending.extend(
+                    records
+                        .iter()
+                        .flat_map(|record| record.edits.iter().cloned()),
+                );
+            }
             if self.mode.language_features_enabled()
                 && tempest_syntax::language_for_path(&self.path).is_some()
             {
@@ -500,6 +508,7 @@ pub enum CloseGroupDecision {
 }
 #[derive(Default)]
 pub struct Documents {
+    pub(crate) bookmark_closes: Vec<super::bookmarks::ClosedDocument>,
     pub(crate) history_edits: HistoryEdits,
     /// Tabs are kept in strictly increasing document-id order for binary lookup.
     pub tabs: Vec<Document>,
@@ -550,7 +559,18 @@ impl Documents {
         if let Some(id) = remove {
             self.prepare_document(id);
             if let Some(index) = self.index_of(id) {
-                let doc = self.tabs.remove(index);
+                let mut doc = self.tabs.remove(index);
+                if let Some(edits) = doc.bookmark_edits.take() {
+                    self.bookmark_closes.push(super::bookmarks::ClosedDocument {
+                        path: doc.path.clone(),
+                        clean: doc
+                            .buffer
+                            .as_ref()
+                            .filter(|_| !doc.dirty)
+                            .map(Buffer::snapshot),
+                        edits,
+                    });
+                }
                 if let Some(key) = doc.key().filter(|_| doc.supports_breakpoints()) {
                     self.breakpoints
                         .park(key.path().to_owned(), doc.breakpoints);
@@ -643,6 +663,7 @@ impl Documents {
             completion: Default::default(),
             snippet: None,
             lsp_edits: None,
+            bookmark_edits: None,
             editorconfig: None,
             changes: Default::default(),
             view,
@@ -889,6 +910,10 @@ impl Documents {
         }
         doc.breakpoints = breakpoints;
         result?;
+        if let Some(edits) = &mut doc.bookmark_edits {
+            // Reload rebuilds bookmark anchors from disk text.
+            edits.clear();
+        }
         doc.buffer
             .as_mut()
             .unwrap()

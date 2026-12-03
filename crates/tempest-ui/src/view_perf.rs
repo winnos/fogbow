@@ -85,7 +85,7 @@ impl Foundation {
             let wrap = viewport.wrap.as_ref()?;
             (1..wrap.display_rows()).find_map(|display| {
                 let row = wrap.row_at(buffer, display);
-                (!row.first).then_some((row.bytes.start, display))
+                (!row.first && !row.lens).then_some((row.bytes.start, display))
             })?
         };
         self.select_at(pin, false, false, cx);
@@ -157,6 +157,24 @@ mod tests {
             owner
                 .update(&mut visual, |view, cx| view.prepare_perf_wrapped_typing(cx))
                 .is_some()
+        );
+        let expected = owner.update(&mut visual, |view, cx| {
+            let pane = view.documents.groups.focused();
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let v = doc.viewport.borrow();
+            let continuation = v.wrap.as_ref().unwrap().first_display(500) + 1;
+            drop(v);
+            doc.set_view_lens_lines(pane, vec![1]);
+            cx.notify();
+            continuation + 1
+        });
+        draw(&mut visual);
+        assert_eq!(
+            owner.update(&mut visual, |view, cx| view.prepare_perf_wrapped_typing(cx)),
+            Some(expected),
         );
         visual.simulate_resize(size(length(460.), length(480.)));
         let after = draw(&mut visual);

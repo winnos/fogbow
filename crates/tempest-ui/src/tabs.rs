@@ -32,6 +32,9 @@ impl Foundation {
         if focused {
             self.tab_bounds.borrow_mut().clear();
         }
+        if self.view_mode.hides_chrome() {
+            return div().into_any_element();
+        }
         let group_state = self.documents.groups.group(group).unwrap();
         let tabs = group_state
             .tabs

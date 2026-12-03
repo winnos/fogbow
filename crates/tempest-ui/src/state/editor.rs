@@ -31,8 +31,9 @@ pub struct GutterLanes {
     pub run: Range<f32>,
     pub change: Range<f32>,
     pub fold: Range<f32>,
-    pub width: f32,
     pub coverage: Range<f32>,
+    pub bookmark: Range<f32>,
+    pub width: f32,
 }
 
 pub struct GutterHits {
@@ -67,14 +68,21 @@ impl GutterLanes {
             run: run_start..change_start,
             change: change_start..fold_start,
             fold: fold_start..width,
-            width,
             coverage: width..width,
+            bookmark: width..width,
+            width,
         }
     }
 
     pub fn with_coverage_lane(mut self, lane: f32) -> Self {
         self.coverage = self.width..self.width + lane;
         self.width = self.coverage.end;
+        self
+    }
+
+    pub fn with_bookmark_lane(mut self, lane: f32) -> Self {
+        self.bookmark = self.width..self.width + lane;
+        self.width = self.bookmark.end;
         self
     }
 
@@ -251,6 +259,36 @@ mod tests {
 
         let with_run = lanes(1000, 16.);
         assert_eq!(with_run.hits(true).change.start, with_run.run.end);
+    }
+
+    #[test]
+    fn bookmark_gutter_appends_without_changing_other_lanes_or_hit_ranges() {
+        for run in [0., 16.] {
+            for coverage in [0., 4.] {
+                let original = lanes(1000, run).with_coverage_lane(coverage);
+                for width in [0., 14.] {
+                    let extended = original.clone().with_bookmark_lane(width);
+                    assert_eq!(extended.bookmark, original.width..original.width + width);
+                    assert_eq!(extended.width, original.width + width);
+                    assert_eq!(extended.diagnostics, original.diagnostics);
+                    assert_eq!(extended.numbers, original.numbers);
+                    assert_eq!(extended.run, original.run);
+                    assert_eq!(extended.change, original.change);
+                    assert_eq!(extended.fold, original.fold);
+                    assert_eq!(extended.coverage, original.coverage);
+                    assert_eq!(extended.coverage.end, extended.bookmark.start);
+                    for has_change in [true, false] {
+                        let before = original.hits(has_change);
+                        let after = extended.hits(has_change);
+                        assert_eq!(after.breakpoint, before.breakpoint);
+                        assert_eq!(after.run, before.run);
+                        assert_eq!(after.change, before.change);
+                        assert_eq!(after.fold, before.fold);
+                        assert_eq!(after.coverage, before.coverage);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

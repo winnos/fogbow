@@ -954,6 +954,7 @@ impl Foundation {
             .touched_paths()
             .map(Path::to_owned)
             .collect::<Vec<_>>();
+        self.sync_bookmarks(cx);
         let before = self.refactor_documents();
         let now = self.input_now();
         self.file_operation = true;
@@ -961,6 +962,11 @@ impl Foundation {
             .workspace_history
             .replay(&mut self.documents, direction, others, now);
         self.file_operation = false;
+        if result.is_ok() {
+            for (from, to) in self.workspace_history.replayed_renames(direction) {
+                self.move_bookmarks(&from, &to);
+            }
+        }
         self.refresh_refactor(&before, &paths, true, cx);
         let action = replay_action(direction);
         match result {

@@ -21,6 +21,8 @@ pub enum ToolWindowId {
     CallHierarchy,
     Git,
     Coverage,
+    Bookmarks,
+    Todo,
 }
 
 pub struct ToolWindowSpec {
@@ -136,6 +138,20 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Coverage",
         target: "dock-tab-coverage",
         empty: "Run tests with coverage to see results",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Bookmarks,
+        action: ActionId::Bookmarks,
+        title: "Bookmarks",
+        target: "dock-tab-bookmarks",
+        empty: "No bookmarks",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Todo,
+        action: ActionId::TodoWindow,
+        title: "TODO",
+        target: "dock-tab-todo",
+        empty: "No TODO items",
     },
 ];
 
@@ -254,6 +270,8 @@ pub struct DocksLayout {
     pub(super) sides: [SideLayout; 3],
     pub(super) placements: Vec<(ToolWindowId, Side)>,
     pub(super) maximized: bool,
+    pub(crate) view_mode: super::view_mode::ViewMode,
+    pub(crate) view_full_screen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -590,6 +608,8 @@ impl Docks {
                 })
                 .collect(),
             maximized: self.maximized,
+            view_mode: Default::default(),
+            view_full_screen: false,
         }
     }
 
@@ -709,7 +729,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 15);
+        assert_eq!(TOOL_WINDOWS.len(), 17);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

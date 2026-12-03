@@ -62,6 +62,82 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let view_review_scenes =
+        b"view-zen\nquick-switch-view-mode\nquick-switch-keymap\nperf-navigation-dropdown\n";
+    assert!(output.stdout.ends_with(view_review_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - view_review_scenes.len());
+    let quick_switch =
+        b"quick-switch\nquick-switch-theme\nquick-switch-look\nquick-switch-filter-telex\n";
+    assert!(output.stdout.ends_with(quick_switch));
+    output
+        .stdout
+        .truncate(output.stdout.len() - quick_switch.len());
+    let view_modes = b"view-distraction-free\nview-presentation\n";
+    assert!(output.stdout.ends_with(view_modes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - view_modes.len());
+    let code_vision_batch = b"code-vision-usages\ncode-vision-implementations\nsettings-code-vision\nperf-code-vision\n";
+    assert!(output.stdout.ends_with(code_vision_batch));
+    output
+        .stdout
+        .truncate(output.stdout.len() - code_vision_batch.len());
+    let code_vision_scenes = b"code-vision\ncode-vision-soft-wrap\n";
+    assert!(output.stdout.ends_with(code_vision_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - code_vision_scenes.len());
+    let scratches_tree = b"scratches-tree\n";
+    assert!(output.stdout.ends_with(scratches_tree));
+    output
+        .stdout
+        .truncate(output.stdout.len() - scratches_tree.len());
+    let scratch_scenes =
+        b"scratch-language-picker\nscratch-language-picker-telex\nscratch-editor\n";
+    assert!(output.stdout.ends_with(scratch_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - scratch_scenes.len());
+    let keyboard_scene = b"navigation-bar-focused\n";
+    assert!(output.stdout.ends_with(keyboard_scene));
+    output
+        .stdout
+        .truncate(output.stdout.len() - keyboard_scene.len());
+    let navigation_bar_scenes =
+        b"navigation-bar\nnavigation-bar-dropdown\nnavigation-bar-filter-telex\n";
+    assert!(output.stdout.ends_with(navigation_bar_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - navigation_bar_scenes.len());
+    let todo_settings_scenes = b"settings-todo\nsettings-todo-telex\nsettings-todo-invalid\n";
+    assert!(output.stdout.ends_with(todo_settings_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - todo_settings_scenes.len());
+    let todo_perf = b"perf-todo-tree\n";
+    assert!(output.stdout.ends_with(todo_perf));
+    output
+        .stdout
+        .truncate(output.stdout.len() - todo_perf.len());
+    let todo_scenes =
+        b"todo-window\ntodo-window-current-file\ntodo-window-empty\ntodo-window-power-save\n";
+    assert!(output.stdout.ends_with(todo_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - todo_scenes.len());
+    let bookmarks_window_scenes =
+        b"bookmarks-window\nbookmarks-window-empty\nbookmarks-description-telex\n";
+    assert!(output.stdout.ends_with(bookmarks_window_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - bookmarks_window_scenes.len());
+    let nav_workbench_scenes = b"bookmarks-gutter\nbookmarks-mnemonic-picker\nbookmarks-popup\n";
+    assert!(output.stdout.ends_with(nav_workbench_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - nav_workbench_scenes.len());
     let test_debug_scenes = concat!(
         "perf-inline-values\n",
         "perf-coverage\n",

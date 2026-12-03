@@ -53,6 +53,9 @@ impl Foundation {
     }
 
     pub(crate) fn toolbar(&self, a: &ThemeAdapter, window: &Window) -> AnyElement {
+        if self.view_mode.hides_chrome() {
+            return div().into_any_element();
+        }
         let s = &a.scales;
         let measure_style = |text: &str, style: &TypeStyle| -> f32 {
             window

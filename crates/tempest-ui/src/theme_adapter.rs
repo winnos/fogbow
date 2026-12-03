@@ -14,7 +14,7 @@ use gpui::{
     App, BoxShadow, Font, FontWeight, Global, Hsla, Pixels, SharedString, Size, WindowAppearance,
     font, point, px, rgba, size,
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::OnceCell};
 
 pub struct ThemeAdapter {
     pub theme: Theme,
@@ -24,6 +24,7 @@ pub struct ThemeAdapter {
     appearance_override: Option<String>,
     fallback_code_family: String,
     zoom_size: Option<u32>,
+    presentation: OnceCell<Box<Self>>,
 }
 impl Global for ThemeAdapter {}
 impl ThemeAdapter {
@@ -48,6 +49,7 @@ impl ThemeAdapter {
             appearance_override: None,
             fallback_code_family,
             zoom_size: None,
+            presentation: OnceCell::new(),
         }
     }
     pub fn ui_family(&self) -> SharedString {
@@ -61,6 +63,21 @@ impl ThemeAdapter {
         self.scales.typography.code_md.size = size;
         self.scales.typography.code_md.line =
             (size as f64 * self.settings.line_height).round() as f32;
+    }
+
+    pub(crate) fn for_view_mode(&self, mode: crate::state::view_mode::ViewMode) -> &Self {
+        if mode != crate::state::view_mode::ViewMode::Presentation {
+            return self;
+        }
+        // Share the existing editor zoom metrics while retaining the user's
+        // ordinary session zoom for other windows and for leaving Presentation.
+        self.presentation.get_or_init(|| {
+            let mut adapter = Self::with_settings(self.theme.appearance, &self.settings);
+            adapter.scales.font.code.family = self.scales.font.code.family.clone();
+            adapter.zoom_size = Some(self.scales.metric.presentation_font_size as u32);
+            adapter.apply_zoom();
+            Box::new(adapter)
+        })
     }
     pub fn font(&self, code: bool, style: &TypeStyle, italic: bool) -> Font {
         let mut result = font(if code {

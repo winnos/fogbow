@@ -7,7 +7,6 @@ use crate::{
     state::{
         actions::{ActionContext, ActionId},
         lsp::{Answer as LanguageAnswer, Command, Query},
-        popup::Files,
         requests::{Current, Slot, Ticket},
         search_everywhere::{
             ActionRows, Answer, FileRows, Model, Row, SourceState, TEXT_MIN_CHARS, TEXT_TAB_CAP,
@@ -127,7 +126,7 @@ impl Foundation {
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let (ranked, ids) = crate::state::popup::palette(&self.action_context(), max);
         let root = self.project_root.clone().unwrap_or_default();
-        let recent = Arc::new(Files::new(root.clone(), self.recent_file_paths(&root), max));
+        let recent = self.recent_files_index(root, max);
         self.begin_popup(true, window, cx);
         let popup = PopupSession::empty(max);
         let mut everywhere = Session {

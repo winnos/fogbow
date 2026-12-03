@@ -20,6 +20,8 @@ fn rows(section: &str) -> Vec<Vec<String>> {
 }
 
 fn cells(line: &str) -> Vec<String> {
+    // Double-backtick code spans pad a literal backtick with spaces.
+    let cell_text = |cell: &str| cell.trim().trim_matches('`').trim().to_owned();
     let mut cells = Vec::new();
     let mut cell = String::new();
     let mut chars = line.trim_matches('|').chars().peekable();
@@ -27,13 +29,13 @@ fn cells(line: &str) -> Vec<String> {
         match ch {
             '\\' if chars.peek() == Some(&'|') => cell.push(chars.next().unwrap()),
             '|' => {
-                cells.push(cell.trim().trim_matches('`').to_owned());
+                cells.push(cell_text(&cell));
                 cell.clear();
             }
             _ => cell.push(ch),
         }
     }
-    cells.push(cell.trim().trim_matches('`').to_owned());
+    cells.push(cell_text(&cell));
     cells
 }
 

@@ -158,6 +158,9 @@ impl Foundation {
             self.refactor_busy_notice(cx);
             return;
         }
+        if self.scratch_root_for(&source).is_some() {
+            return;
+        }
         let Some(root) = &self.project_root else {
             return;
         };

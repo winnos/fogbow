@@ -30,6 +30,25 @@ pub(crate) enum Owned {
     IntroduceField,
     ChangeSignature,
     ExtractComponent,
+    BookmarkMnemonic {
+        target: BookmarkMnemonicTarget,
+        grid: Box<crate::state::bookmark_picker::Grid>,
+    },
+    ShowBookmarks(Vec<tempest_bookmarks::Bookmark>),
+    BookmarkDescription(tempest_bookmarks::BookmarkId),
+    NavigationBar,
+    ScratchLanguage,
+    QuickSwitch(crate::state::quick_switch::Level),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BookmarkMnemonicTarget {
+    File(std::path::PathBuf),
+    Line {
+        document: DocumentId,
+        version: u64,
+        row: usize,
+    },
 }
 
 impl Foundation {
@@ -92,6 +111,15 @@ impl Foundation {
             if self.owned_popup() == Some(&Owned::ExtractComponent) {
                 self.sync_extract_component();
             }
+            if matches!(self.owned_popup(), Some(Owned::NavigationBar)) {
+                self.sync_navigation_filter();
+            }
+            if matches!(self.owned_popup(), Some(Owned::ScratchLanguage)) {
+                self.sync_owned_popup(cx);
+            }
+            if self.quick_switch_level().is_some() {
+                self.sync_quick_switch();
+            }
             return true;
         }
         match self.owned_popup() {
@@ -110,6 +138,18 @@ impl Foundation {
             Some(Owned::IntroduceField) => self.introduce_field_key(event, window, cx),
             Some(Owned::ChangeSignature) => self.change_signature_key(event, window, cx),
             Some(Owned::ExtractComponent) => self.extract_component_key(event, window, cx),
+            Some(Owned::BookmarkMnemonic { .. }) => {
+                self.bookmark_mnemonic_key(&event.keystroke, window, cx)
+            }
+            Some(Owned::ShowBookmarks(_)) => self.show_bookmarks_key(&event.keystroke, window, cx),
+            Some(Owned::BookmarkDescription(id)) => {
+                self.bookmark_description_key(*id, key, window, cx)
+            }
+            Some(Owned::NavigationBar) => self.navigation_bar_key(&event.keystroke, window, cx),
+            Some(Owned::ScratchLanguage) => self.picker_key(key, window, cx),
+            Some(Owned::QuickSwitch(level)) => {
+                self.quick_switch_key(*level, &event.keystroke, window, cx)
+            }
             None => false,
         }
     }
@@ -127,6 +167,9 @@ impl Foundation {
             Some(Owned::IntroduceField) => {}
             Some(Owned::ChangeSignature) => self.sync_change_signature(),
             Some(Owned::ExtractComponent) => self.sync_extract_component(),
+            Some(Owned::BookmarkMnemonic { .. } | Owned::ShowBookmarks(_)) => {}
+            Some(Owned::NavigationBar) => self.sync_navigation_filter(),
+            Some(Owned::QuickSwitch(_)) => self.sync_quick_switch(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -155,6 +198,21 @@ impl Foundation {
             Owned::IntroduceField => self.render_introduce_field(a, window, cx),
             Owned::ChangeSignature => self.render_change_signature(a, window, cx),
             Owned::ExtractComponent => self.render_extract_component(a, window, cx),
+            Owned::BookmarkMnemonic { grid, .. } => {
+                Some(self.render_bookmark_mnemonic(grid, a, window, cx))
+            }
+            Owned::ShowBookmarks(_) => Some(self.render_show_bookmarks(a, window, cx)),
+            Owned::BookmarkDescription(_) => Some(self.render_line_popup(
+                "bookmark-description",
+                "Edit Bookmark Description",
+                "Description",
+                a,
+                window,
+                cx,
+            )),
+            Owned::NavigationBar => Some(self.render_navigation_dropdown(a, window, cx)),
+            Owned::ScratchLanguage => self.render_picker_popup(a, window, cx),
+            Owned::QuickSwitch(level) => Some(self.render_quick_switch(*level, a, window, cx)),
         }
     }
 

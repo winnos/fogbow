@@ -44,6 +44,10 @@ pub fn start(
     if web_scene.is_some() && !scene.name.ends_with("-live") {
         view.update(cx, |view, _| view.prepare_web_scene_driver());
     }
+    let nav_workbench_scene = nav_workbench_kind(scene);
+    if !nav_workbench_code_vision(nav_workbench_scene) {
+        view.update(cx, |view, _| view.disable_code_vision_for_driver());
+    }
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -304,6 +308,7 @@ pub fn start(
         let mut analysis_ready_frame = None;
         let mut refactor_gen_ready_frame = None;
         let mut web_ready_frame = None;
+        let mut nav_workbench_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -379,6 +384,10 @@ pub fn start(
                     }
                     if web_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(scene.name.ends_with("-live"), cx);
+                        return false;
+                    }
+                    if nav_workbench_trusted(nav_workbench_scene) && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
                         return false;
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
@@ -921,7 +930,25 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
-            let arranged = arranged && web_ready;
+            let nav_workbench_ready = nav_workbench_scene.is_none_or(|kind| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                })).unwrap_or(false);
+                if !ready {
+                    nav_workbench_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *nav_workbench_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && web_ready && nav_workbench_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -1131,6 +1158,7 @@ fn arrange(
             Step::RefactorGen(_) => {}
             Step::Web(kind) => view.arrange_tree(tempest_ui::tree::TreeScene::Web(kind.file()), cx),
             Step::TestDebug(_) => {}
+            Step::NavWorkbench(_) => {}
         }
     }
 }
@@ -1541,6 +1569,56 @@ fn advance_web_scene(
     }
     view.arrange_web_scene(kind, window, cx);
     view.web_scene_ready(kind)
+}
+
+fn nav_workbench_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::NavWorkbenchScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::NavWorkbench(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn nav_workbench_trusted(kind: Option<tempest_ui::state::scenes::NavWorkbenchScene>) -> bool {
+    use tempest_ui::state::scenes::NavWorkbenchScene::*;
+
+    matches!(
+        kind,
+        Some(NavigationBar | NavigationBarDropdown | NavigationBarFilterTelex)
+            | Some(NavigationBarFocused)
+            | Some(ScratchEditor)
+            | Some(CodeVision | CodeVisionSoftWrap)
+            | Some(CodeVisionUsages | CodeVisionImplementations)
+    )
+}
+
+fn advance_nav_workbench_scene(
+    kind: tempest_ui::state::scenes::NavWorkbenchScene,
+    tree_required: bool,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if tree_required && !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if kind == tempest_ui::state::scenes::NavWorkbenchScene::ScratchesTree {
+        let ready = |view: &Foundation, cx: &gpui::App| {
+            view.nav_workbench_scene_ready(kind) && view.scratches_tree_painted(cx)
+        };
+        if !ready(view, cx) {
+            view.arrange_nav_workbench_scene(kind, window, cx);
+        }
+        return ready(view, cx);
+    }
+    if kind == tempest_ui::state::scenes::NavWorkbenchScene::CodeVisionImplementations {
+        // Opening the target list starts its filter caret after the asynchronous reply.
+        view.arrange_nav_workbench_scene(kind, window, cx);
+        return view.nav_workbench_scene_ready(kind);
+    }
+    if !view.nav_workbench_scene_ready(kind) {
+        view.arrange_nav_workbench_scene(kind, window, cx);
+    }
+    view.nav_workbench_scene_ready(kind)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
@@ -3474,6 +3552,546 @@ mod tests {
                 assert!(Instant::now() < deadline, "{name} did not reach readiness");
             }
         }
+    }
+
+    #[gpui::test]
+    fn bookmarks_gutter_scene_uses_the_project_tree_and_the_driver_hook(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let scene = find("bookmarks-gutter").unwrap();
+        let kind = NavWorkbenchScene::BookmarksGutter;
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+        assert!(scene.tree_required);
+        let support = tempfile::tempdir().unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        let window = open_chrome_test_window(
+            cx,
+            Some(&root),
+            support.path(),
+            tempest_ui::theme_adapter::capture_size(),
+        );
+        let owner = window.root(cx).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                if view.trust_dialog_visible() {
+                    view.answer_folder_trust(false, cx);
+                }
+                assert!(!advance_nav_workbench_scene(
+                    kind,
+                    scene.tree_required,
+                    view,
+                    window,
+                    cx
+                ));
+                assert!(view.open_document_ids().is_empty());
+                arrange(scene, false, view, window, cx);
+            });
+        });
+        for _ in 0..8 {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            if visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                })
+            }) {
+                return;
+            }
+        }
+        panic!("bookmarks gutter driver hook did not reach readiness");
+    }
+
+    #[gpui::test]
+    fn bookmark_popup_scenes_reach_readiness_with_the_project_tree(cx: &mut gpui::TestAppContext) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        for (name, kind) in [
+            (
+                "bookmarks-mnemonic-picker",
+                NavWorkbenchScene::BookmarksMnemonicPicker,
+            ),
+            ("bookmarks-popup", NavWorkbenchScene::BookmarksPopup),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert!(scene.tree_required);
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let owner = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let ready = (0..12).any(|_| {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    owner.update(cx, |view, cx| {
+                        advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                    })
+                })
+            });
+            assert!(ready, "{name} did not reach readiness");
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                visual.debug_bounds(name).is_some(),
+                "{name} was not painted"
+            );
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn bookmarks_window_scenes_paint_without_arranging_the_project_tree(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        for (name, kind, target) in [
+            (
+                "bookmarks-window",
+                NavWorkbenchScene::BookmarksWindow,
+                "bookmarks-window",
+            ),
+            (
+                "bookmarks-window-empty",
+                NavWorkbenchScene::BookmarksWindowEmpty,
+                "bookmarks-window-empty",
+            ),
+            (
+                "bookmarks-description-telex",
+                NavWorkbenchScene::BookmarksDescriptionTelex,
+                "bookmark-description-card",
+            ),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(scene.steps, &[Step::ShowShell, Step::NavWorkbench(kind)]);
+            assert!(!scene.tree_required);
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let owner = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let ready = (0..12).any(|_| {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    owner.update(cx, |view, cx| {
+                        advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                    })
+                })
+            });
+            assert!(ready, "{name} did not reach readiness");
+            assert!(
+                visual.debug_bounds(target).is_some(),
+                "{name} did not paint {target}"
+            );
+            if kind == NavWorkbenchScene::BookmarksWindow {
+                assert!(
+                    visual
+                        .debug_bounds("bookmarks-detail-Fixture notes")
+                        .is_some()
+                );
+            }
+            let dock = visual.debug_bounds("dock").unwrap();
+            let tab = visual.debug_bounds("dock-tab-bookmarks").unwrap();
+            assert!(dock.contains(&tab.center()));
+            assert!(visual.debug_bounds("project-region").is_some());
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn todo_window_scenes_use_the_project_tree_and_wait_for_the_index(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        for (name, kind, target) in [
+            ("todo-window", NavWorkbenchScene::TodoWindow, "todo-list"),
+            (
+                "todo-window-current-file",
+                NavWorkbenchScene::TodoCurrentFile,
+                "todo-list",
+            ),
+            (
+                "todo-window-empty",
+                NavWorkbenchScene::TodoEmpty,
+                "todo-empty",
+            ),
+            (
+                "todo-window-power-save",
+                NavWorkbenchScene::TodoPowerSave,
+                "todo-power-save",
+            ),
+        ] {
+            let scene = find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let owner = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    arrange(scene, false, view, window, cx);
+                    assert!(!view.nav_workbench_scene_ready(kind));
+                });
+            });
+            let ready = (0..16).any(|_| {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    owner.update(cx, |view, cx| {
+                        advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                    })
+                })
+            });
+            assert!(ready, "{name} did not reach readiness");
+            assert!(
+                visual.debug_bounds(target).is_some(),
+                "{name} did not paint {target}"
+            );
+            assert!(visual.debug_bounds("project-region").is_some());
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[gpui::test]
+    fn todo_settings_scenes_use_the_project_tree_and_paint_the_expected_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/ts-sample")
+            .canonicalize()
+            .unwrap();
+        for (name, kind, target) in [
+            (
+                "settings-todo",
+                NavWorkbenchScene::TodoSettings,
+                "settings-todo-case-0",
+            ),
+            (
+                "settings-todo-telex",
+                NavWorkbenchScene::TodoSettingsTelex,
+                "settings-todo-field",
+            ),
+            (
+                "settings-todo-invalid",
+                NavWorkbenchScene::TodoSettingsInvalid,
+                "settings-todo-error",
+            ),
+        ] {
+            let scene = find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+
+            let support = tempfile::tempdir().unwrap();
+            let window = open_chrome_test_window(
+                cx,
+                Some(&root),
+                support.path(),
+                tempest_ui::theme_adapter::capture_size(),
+            );
+            let owner = window.root(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let ready = (0..16).any(|_| {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    owner.update(cx, |view, cx| {
+                        advance_nav_workbench_scene(kind, scene.tree_required, view, window, cx)
+                    })
+                })
+            });
+            assert!(ready, "{name} did not reach readiness");
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("project-region").is_some());
+            assert!(visual.debug_bounds("settings-todo-page").is_some());
+            assert!(
+                visual.debug_bounds(target).is_some(),
+                "{name} did not paint {target}"
+            );
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+
+    #[test]
+    fn navigation_bar_scenes_use_the_project_tree_and_request_trust() {
+        use tempest_ui::state::scenes::{NavWorkbenchScene::*, find};
+
+        for (name, kind) in [
+            ("navigation-bar", NavigationBar),
+            ("navigation-bar-dropdown", NavigationBarDropdown),
+            ("navigation-bar-filter-telex", NavigationBarFilterTelex),
+            ("navigation-bar-focused", NavigationBarFocused),
+        ] {
+            let scene = find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+            assert!(nav_workbench_trusted(Some(kind)));
+        }
+        assert!(!nav_workbench_trusted(Some(TodoWindow)));
+        assert!(!nav_workbench_trusted(None));
+    }
+
+    #[test]
+    fn scratch_scenes_use_the_project_tree_and_trust_the_editor() {
+        use tempest_ui::state::scenes::{NavWorkbenchScene::*, find};
+
+        for (name, kind) in [
+            ("scratch-language-picker", ScratchLanguagePicker),
+            ("scratch-language-picker-telex", ScratchLanguagePickerTelex),
+            ("scratch-editor", ScratchEditor),
+        ] {
+            let scene = find(name).unwrap();
+            assert!(scene.tree_required);
+            assert_eq!(
+                scene.steps,
+                &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+            );
+            assert_eq!(nav_workbench_kind(scene), Some(kind));
+            assert_eq!(nav_workbench_trusted(Some(kind)), kind == ScratchEditor);
+        }
+    }
+
+    #[test]
+    fn scratches_tree_uses_the_project_tree_and_nav_workbench_driver() {
+        use tempest_ui::state::scenes::{NavWorkbenchScene::ScratchesTree, find};
+
+        let scene = find("scratches-tree").unwrap();
+        assert!(scene.tree_required);
+        assert!(!scene.tooltip_required);
+        assert_eq!(
+            scene.steps,
+            &[
+                Step::ShowShell,
+                Step::MainTree,
+                Step::NavWorkbench(ScratchesTree)
+            ]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(ScratchesTree));
+        assert!(!nav_workbench_trusted(Some(ScratchesTree)));
+    }
+}
+
+fn nav_workbench_code_vision(kind: Option<tempest_ui::state::scenes::NavWorkbenchScene>) -> bool {
+    use tempest_ui::state::scenes::NavWorkbenchScene::{CodeVision, CodeVisionSoftWrap};
+    use tempest_ui::state::scenes::NavWorkbenchScene::{
+        CodeVisionImplementations, CodeVisionUsages,
+    };
+    matches!(kind, Some(CodeVision | CodeVisionSoftWrap))
+        || matches!(kind, Some(CodeVisionUsages | CodeVisionImplementations))
+}
+
+#[test]
+fn nav_workbench_scenes_code_vision_uses_the_tree_and_trusted_server() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind) in [
+        ("code-vision", NavWorkbenchScene::CodeVision),
+        (
+            "code-vision-soft-wrap",
+            NavWorkbenchScene::CodeVisionSoftWrap,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(scene.tree_required);
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+        assert!(nav_workbench_code_vision(Some(kind)));
+        assert!(nav_workbench_trusted(Some(kind)));
+    }
+}
+
+#[test]
+fn code_vision_click_and_settings_scenes_use_the_project_tree() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind, trusted) in [
+        (
+            "code-vision-usages",
+            NavWorkbenchScene::CodeVisionUsages,
+            true,
+        ),
+        (
+            "code-vision-implementations",
+            NavWorkbenchScene::CodeVisionImplementations,
+            true,
+        ),
+        (
+            "settings-code-vision",
+            NavWorkbenchScene::CodeVisionSettings,
+            false,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(scene.tree_required);
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+        assert_eq!(nav_workbench_trusted(Some(kind)), trusted);
+    }
+}
+
+#[test]
+fn view_mode_scenes_use_the_nav_workbench_hook_with_docks_hidden() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind) in [
+        (
+            "view-distraction-free",
+            NavWorkbenchScene::ViewDistractionFree,
+        ),
+        ("view-presentation", NavWorkbenchScene::ViewPresentation),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::NavWorkbench(kind)]);
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+    }
+}
+
+#[test]
+fn quick_switch_scenes_use_the_project_tree_and_nav_workbench_hook() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind) in [
+        ("quick-switch", NavWorkbenchScene::QuickSwitch),
+        ("quick-switch-theme", NavWorkbenchScene::QuickSwitchTheme),
+        ("quick-switch-look", NavWorkbenchScene::QuickSwitchLook),
+        (
+            "quick-switch-filter-telex",
+            NavWorkbenchScene::QuickSwitchFilterTelex,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(scene.tree_required);
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+    }
+}
+
+#[test]
+fn additional_nav_workbench_scenes_are_registered() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind, tree_required) in [
+        ("view-zen", NavWorkbenchScene::ViewZen, false),
+        (
+            "quick-switch-view-mode",
+            NavWorkbenchScene::QuickSwitchViewMode,
+            true,
+        ),
+        (
+            "quick-switch-keymap",
+            NavWorkbenchScene::QuickSwitchKeymap,
+            true,
+        ),
+    ] {
+        let scene = find(name).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(scene.tree_required, tree_required);
+        assert_eq!(scene.steps.contains(&Step::MainTree), tree_required);
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
     }
 }
 

@@ -348,16 +348,27 @@ pub struct Files {
 }
 impl Files {
     pub fn new(root: PathBuf, paths: Vec<PathBuf>, max_visible: usize) -> Self {
-        let items = paths
+        Self::with_labels(root, paths, max_visible, |path| {
+            path.to_string_lossy().into_owned()
+        })
+    }
+
+    pub(crate) fn with_labels(
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        max_visible: usize,
+        label: impl Fn(&std::path::Path) -> String,
+    ) -> Self {
+        let items: Vec<_> = paths
             .iter()
             .map(|path| Item {
-                text: path.to_string_lossy().into_owned(),
+                text: label(path),
                 enabled: true,
             })
             .collect();
-        let candidates = paths
+        let candidates = items
             .iter()
-            .map(|path| PreparedCandidate::new(&path.to_string_lossy()))
+            .map(|item| PreparedCandidate::new(&item.text))
             .collect();
         Self {
             skipped: 0,

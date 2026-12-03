@@ -1,5 +1,8 @@
 //! Versioned per-project dock preferences and ordered publication.
-use super::dock::{DocksLayout, Side, TOOL_WINDOWS, ToolWindowId};
+use super::{
+    dock::{DocksLayout, Side, TOOL_WINDOWS, ToolWindowId},
+    view_mode::ViewMode,
+};
 use serde_json::{Map, Value, json};
 use std::{
     fs, io,
@@ -70,7 +73,14 @@ impl LayoutWriter {
     }
 
     fn restore(&mut self, file: &Value, layout: &mut DocksLayout) {
-        if let Some(moved) = file["moved"].as_object() {
+        let moved = file["moved"].as_object();
+        // Older layouts omitted Bookmarks when it was in its original left group.
+        if moved.is_none_or(|moved| !moved.contains_key(stable_id(ToolWindowId::Bookmarks))) {
+            layout
+                .placements
+                .push((ToolWindowId::Bookmarks, Side::Left));
+        }
+        if let Some(moved) = moved {
             for (id, target) in moved {
                 if let Some(id) = window_id(id) {
                     if let Some(side) = target
@@ -107,6 +117,11 @@ impl LayoutWriter {
             }
         }
         layout.maximized = file["docks"]["bottom"]["maximized"].as_bool() == Some(true);
+        let view = &file["view"];
+        let mode = view["mode"].as_str();
+        layout.view_mode = ViewMode::restore(mode);
+        layout.view_full_screen = mode == Some("full-screen")
+            || mode == Some("distraction-free") && view["fullScreen"].as_bool() == Some(true);
     }
 
     fn encode(&self, layout: &DocksLayout) -> Value {
@@ -124,14 +139,28 @@ impl LayoutWriter {
             docks.insert(side.name().into(), row);
         }
         let mut moved = self.unknown_moves.clone();
+        // Write the new default explicitly so it survives reopening a v1 layout.
+        moved.insert(
+            stable_id(ToolWindowId::Bookmarks).into(),
+            json!(super::dock::Docks::default_side(ToolWindowId::Bookmarks).name()),
+        );
         for &(id, side) in &layout.placements {
             moved.insert(stable_id(id).into(), json!(side.name()));
+        }
+        let mut view = json!({ "mode": layout.view_mode.persisted_name() });
+        if layout.view_full_screen {
+            match layout.view_mode {
+                ViewMode::Normal => view["mode"] = json!("full-screen"),
+                ViewMode::DistractionFree => view["fullScreen"] = json!(true),
+                ViewMode::Zen | ViewMode::Presentation => (),
+            }
         }
         json!({
             "version": VERSION,
             "root": self.root.to_string_lossy(),
             "docks": docks,
             "moved": moved,
+            "view": view,
         })
     }
 
@@ -195,7 +224,10 @@ mod tests {
         let contents: Value = serde_json::from_slice(&fs::read(&writer.path).unwrap()).unwrap();
         assert_eq!(contents["docks"]["left"]["active"], "npm-scripts");
         assert_eq!(contents["docks"]["bottom"]["maximized"], true);
-        assert_eq!(contents["moved"], json!({ "npm-scripts": "left" }));
+        assert_eq!(
+            contents["moved"],
+            json!({ "npm-scripts": "left", "bookmarks": "bottom" })
+        );
     }
 
     #[test]
@@ -237,7 +269,10 @@ mod tests {
         assert_eq!(restored.side_of(ToolWindowId::Run), Side::Right);
         assert_eq!(
             restored.layout(|_| true).placements,
-            [(ToolWindowId::Run, Side::Right)]
+            [
+                (ToolWindowId::Run, Side::Right),
+                (ToolWindowId::Bookmarks, Side::Left)
+            ]
         );
     }
 
@@ -275,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn only_user_moves_are_stored() {
+    fn user_moves_and_the_bookmarks_default_are_stored() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let (writer, _) = load(temp.path(), &root);
@@ -284,10 +319,13 @@ mod tests {
         dock.move_to(ToolWindowId::Run, Side::Right, &mut focus, |_| true);
         assert_eq!(
             writer.encode(&dock.layout(|_| true))["moved"],
-            json!({"run":"right"})
+            json!({"run":"right","bookmarks":"bottom"})
         );
         dock.move_to(ToolWindowId::Run, Side::Bottom, &mut focus, |_| true);
-        assert_eq!(writer.encode(&dock.layout(|_| true))["moved"], json!({}));
+        assert_eq!(
+            writer.encode(&dock.layout(|_| true))["moved"],
+            json!({"bookmarks":"bottom"})
+        );
     }
 
     #[test]

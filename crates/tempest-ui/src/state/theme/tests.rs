@@ -1120,7 +1120,7 @@ fn vcs_tokens_match_the_approved_delta() {
             [
                 "#719FDC", "#BB8CCF", "#79BA87", "#D5AF65", "#E97985", "#63B7B8", "#F2D04B",
                 "#A9DA8C", "#7CC3F7", "#C4A7FF", "#A7D7FF", "#97C7EF", "#87B7E0", "#77A6CF",
-                "#6894BA",
+                "#6894BA", "#354351", "#2D3946", "#26313D", "#202934", "#1C232C",
             ],
         ),
         (
@@ -1128,7 +1128,7 @@ fn vcs_tokens_match_the_approved_delta() {
             [
                 "#365FAB", "#754485", "#32633C", "#865F12", "#AC283D", "#1A7475", "#785107",
                 "#276B33", "#1D5FB0", "#6B3FD1", "#255681", "#355E86", "#406487", "#47688A",
-                "#4D6C8D",
+                "#4D6C8D", "#CBD7E2", "#D6DEE7", "#DEE4EB", "#E5EAF0", "#ECF0F4",
             ],
         ),
     ] {
@@ -1150,6 +1150,11 @@ fn vcs_tokens_match_the_approved_delta() {
                 color.annotate_age_3,
                 color.annotate_age_4,
                 color.annotate_age_5,
+                color.annotate_tint_1,
+                color.annotate_tint_2,
+                color.annotate_tint_3,
+                color.annotate_tint_4,
+                color.annotate_tint_5,
             ],
             expected.map(|value| Color::parse(value).unwrap()),
         );

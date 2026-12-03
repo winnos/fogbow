@@ -211,6 +211,9 @@ pub struct ActionContext {
     pub emmet_document: bool,
     pub run_can_debug_url: bool,
     pub tests_can_rerun_with_coverage: bool,
+    pub bookmark_target: bool,
+    pub bookmarks_available: bool,
+    pub bookmark_file_target: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -858,4 +861,12 @@ fn expand_emmet(c: &ActionContext) -> bool {
 
 fn run_debug_url(c: &ActionContext) -> bool {
     run_url(c) && c.run_can_debug_url
+}
+
+fn bookmark_target(c: &ActionContext) -> bool {
+    c.bookmark_target && c.editor_region && !c.dock_focused && !c.symbol_rename_active
+}
+
+fn bookmarks_available(c: &ActionContext) -> bool {
+    c.bookmarks_available && !c.terminal_focused && !c.symbol_rename_active && !c.text_field_target
 }

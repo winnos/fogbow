@@ -97,6 +97,7 @@ pub const MENUS: &[Menu] = &[
         title: "File",
         rows: &[
             A(NewFile),
+            A(NewScratchFile),
             A(OpenFolder),
             Submenu {
                 title: Heading::Action(OpenRecent),
@@ -168,6 +169,8 @@ pub const MENUS: &[Menu] = &[
                     A(Services),
                     A(FindToolWindow),
                     A(CallHierarchyWindow),
+                    A(Bookmarks),
+                    A(TodoWindow),
                 ],
             },
             S,
@@ -176,6 +179,11 @@ pub const MENUS: &[Menu] = &[
             A(ZoomOut),
             A(ActualSize),
             A(ToggleSoftWrap),
+            A(ToggleNavigationBar),
+            A(ToggleDistractionFree),
+            A(ToggleZen),
+            A(TogglePresentation),
+            A(QuickSwitch),
             S,
             System(SystemItem::FullScreen),
         ],
@@ -269,11 +277,17 @@ mod tests {
             ]
         );
         assert!(matches!(
-            MENUS[1].rows[2],
-            Submenu {
-                title: Heading::Action(OpenRecent),
-                ..
-            }
+            MENUS[1].rows[..5],
+            [
+                A(NewFile),
+                A(NewScratchFile),
+                A(OpenFolder),
+                Submenu {
+                    title: Heading::Action(OpenRecent),
+                    ..
+                },
+                S,
+            ]
         ));
         assert!(matches!(MENUS[2].rows[6], A(PasteFromHistory)));
         assert!(matches!(MENUS[2].rows[7], A(PasteSimple)));
@@ -293,7 +307,6 @@ mod tests {
             }
         ));
         assert!(matches!(MENUS[0].rows[1], S));
-        assert!(matches!(MENUS[1].rows[3], S));
         assert!(matches!(MENUS[4].rows[2], S));
         for item in [
             SystemItem::AutoFill,
@@ -326,6 +339,7 @@ mod tests {
                 Settings,
                 Quit,
                 NewFile,
+                NewScratchFile,
                 OpenFolder,
                 Save,
                 SaveAll,
@@ -366,11 +380,18 @@ mod tests {
                 Services,
                 FindToolWindow,
                 CallHierarchyWindow,
+                Bookmarks,
+                TodoWindow,
                 CommandPalette,
                 ZoomIn,
                 ZoomOut,
                 ActualSize,
                 ToggleSoftWrap,
+                ToggleNavigationBar,
+                ToggleDistractionFree,
+                ToggleZen,
+                TogglePresentation,
+                QuickSwitch,
                 Back,
                 Forward,
                 GoToDefinition,
@@ -428,6 +449,7 @@ mod tests {
             });
         }
         assert_eq!(NewFile.spec().shortcut.unwrap().text(), "⌘N");
+        assert_eq!(NewScratchFile.spec().shortcut.unwrap().text(), "⇧⌘N");
         assert_eq!(Terminal.spec().shortcut.unwrap().text(), "⌥F12");
         assert!(!Heading::Action(Find).enabled(&ActionContext::default()));
         assert!(Heading::Action(OpenRecent).enabled(&ActionContext::default()));

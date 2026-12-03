@@ -95,6 +95,9 @@ use their defaults. For example:
 | `emmet.enabled` | `true` | Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less. |
 | `emmet.jsx` | `true` | Expand Emmet abbreviations with Tab in JSX and TSX. |
 | `debugger.inlineValues` | `true` | Show variable values at the ends of lines while paused in the debugger. |
+| `todo.patterns` | `[]` | Array of additional comment regexes. Each entry has a nonempty `pattern` string and a `caseSensitive` boolean. |
+| `navigationBar.enabled` | `false` | Boolean. Show project, folders, file and symbols above the editor area. **View → Navigation Bar** updates this setting. |
+| `editor.codeVision.enabled` | `true` | Show usage and implementation counts above JavaScript and TypeScript declarations. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -557,6 +560,29 @@ expanded when recent projects are available.
 | `DebugInBrowser` | Debug in Browser | Unbound | Built |
 | `RunTestsWithCoverage` | Run Tests with Coverage | Unbound | Built |
 | `Coverage` | Coverage | Unbound | Built |
+| `ToggleBookmark` | Toggle Bookmark | `f3` | Built |
+| `ToggleBookmarkWithMnemonic` | Toggle Bookmark with Mnemonic | `alt-f3` | Built |
+| `ShowBookmarks` | Show Bookmarks | `cmd-f3` | Built |
+| `JumpToBookmark0` | Jump to Bookmark 0 | `ctrl-0` | Built |
+| `JumpToBookmark1` | Jump to Bookmark 1 | `ctrl-1` | Built |
+| `JumpToBookmark2` | Jump to Bookmark 2 | `ctrl-2` | Built |
+| `JumpToBookmark3` | Jump to Bookmark 3 | `ctrl-3` | Built |
+| `JumpToBookmark4` | Jump to Bookmark 4 | `ctrl-4` | Built |
+| `JumpToBookmark5` | Jump to Bookmark 5 | `ctrl-5` | Built |
+| `JumpToBookmark6` | Jump to Bookmark 6 | `ctrl-6` | Built |
+| `JumpToBookmark7` | Jump to Bookmark 7 | `ctrl-7` | Built |
+| `JumpToBookmark8` | Jump to Bookmark 8 | `ctrl-8` | Built |
+| `JumpToBookmark9` | Jump to Bookmark 9 | `ctrl-9` | Built |
+| `Bookmarks` | Bookmarks | `cmd-2` | Built |
+| `TodoWindow` | TODO | Unbound | Built |
+| `ToggleNavigationBar` | Navigation Bar | Unbound | Built |
+| `JumpToNavigationBar` | Jump to Navigation Bar | `alt-home` | Built |
+| `NewScratchFile` | New Scratch File… | `shift-cmd-n` | Built |
+| `ToggleFullScreen` | Full Screen | Unbound | Built |
+| `ToggleDistractionFree` | Distraction-Free Mode | Unbound | Built |
+| `ToggleZen` | Zen Mode | Unbound | Built |
+| `TogglePresentation` | Presentation Mode | Unbound | Built |
+| `QuickSwitch` | Quick Switch… | `` ctrl-` `` | Built |
 
 <!-- /actions -->
 
@@ -1014,3 +1040,127 @@ is missing. See [CSS and HTML language servers](language-features.md#css-and-htm
 Use **Settings → Debugger → Inline values** to show or hide variable values
 while paused. The control saves `debugger.inlineValues`, which defaults to
 `true`. See [Inline values](debugger.md#inline-values).
+
+### Code Vision
+
+The **Code Vision** page at the end of the Settings list controls usage and
+implementation counts above TypeScript and JavaScript declarations. Its checkbox
+saves `editor.codeVision.enabled` and updates open editors immediately.
+
+## Bookmark bindings
+
+Press F3 to toggle a bookmark on the caret line. Press ⌥F3 and choose 0–9 or
+A–Z to give the line a mnemonic. Choosing its current mnemonic removes the
+bookmark. Choosing a mnemonic used on another bookmark moves the shortcut to the
+current line and leaves the other bookmark in place.
+
+Press ⌃0–⌃9 to jump to a digit bookmark. For a letter, press ⌘F3 and then
+the letter. Tempest already uses ⌃G, ⌃R, ⌃T and ⌃V for other actions.
+Show Bookmarks (⌘F3) also supports arrow keys and Enter for any bookmark.
+
+macOS can claim ⌃digit for **Switch to Desktop N**. To use that digit in
+Tempest, change the shortcut in **System Settings → Keyboard → Keyboard
+Shortcuts → Mission Control** or rebind the corresponding bookmark action in
+`keymap.json`.
+
+### Bookmarks tool window
+
+Press ⌘2 to open or focus Bookmarks. In the panel, Enter opens the selected
+bookmark, Delete removes it, and F2 or ⇧F6 edits the description. Escape
+returns focus to the editor. In the Project tree, F3 toggles a file bookmark.
+
+## TODO patterns
+
+Open **Code Style…** from the Command Palette to reach the Settings dialog,
+then select **TODO**. Enter a regular expression and click **Add Pattern**
+or press Enter. New patterns ignore case by default. Use
+**Case sensitive** to change a pattern or **Remove** to delete it. The built-in
+case-insensitive TODO and FIXME patterns always match whole words.
+
+To add the same pattern in `settings.json`, enter
+`"todo.patterns": [{"pattern": "\\bNOTE\\b", "caseSensitive": false}]`.
+An invalid expression shows an error and leaves the saved settings intact.
+The TODO window rescans after a pattern change. Power Save Mode queues the
+rescan until analysis resumes.
+
+## Navigation Bar
+
+Choose **View → Navigation Bar** to keep the bar visible. Press ⌥Home to focus
+the current file crumb. On a Mac laptop, press fn⌥←. When the bar is off, the
+shortcut shows it temporarily and hides it after you choose a file or symbol or
+press Escape.
+
+Use ← and → to move between crumbs, then press ↓ or Enter to open a dropdown.
+Type to filter, use ↑ and ↓ to select an entry, and press Enter to open it. Use → to
+enter a folder and ← to return to its parent listing when the filter is empty.
+With a filter, ← moves the caret. Escape returns focus to the editor.
+
+⌘↑ moves to the start of the document by default. To use the JetBrains macOS
+shortcut for the Navigation Bar, add this entry to the `keymap.json` array.
+
+```json
+{"key":"cmd-up","action":"JumpToNavigationBar"}
+```
+
+## Scratch files
+
+With a project open, press ⇧⌘N or choose **File → New Scratch File…**. Type to
+filter the installed languages or choose **Plain Text**. Press Enter or click
+to create and open the file.
+
+Tempest saves scratch files in `~/Library/Application Support/Tempest/scratches/`.
+It uses the first available name for the chosen extension, such as `scratch.ts`,
+`scratch_1.ts`, or `scratch_2.ts`. Pickers and project diagnostics display paths
+such as `Scratches/scratch.ts`.
+
+In a trusted project, TypeScript and JavaScript scratch files use the existing
+project server for completion and diagnostics. Imports from the project's
+packages do not resolve from the scratch directory. Scratch saves are outside
+the project's Local History.
+
+## View modes
+
+Choose **View → Enter Full Screen** or press ⌃⌘F for native macOS full screen.
+View also offers **Distraction-Free Mode**, **Zen Mode**, and **Presentation
+Mode**. Choose the checked mode again to exit it.
+
+Distraction-Free Mode hides the toolbar, Navigation Bar, tool window stripes,
+tool windows, status bar, tabs, and breadcrumbs. It centers the editor at up
+to 960 points wide. A tool window shortcut such as ⌘1 can still show its side.
+
+Zen adds native full screen. Presentation fixes the editor font at 24 points
+and restores the prior session zoom on exit. Leaving native full screen also
+exits Zen or Presentation.
+
+Full Screen, Distraction-Free and Zen reopen with the project. Presentation
+lasts for the current window session and reopens in Normal mode.
+
+The same file that stores the dock layout (`layout/v1`) records the window's
+view mode in `view.mode`. Supported values are `normal`, `full-screen`,
+`distraction-free`, and `zen`. Distraction-Free also remembers native full screen
+in `view.fullScreen`. Missing and unknown values open in Normal mode.
+
+## Quick Switch
+
+Press Control-backtick or choose **View → Quick Switch…**. Use a row's number
+with an empty filter, or type to filter and use the arrow keys and Enter.
+Numbers stay with their options while filtering. Escape goes back one level,
+then closes the popup. The filter accepts Gõ Nhanh/Telex input.
+
+- **Theme** selects System, Squall Light, or Squall Dark and saves the choice in `theme`.
+- **View Mode** toggles Full Screen, Distraction-Free Mode, Zen Mode, or Presentation Mode.
+- **Keymap** shows the bundled Default (macOS) keymap and opens `keymap.json` for edits.
+- **Look** toggles `navigationBar.enabled`, `editor.breadcrumbs.enabled`,
+  `editor.codeVision.enabled`, `editor.stickyLines.enabled`, and `editor.indentGuides`.
+
+## Comments in TODO patterns
+
+Adding or removing a pattern or changing its case sensitivity on the **TODO**
+Settings page rewrites the whole `todo.patterns` array. This removes comments
+inside the array. Place comments above the `todo.patterns` setting to keep
+them when editing patterns in Settings.
+
+## Settings dialog size
+
+The Settings dialog scales with the window, and the page scrolls when its
+content exceeds the available space.

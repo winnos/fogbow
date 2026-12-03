@@ -133,7 +133,7 @@ pub(crate) fn register(
 }
 
 impl Foundation {
-    fn selected_tree_file(&self, cx: &App) -> Option<PathBuf> {
+    pub(crate) fn selected_tree_file(&self, cx: &App) -> Option<PathBuf> {
         let path = self.selected_move_source(cx)?;
         let tree = self.project.as_ref()?.read(cx);
         let row = tree.state.row_for_key(tree.state.selected()?)?;

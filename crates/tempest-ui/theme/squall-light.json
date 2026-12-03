@@ -148,13 +148,22 @@
     "editor.swatch.checker-light": "#F3F5FA",
     "editor.swatch.checker-dark": "#AEB7C7",
     "color-picker.light": "#FFFFFF",
-    "color-picker.dark": "#000000"
-    ,
+    "color-picker.dark": "#000000",
     "debug.inline-value": "#566074",
     "debug.inline-value-changed": "#785400",
     "coverage.covered": "#218345",
     "coverage.partial": "#996800",
-    "coverage.uncovered": "#BC404C"
+    "coverage.uncovered": "#BC404C",
+    "annotate.tint-1": "#CBD7E2",
+    "annotate.tint-2": "#D6DEE7",
+    "annotate.tint-3": "#DEE4EB",
+    "annotate.tint-4": "#E5EAF0",
+    "annotate.tint-5": "#ECF0F4",
+    "bookmark.icon": "#8A6300",
+    "bookmark.badge.background": "#8A6300",
+    "bookmark.badge.text": "#FFFFFF"
+    ,
+    "todo.marker": "#805300"
   },
   "syntax": {
     "keyword": {

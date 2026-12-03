@@ -22,6 +22,7 @@ pub(crate) enum SettingWrite {
     StylelintEnabled,
     Emmet,
     InlineValues,
+    Setting(&'static str),
 }
 
 impl Foundation {
@@ -113,22 +114,24 @@ impl Foundation {
                     "Save settings.json first",
                     match change {
                         SettingWrite::TypeScriptVersion =>
-                            "Finish saving the settings tab before choosing a TypeScript version.",
+                            "Finish saving the settings tab before choosing a TypeScript version.".into(),
                         SettingWrite::ServerMemory =>
-                            "Finish saving the settings tab before changing the TypeScript memory limit.",
+                            "Finish saving the settings tab before changing the TypeScript memory limit.".into(),
                         SettingWrite::InlineAuthor =>
-                            "Finish saving the settings tab before changing the inline author hint.",
+                            "Finish saving the settings tab before changing the inline author hint.".into(),
                         SettingWrite::Postfix =>
-                            "Finish saving the settings tab before changing postfix templates.",
+                            "Finish saving the settings tab before changing postfix templates.".into(),
                         SettingWrite::TailwindUnknownClass =>
-                            "Finish saving the settings tab before changing Tailwind hints.",
+                            "Finish saving the settings tab before changing Tailwind hints.".into(),
                         SettingWrite::StylelintEnabled =>
-                            "Finish saving the settings tab before changing Stylelint.",
+                            "Finish saving the settings tab before changing Stylelint.".into(),
                         SettingWrite::Emmet =>
-                            "Finish saving the settings tab before changing Emmet.",
+                            "Finish saving the settings tab before changing Emmet.".into(),
                         SettingWrite::InlineValues =>
-                            "Finish saving the settings tab before changing inline values.",
-                    }.into(),
+                            "Finish saving the settings tab before changing inline values.".into(),
+                        SettingWrite::Setting(name) =>
+                            format!("Finish saving the settings tab before changing {name}."),
+                    },
                 ));
             }
         }
@@ -162,37 +165,42 @@ impl Foundation {
                     SettingWrite::TypeScriptVersion => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Choose the TypeScript version again to use the current settings."
+                            .to_owned()
                     }
                     SettingWrite::ServerMemory => {
-                        "Try the restart again to use the current settings."
+                        "Try the restart again to use the current settings.".to_owned()
                     }
                     SettingWrite::InlineAuthor => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Change the inline author hint again to use the current settings."
+                            .to_owned()
                     }
                     SettingWrite::Postfix => {
                         self.apply_settings(read_settings(&directory), cx);
-                        "Toggle the template again to use the current settings."
+                        "Toggle the template again to use the current settings.".to_owned()
                     }
                     SettingWrite::TailwindUnknownClass => {
                         self.apply_settings(read_settings(&directory), cx);
-                        "Toggle Tailwind hints again to use the current settings."
+                        "Toggle Tailwind hints again to use the current settings.".to_owned()
                     }
                     SettingWrite::StylelintEnabled => {
                         self.apply_settings(read_settings(&directory), cx);
-                        "Toggle Stylelint again to use the current settings."
+                        "Toggle Stylelint again to use the current settings.".to_owned()
                     }
                     SettingWrite::Emmet => {
                         self.apply_settings(read_settings(&directory), cx);
-                        "Toggle Emmet again to use the current settings."
+                        "Toggle Emmet again to use the current settings.".to_owned()
                     }
                     SettingWrite::InlineValues => {
                         self.apply_settings(read_settings(&directory), cx);
                         self.sync_debug_inline_values();
-                        "Toggle inline values again to use the current settings."
+                        "Toggle inline values again to use the current settings.".to_owned()
                     }
-                }
-                .to_owned();
+                    SettingWrite::Setting(name) => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        format!("Change {name} again to use the current settings.")
+                    }
+                };
                 if latest_destination == destination
                     && let Some(id) = tab
                     && let Err(error) = self.reload_picker_settings_tab(id, &destination, cx)
@@ -226,6 +234,7 @@ impl Foundation {
         )
         .map_err(|error| error.to_string())?;
         self.documents.complete_reload(id, version, opened)?;
+        self.reconcile_document_bookmarks(id);
         self.request_syntax(id, Vec::new(), cx);
         self.reset_caret(cx);
         Ok(())

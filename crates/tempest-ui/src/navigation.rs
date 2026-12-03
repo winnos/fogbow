@@ -255,8 +255,19 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.break_edit_run();
+        self.go_to_locations_at(kind, None, cx)
+    }
+
+    pub(crate) fn go_to_locations_at(
+        &mut self,
+        kind: tempest_lsp::locations::Kind,
+        declaration: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.sync_language_server(cx);
-        let connection = self.lsp_status.connection.as_ref().unwrap();
+        let Some(connection) = self.lsp_status.connection.as_ref() else {
+            return false;
+        };
         let Some(request) = self
             .navigation
             .request(&self.documents, connection.generation)
@@ -264,6 +275,14 @@ impl Foundation {
             return false;
         };
         let doc = self.documents.active().unwrap();
+        let origin = declaration.map(|(byte, start)| {
+            (
+                doc.key().unwrap().clone(),
+                doc.buffer.as_ref().unwrap().clone(),
+                byte,
+                start,
+            )
+        });
         let (reply, incoming) = tokio::sync::oneshot::channel();
         self.lsp_session.as_ref().unwrap().send(Command::Request {
             key: Some(doc.key().unwrap().clone()),
@@ -271,7 +290,7 @@ impl Foundation {
             generation: request.generation,
             query: crate::state::lsp::Query::Locations {
                 kind,
-                byte: doc.selections.selections[0].head,
+                byte: declaration.map_or(doc.selections.selections[0].head, |(byte, _)| byte),
             },
             reply,
         });
@@ -297,7 +316,16 @@ impl Foundation {
             }
             let target = match outcome {
                 Some(Ok(Ok(crate::state::lsp::Answer::Locations(targets)))) => {
-                    let targets = crate::state::symbols::distinct_targets(targets);
+                    let mut targets = crate::state::symbols::distinct_targets(targets);
+                    if let Some((key, buffer, byte, start)) = origin {
+                        targets.retain(|target| {
+                            if target.key != key {
+                                return true;
+                            }
+                            let target = target.encoding.byte(&buffer, target.position);
+                            target != byte && target != start
+                        });
+                    }
                     if targets.len() > 1 {
                         let request = request.clone();
                         let _ = this.update(cx, |this, cx| {
@@ -305,8 +333,9 @@ impl Foundation {
                                 targets,
                                 request,
                                 &this.documents,
-                                this.project_root
+                                this.canonical_file_operation_root
                                     .as_deref()
+                                    .or(this.project_root.as_deref())
                                     .unwrap_or(std::path::Path::new("")),
                             );
                             let owner = cx.entity().downgrade();
@@ -439,8 +468,15 @@ impl Foundation {
         match opened {
             Some((opened, config)) => {
                 let opened_key = opened.disk.key().clone();
+                let already_open = self.documents.tabs.iter().any(|doc| {
+                    doc.buffer.is_some()
+                        && (doc.matches_file_path(key.path()) || doc.key() == Some(&opened_key))
+                });
                 let id = self.documents.activate_navigation(key, Some(opened));
                 self.documents.configure_open(&opened_key, config);
+                if !already_open && let Some(id) = id {
+                    self.reconcile_document_bookmarks(id);
+                }
                 id
             }
             None => self.documents.activate_navigation(key, None),

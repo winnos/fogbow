@@ -42,6 +42,8 @@ pub enum Passive {
     GitBlame,
     TailwindUnknownClass,
     StylelintLint,
+    TodoIndex,
+    CodeVision,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +184,8 @@ pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {
         Passive::GitBlame => !power_save,
         Passive::TailwindUnknownClass => effective == Level::All && !power_save,
         Passive::StylelintLint => effective == Level::All && !power_save,
+        Passive::TodoIndex => !power_save,
+        Passive::CodeVision => effective == Level::All,
     }
 }
 
@@ -256,6 +260,7 @@ mod tests {
                 [true, false, false, false, false, false],
             ),
             (StylelintLint, [true, false, false, false, false, false]),
+            (CodeVision, [true, false, false, true, false, false]),
         ];
         for (producer, expected) in table {
             for ((level, power_save), allowed) in states.into_iter().zip(expected) {

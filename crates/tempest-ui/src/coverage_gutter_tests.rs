@@ -96,7 +96,7 @@ fn add_coverage(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
 
 #[gpui::test]
 fn covered_partial_and_uncovered_lines_paint_their_bars(cx: &mut TestAppContext) {
-    let (_fixture, owner, mut visual) = git_gutter_tests::setup(cx, SOURCE, SOURCE);
+    let (fixture, owner, mut visual) = git_gutter_tests::setup(cx, SOURCE, SOURCE);
     add_coverage(&owner, &mut visual);
     let painted = paint(&mut visual);
     visual.update(|_, cx| {
@@ -121,6 +121,27 @@ fn covered_partial_and_uncovered_lines_paint_their_bars(cx: &mut TestAppContext)
                     color(a.theme.color.coverage_uncovered)
                 ),
             ]
+        );
+    });
+    owner.update(&mut visual, |view, cx| {
+        view.config_directory = Some(fixture.support.clone());
+        view.open_bookmarks(&fixture.root);
+        let id = view.documents.active().unwrap().id;
+        view.update_line_bookmark(id, 0, None, cx);
+    });
+    visual.run_until_parked();
+    let with_bookmark = paint(&mut visual);
+    visual.update(|_, cx| {
+        let width = length(
+            cx.global::<ThemeAdapter>()
+                .scales
+                .metric
+                .gutter_bookmark_lane,
+        );
+        assert_eq!(with_bookmark.marks, painted.marks);
+        assert_eq!(
+            with_bookmark.text_left.unwrap(),
+            painted.text_left.unwrap() + width,
         );
     });
 }

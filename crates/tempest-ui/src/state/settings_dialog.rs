@@ -12,6 +12,8 @@ pub enum Page {
     PostfixTemplates,
     WebLanguages,
     Debugger,
+    Todo,
+    CodeVision,
 }
 
 #[derive(Clone, Copy)]
@@ -21,6 +23,39 @@ pub(crate) enum Group {
     VersionControl,
     Completion,
     Debugger,
+    Todo,
+    CodeVision,
+}
+
+pub struct Sizing {
+    pub min_width: f32,
+    pub max_width: f32,
+    pub width_ratio: f32,
+    pub min_height: f32,
+    pub max_height: f32,
+    pub height_ratio: f32,
+}
+
+pub fn size(viewport: (f32, f32), sizing: Sizing, margin: f32) -> (f32, f32) {
+    let axis = |extent: f32, ratio: f32, min, max| {
+        (extent * ratio)
+            .clamp(min, max)
+            .min((extent - 2. * margin).max(0.))
+    };
+    (
+        axis(
+            viewport.0,
+            sizing.width_ratio,
+            sizing.min_width,
+            sizing.max_width,
+        ),
+        axis(
+            viewport.1,
+            sizing.height_ratio,
+            sizing.min_height,
+            sizing.max_height,
+        ),
+    )
 }
 
 pub struct SettingsDialog {
@@ -40,6 +75,12 @@ pub struct SettingsDialog {
     pub(crate) tailwind_error: Option<String>,
     debugger_expanded: bool,
     pub(crate) inline_values_error: Option<String>,
+    todo_expanded: bool,
+    pub(crate) todo_input: LineInput,
+    pub(crate) todo_scroll: Cell<f32>,
+    pub(crate) todo_error: Option<String>,
+    code_vision_expanded: bool,
+    pub(crate) code_vision_error: Option<String>,
 }
 
 impl SettingsDialog {
@@ -71,6 +112,12 @@ impl SettingsDialog {
             tailwind_error: None,
             debugger_expanded: true,
             inline_values_error: None,
+            todo_expanded: true,
+            todo_input: LineInput::default(),
+            todo_scroll: Cell::default(),
+            todo_error: None,
+            code_vision_expanded: true,
+            code_vision_error: None,
         }
     }
 
@@ -105,6 +152,8 @@ impl SettingsDialog {
             Group::VersionControl => self.version_control_expanded,
             Group::Completion => self.completion_expanded,
             Group::Debugger => self.debugger_expanded,
+            Group::Todo => self.todo_expanded,
+            Group::CodeVision => self.code_vision_expanded,
         }
     }
 
@@ -115,6 +164,8 @@ impl SettingsDialog {
             Group::VersionControl => &mut self.version_control_expanded,
             Group::Completion => &mut self.completion_expanded,
             Group::Debugger => &mut self.debugger_expanded,
+            Group::Todo => &mut self.todo_expanded,
+            Group::CodeVision => &mut self.code_vision_expanded,
         };
         *expanded = !*expanded;
     }
@@ -123,6 +174,32 @@ impl SettingsDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_scales_between_the_token_limits_and_fits_the_viewport() {
+        for (viewport, expected) in [
+            ((1440., 872.), (1036.8, 680.16)),
+            ((1000., 600.), (720., 480.)),
+            ((640., 400.), (608., 368.)),
+            ((1920., 1080.), (1080., 780.)),
+            ((20., 20.), (0., 0.)),
+        ] {
+            let sizing = Sizing {
+                min_width: 720.,
+                max_width: 1080.,
+                width_ratio: 0.72,
+                min_height: 480.,
+                max_height: 780.,
+                height_ratio: 0.78,
+            };
+            let (width, height) = size(viewport, sizing, 16.);
+            assert!((width - expected.0).abs() < 0.001, "{viewport:?}: {width}");
+            assert!(
+                (height - expected.1).abs() < 0.001,
+                "{viewport:?}: {height}"
+            );
+        }
+    }
 
     #[test]
     fn only_digits_up_to_the_range_parse() {

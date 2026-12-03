@@ -584,3 +584,41 @@ mod coverage_window;
 mod coverage_window_tests;
 
 pub mod test_debug_scenes;
+
+mod bookmarks;
+#[cfg(test)]
+mod bookmarks_tests;
+
+mod nav_workbench_scenes;
+
+mod bookmark_popups;
+#[cfg(test)]
+mod bookmark_popups_tests;
+
+mod bookmarks_window;
+#[cfg(test)]
+mod bookmarks_window_tests;
+
+mod todo_window;
+#[cfg(test)]
+mod todo_window_tests;
+
+mod navigation_bar;
+#[cfg(test)]
+mod navigation_bar_tests;
+
+mod scratch;
+#[cfg(test)]
+mod scratch_tests;
+
+mod code_vision;
+#[cfg(test)]
+mod code_vision_tests;
+
+mod view_mode;
+#[cfg(test)]
+mod view_mode_tests;
+
+mod quick_switch;
+#[cfg(test)]
+mod quick_switch_tests;

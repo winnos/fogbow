@@ -69,8 +69,15 @@ pub fn encode(key: &str, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
         _ if mods.control => {
             let control = match key {
                 "space" | "@" | "2" => 0,
+                "`" => 0,
+                "3" => 0x1b,
+                "4" => 0x1c,
+                "5" => 0x1d,
+                "6" => 0x1e,
+                "7" => 0x1f,
                 "?" | "8" => 0x7f,
                 _ => match key.as_bytes() {
+                    [digit @ (b'0' | b'1' | b'9')] => *digit,
                     [byte @ (b'a'..=b'z' | b'A'..=b'Z' | b'['..=b'_' | b'{'..=b'}')] => byte & 0x1f,
                     _ => return None,
                 },
@@ -137,6 +144,17 @@ mod tests {
         assert_eq!(encode("[", alt_control, false).unwrap(), b"\x1b\x1b");
         assert_eq!(encode("]", alt_control, false).unwrap(), b"\x1b\x1d");
         assert_eq!(encode("i", alt_control, false).unwrap(), b"\x1b\x09");
+    }
+
+    #[test]
+    fn bookmark_control_digits_keep_legacy_terminal_bytes() {
+        let mods = Mods {
+            control: true,
+            ..Mods::default()
+        };
+        for (digit, byte) in ('0'..='9').zip(*b"01\0\x1b\x1c\x1d\x1e\x1f\x7f9") {
+            assert_eq!(encode(&digit.to_string(), mods, false), Some(vec![byte]));
+        }
     }
 
     #[test]
