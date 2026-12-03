@@ -203,7 +203,9 @@ impl Foundation {
             self.sync_analysis(cx);
             self.sync_tailwind_unknown_classes(cx);
             self.sync_stylelint(cx);
-            if !on {
+            if on {
+                self.cancel_code_vision_outline_requests();
+            } else {
                 self.sync_language_server(cx);
             }
             cx.notify();

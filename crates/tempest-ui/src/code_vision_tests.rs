@@ -64,7 +64,11 @@ impl Harness {
             symbols[-1]['kind'] = 11
         if os.path.exists(log + '.visibility'):
             symbols.insert(3, symbol('below',12,103,9))
-        send(dict(id=message['id'], result=symbols))
+        response = dict(id=message['id'], result=symbols)
+        if os.path.exists(log + '.hold-outline') and message['params']['textDocument']['uri'].endswith('/a.ts'):
+            held.append(response)
+        else:
+            send(response)
     if method == 'textDocument/didChange' and message['params']['textDocument']['uri'].endswith('/other.ts'):
         with open(log + '.refs', 'w') as f:
             f.write('2')
@@ -958,5 +962,66 @@ fn code_vision_refreshes_after_discarding_a_cross_file_edit(cx: &mut TestAppCont
     h.until(|h| h.read(Foundation::code_vision_settled));
     assert_eq!(fs::read_to_string(path).unwrap(), original);
     assert_eq!(h.count(1).as_deref(), Some("1 usage"));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_drops_unfocused_outline_requests_in_power_save(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, false);
+    let first = h.read(|view| view.documents.active.unwrap());
+    let other = h.fixture.root.join("other.ts");
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.split_editor_group(Axis::Horizontal, window, cx);
+            view.open_document(other, cx);
+        });
+    });
+    h.until(|h| {
+        h.read(|view| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.id != first && view.lsp_attached.contains_key(&doc.id))
+        })
+    });
+    assert!(!h.read(Foundation::outline_wanted));
+    fs::write(h.marker("hold-outline"), "").unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.settings.code_vision_enabled = true;
+        cx.notify();
+    });
+    h.until(|h| {
+        h.fixture.messages().iter().any(|message| {
+            message["method"] == "textDocument/documentSymbol"
+                && message["params"]["textDocument"]["uri"]
+                    .as_str()
+                    .is_some_and(|uri| uri.ends_with("/a.ts"))
+        })
+    });
+    assert!(h.read(|view| view.outline.request_pending(first)));
+    h.owner
+        .update(&mut h.visual, |view, cx| view.set_power_save(true, cx));
+    h.draw();
+    assert!(
+        !h.read(|view| view.outline.request_pending(first)),
+        "Power Save left an unfocused Code Vision outline request running"
+    );
+    fs::remove_file(h.marker("hold-outline")).unwrap();
+    let key = h.read(|view| view.documents.get(first).unwrap().key().unwrap().clone());
+    h.owner.update(&mut h.visual, |view, _| {
+        view.lsp_session
+            .as_ref()
+            .unwrap()
+            .send(Command::Save(key.clone()));
+    });
+    h.until(|h| {
+        h.fixture
+            .messages()
+            .iter()
+            .any(|message| message["method"] == "textDocument/didSave")
+    });
+    assert!(h.read(|view| view.outline_for(&key).is_none()));
+    h.owner
+        .update(&mut h.visual, |view, cx| view.set_power_save(false, cx));
+    h.until(|h| h.read(|view| view.code_vision_label(first, 0).is_some()));
     h.shutdown();
 }
