@@ -386,3 +386,17 @@ fn a_changed_config_mtime_refreshes_the_test_dir() {
         RunnerKind::Playwright
     );
 }
+
+#[test]
+fn a_nested_mocha_package_keeps_its_runner_in_a_mixed_workspace() {
+    let project = playwright_package("jest");
+    let root = project.path();
+    let package = root.join("packages/nested");
+    fs::create_dir_all(&package).unwrap();
+    manifest(&package, r#"{"devDependencies":{"mocha":"12"}}"#);
+
+    let file = package.join("math.test.ts");
+    let runner = runner_for_file(root, &package, &file, "", &ConfigCache::default()).unwrap();
+    assert_eq!(runner, detect(root, &package).unwrap());
+    assert_eq!(runner.unwrap().kind, RunnerKind::Mocha);
+}

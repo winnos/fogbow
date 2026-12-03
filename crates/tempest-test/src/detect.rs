@@ -90,25 +90,33 @@ impl std::error::Error for DetectError {
 /// Find a package's test runner without executing project code.
 pub fn detect(project_root: &Path, package_dir: &Path) -> Result<Option<Runner>, DetectError> {
     let (root, package_dir) = canonical_package(project_root, package_dir)?;
-    let resolved = {
-        let dirs = ancestry(&root, &package_dir);
-        let find_bin = |kind: RunnerKind| dirs.clone().find_map(|dir| binary(dir, kind.name()));
-        match dirs
-            .clone()
-            .find_map(|dir| declaration(dir).into_iter().next())
-        {
-            Some(kind) => Some((kind, find_bin(kind))),
-            None => PRECEDENCE
-                .iter()
-                .copied()
-                .find_map(|kind| find_bin(kind).map(|bin| (kind, Some(bin)))),
-        }
+    Ok(preferred_runner(&root, &package_dir, |_| true))
+}
+
+fn preferred_runner(
+    root: &Path,
+    package_dir: &Path,
+    accepts: impl Fn(RunnerKind) -> bool,
+) -> Option<Runner> {
+    let dirs = ancestry(root, package_dir);
+    let find_bin = |kind: RunnerKind| dirs.clone().find_map(|dir| binary(dir, kind.name()));
+    let resolved = match dirs
+        .clone()
+        .flat_map(declaration)
+        .find(|&kind| accepts(kind))
+    {
+        Some(kind) => Some((kind, find_bin(kind))),
+        None => PRECEDENCE
+            .iter()
+            .copied()
+            .filter(|&kind| accepts(kind))
+            .find_map(|kind| find_bin(kind).map(|bin| (kind, Some(bin)))),
     };
-    Ok(resolved.map(|(kind, bin)| Runner {
+    resolved.map(|(kind, bin)| Runner {
         kind,
-        package_dir,
+        package_dir: package_dir.to_owned(),
         bin,
-    }))
+    })
 }
 
 /// List each declared or installed runner within the project, in precedence order.
@@ -174,9 +182,9 @@ pub fn runner_for_file(
     {
         Ok(Some(playwright.clone()))
     } else {
-        Ok(runners
-            .into_iter()
-            .find(|runner| runner.kind != RunnerKind::Playwright))
+        Ok(preferred_runner(&root, &package_dir, |kind| {
+            kind != RunnerKind::Playwright
+        }))
     }
 }
 
