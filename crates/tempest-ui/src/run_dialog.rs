@@ -445,6 +445,7 @@ impl Foundation {
             return;
         };
         if button == Button::Apply && saved == self.run_configs.saved {
+            form.model.bind_before_launch();
             return;
         }
         let Some(file) = &mut self.run_config_file else {
@@ -459,6 +460,7 @@ impl Foundation {
                     });
                 self.run_configs.load_error = None;
                 form.save_error = None;
+                form.model.bind_before_launch();
                 form.model.dirty = false;
                 form.changed = false;
                 self.recheck_run_selection();

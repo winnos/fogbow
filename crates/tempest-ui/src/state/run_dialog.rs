@@ -65,6 +65,7 @@ pub struct BrowserDraft {
     pub port: String,
     pub web_root: PathBuf,
     pub before_launch: Option<String>,
+    before_launch_id: Option<usize>,
 }
 
 impl BrowserDraft {
@@ -80,6 +81,7 @@ impl BrowserDraft {
             port: port.to_string(),
             web_root: browser.web_root.clone(),
             before_launch: browser.before_launch.clone(),
+            before_launch_id: None,
         }
     }
 
@@ -108,12 +110,13 @@ impl BrowserDraft {
 
 #[derive(Clone)]
 pub struct Draft {
+    id: usize,
     pub name: String,
     target: DraftTarget,
 }
 
 impl Draft {
-    fn new(entry: &RunConfiguration, root: &Path) -> Self {
+    fn new(id: usize, entry: &RunConfiguration, root: &Path) -> Self {
         let target = match &entry.target {
             Target::Script {
                 package_dir,
@@ -138,6 +141,7 @@ impl Draft {
             }
         };
         Self {
+            id,
             name: entry.name.clone(),
             target,
         }
@@ -218,6 +222,7 @@ impl Draft {
 
 #[derive(Clone)]
 pub struct Dialog {
+    next_id: usize,
     pub entries: Vec<Draft>,
     pub selected: Option<usize>,
     pub focus: Focus,
@@ -226,7 +231,11 @@ pub struct Dialog {
 
 impl Dialog {
     pub fn new(saved: &[RunConfiguration], selected: Option<usize>, root: &Path) -> Self {
-        let entries: Vec<_> = saved.iter().map(|entry| Draft::new(entry, root)).collect();
+        let entries: Vec<_> = saved
+            .iter()
+            .enumerate()
+            .map(|(id, entry)| Draft::new(id, entry, root))
+            .collect();
         let selected = selected
             .filter(|index| *index < entries.len())
             .or_else(|| (!entries.is_empty()).then_some(0));
@@ -235,11 +244,31 @@ impl Dialog {
         } else {
             Focus::Button(Button::Cancel)
         };
-        Self {
+        let mut dialog = Self {
+            next_id: entries.len(),
             entries,
             selected,
             focus,
             dirty: false,
+        };
+        dialog.bind_before_launch();
+        dialog
+    }
+
+    pub(crate) fn bind_before_launch(&mut self) {
+        let ids: HashMap<_, _> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind() != Kind::JavaScriptDebug)
+            .map(|entry| (entry.name.clone(), entry.id))
+            .collect();
+        for draft in &mut self.entries {
+            if let DraftTarget::JavaScriptDebug(debug) = &mut draft.target {
+                debug.before_launch_id = debug
+                    .before_launch
+                    .as_ref()
+                    .and_then(|name| ids.get(name).copied());
+            }
         }
     }
 
@@ -263,9 +292,11 @@ impl Dialog {
             self.entries.iter().any(|entry| entry.name == name)
         });
         self.entries.push(Draft {
+            id: self.next_id,
             name,
             target: default_script(packages, root),
         });
+        self.next_id += 1;
         self.select(self.entries.len() - 1);
         self.dirty = true;
     }
@@ -288,7 +319,8 @@ impl Dialog {
         let Some(entry) = self.current_mut() else {
             return;
         };
-        let rename_dependency = field == Field::Name && entry.kind() != Kind::JavaScriptDebug;
+        let rename_dependency =
+            (field == Field::Name && entry.kind() != Kind::JavaScriptDebug).then_some(entry.id);
         let target = match (&mut entry.target, field) {
             (_, Field::Name) => &mut entry.name,
             (DraftTarget::Command { line, .. }, Field::Command) => line,
@@ -298,12 +330,12 @@ impl Dialog {
             _ => return,
         };
         if *target != text {
-            let previous = std::mem::replace(target, text);
-            if rename_dependency {
+            *target = text;
+            if let Some(id) = rename_dependency {
                 let name = target.clone();
                 for draft in &mut self.entries {
                     if let DraftTarget::JavaScriptDebug(debug) = &mut draft.target
-                        && debug.before_launch.as_ref() == Some(&previous)
+                        && debug.before_launch_id == Some(id)
                     {
                         debug.before_launch = Some(name.clone());
                     }
@@ -345,10 +377,15 @@ impl Dialog {
 
     pub fn set_browser_choice(&mut self, choice: Choice, index: usize) {
         let dependency = if choice == Choice::BeforeLaunch && index > 0 {
-            let Some(name) = self.before_launch_options().nth(index - 1) else {
+            let Some(entry) = self
+                .entries
+                .iter()
+                .filter(|entry| entry.kind() != Kind::JavaScriptDebug)
+                .nth(index - 1)
+            else {
                 return;
             };
-            Some(name.to_owned())
+            Some((entry.id, entry.name.clone()))
         } else {
             None
         };
@@ -364,7 +401,10 @@ impl Dialog {
             (Choice::Browser, 1) => debug.browser = Browser::Edge,
             (Choice::Request, 0) => debug.attach = false,
             (Choice::Request, 1) => debug.attach = true,
-            (Choice::BeforeLaunch, _) => debug.before_launch = dependency,
+            (Choice::BeforeLaunch, _) => {
+                debug.before_launch_id = dependency.as_ref().map(|(id, _)| *id);
+                debug.before_launch = dependency.map(|(_, name)| name);
+            }
             _ => return,
         }
         self.dirty = true;
@@ -562,6 +602,25 @@ mod tests {
             panic!("expected browser");
         };
         assert_eq!(debug.before_launch.as_deref(), Some("server"));
+    }
+
+    #[test]
+    fn a_transient_duplicate_name_does_not_retarget_before_launch() {
+        let (mut form, packages, root) = browser_form();
+        form.set_text(Field::Name, "Web".into());
+        form.set_browser_choice(Choice::BeforeLaunch, 1);
+        form.add(&packages, &root);
+        form.set_text(Field::Name, "build".into());
+        let saved = form.apply(&packages, &root).unwrap();
+        let mut form = Dialog::new(&saved, Some(2), &root);
+
+        form.set_text(Field::Name, "dev".into());
+        form.set_text(Field::Name, "dev-staging".into());
+        let configs = form.apply(&packages, &root).unwrap();
+        let Target::JavaScriptDebug(debug) = &configs[1].target else {
+            panic!("expected browser");
+        };
+        assert_eq!(debug.before_launch.as_deref(), Some("dev"));
     }
 
     #[test]
