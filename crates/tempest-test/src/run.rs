@@ -95,9 +95,9 @@ impl fmt::Display for TestError {
                 write!(f, "Playwright --list exited with code {code}")
             }
             Self::PlaywrightListFailed(None) => f.write_str("Playwright --list was terminated"),
-            Self::PlaywrightFailedSelectionUnavailable => {
-                f.write_str("Playwright could not select the failed tests in their projects")
-            }
+            Self::PlaywrightFailedSelectionUnavailable => f.write_str(
+                "Playwright could not select the failed files. Run the desired files directly.",
+            ),
             Self::Io(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
         }
@@ -477,7 +477,7 @@ fn run_inner(
     } else {
         prepare_invocation(
             &mut spec,
-            &job,
+            &mut job,
             runner.kind,
             &reporter,
             None,
@@ -490,7 +490,7 @@ fn run_inner(
             preflight = false;
             prepare_invocation(
                 &mut spec,
-                &job,
+                &mut job,
                 runner.kind,
                 &reporter,
                 None,
@@ -721,7 +721,7 @@ fn run_inner(
 
             match prepare_invocation(
                 &mut spec,
-                &job,
+                &mut job,
                 runner.kind,
                 &reporter,
                 playwright_root.as_deref(),
@@ -930,7 +930,7 @@ fn planned_invocations(
 
 fn prepare_invocation(
     spec: &mut Spec,
-    job: &Job,
+    job: &mut Job,
     kind: RunnerKind,
     reporter: &Path,
     playwright_root: Option<&Path>,
@@ -964,8 +964,11 @@ fn prepare_invocation(
     } else {
         None
     };
-    if list.is_none() && job.invocation.projects.is_some() && !job.invocation.names.is_empty() {
-        return Err(TestError::PlaywrightFailedSelectionUnavailable.into());
+    if list.is_none() && job.invocation.projects.is_some() {
+        if job.invocation.playwright_file_pattern().is_none() {
+            return Err(TestError::PlaywrightFailedSelectionUnavailable.into());
+        }
+        job.invocation.names.clear();
     }
     if let Some(directory) = &job.coverage {
         fs::create_dir(directory).map_err(TestError::Io)?;

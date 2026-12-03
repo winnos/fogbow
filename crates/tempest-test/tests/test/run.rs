@@ -18,8 +18,8 @@ use std::{
 use serde_json::{Value, json};
 use tempest_project::TrustStore;
 use tempest_test::{
-    Coverage, NodeKind, RunnerKind, RunnerOptions, Scope, Status, TestError, TestEvent, TestNode,
-    TestRequest, TestRun, TestTree, playwright_projects, run,
+    Coverage, NodeKind, PlaywrightFailureGroup, RunnerKind, RunnerOptions, Scope, Status,
+    TestError, TestEvent, TestNode, TestRequest, TestRun, TestTree, playwright_projects, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -542,6 +542,77 @@ fn playwright_stub_fixture() -> Fixture {
         json!({"event": "root", "path": fixture.package}).to_string(),
     );
     fixture
+}
+
+fn assert_playwright_failed_file_fallback(list_exit: i32, project: &str) {
+    let fixture = playwright_stub_fixture();
+    let runner = RUNNER
+        .replace(
+            r#"test -f "$scratch/playwright-root" || exit 2"#,
+            &format!("exit {list_exit}"),
+        )
+        .replace(
+            r#"printf '%s\n' "$@" > "$scratch/args""#,
+            r#"printf '%s\n' "$@" >> "$scratch/args""#,
+        );
+    executable(&fixture.bin.with_file_name("playwright"), &runner);
+    let events =
+        until_completed(
+            &fixture.start(Scope::PlaywrightFailed(vec![PlaywrightFailureGroup {
+                projects: vec![project.into()],
+                tests: vec![(fixture.file.clone(), vec!["selected".into()])],
+            }])),
+        );
+    assert!(
+        matches!(
+            events.last(),
+            Some(TestEvent::Completed { code: Some(0), .. })
+        ),
+        "{events:?}"
+    );
+    let args = fixture.read("args");
+    assert_eq!(
+        args.lines().filter(|arg| *arg == "test").count(),
+        1,
+        "{args}"
+    );
+    let projects: Vec<_> = args
+        .lines()
+        .filter(|arg| arg.starts_with("--project="))
+        .collect();
+    assert_eq!(
+        projects,
+        if project.is_empty() {
+            vec![]
+        } else {
+            vec![format!("--project={project}")]
+        }
+    );
+    assert_eq!(fixture.read("preflights"), "list\n");
+    assert!(
+        args.lines().any(|arg| arg.starts_with("/^")
+            && arg.ends_with(&format!(
+                "{}$(?![\\s\\S])/",
+                fixture
+                    .file
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('.', "\\.")
+            ))),
+        "{args}"
+    );
+    assert!(!args.contains("--test-list="), "{args}");
+}
+
+#[test]
+fn failed_playwright_listing_reruns_the_file_in_its_failing_project() {
+    assert_playwright_failed_file_fallback(1, "firefox");
+}
+
+#[test]
+fn config_free_playwright_reruns_the_unnamed_project_without_a_flag() {
+    assert_playwright_failed_file_fallback(0, "");
 }
 
 #[test]

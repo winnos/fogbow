@@ -260,17 +260,7 @@ impl Invocation {
             let mut args = playwright_arguments(reporter, options.headed, projects);
             if let Some(list) = test_list {
                 args.push(path_option("--test-list=", list));
-            } else if let Some(file) = self
-                .file
-                .as_deref()
-                .and_then(Path::to_str)
-                .filter(|path| !path.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
-            {
-                // A positional path regex selects the whole file. The exact
-                // title filter is still applied to the resulting events.
-                let mut pattern = String::from("/^");
-                regex_literal(&mut pattern, file);
-                pattern.push_str("$(?![\\s\\S])/");
+            } else if let Some(pattern) = self.playwright_file_pattern() {
                 args.push(pattern.into());
             }
             return args;
@@ -343,6 +333,17 @@ impl Invocation {
         args
     }
 
+    pub(crate) fn playwright_file_pattern(&self) -> Option<String> {
+        let file = self.file.as_deref()?.to_str()?;
+        if file.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+            return None;
+        }
+        let mut pattern = String::from("/^");
+        regex_literal(&mut pattern, file);
+        pattern.push_str("$(?![\\s\\S])/");
+        Some(pattern)
+    }
+
     pub(crate) fn playwright_list(&self, root: &Path) -> Option<String> {
         let relative = self.file.as_ref()?.strip_prefix(root).ok()?.to_str()?;
         let location_suffix = relative.rsplit_once(':').is_some_and(|(_, digits)| {
@@ -409,6 +410,7 @@ fn playwright_options(headed: bool, projects: &[String]) -> Vec<OsString> {
     args.extend(
         projects
             .iter()
+            .filter(|project| !project.is_empty())
             .map(|project| format!("--project={project}").into()),
     );
     args
