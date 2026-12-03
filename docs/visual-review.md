@@ -2005,3 +2005,11 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-watchers-run-console` | Squall Light | Compile SCSS shows a relative input path, tool output and the exit line. | pending-manager |
 | `fw-angular-run-configs` | Squall Dark | The Run selector lists build, serve and test for app and build for ui-lib. | pending-manager |
 | `fw-angular-run-configs` | Squall Light | The Run selector lists build, serve and test for app and build for ui-lib. | pending-manager |
+| `fw-watchers-settings-list` | Squall Dark | Two rules appear, with Lint disabled. | pending-manager |
+| `fw-watchers-settings-list` | Squall Light | Two rules appear, with Lint disabled. | pending-manager |
+| `fw-watchers-settings-editor` | Squall Dark | Compile SCSS is selected and its form shows the saved rule. | pending-manager |
+| `fw-watchers-settings-editor` | Squall Light | Compile SCSS is selected and its form shows the saved rule. | pending-manager |
+| `fw-watchers-settings-telex` | Squall Dark | The Name field shows underlined Vietnamese marked text. | pending-manager |
+| `fw-watchers-settings-telex` | Squall Light | The Name field shows underlined Vietnamese marked text. | pending-manager |
+| `fw-watchers-settings-validation` | Squall Dark | An empty Program field shows its error and Apply is disabled. | pending-manager |
+| `fw-watchers-settings-validation` | Squall Light | An empty Program field shows its error and Apply is disabled. | pending-manager |

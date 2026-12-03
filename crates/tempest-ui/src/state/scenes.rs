@@ -4167,6 +4167,46 @@ pub const SCENES: &[Scene] = &[
             Step::Frameworks(super::frameworks_scenes::FrameworksScene::AngularRunConfigs),
         ],
     },
+    Scene {
+        name: "fw-watchers-settings-list",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsList),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-settings-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsEditor),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-settings-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsTelex),
+        ],
+    },
+    Scene {
+        name: "fw-watchers-settings-validation",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersSettingsValidation),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

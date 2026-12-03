@@ -19,6 +19,10 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if scene.watcher_settings() {
+            self.arrange_file_watchers_settings_scene(scene, window, cx);
+            return;
+        }
         if matches!(
             scene,
             FrameworksScene::WatchersRunConsole | FrameworksScene::WatchersLive
@@ -57,6 +61,9 @@ impl Foundation {
     }
 
     pub fn frameworks_scene_ready(&self, scene: FrameworksScene) -> bool {
+        if scene.watcher_settings() {
+            return self.file_watchers_settings_scene_ready(scene);
+        }
         if matches!(
             scene,
             FrameworksScene::WatchersRunConsole | FrameworksScene::WatchersLive
@@ -123,6 +130,98 @@ impl Foundation {
                     self.run_selector_scene && self.run_menu_target
                 }
                 _ => true,
+            }
+    }
+}
+
+impl Foundation {
+    fn arrange_file_watchers_settings_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::settings_watchers::{Field, Focus};
+        use gpui::EntityInputHandler;
+        use tempest_text::{EditCommand, EditKind, Selection, SelectionSet};
+
+        let Some(path) = self.web_document_path(scene.file()) else {
+            return;
+        };
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            self.focus_editor(window, cx);
+            self.hold_scene_caret(cx);
+            return;
+        }
+        if !self.web_document_ready(scene.file()) || self.server_trust() != Some(true) {
+            return;
+        }
+        if self.settings_dialog.is_none() {
+            self.open_settings_dialog(Page::FileWatchers, window, cx);
+        }
+        let Some(settings) = self
+            .settings_dialog
+            .as_mut()
+            .and_then(|dialog| dialog.watchers.as_mut())
+        else {
+            return;
+        };
+        if settings.drafts.len() != 2 || scene == FrameworksScene::WatchersSettingsList {
+            self.hold_scene_caret(cx);
+            return;
+        }
+        settings.select(0);
+        match scene {
+            FrameworksScene::WatchersSettingsTelex => {
+                settings.focus = Focus::Field(Field::Name);
+                let input = settings.input_mut().unwrap();
+                let end = input.buffer.len_bytes();
+                input.selections = SelectionSet::caret(end);
+                self.replace_and_mark_text_in_range(None, " tiếng", None, window, cx);
+            }
+            FrameworksScene::WatchersSettingsValidation => {
+                settings.focus = Focus::Field(Field::Program);
+                let input = settings.input_mut().unwrap();
+                input.selections = SelectionSet {
+                    selections: vec![Selection {
+                        anchor: 0,
+                        head: input.buffer.len_bytes(),
+                    }],
+                };
+                input.edit(
+                    EditCommand::Insert(""),
+                    EditKind::Isolated,
+                    std::time::Duration::ZERO,
+                );
+            }
+            _ => {}
+        }
+        self.hold_scene_caret(cx);
+    }
+
+    fn file_watchers_settings_scene_ready(&self, scene: FrameworksScene) -> bool {
+        let Some(settings) = self
+            .settings_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.watchers.as_ref())
+        else {
+            return false;
+        };
+        self.web_document_ready(scene.file())
+            && settings.drafts.len() == 2
+            && match scene {
+                FrameworksScene::WatchersSettingsList => settings.selected.is_none(),
+                FrameworksScene::WatchersSettingsEditor => settings.selected().is_some(),
+                FrameworksScene::WatchersSettingsTelex => self
+                    .text_target()
+                    .is_some_and(|input| input.composition().is_some()),
+                FrameworksScene::WatchersSettingsValidation => settings.validate().0.is_none(),
+                _ => false,
             }
     }
 }

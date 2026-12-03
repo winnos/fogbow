@@ -92,6 +92,16 @@ impl Foundation {
                     ))
                 },
             )
+            .when(
+                ActionId::FileWatchersSettings.spec().enabled(context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::FileWatchersSettings, window, cx| {
+                            this.open_settings_dialog(Page::FileWatchers, window, cx);
+                        },
+                    ))
+                },
+            )
     }
 
     pub fn open_settings_dialog(
@@ -123,6 +133,9 @@ impl Foundation {
             self.focus.owner(),
             self.settings.typescript_max_memory,
         ));
+        if page == Page::FileWatchers {
+            self.load_watcher_settings();
+        }
         self.focus_region(FocusRegion::Query, window, cx);
         if self.text_target().is_some() {
             self.reset_caret(cx);
@@ -159,6 +172,10 @@ impl Foundation {
         {
             return true;
         }
+        let watchers = self.settings_dialog.as_ref().unwrap().page == Page::FileWatchers;
+        if watchers && self.settings_watchers_list_key(key, window, cx) {
+            return true;
+        }
         let input = self.text_target();
         let marked = input.is_some_and(|input| input.composition().is_some());
         match key.key.as_str() {
@@ -166,6 +183,14 @@ impl Foundation {
             "escape" if marked => self.clear_composition(),
             "escape" => {
                 self.close_settings_dialog(window, cx);
+                return true;
+            }
+            "enter" if watchers && input.is_some() => {
+                self.apply_watcher_settings(window, cx);
+                return true;
+            }
+            "tab" if watchers => {
+                self.tab_watcher_settings(key.modifiers.shift, window, cx);
                 return true;
             }
             "enter" if input.is_some() => {
@@ -224,6 +249,7 @@ impl Foundation {
             Page::PostfixTemplates => self.settings_postfix_page(a, cx),
             Page::WebLanguages => self.web_settings_page(a, cx),
             Page::Frameworks => self.frameworks_settings_page(a, cx),
+            Page::FileWatchers => self.settings_watchers_page(a, cx),
         };
         Some(
             div()
@@ -271,6 +297,15 @@ impl Foundation {
                                         .border(length(s.border.hairline))
                                         .border_color(color(c.border_subtle))
                                         .overflow_y_scroll()
+                                        .when(
+                                            dialog.watchers.is_some()
+                                                || dialog.page == Page::FileWatchers,
+                                            |list| {
+                                                list.track_scroll(
+                                                    &self.watcher_settings_scroll.sidebar,
+                                                )
+                                            },
+                                        )
                                         .child(settings_group(
                                             dialog,
                                             Group::Editor,
@@ -303,6 +338,13 @@ impl Foundation {
                                             dialog,
                                             Group::Frameworks,
                                             &[Page::Frameworks],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Tools,
+                                            &[Page::FileWatchers],
                                             a,
                                             cx,
                                         )),
@@ -767,6 +809,7 @@ fn settings_group(
         Group::VersionControl => ("Version Control", "settings-version-control-group"),
         Group::Completion => ("Completion", "settings-completion-group"),
         Group::Frameworks => ("Frameworks", "settings-frameworks-group"),
+        Group::Tools => ("Tools", "settings-tools-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
@@ -813,6 +856,7 @@ fn settings_group(
                     Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
                     Page::WebLanguages => ("Web Languages", "settings-web-languages"),
                     Page::Frameworks => ("Frameworks", "settings-frameworks"),
+                    Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
                 };
                 div()
                     .id(page_id)
@@ -831,6 +875,9 @@ fn settings_group(
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.commit_composition();
                         this.settings_dialog.as_mut().unwrap().page = page;
+                        if page == Page::FileWatchers {
+                            this.load_watcher_settings();
+                        }
                         this.input.line_bounds = None;
                         this.reset_caret(cx);
                         window.notify_text_input_changed(&this.focus_handle);

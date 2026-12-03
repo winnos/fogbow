@@ -118,6 +118,10 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-watchers-run-console\n",
         "fw-watchers-live\n",
         "fw-angular-run-configs\n",
+        "fw-watchers-settings-list\n",
+        "fw-watchers-settings-editor\n",
+        "fw-watchers-settings-telex\n",
+        "fw-watchers-settings-validation\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

@@ -12,6 +12,7 @@ pub enum Page {
     PostfixTemplates,
     WebLanguages,
     Frameworks,
+    FileWatchers,
 }
 
 #[derive(Clone, Copy)]
@@ -21,6 +22,7 @@ pub(crate) enum Group {
     VersionControl,
     Completion,
     Frameworks,
+    Tools,
 }
 
 pub struct SettingsDialog {
@@ -39,6 +41,8 @@ pub struct SettingsDialog {
     pub(crate) postfix_error: Option<String>,
     pub(crate) tailwind_error: Option<String>,
     frameworks_expanded: bool,
+    tools_expanded: bool,
+    pub(crate) watchers: Option<super::settings_watchers::WatcherSettings>,
 }
 
 impl SettingsDialog {
@@ -69,6 +73,8 @@ impl SettingsDialog {
             postfix_error: None,
             tailwind_error: None,
             frameworks_expanded: true,
+            tools_expanded: true,
+            watchers: None,
         }
     }
 
@@ -103,6 +109,7 @@ impl SettingsDialog {
             Group::VersionControl => self.version_control_expanded,
             Group::Completion => self.completion_expanded,
             Group::Frameworks => self.frameworks_expanded,
+            Group::Tools => self.tools_expanded,
         }
     }
 
@@ -113,6 +120,7 @@ impl SettingsDialog {
             Group::VersionControl => &mut self.version_control_expanded,
             Group::Completion => &mut self.completion_expanded,
             Group::Frameworks => &mut self.frameworks_expanded,
+            Group::Tools => &mut self.tools_expanded,
         };
         *expanded = !*expanded;
     }

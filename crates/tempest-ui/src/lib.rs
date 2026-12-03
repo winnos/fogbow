@@ -594,3 +594,7 @@ mod framework_definition;
 mod sfc_outline;
 mod sveltekit_routes;
 mod vue_bridge;
+
+mod settings_watchers;
+#[cfg(test)]
+mod settings_watchers_tests;

@@ -81,12 +81,11 @@ pub(crate) fn read(root: &Path, trust_dir: &Path) -> Result<Vec<CompiledRule>, W
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(WatchersError::Io(error)),
     };
-    Config {
-        file: &path.to_string_lossy(),
-        source: &source,
-    }
-    .parse()
-    .map_err(WatchersError::Config)
+    parse_rules(&path.to_string_lossy(), &source).map_err(WatchersError::Config)
+}
+
+pub(crate) fn parse_rules(file: &str, source: &str) -> Result<Vec<CompiledRule>, ConfigError> {
+    Config { file, source }.parse()
 }
 
 struct Config<'a> {

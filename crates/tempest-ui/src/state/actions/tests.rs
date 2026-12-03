@@ -422,6 +422,7 @@ fn enabled_rule_table() {
         PostfixTemplateSettings,
         WebLanguageSettings,
         FrameworksSettings,
+        FileWatchersSettings,
     ]
     .into_iter()
     .collect();
@@ -471,6 +472,7 @@ fn enabled_rule_table() {
         PostfixTemplateSettings,
         WebLanguageSettings,
         FrameworksSettings,
+        FileWatchersSettings,
     ]
     .into_iter()
     .collect();
@@ -1833,6 +1835,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         StylelintFixAll,
         ExpandEmmetAbbreviation,
         FrameworksSettings,
+        FileWatchersSettings,
     ]
     .into_iter()
     .collect();
@@ -2437,6 +2440,13 @@ fn the_web_language_actions_are_unbound_and_registered_in_order() {
 #[test]
 fn frameworks_settings_is_an_unbound_palette_action() {
     let spec = ActionId::FrameworksSettings.spec();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    assert!(spec.enabled(&ActionContext::default(), true));
+}
+
+#[test]
+fn file_watchers_settings_is_an_unbound_palette_action() {
+    let spec = ActionId::FileWatchersSettings.spec();
     assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
     assert!(spec.enabled(&ActionContext::default(), true));
 }

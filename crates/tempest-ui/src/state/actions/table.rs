@@ -310,6 +310,7 @@ macro_rules! action_table {
             StylelintFixAll, "StylelintFixAll", "Fix All Stylelint Problems", None, None, 6, Some(stylelint_fix), true;
             ExpandEmmetAbbreviation, "ExpandEmmetAbbreviation", "Expand Emmet Abbreviation", None, None, 6, Some(expand_emmet), true;
             FrameworksSettings, "FrameworksSettings", "Frameworks Settings…", None, None, 6, Some(always), true;
+            FileWatchersSettings, "FileWatchersSettings", "File Watchers…", None, None, 6, Some(always), true;
         }
     };
 }

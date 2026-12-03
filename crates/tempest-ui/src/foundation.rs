@@ -262,6 +262,7 @@ pub struct Foundation {
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
     pub(crate) file_watchers: crate::file_watchers::FileWatchers,
+    pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
 }
@@ -506,6 +507,7 @@ impl Foundation {
             color_picker: None,
             web_lsp: Default::default(),
             file_watchers: Default::default(),
+            watcher_settings_scroll: Default::default(),
             angular_targets: Vec::new(),
             css_definitions: None,
         };
@@ -1387,6 +1389,11 @@ impl Foundation {
     }
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
         if let Some(dialog) = &self.settings_dialog {
+            if dialog.page == crate::state::settings_dialog::Page::FileWatchers {
+                return (self.server_trust() == Some(true))
+                    .then(|| dialog.watchers.as_ref()?.input())
+                    .flatten();
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1444,7 +1451,13 @@ impl Foundation {
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
         let color_picker_focused = self.color_picker_focused();
         if self.settings_dialog.is_some() {
+            let trusted = self.server_trust() == Some(true);
             let dialog = self.settings_dialog.as_mut()?;
+            if dialog.page == crate::state::settings_dialog::Page::FileWatchers {
+                return trusted
+                    .then(|| dialog.watchers.as_mut()?.input_mut())
+                    .flatten();
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&mut dialog.memory);

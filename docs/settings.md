@@ -557,6 +557,7 @@ expanded when recent projects are available.
 | `StylelintFixAll` | Fix All Stylelint Problems | Unbound | Built |
 | `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
 | `FrameworksSettings` | Frameworks Settings… | Unbound | Built |
+| `FileWatchersSettings` | File Watchers… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1012,3 +1013,9 @@ is missing. See [CSS and HTML language servers](language-features.md#css-and-htm
 ## Frameworks
 
 Open **Frameworks Settings…** from the command palette or choose **Frameworks** in the Settings sidebar.
+
+## File Watchers
+
+Open **File Watchers…** from the command palette or choose
+**Tools → File Watchers** in Settings. A trusted project can edit and apply
+its watcher rules from this page. [File Watchers settings](file-watchers.md#settings-page)

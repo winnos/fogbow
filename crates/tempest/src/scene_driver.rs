@@ -384,6 +384,10 @@ pub fn start(
                         return false;
                     }
                     if frameworks_scene.is_some() && view.trust_dialog_visible() {
+                        if frameworks_scene.is_some_and(|kind| kind.watcher_settings()) {
+                            view.answer_folder_trust(true, cx);
+                            return false;
+                        }
                         view.answer_folder_trust(false, cx);
                         return false;
                     }
@@ -3526,11 +3530,37 @@ mod tests {
             ("fw-vue-structure", "vue-sample"),
             ("fw-watchers-run-console", "watchers-sample"),
             ("fw-angular-run-configs", "angular-sample"),
+            ("fw-watchers-settings-list", "watchers-sample"),
+            ("fw-watchers-settings-editor", "watchers-sample"),
+            ("fw-watchers-settings-telex", "watchers-sample"),
+            ("fw-watchers-settings-validation", "watchers-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
+            // The capture driver also copies watcher fixtures outside the source
+            // checkout. Trusting the checkout fixture prompts for repository trust.
+            let copy = name
+                .starts_with("fw-watchers-settings-")
+                .then(|| tempfile::tempdir().unwrap());
+            let root = if let Some(copy) = &copy {
+                for relative in [
+                    ".tempest/watchers.json",
+                    "styles/app.scss",
+                    "styles/_tokens.scss",
+                    "tools/echo-tool.sh",
+                    "README.md",
+                ] {
+                    let destination = copy.path().join(relative);
+                    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+                    std::fs::copy(root.join(relative), destination).unwrap();
+                }
+                copy.path().canonicalize().unwrap()
+            } else {
+                root
+            };
             let (owner, mut visual) = analysis_test_window(root, cx);
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             let kind = frameworks_kind(scene).unwrap();
+            let trust_directory = tempfile::tempdir().unwrap();
             assert!(matches!(
                 scene.steps,
                 [Step::ShowShell, Step::MainTree, Step::Frameworks(_)]
@@ -3539,6 +3569,9 @@ mod tests {
                 window.activate_window();
                 owner.update(cx, |view, cx| {
                     view.prepare_frameworks_scene_driver();
+                    if kind.watcher_settings() {
+                        view.begin_folder_trust(trust_directory.path().to_owned(), cx);
+                    }
                     assert!(!view.frameworks_scene_ready(kind));
                     arrange(scene, false, view, window, cx);
                 });
@@ -3552,6 +3585,10 @@ mod tests {
                 });
                 if visual.update(|window, cx| {
                     owner.update(cx, |view, cx| {
+                        if kind.watcher_settings() && view.trust_dialog_visible() {
+                            view.answer_folder_trust(true, cx);
+                            return false;
+                        }
                         advance_frameworks_scene(kind, view, window, cx)
                     })
                 }) {

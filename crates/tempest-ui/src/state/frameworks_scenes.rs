@@ -18,6 +18,10 @@ pub enum FrameworksScene {
     WatchersRunConsole,
     WatchersLive,
     AngularRunConfigs,
+    WatchersSettingsList,
+    WatchersSettingsEditor,
+    WatchersSettingsTelex,
+    WatchersSettingsValidation,
 }
 
 impl FrameworksScene {
@@ -38,6 +42,20 @@ impl FrameworksScene {
             Self::VueStructure => "src/App.vue",
             Self::WatchersRunConsole | Self::WatchersLive => "styles/app.scss",
             Self::AngularRunConfigs => "src/app/app.component.ts",
+            Self::WatchersSettingsList
+            | Self::WatchersSettingsEditor
+            | Self::WatchersSettingsTelex
+            | Self::WatchersSettingsValidation => "styles/app.scss",
         }
+    }
+
+    pub fn watcher_settings(self) -> bool {
+        matches!(
+            self,
+            Self::WatchersSettingsList
+                | Self::WatchersSettingsEditor
+                | Self::WatchersSettingsTelex
+                | Self::WatchersSettingsValidation
+        )
     }
 }

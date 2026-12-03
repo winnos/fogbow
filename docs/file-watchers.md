@@ -121,3 +121,28 @@ An engine host can call `Watchers::set_paused(true)` to hold tool launches.
 The engine keeps collecting and coalescing file changes while running tools
 finish. Calling `set_paused(false)` resumes launches for the queued changes.
 The editor's Power Save toggle forwards to this pause control.
+
+## Settings page
+
+Open **Tools → File Watchers** in Settings to add, duplicate, remove or
+enable a rule. With the list focused, Up and Down move between rules and
+Space toggles the selected rule. Tab moves between form fields. Enter
+applies the changes. During composition, Enter and Tab commit the marked
+text and Escape clears it.
+
+Use file globs to choose file types and include paths. Exclude globs narrow
+the scope. Separate globs and output paths with semicolons. Use shell-style
+quoting in Arguments to keep spaces or semicolons inside one argument. Use the
+file and project macros shown in the form. A rule runs on save and external
+changes. Enable **Auto-save edited files to trigger** to run it as you edit.
+Auto-save starts off for each new rule.
+
+Apply checks the name, program, globs, quoting, debounce and output filter.
+If expanded output paths match the input globs, the form warns about a
+potential repeat trigger. Apply writes `.tempest/watchers.json` atomically,
+preserves comments and keeps untouched rules as written. Newly added rules
+go at the end. Reopen Settings to load an edit made elsewhere.
+
+Untrusted folders show rules read-only. Edit rules with literal semicolons in
+globs or output paths directly in `.tempest/watchers.json`. Invalid
+configuration shows its line and column and keeps the form closed.
