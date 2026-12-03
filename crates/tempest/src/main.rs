@@ -555,3 +555,5 @@ mod open_url_tests {
         assert_folder_is_waiting_for_trust(window, &project, cx);
     }
 }
+
+mod test_debug_fixture;

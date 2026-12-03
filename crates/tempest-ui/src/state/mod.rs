@@ -249,3 +249,5 @@ pub(crate) mod browser_debug;
 pub mod inline_values;
 
 pub mod coverage;
+
+pub mod test_debug_scenes;
