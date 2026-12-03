@@ -775,6 +775,38 @@ impl TestRuns {
         Some(chain)
     }
 
+    pub(crate) fn scope_for_result(&self, row: &ResultRow) -> Option<Scope> {
+        let file = self.file_for(row)?;
+        let mut chain = self.source_chain(row)?;
+        if self.listings.contains_key(file) {
+            return Some(self.scope_for(file, &chain, row.line));
+        }
+        // A report can contain tests from files never opened in the editor.
+        // Their reported titles are concrete, even if produced dynamically.
+        Some(match row.kind {
+            RowKind::Test => Scope::Test {
+                file: file.to_owned(),
+                names: chain,
+            },
+            RowKind::Suite => {
+                let (&file_index, indices) = row.indices.split_first()?;
+                let mut children = &self.tree.files.get(file_index)?.children;
+                for &index in indices {
+                    children = &children.get(index)?.children;
+                }
+                let mut tests = Vec::new();
+                result_leaves(file, children, &mut chain, &mut tests);
+                if tests.is_empty() {
+                    Scope::File(file.to_owned())
+                } else {
+                    Scope::Failed(tests)
+                }
+            }
+            RowKind::File => Scope::File(file.to_owned()),
+            RowKind::Root => return None,
+        })
+    }
+
     pub fn output_for(&self, key: &Key) -> OutputView {
         let Some(row) = self.visible_rows().get(key) else {
             return OutputView::default();
@@ -906,6 +938,22 @@ fn result_children(
             row
         })
         .collect()
+}
+
+fn result_leaves(
+    file: &Path,
+    nodes: &[TreeNode],
+    names: &mut Vec<String>,
+    tests: &mut Vec<(PathBuf, Vec<String>)>,
+) {
+    for node in nodes {
+        names.push(node.name.clone());
+        match node.kind {
+            NodeKind::Suite => result_leaves(file, &node.children, names, tests),
+            NodeKind::Test => tests.push((file.to_owned(), names.clone())),
+        }
+        names.pop();
+    }
 }
 
 fn name_matches(name: &str, query: &str) -> bool {

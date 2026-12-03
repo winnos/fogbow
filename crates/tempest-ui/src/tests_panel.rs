@@ -23,7 +23,7 @@ use crate::{
         measurement::Target,
         navigation,
         test_runs::{ResultRow, format_duration, project_frame},
-        tooltip::Content,
+        tooltip::{Content, Rect},
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -255,7 +255,8 @@ impl Foundation {
                         )
                     })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if !event.keystroke.modifiers.modified()
+                        if this.menu.is_none()
+                            && !event.keystroke.modifiers.modified()
                             && this.test_tree_key(&event.keystroke.key, window, cx)
                         {
                             cx.stop_propagation();
@@ -276,6 +277,7 @@ impl Foundation {
         let selected = tree.selected() == Some(&row.key);
         let key = row.key.clone();
         let toggle = key.clone();
+        let context_key = key.clone();
         let (icon, tint, status) = match result.status {
             Status::Unknown => ("icons/play.svg", c.test_idle, "idle"),
             Status::Running => ("icons/loader-circle.svg", c.test_running, "running"),
@@ -354,6 +356,22 @@ impl Foundation {
                     .text_color(color(c.test_duration))
                     .child(format_duration(ms))
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    view.focus_test_row(&context_key, window, cx);
+                    view.open_test_result_menu(
+                        &context_key,
+                        Rect {
+                            x: event.position.x.into(),
+                            y: event.position.y.into(),
+                            ..Rect::default()
+                        },
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 view.focus_test_row(&key, window, cx);
                 if event.click_count() == 2 {
@@ -603,6 +621,16 @@ impl Foundation {
         let rerun = self.tests_can_rerun();
         let failed = rerun && self.tests_have_failures();
         let running = self.tests.state.running;
+        let run_reason = self.test_result_run_disabled_reason(self.selected_test_to_debug());
+        let can_run = run_reason.is_none();
+        let run =
+            header_control("tests-run", "Run", "icons/play.svg", can_run, a).when(can_run, |el| {
+                el.on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(key) = view.tests.state.visible_rows().selected().cloned() {
+                        view.run_test_result(&key, cx);
+                    }
+                }))
+            });
         let debug_reason = self
             .selected_test_to_debug()
             .map_or(Some("Select a test or test file to debug"), |(file, _)| {
@@ -613,11 +641,8 @@ impl Foundation {
             can_debug,
             |el| {
                 el.on_click(cx.listener(|view, _, window, cx| {
-                    if let Some((file, row)) = view.selected_test_to_debug()
-                        && let Some(chain) = view.tests.state.source_chain(row)
-                    {
-                        let (file, line) = (file.to_owned(), row.line);
-                        view.debug_test(&file, &chain, line, view.tests.last_runner, window, cx);
+                    if let Some(key) = view.tests.state.visible_rows().selected().cloned() {
+                        view.debug_test_result(&key, window, cx);
                     }
                 }))
             },
@@ -664,6 +689,12 @@ impl Foundation {
                         el.on_click(cx.listener(|view, _, _, cx| view.stop_tests(cx)))
                     }),
             )
+            .child(self.tooltips.anchor(
+                "tests-run",
+                Content::Text(run_reason.unwrap_or("Run selected test").into()),
+                run,
+                a,
+            ))
             .child(self.tooltips.anchor(
                 "tests-debug",
                 Content::Text(debug_reason.unwrap_or("Debug selected test").into()),

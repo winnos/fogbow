@@ -737,6 +737,155 @@ fn debug_stays_disabled_for_karma_with_the_new_reason(cx: &mut TestAppContext) {
     });
 }
 
+fn tests_window_fixture(
+    source: &str,
+    cx: &mut TestAppContext,
+) -> (Fixture, PathBuf, Entity<Foundation>, VisualTestContext) {
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = fixture.project.join("example.test.js");
+    fs::write(&file, source).unwrap();
+    let view = open(&fixture, &file, cx);
+    view.update(cx, |view, cx| {
+        view.run_tests(Scope::All, cx).unwrap();
+        view.stop_tests(cx);
+        view.tests.requests.clear();
+    });
+    let visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.run_until_parked();
+    (fixture, file, view, visual)
+}
+
+fn click_tests_control(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual.debug_bounds(selector).expect(selector).center();
+    visual.simulate_click(at, Default::default());
+    visual.run_until_parked();
+}
+
+fn right_click_tests_control(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual.debug_bounds(selector).expect(selector).center();
+    visual.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+    visual.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+    visual.run_until_parked();
+}
+
+const TESTS_WINDOW_SOURCE: &str =
+    "describe('math', () => {\n  test('adds', () => {});\n  test('subtracts', () => {});\n});\n";
+
+#[gpui::test]
+fn the_tests_toolbar_runs_the_selected_test(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-3");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        let [request] = view.tests.requests.as_slice() else {
+            panic!("expected one run: {:?}", view.tests.requests);
+        };
+        assert_eq!(request.package_dir, fixture.project);
+        assert_eq!(
+            request.scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()]
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn a_selected_suite_runs_its_descendant_leaves(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-2");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Failed(vec![
+                (file.clone(), vec!["math".into(), "adds".into()]),
+                (file, vec!["math".into(), "subtracts".into()]),
+            ])
+        );
+    });
+}
+
+#[gpui::test]
+fn a_selected_suite_with_a_dynamic_test_runs_the_file(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(
+        "const title = 'adds';\ndescribe('math', () => { test(title, () => {}); });\n",
+        cx,
+    );
+    click_tests_control(&mut visual, "tests-row-2");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.tests.requests[0].scope, Scope::File(file));
+    });
+}
+
+#[gpui::test]
+fn a_selected_file_row_runs_the_file(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-1");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.tests.requests[0].scope, Scope::File(file));
+    });
+}
+
+#[gpui::test]
+fn run_is_disabled_without_a_selection_with_a_reason(cx: &mut TestAppContext) {
+    let (_fixture, _, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-0");
+    click_tests_control(&mut visual, "tests-run");
+    view.read_with(&visual, |view, _| {
+        assert!(view.tests.requests.is_empty());
+        assert_eq!(
+            view.tooltips.content_for("tests-run").unwrap().lines(),
+            ["Select a test or test file to run"]
+        );
+    });
+}
+
+#[gpui::test]
+fn the_row_menu_offers_run_and_debug(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    right_click_tests_control(&mut visual, "tests-row-3");
+    view.read_with(&visual, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.title(), row.enabled))
+                .collect::<Vec<_>>(),
+            [("Run 'adds'", true), ("Debug 'adds'", true)],
+        );
+    });
+    click_tests_control(&mut visual, "menu-row-0-0");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()]
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn the_row_menu_debug_uses_the_rows_source_chain(cx: &mut TestAppContext) {
+    let (_fixture, _, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-row-3");
+    right_click_tests_control(&mut visual, "tests-row-4");
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(&request.args[2..4], ["-t", "^math subtracts$"]);
+        assert!(view.tests.requests.is_empty());
+    });
+}
+
 #[gpui::test]
 fn a_stopped_newer_test_debug_launch_cannot_be_replaced_by_an_older_lookup(
     cx: &mut TestAppContext,

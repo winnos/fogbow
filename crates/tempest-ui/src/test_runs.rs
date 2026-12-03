@@ -27,9 +27,10 @@ use crate::{
         documents::{Document, DocumentId},
         label::single_line,
         menu::Row,
-        test_runs::{LastRun, TestRuns, package_dir_for},
+        test_runs::{LastRun, ResultRow, TestRuns, package_dir_for},
         test_subject::is_test_path,
         tooltip::Rect,
+        virtual_tree::Key,
     },
 };
 
@@ -63,11 +64,14 @@ struct TestDebugKey {
     last: Option<(PathBuf, RunnerKind)>,
 }
 
-pub(crate) struct MenuTarget {
-    document: DocumentId,
-    version: u64,
-    row: usize,
-    chains: Vec<Vec<String>>,
+pub(crate) enum MenuTarget {
+    Gutter {
+        document: DocumentId,
+        version: u64,
+        row: usize,
+        chains: Vec<Vec<String>>,
+    },
+    Result(Key),
 }
 
 struct Discovery {
@@ -346,6 +350,55 @@ impl Foundation {
             .is_some_and(|runner| self.tests.state.failed_for_last(runner).next().is_some())
     }
 
+    pub(crate) fn test_result_run_disabled_reason(
+        &self,
+        result: Option<(&Path, &ResultRow)>,
+    ) -> Option<&'static str> {
+        let Some((file, _)) = result else {
+            return Some("Select a test or test file to run");
+        };
+        if self.server_trust() != Some(true) {
+            Some("Running tests requires a trusted folder")
+        } else if self.quit_started || self.project_switch_waiting {
+            Some("Tests are unavailable while the project is closing")
+        } else if self.tests.state.running {
+            Some("A test run is already in progress")
+        } else if !self
+            .tests
+            .last_runner
+            .zip(self.tests.state.last.as_ref())
+            .is_some_and(|(_, last)| file.starts_with(&last.package_dir))
+        {
+            Some("Run tests in the selected file's package first")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn run_test_result(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let state = &self.tests.state;
+        let Some(row) = state.visible_rows().get(key) else {
+            return;
+        };
+        if self
+            .test_result_run_disabled_reason(state.file_for(row).map(|file| (file, row)))
+            .is_some()
+        {
+            return;
+        }
+        if let (Some(kind), Some(last), Some(scope)) = (
+            self.tests.last_runner,
+            &state.last,
+            state.scope_for_result(row),
+        ) {
+            let request = LastRun {
+                package_dir: last.package_dir.clone(),
+                scope,
+            };
+            let _ = self.start_test_run(kind, request, cx);
+        }
+    }
+
     pub(crate) fn rerun_tests(&mut self, failed: bool, cx: &mut Context<Self>) {
         if !self.tests_can_rerun() {
             return;
@@ -502,7 +555,7 @@ impl Foundation {
             row.enabled = self.run_file_available();
             rows.push(row);
         }
-        let target = MenuTarget {
+        let target = MenuTarget::Gutter {
             document: doc.id,
             version: doc.version,
             row,
@@ -511,6 +564,74 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.open_choice_menu(rows, anchor, cx);
         self.tests.menu_target = Some(target);
+    }
+
+    pub(crate) fn open_test_result_menu(
+        &mut self,
+        key: &Key,
+        anchor: Rect,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.tests.state;
+        let Some(row) = state.visible_rows().get(key) else {
+            return;
+        };
+        let Some(file) = state.file_for(row) else {
+            return;
+        };
+        let name = single_line(&row.name);
+        let run_reason = self.test_result_run_disabled_reason(Some((file, row)));
+        let debug_reason = self.test_debug_disabled_reason(file, self.tests.last_runner);
+        let rows = [("Run", run_reason), ("Debug", debug_reason)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, reason))| {
+                let mut row = Row::choice(format!("{label} '{name}'"), index);
+                row.enabled = reason.is_none();
+                row.disabled_reason = reason;
+                row
+            })
+            .collect();
+        self.open_choice_menu(rows, anchor, cx);
+        self.tests.menu_target = Some(MenuTarget::Result(key.clone()));
+    }
+
+    fn refresh_test_result_debug_menu(&mut self) {
+        let Some(MenuTarget::Result(key)) = &self.tests.menu_target else {
+            return;
+        };
+        let state = &self.tests.state;
+        let reason = state
+            .visible_rows()
+            .get(key)
+            .and_then(|row| state.file_for(row))
+            .map_or(Some("Select a test or test file to debug"), |file| {
+                self.test_debug_disabled_reason(file, self.tests.last_runner)
+            });
+        if let Some(row) = self
+            .menu
+            .as_mut()
+            .and_then(|menu| menu.state.levels[0].rows.get_mut(1))
+        {
+            row.enabled = reason.is_none();
+            row.disabled_reason = reason;
+        }
+    }
+
+    pub(crate) fn debug_test_result(
+        &mut self,
+        key: &Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.tests.state;
+        if let Some(row) = state.visible_rows().get(key)
+            && let Some(file) = state.file_for(row)
+            && let Some(chain) = state.source_chain(row)
+        {
+            let (file, line) = (file.to_owned(), row.line);
+            self.debug_test(&file, &chain, line, self.tests.last_runner, window, cx);
+        }
     }
 
     pub(crate) fn pick_test_run_menu(
@@ -523,10 +644,26 @@ impl Foundation {
             return;
         };
         self.clear_menu(cx);
-        if index == target.chains.len() * 2 {
+        let MenuTarget::Gutter {
+            document,
+            version,
+            row,
+            chains,
+        } = target
+        else {
+            if let MenuTarget::Result(key) = target {
+                match index {
+                    0 => self.run_test_result(&key, cx),
+                    1 => self.debug_test_result(&key, window, cx),
+                    _ => {}
+                }
+            }
+            return;
+        };
+        if index == chains.len() * 2 {
             if let Some(doc) = self.documents.active()
-                && doc.id == target.document
-                && doc.version == target.version
+                && doc.id == document
+                && doc.version == version
                 && doc
                     .key()
                     .is_some_and(|key| tempest_run::typescript::is_runnable(key.path()))
@@ -535,40 +672,28 @@ impl Foundation {
             }
             return;
         }
-        let debug = index >= target.chains.len();
-        let index = if debug {
-            index - target.chains.len()
-        } else {
-            index
-        };
+        let debug = index >= chains.len();
+        let index = if debug { index - chains.len() } else { index };
         if let Some(doc) = self.documents.active()
-            && doc.id == target.document
-            && doc.version == target.version
+            && doc.id == document
+            && doc.version == version
             && let Some(key) = doc.key()
-            && let Some(chain) = target.chains.get(index)
+            && let Some(chain) = chains.get(index)
             && self
                 .tests
                 .state
-                .gutter_tests_on_row(key.path(), target.row)
+                .gutter_tests_on_row(key.path(), row)
                 .iter()
                 .any(|test| test.chain == *chain)
         {
             if debug {
                 let file = key.path().to_owned();
-                self.debug_test(
-                    &file,
-                    chain,
-                    u32::try_from(target.row + 1).ok(),
-                    None,
-                    window,
-                    cx,
-                );
+                self.debug_test(&file, chain, u32::try_from(row + 1).ok(), None, window, cx);
             } else if self.test_run_disabled_reason().is_none() {
-                let scope = self.tests.state.scope_for(
-                    key.path(),
-                    chain,
-                    u32::try_from(target.row + 1).ok(),
-                );
+                let scope =
+                    self.tests
+                        .state
+                        .scope_for(key.path(), chain, u32::try_from(row + 1).ok());
                 let _ = self.run_tests(scope, cx);
             }
         }
@@ -644,6 +769,7 @@ impl Foundation {
                             };
                             if cached.result != Some(result) {
                                 cached.result = Some(result);
+                                this.refresh_test_result_debug_menu();
                                 cx.notify();
                             }
                             true
