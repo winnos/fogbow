@@ -22,6 +22,8 @@ fn language_for_path_maps_all_m1_extensions() {
         ("less", "less", "less"),
         ("html", "html", "html"),
         ("htm", "html", "html"),
+        ("vue", "vue", "vue"),
+        ("svelte", "svelte", "svelte"),
     ] {
         let language = language_for_path(format!("Dự án thử/source.d.{extension}")).unwrap();
         assert_eq!(language.id, id, "{extension}");
@@ -39,10 +41,14 @@ fn language_for_path_maps_all_m1_extensions() {
 
 #[test]
 fn every_registered_highlight_query_compiles() {
-    assert_eq!(languages().len(), 10);
+    assert_eq!(languages().len(), 12);
     for language in languages() {
         let query = Query::new(&language.grammar, &language.highlight_query).unwrap();
         assert!(query.capture_names().contains(&"string"), "{}", language.id);
+        if matches!(language.id, "vue" | "svelte") {
+            assert!(query.capture_names().contains(&"tag"), "{}", language.id);
+            continue;
+        }
         if !is_json_family(language.id) && language.id != "html" {
             assert!(
                 query.capture_names().contains(&"keyword"),
@@ -88,6 +94,10 @@ fn registered_grammars_parse_their_languages() {
 #[test]
 fn server_definitions_are_plain_lists_and_json_has_no_server() {
     for language in languages() {
+        if matches!(language.id, "vue" | "svelte") {
+            assert!(language.servers.is_empty(), "{}", language.id);
+            continue;
+        }
         if is_json_family(language.id) {
             assert!(language.servers.is_empty());
         } else {

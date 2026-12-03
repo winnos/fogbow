@@ -5543,11 +5543,97 @@ fn the_in_memory_driver_routes_perf_web_to_its_workload() {
 }
 
 fn run_frameworks<'a>(
-    _view: &'a Entity<Foundation>,
+    view: &'a Entity<Foundation>,
     cx: &'a mut gpui::AsyncWindowContext,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
     Box::pin(async move {
+        let workload = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                view.update(cx, |view, cx| view.open_perf_sfc(window, cx))
+                    .unwrap_or_else(|error| fail(&error))
+            })
+            .expect("frameworks perf window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            Foundation::perf_sfc_ready,
+            "the generated Vue document and its syntax",
+        )
+        .await;
+        let duration = Duration::from_secs(15);
+        let end = cx
+            .update(|window, _| {
+                begin_scroll(window, view.clone(), Some(false), false, duration);
+                Instant::now() + duration
+            })
+            .expect("frameworks scroll window");
+        language_wait(
+            view,
+            cx,
+            end + Duration::from_secs(2),
+            |_| {
+                Instant::now() >= end
+                    && measurement::record(|record| record.scroll_samples.len() >= 300)
+                        .unwrap_or(false)
+            },
+            "300 submitted Vue scroll frames",
+        )
+        .await;
+
+        let script = sfc_typing(view, cx, workload.script_position).await;
+        let template = sfc_typing(view, cx, workload.template_position).await;
+        tempest_ui::frameworks_perf::finish_sfc_perf(workload, script, template);
         cx.update(|_, cx| cx.quit())
             .expect("frameworks perf shutdown");
     })
+}
+
+async fn sfc_typing(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    position: usize,
+) -> Vec<f64> {
+    cx.update(|_, cx| view.update(cx, |view, cx| view.select_at(position, false, false, cx)))
+        .expect("frameworks typing position");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(5),
+        Foundation::perf_sfc_ready,
+        "a highlighted viewport at the typing position",
+    )
+    .await;
+    let mut samples = Vec::with_capacity(100);
+    for index in 0..100 {
+        let (started, prior_version, prior_keys) = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let prior_version = view.read(cx).perf_sfc_version().unwrap();
+                let prior_keys =
+                    measurement::record(|record| record.keystroke_samples.len()).unwrap();
+                let stroke = if index % 2 == 0 { "x" } else { "backspace" };
+                let started = Instant::now();
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+                (started, prior_version, prior_keys)
+            })
+            .expect("frameworks typing window");
+        language_wait(
+            view,
+            cx,
+            started + Duration::from_secs(2),
+            |view| {
+                view.perf_sfc_version()
+                    .is_some_and(|version| version > prior_version)
+                    && view.perf_sfc_ready()
+                    && measurement::record(|record| record.keystroke_samples.len() > prior_keys)
+                        .unwrap_or(false)
+            },
+            "a submitted keystroke and adopted Vue syntax",
+        )
+        .await;
+        samples.push(started.elapsed().as_secs_f64() * 1_000.);
+    }
+    samples
 }

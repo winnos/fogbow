@@ -884,3 +884,15 @@ ordinary editor Tab order.
 ## Frameworks
 
 Tempest uses locally installed framework servers in trusted projects. The Vue, Angular and Svelte sample projects under `fixtures/` can be opened offline. The [live fixture](../fixtures/frameworks-live/README.md) pins the servers used to verify their protocol contracts.
+
+### Vue and Svelte files
+
+Vue templates and Svelte markup use HTML highlighting. Tempest highlights Vue mustache delimiters and Svelte expression delimiters and block keywords.
+
+| Block | Supported languages |
+|---|---|
+| Script or script setup | JavaScript by default, `js`, `jsx`, `ts`, `tsx`. Svelte also accepts `type="text/typescript"`. |
+| Style | CSS by default, `css`, `postcss`, `scss`, `less`. |
+| Vue template | HTML by default or `lang="html"`. |
+
+Custom blocks, external `src` blocks, unsupported languages such as Pug, Sass and Stylus, and block bodies larger than 1 MiB appear as plain text. JavaScript inside template expressions stays plain. Block highlighting works in untrusted projects and in Power Save Mode.

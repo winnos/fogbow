@@ -88,6 +88,7 @@ struct Worker {
     lifetime: Arc<()>,
     state: SyntaxState,
     highlighter: Highlighter,
+    sfc: Option<tempest_syntax::sfc::Blocks>,
 }
 
 #[derive(Default)]
@@ -118,6 +119,7 @@ pub struct DocumentSyntax {
     pub(crate) statement_group: Option<tempest_text::UndoGroupToken>,
     syntax_errors: Option<Vec<tempest_syntax::syntax_errors::SyntaxError>>,
     pub(crate) swatches: SwatchState,
+    blocks: Option<(u64, Arc<[tempest_syntax::sfc::Block]>)>,
 }
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
@@ -149,6 +151,7 @@ struct CompletedSyntax {
     validation: Option<Vec<Fold>>,
     syntax_errors: Option<Vec<tempest_syntax::syntax_errors::SyntaxError>>,
     script_swatches: Option<Swatches>,
+    blocks: Option<Arc<[tempest_syntax::sfc::Block]>>,
 }
 
 impl DocumentSyntax {
@@ -189,6 +192,7 @@ impl DocumentSyntax {
             self.expansion.clear();
             self.spans = Arc::default();
             self.swatches = SwatchState::default();
+            self.blocks = None;
             self.error = None;
             self.generation += 1;
         }
@@ -200,6 +204,13 @@ impl DocumentSyntax {
             .as_ref()
             .filter(|(v, _)| *v == version)
             .map(|(_, tree)| tree)
+    }
+
+    pub fn blocks(&self, version: u64) -> Option<&[tempest_syntax::sfc::Block]> {
+        self.blocks
+            .as_ref()
+            .filter(|(published, _)| *published == version)
+            .map(|(_, blocks)| blocks.as_ref())
     }
 
     /// The newest published tree, brought to `buffer` by the records since it.
@@ -362,6 +373,7 @@ impl DocumentSyntax {
                     self.generation += 1;
                 }
                 if result.version == version {
+                    self.blocks = result.blocks.map(|blocks| (version, blocks));
                     self.validation = result.validation;
                     self.syntax_errors = result.syntax_errors;
                 }
@@ -420,6 +432,7 @@ impl SyntaxJob {
                 lifetime: Arc::new(()),
                 state: SyntaxState::new(self.language, &self.buffer).map_err(|e| e.to_string())?,
                 highlighter: Highlighter::new(self.language).map_err(|e| e.to_string())?,
+                sfc: None,
             },
         };
         let syntax_errors = self
@@ -437,6 +450,21 @@ impl SyntaxJob {
                     .spans(worker.state.tree(), &self.buffer, range.clone())
             })
             .collect();
+        let (spans, blocks) =
+            if let Some(flavour) = tempest_syntax::sfc::Flavour::for_language(self.language.id) {
+                let (spans, blocks) = super::sfc_syntax::highlight(
+                    &mut worker.sfc,
+                    &worker.state,
+                    &self.buffer,
+                    flavour,
+                    &self.edits,
+                    &self.ranges,
+                    spans,
+                );
+                (spans, Some(blocks))
+            } else {
+                (spans, None)
+            };
         let candidates = if self.header_windows.is_empty() {
             Vec::new()
         } else {
@@ -480,6 +508,7 @@ impl SyntaxJob {
             validation,
             syntax_errors,
             script_swatches,
+            blocks,
         })
     }
 }

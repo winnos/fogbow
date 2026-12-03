@@ -244,3 +244,4 @@ pub(crate) mod stylelint;
 
 pub mod frameworks_scenes;
 pub(crate) mod html_tags;
+pub(crate) mod sfc_syntax;

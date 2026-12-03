@@ -1842,3 +1842,12 @@ expand `div.foo`, and fifty fall through to indentation.
 ## Frameworks and packages
 
 Run `scripts/perf.sh <label> perf-frameworks` for the opt-in frameworks and packages workload. Its measurements are informational.
+
+The workload generates a 20,000-line Vue component in a temporary project. A record needs the cold split and parse timing, at least 300 submitted scroll samples and 100 submitted keystrokes in each typing phase.
+
+| Row | Workload |
+|---|---|
+| `sfc_split_parse_ms` | Cold block split and grammar parses. |
+| `sfc_vue_scroll_frame_p95` | Submitted editor frames while scrolling the generated component. |
+| `sfc_vue_keystroke_p95` | Edit and syntax adoption time while typing inside the TypeScript block. |
+| `sfc_vue_keystroke_template_p95` | Edit and syntax adoption time while typing above the script, shifting the script and style trees. |

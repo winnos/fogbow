@@ -826,7 +826,20 @@ impl ProjectTree {
                 self.state.select(key);
                 self.scene_ready = true;
             }
-            Some(TreeScene::Frameworks(file)) => self.arrange(TreeScene::Web(file), cx),
+            Some(TreeScene::Frameworks(file)) => {
+                let relative = Path::new(file);
+                let ancestors: Vec<_> = relative.ancestors().skip(1).collect();
+                for ancestor in ancestors.into_iter().rev().filter_map(Path::to_str) {
+                    if !ancestor.is_empty() && !self.expand_path(ancestor, cx) {
+                        return;
+                    }
+                }
+                let Some(key) = self.state.key_for_path(&self.root.join(relative)) else {
+                    return;
+                };
+                self.state.select(key);
+                self.scene_ready = true;
+            }
         }
     }
     fn file_icon(path: &Path, a: &ThemeAdapter) -> (&'static str, crate::state::theme::Color) {

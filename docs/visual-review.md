@@ -1973,3 +1973,7 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 
 | Scene | Theme | Expected | State |
 |---|---|---|---|
+| `fw-vue-sfc-highlight` | Squall Dark | Vue template, TypeScript script setup and scoped SCSS | pending-manager |
+| `fw-vue-sfc-highlight` | Squall Light | Vue template, TypeScript script setup and scoped SCSS | pending-manager |
+| `fw-svelte-highlight` | Squall Dark | Svelte block keywords, TypeScript and CSS | pending-manager |
+| `fw-svelte-highlight` | Squall Light | Svelte block keywords, TypeScript and CSS | pending-manager |

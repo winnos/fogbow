@@ -179,7 +179,7 @@ fn is_raw(name: &str) -> bool {
         .any(|raw| name.eq_ignore_ascii_case(raw))
 }
 
-fn is_void(name: &str) -> bool {
+pub(crate) fn is_void(name: &str) -> bool {
     // Include the legacy void names recognized by the registered HTML grammar.
     [
         "area", "base", "basefont", "bgsound", "br", "col", "command", "embed", "frame", "hr",

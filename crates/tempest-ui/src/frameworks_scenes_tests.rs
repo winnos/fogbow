@@ -60,3 +60,76 @@ fn frameworks_settings_opens_after_the_existing_completion_group(cx: &mut TestAp
         assert!(page.bottom() <= tools.top());
     }
 }
+
+#[gpui::test]
+fn spans_shift_while_composing_in_a_script_block(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    use tempest_syntax::Token;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let source = "<script setup lang='ts'>\n// comment\nconst count: number = 1;\n</script>";
+    let path = work.write("Comp.vue", source);
+    work.open(&path);
+    work.until("Vue syntax did not settle", |work| {
+        work.read(|view, _| {
+            view.active_syntax_ready()
+                && view
+                    .documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .spans
+                    .iter()
+                    .any(|span| {
+                        span.token == Token::Keyword
+                            && span.range.start == source.find("const").unwrap()
+                    })
+        })
+    });
+    let original = source.find("const").unwrap();
+    let marked = "tiếng ";
+    work.update(|view, window, cx| {
+        view.select_at(source.find("comment").unwrap(), false, false, cx);
+        view.replace_and_mark_text_in_range(None, marked, None, window, cx);
+        let (buffer, _) = view.visible_snapshot().unwrap();
+        assert_eq!(
+            buffer.to_string().find("const"),
+            Some(original + marked.len())
+        );
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            source
+        );
+        let (_, _, preview) = view.editor_snapshot().unwrap();
+        let mut spans = view
+            .documents
+            .active()
+            .unwrap()
+            .syntax
+            .spans
+            .as_ref()
+            .clone();
+        tempest_syntax::shift_spans(&mut spans, &preview.unwrap());
+        assert!(spans.iter().any(
+            |span| span.token == Token::Keyword && span.range.start == original + marked.len()
+        ));
+        view.commit_composition();
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .syntax
+                .spans
+                .iter()
+                .any(|span| span.token == Token::Keyword
+                    && span.range.start == original + marked.len())
+        );
+    });
+}

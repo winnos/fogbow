@@ -33,6 +33,8 @@ fn grammars_load_in_tree_sitter_0_27() {
         ("sample.scss", "$accent: #6699ff; .card { color: $accent; }"),
         ("sample.less", "@accent: #6699ff; .card { color: @accent; }"),
         ("sample.html", r#"<main class="card">Hello</main>"#),
+        ("sample.vue", "<template><main>Hello</main></template>"),
+        ("sample.svelte", "<main>Hello</main>"),
     ]
     .map(|(path, source)| {
         let config = tempest_syntax::language_for_path(path).expect(path);

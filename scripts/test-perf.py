@@ -3083,7 +3083,29 @@ class FrameworksTests(unittest.TestCase):
         self.assertNotIn('perf-frameworks', perf.SCENARIOS)
         with patch.object(sys, 'argv', ['perf.sh', 'frameworks', 'perf-frameworks']):
             self.assertEqual(perf.arguments().scenarios, ['perf-frameworks'])
-        self.assertEqual(perf.frameworks_readings(None), {})
+        self.assertEqual(perf.frameworks_readings(None), {
+            'sfc_split_parse_ms': None, 'sfc_vue_scroll_frame_p95': None,
+            'sfc_vue_keystroke_p95': None, 'sfc_vue_keystroke_template_p95': None,
+        })
+
+    def test_frameworks_requires_all_submitted_phases(self):
+        record = {'frameworks': {
+            'complete': True, 'line_count': 20_000, 'cold_ms': 22,
+            'scroll': list(range(1, 301)),
+            'script_keys': list(range(1, 101)),
+            'template_keys': list(range(101, 201)),
+        }}
+        values = perf.frameworks_readings(record)
+        self.assertEqual(values, {
+            'sfc_split_parse_ms': 22, 'sfc_vue_scroll_frame_p95': 285,
+            'sfc_vue_keystroke_p95': 95, 'sfc_vue_keystroke_template_p95': 195,
+        })
+        rows, missed = perf.compare({}, values)
+        self.assertIn('sfc_vue_keystroke_template_p95 | informational | 195.000 ms | informational', rows)
+        self.assertFalse(missed)
+        record['frameworks']['template_keys'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'sfc_vue_keystroke_template_p95.*100'):
+            perf.frameworks_readings(record)
 
 
 if __name__ == '__main__':

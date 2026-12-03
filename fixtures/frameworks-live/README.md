@@ -21,3 +21,4 @@ Run `./prepare.sh` to install the exact lockfile versions and populate the local
 
 | Probe | Outcome |
 |---|---|
+| P0 | P0 passed on tree-sitter 0.27.2. TypeScript, TSX, JavaScript, CSS, SCSS and Less included ranges produce document-coordinate nodes and spans. Incremental reparses after a preceding newline insertion match fresh parses. |

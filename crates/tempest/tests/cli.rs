@@ -100,6 +100,8 @@ fn scene_inventory_is_available_without_a_folder() {
         "web-emmet-css\n",
         "web-emmet-error\n",
         "perf-frameworks\n",
+        "fw-vue-sfc-highlight\n",
+        "fw-svelte-highlight\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

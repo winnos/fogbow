@@ -575,7 +575,7 @@ mod emmet_tests;
 #[cfg(test)]
 #[path = "framework_lsp/fake_server_tests.rs"]
 mod fake_server_tests;
-mod frameworks_perf;
+pub mod frameworks_perf;
 mod frameworks_scenes;
 #[cfg(test)]
 mod frameworks_scenes_tests;

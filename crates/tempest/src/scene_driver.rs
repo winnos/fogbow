@@ -3488,4 +3488,47 @@ mod tests {
             }
         }
     }
+
+    #[gpui::test]
+    fn frameworks_scenes_use_the_project_tree_and_open_highlighted_documents(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        for (name, fixture) in [
+            ("fw-vue-sfc-highlight", "vue-sample"),
+            ("fw-svelte-highlight", "svelte-sample"),
+        ] {
+            let root = fixtures.join(fixture).canonicalize().unwrap();
+            let (owner, mut visual) = analysis_test_window(root, cx);
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let kind = frameworks_kind(scene).unwrap();
+            assert!(matches!(
+                scene.steps,
+                [Step::ShowShell, Step::MainTree, Step::Frameworks(_)]
+            ));
+            visual.update(|window, cx| {
+                owner.update(cx, |view, cx| {
+                    view.prepare_frameworks_scene_driver();
+                    assert!(!view.frameworks_scene_ready(kind));
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                if visual.update(|window, cx| {
+                    owner.update(cx, |view, cx| {
+                        advance_frameworks_scene(kind, view, window, cx)
+                    })
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{name} did not reach readiness");
+            }
+        }
+    }
 }
