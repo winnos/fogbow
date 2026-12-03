@@ -1924,6 +1924,7 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str, prefix_co
         &root,
         &runner,
         &file,
+        None,
         &[chain.to_vec()],
         &Default::default(),
     )

@@ -11,10 +11,12 @@ const MAX_DEBUG_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// Build a Node entry and arguments for debugging a supported test file.
 /// The runner entry must resolve within the project, including through symlinks.
+/// Playwright uses a 1-based source line when supplied.
 pub fn debug_command(
     project_root: &Path,
     runner: &Runner,
     file: &Path,
+    line: Option<u32>,
     chains: &[Vec<String>],
     options: &RunnerOptions,
 ) -> Option<(PathBuf, Vec<OsString>)> {
@@ -32,14 +34,19 @@ pub fn debug_command(
         return None;
     }
     let entry = runner_entry(&root, &package_dir, runner.kind)?;
+    let playwright_line = line.filter(|&line| runner.kind == RunnerKind::Playwright && line > 0);
     if runner.kind == RunnerKind::Playwright {
         let mut pattern = String::new();
         regex_literal(&mut pattern, file.to_str()?);
+        if let Some(line) = playwright_line {
+            pattern.push(':');
+            pattern.push_str(&line.to_string());
+        }
         args.push(pattern.into());
     } else {
         args.push(file.into_os_string());
     }
-    if !chains.is_empty() {
+    if !chains.is_empty() && playwright_line.is_none() {
         let (flag, pattern) = match runner.kind {
             RunnerKind::Mocha => ("--grep", name_filter(runner.kind, chains)),
             RunnerKind::Playwright => ("-g", playwright_grep(chains)),

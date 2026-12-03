@@ -1305,7 +1305,7 @@ impl Foundation {
                     let config_cache = config_cache.clone();
                     let result = executor
                         .spawn(async move {
-                            debug_test_target(&key, &[], None, None, &config_cache, |_, _| {
+                            debug_test_target(&key, &[], None, None, None, &config_cache, |_, _| {
                                 RunnerOptions::default()
                             })
                             .map(|_| ())
@@ -1392,6 +1392,14 @@ impl Foundation {
         };
         let ticket = self.debug.next_lookup_ticket();
         let lookup_key = key.clone();
+        // The runner reads the file from disk, and debug does not save the editor buffer.
+        let line_on_disk = line.filter(|_| {
+            !self
+                .documents
+                .tabs
+                .iter()
+                .any(|doc| !doc.is_diff() && doc.dirty && doc.path.as_path() == file)
+        });
         let chain = chain.to_vec();
         let nodes = self.tests.state.listed_nodes(file);
         let config_cache = self.tests.config_cache.clone();
@@ -1411,6 +1419,7 @@ impl Foundation {
                 &lookup_key,
                 &chain,
                 line,
+                line_on_disk,
                 nodes.as_deref(),
                 &config_cache,
                 |package, kind| {
@@ -1460,6 +1469,7 @@ fn debug_test_target(
     key: &TestDebugKey,
     chain: &[String],
     line: Option<u32>,
+    line_on_disk: Option<u32>,
     nodes: Option<&[TestNode]>,
     config_cache: &ConfigCache,
     options: impl FnOnce(&Path, RunnerKind) -> RunnerOptions,
@@ -1508,7 +1518,7 @@ fn debug_test_target(
         Scope::File(_) | Scope::All | Scope::PlaywrightFailed(_) => Vec::new(),
     };
     let options = options(&runner.package_dir, runner.kind);
-    let (entry, args) = debug_command(&root, &runner, &file, &chains, &options)
+    let (entry, args) = debug_command(&root, &runner, &file, line_on_disk, &chains, &options)
         .ok_or("The runner entry is missing or the runner is outside the project")?;
     let args = args
         .iter()

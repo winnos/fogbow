@@ -685,7 +685,11 @@ fn debugging_a_mocha_test_launches_the_mocha_entry(cx: &mut TestAppContext) {
 #[gpui::test]
 fn debugging_a_playwright_test_launches_cli_js(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
-    let (_, entry, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    let (file, entry, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap().lines().nth(1),
+        Some("  test('adds', () => {});")
+    );
     let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
     visual.simulate_keystrokes("down down enter");
     visual.run_until_parked();
@@ -697,6 +701,48 @@ fn debugging_a_playwright_test_launches_cli_js(cx: &mut TestAppContext) {
             request.target,
             crate::state::debug::LaunchKind::Program(entry)
         );
+        assert!(
+            request.args[1].ends_with(r"/example\.test\.js:2"),
+            "{:?}",
+            request.args
+        );
+        assert_eq!(&request.args[2..], ["--workers=1", "--timeout=0"]);
+    });
+}
+
+#[gpui::test]
+fn debugging_a_dirty_playwright_test_keeps_the_title_filter(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, _, view) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    let original = fs::read_to_string(&file).unwrap();
+    view.update(cx, |view, cx| {
+        let id = view.documents.active.unwrap();
+        let doc = view.documents.get_mut(id).unwrap();
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..0, "\n")],
+                doc.selections.clone(),
+                SelectionSet::caret(1),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(DISCOVERY_DEBOUNCE);
+    cx.run_until_parked();
+
+    let mut visual = debug_gutter_menu(&fixture, &view, 2, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert!(view.documents.active().unwrap().dirty);
+        assert!(request.args[1].ends_with(r"/example\.test\.js"));
         assert_eq!(
             &request.args[2..],
             [
@@ -707,6 +753,7 @@ fn debugging_a_playwright_test_launches_cli_js(cx: &mut TestAppContext) {
             ]
         );
     });
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
 }
 
 #[gpui::test]

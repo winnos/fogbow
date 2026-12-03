@@ -2726,6 +2726,7 @@ fn playwright_debug_arguments_list_exactly_the_selected_test() {
                 &fixture.root,
                 &runner,
                 &file,
+                None,
                 &[names(&["auth", "login"])],
                 &tempest_test::RunnerOptions::default(),
             )
