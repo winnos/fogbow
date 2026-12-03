@@ -386,3 +386,36 @@ fn power_save_hides_framework_diagnostics(cx: &mut TestAppContext) {
     });
     cx.quit();
 }
+
+#[gpui::test]
+fn a_vue_template_diagnostic_from_the_vue_server_reaches_the_document(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, &["vue-language-server"]);
+    let path = work.fixture.root.join(VUE);
+    let source = fs::read_to_string(&path)
+        .unwrap()
+        .replacen("<h1>", "<h1>FAKE_ERROR ", 1);
+    fs::write(&path, &source).unwrap();
+    let template_end = source.find("</template>").unwrap();
+    let id = work.open(VUE, cx);
+    work.ready(cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            let Some((_, _, _, server)) = view.web_document_server(id) else {
+                return false;
+            };
+            view.documents
+                .get(id)
+                .unwrap()
+                .diagnostics
+                .entries
+                .iter()
+                .any(|entry| {
+                    entry.server == server
+                        && entry.source.as_deref() == Some("vue-language-server")
+                        && entry.message == "FAKE_ERROR"
+                        && entry.range.end <= template_end
+                })
+        })
+    });
+    cx.quit();
+}

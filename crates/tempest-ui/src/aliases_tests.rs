@@ -636,3 +636,63 @@ mod usages_and_errors {
         });
     }
 }
+
+const ADMIN_CONFIG: &str = "apps/admin/webpack.config.js";
+const ADMIN_INDEX: &str = "apps/admin/src/index.js";
+
+fn webpack_project(cx: &mut TestAppContext) -> Project {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    copy_fixture(&root);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/alias-sample");
+    for file in [ADMIN_CONFIG, ADMIN_INDEX] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(source.join(file), path).unwrap();
+    }
+    let mut work = Workbench::new(&root, cx);
+    work.update(|view, _, cx| {
+        view.prepare_frameworks_scene_driver();
+        let (trust, result) = FolderTrust::load(root.clone(), temp.path().join("trust")).persist();
+        result.unwrap();
+        view.folder_trust = Some(trust);
+        cx.notify();
+    });
+    work.open(&root.join(ADMIN_INDEX).canonicalize().unwrap());
+    work.until("no syntax for the webpack alias fixture", |work| {
+        work.read(|view, _| view.active_syntax_ready())
+    });
+    work.update(|_, window, _| window.activate_window());
+    work.settle();
+    Project { _temp: temp, work }
+}
+
+#[gpui::test]
+fn definition_through_a_webpack_alias_opens_the_file(cx: &mut TestAppContext) {
+    let mut project = webpack_project(cx);
+    project.select("\"Utils\"", 3);
+    project
+        .work
+        .update(|view, _, cx| assert!(view.go_to_definition(cx)));
+    project
+        .work
+        .until("did not open the webpack alias target", |work| {
+            work.read(|view, _| {
+                view.documents
+                    .active()
+                    .is_some_and(|doc| doc.path.ends_with("src/lib/format.ts"))
+            })
+        });
+}
+
+#[gpui::test]
+fn completion_offers_a_webpack_exact_key(cx: &mut TestAppContext) {
+    let mut project = webpack_project(cx);
+    project.select("\"Utils\"", "\"Ut".len());
+    project
+        .work
+        .update(|view, _, cx| assert!(view.trigger_completion(cx)));
+    project.until_completion(|list| {
+        list.payload.iter().any(|row| row.label == "Utils") && !list.view.is_empty()
+    });
+}

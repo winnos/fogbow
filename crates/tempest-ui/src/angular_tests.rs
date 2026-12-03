@@ -1,5 +1,7 @@
 use crate::{
+    foundation::Foundation,
     framework_lsp::framework_lsp_tests::{Workbench, fake_server, wait},
+    state::lsp::tests::process_group_alive,
     vue_bridge::vue_bridge_tests::{select, traffic},
 };
 use gpui::{TestAppContext, VisualTestContext};
@@ -469,4 +471,75 @@ fn ngserver_is_launched_with_probe_locations(cx: &mut TestAppContext) {
         ]
     );
     cx.quit();
+}
+
+#[gpui::test]
+fn an_external_template_gets_ngserver_diagnostics(cx: &mut TestAppContext) {
+    let work = setup(cx, true, false);
+    let path = work.fixture.root.join(TEMPLATE);
+    let source = fs::read_to_string(&path)
+        .unwrap()
+        .replacen("<h2>", "<h2>FAKE_ERROR ", 1);
+    fs::write(&path, source).unwrap();
+    let id = work.open(TEMPLATE, cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.angular_target(id).is_some()
+                && view
+                    .documents
+                    .get(id)
+                    .unwrap()
+                    .diagnostics
+                    .entries
+                    .iter()
+                    .any(|entry| {
+                        entry.source.as_deref() == Some(ANGULAR) && entry.message == "FAKE_ERROR"
+                    })
+        })
+    });
+    cx.quit();
+}
+
+fn ngserver_pid(work: &Workbench) -> i32 {
+    let metadata: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(work.fixture.root.join("server-ngserver.json")).unwrap(),
+    )
+    .unwrap();
+    metadata["pid"].as_i64().unwrap() as i32
+}
+
+#[gpui::test]
+fn project_switch_and_quit_join_the_angular_session(cx: &mut TestAppContext) {
+    let work = component(cx);
+    let pid = ngserver_pid(&work);
+    assert!(process_group_alive(pid));
+    let next = work
+        .fixture
+        .root
+        .canonicalize()
+        .unwrap()
+        .with_file_name("next");
+    fs::create_dir(&next).unwrap();
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.request_project_switch(next.clone(), window, cx)
+        });
+    });
+    wait(cx, |cx| {
+        let owner = work.window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view().clone().downcast::<Foundation>().unwrap()
+        });
+        owner.read_with(cx, |view, _| {
+            view.project_root.as_deref() == Some(next.as_path())
+        })
+    });
+    assert!(!process_group_alive(pid));
+
+    let work = component(cx);
+    let pid = ngserver_pid(&work);
+    assert!(process_group_alive(pid));
+    work.owner.update(cx, |view, cx| view.request_quit(cx));
+    cx.quit();
+    assert!(!process_group_alive(pid));
 }
