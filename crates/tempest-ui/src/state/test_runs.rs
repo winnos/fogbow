@@ -6,7 +6,8 @@ use std::{
 };
 
 use tempest_test::{
-    Failure, NodeKind, RunnerKind, Scope, Status, TestEvent, TestNode, TestTree, TreeNode,
+    Failure, NodeKind, RunnerKind, Scope, StackLine, Status, TestEvent, TestNode, TestTree,
+    TreeNode,
 };
 
 use super::virtual_tree::{Key, Node, VirtualTree};
@@ -134,6 +135,17 @@ pub struct ResultRow {
 pub struct OutputView {
     pub failures: Vec<Failure>,
     pub console: String,
+}
+
+pub(crate) fn project_frame(root: &Path, frame: &StackLine) -> bool {
+    frame.location.as_ref().is_some_and(|location| {
+        let file = &location.file;
+        file.is_absolute()
+            && file.starts_with(root)
+            && !file.components().any(|part| {
+                part == std::path::Component::ParentDir || part.as_os_str() == "node_modules"
+            })
+    })
 }
 
 pub fn format_duration(ms: u64) -> String {
@@ -785,6 +797,7 @@ impl TestRuns {
                     .map(|message| Failure {
                         message: message.clone(),
                         location: None,
+                        stack: Vec::new(),
                     })
                     .collect(),
                 console: self.run_output.display(self.run_truncated),
@@ -1280,6 +1293,7 @@ mod tests {
         let epoch = begin(&mut state);
         let the_failure = Failure {
             message: "expected two".into(),
+            stack: Vec::new(),
             location: Some(tempest_test::Location {
                 file: FILE.into(),
                 line: 2,
@@ -1704,5 +1718,34 @@ mod tests {
             ),
             Scope::File(FILE.into())
         );
+    }
+
+    #[test]
+    fn project_frames_are_under_the_root_and_outside_node_modules() {
+        let root = Path::new("/project");
+        for (file, expected) in [
+            ("/project/src/helper.ts", true),
+            ("/project-other/test.ts", false),
+            ("/project/../elsewhere.ts", false),
+            ("/project/node_modules/mocha/runner.js", false),
+            ("src/helper.ts", false),
+        ] {
+            let frame = StackLine {
+                text: file.into(),
+                location: Some(tempest_test::Location {
+                    file: file.into(),
+                    line: 1,
+                    column: Some(1),
+                }),
+            };
+            assert_eq!(project_frame(root, &frame), expected, "{file}");
+        }
+        assert!(!project_frame(
+            root,
+            &StackLine {
+                text: "at <anonymous>".into(),
+                location: None
+            }
+        ));
     }
 }

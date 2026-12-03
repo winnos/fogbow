@@ -291,6 +291,14 @@ impl Foundation {
                     Status::Failed,
                     148,
                     vec![Failure {
+                        stack: vec![tempest_test::StackLine {
+                            text: format!("at {}:3:3", file.display()),
+                            location: Some(Location {
+                                file: file.clone(),
+                                line: 3,
+                                column: Some(3),
+                            }),
+                        }],
                         message: "Expected 12.45 to equal 12.46".into(),
                         location: Some(Location {
                             file: file.clone(),

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::{Failure, Location, Status};
+use crate::{Failure, Location, StackLine, Status};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
@@ -143,39 +143,58 @@ pub(crate) fn parse_failure(file: &Path, line: Option<u32>, text: &str) -> Failu
         })
         .find(|(_, part)| part.trim_start().starts_with("at "))
         .map_or(text, |(start, _)| text[..start].trim_end());
-    let location = text
+    const MAX_STACK_FRAMES: usize = 64;
+    let mut location = None;
+    let mut stack = Vec::new();
+    for part in text
         .lines()
-        .filter_map(|part| part.trim_start().strip_prefix("at "))
-        .find_map(|target| frame_location(file, target))
-        .or_else(|| {
+        .map(str::trim)
+        .filter(|part| part.starts_with("at "))
+    {
+        let frame = frame_location(&part[3..]);
+        if location.is_none() {
+            location = frame
+                .as_ref()
+                .filter(|frame| frame.file.as_os_str() == file.as_os_str())
+                .cloned();
+        }
+        if stack.len() < MAX_STACK_FRAMES {
+            stack.push(StackLine {
+                text: part.to_owned(),
+                location: frame.filter(|frame| frame.file.is_absolute()),
+            });
+        } else if location.is_some() {
+            break;
+        }
+    }
+    Failure {
+        message: message.to_owned(),
+        location: location.or_else(|| {
             line.map(|line| Location {
                 file: file.to_owned(),
                 line,
                 column: None,
             })
-        });
-    Failure {
-        message: message.to_owned(),
-        location,
+        }),
+        stack,
     }
 }
 
-fn frame_location(file: &Path, target: &str) -> Option<Location> {
-    let target = target.trim_end();
-    let target = target
-        .strip_suffix(')')
-        .and_then(|frame| frame.rsplit_once('('))
-        .map_or(target, |(_, frame)| frame);
+fn frame_location(target: &str) -> Option<Location> {
+    let target = target.strip_suffix(')').map_or(target, |frame| {
+        frame.rsplit_once(" (").map_or_else(
+            || frame.strip_prefix('(').unwrap_or(target),
+            |(_, location)| location,
+        )
+    });
+    let target = target.strip_prefix("async ").unwrap_or(target);
     let target = target.strip_prefix("file://").unwrap_or(target);
     let (path_and_line, column) = target.rsplit_once(':')?;
     let (path, line) = path_and_line.rsplit_once(':')?;
-    if file.as_os_str() != path {
-        return None;
-    }
     let line = line.parse().ok()?;
     let column = column.parse().ok()?;
     (line > 0 && column > 0).then(|| Location {
-        file: file.to_owned(),
+        file: path.into(),
         line,
         column: Some(column),
     })

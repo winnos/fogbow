@@ -29,9 +29,16 @@ pub struct Location {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct StackLine {
+    pub text: String,
+    pub location: Option<Location>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub message: String,
     pub location: Option<Location>,
+    pub stack: Vec<StackLine>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

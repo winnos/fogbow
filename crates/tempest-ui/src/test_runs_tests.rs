@@ -964,3 +964,132 @@ fn debugging_a_test_carries_breakpoint_options(cx: &mut TestAppContext) {
         assert_eq!(request.breakpoints, [(file, vec![breakpoint])]);
     });
 }
+
+fn failure_with_frames(
+    cx: &mut TestAppContext,
+) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    let fixture = Fixture::new(cx, true);
+    fs::write(
+        fixture.project.join(crate::test_scenes::RESULTS_FILE),
+        crate::test_scenes::RESULTS_SOURCE,
+    )
+    .unwrap();
+    let helper = fixture.project.join("helper.js");
+    fs::write(&helper, "\n  helper();\n").unwrap();
+    let library = fixture.project.join("node_modules/mocha/runner.js");
+    fs::create_dir_all(library.parent().unwrap()).unwrap();
+    fs::write(&library, "internal();\n").unwrap();
+    let file = fixture.project.join(crate::test_scenes::RESULTS_FILE);
+    let mut message = format!(
+        "Assertion failed\n    at helper ({}:2:3)\n    at runner ({}:1:1)",
+        helper.display(),
+        library.display()
+    );
+    for line in 3..=12 {
+        message.push_str(&format!("\n    at /external/tool.js:{line}:1"));
+    }
+    let raw = serde_json::json!({"testResults":[{
+        "name":file, "status":"failed", "assertionResults":[{
+            "ancestorTitles":[], "title":"fails", "status":"failed", "failureMessages":[message]
+        }]
+    }]});
+    let report = tempest_test::parse_report(raw.to_string().as_bytes()).unwrap();
+    let owner = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.simulate_resize(gpui::size(
+        crate::theme_adapter::length(980.),
+        crate::theme_adapter::length(760.),
+    ));
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            use crate::state::{
+                dock::{Limits, Side, ToolWindowId},
+                test_runs::LastRun,
+            };
+            view.show_tool_window(ToolWindowId::Tests, window, cx);
+            view.dock.resize(
+                Side::Bottom,
+                530.,
+                700.,
+                Limits {
+                    min: 100.,
+                    editor_min: 100.,
+                },
+            );
+            let state = &mut view.tests.state;
+            let epoch = state.begin(LastRun {
+                package_dir: fixture.project.clone(),
+                scope: Scope::File(file.clone()),
+            });
+            state.apply(
+                epoch,
+                &tempest_test::TestEvent::Completed {
+                    report: Some(report),
+                    code: Some(1),
+                    signal: None,
+                },
+            );
+            state.flush_rows();
+            state.rows.select(Some(vec![
+                "results".into(),
+                file.to_string_lossy().into_owned(),
+                "fails".into(),
+            ]));
+            cx.notify();
+        });
+    });
+    visual.run_until_parked();
+    (fixture, owner, visual)
+}
+
+fn click_failure_frame(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual.debug_bounds(selector).unwrap().center();
+    visual.simulate_click(at, Default::default());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_failure_lists_ten_frames_and_show_more_reveals_the_rest(cx: &mut TestAppContext) {
+    let (_fixture, _owner, mut visual) = failure_with_frames(cx);
+    for selector in [
+        "tests-failure-0-frame-0",
+        "tests-failure-0-frame-1",
+        "tests-failure-0-frame-2",
+        "tests-failure-0-frame-3",
+        "tests-failure-0-frame-4",
+        "tests-failure-0-frame-5",
+        "tests-failure-0-frame-6",
+        "tests-failure-0-frame-7",
+        "tests-failure-0-frame-8",
+        "tests-failure-0-frame-9",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    assert!(visual.debug_bounds("tests-failure-0-frame-10").is_none());
+    click_failure_frame(&mut visual, "tests-failure-0-more");
+    assert!(visual.debug_bounds("tests-failure-0-frame-11").is_some());
+    assert!(visual.debug_bounds("tests-failure-0-more").is_none());
+    assert!(visual.debug_bounds("tests-failure-location-0").is_none());
+}
+
+#[gpui::test]
+fn clicking_a_project_frame_opens_its_location(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut visual) = failure_with_frames(cx);
+    click_failure_frame(&mut visual, "tests-failure-0-frame-0");
+    owner.read_with(&visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.name(), "helper.js");
+        assert_eq!(doc.selections.selections[0].head, 3);
+    });
+}
+
+#[gpui::test]
+fn library_frames_are_not_links(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut visual) = failure_with_frames(cx);
+    let active = owner.read_with(&visual, |view, _| view.documents.active);
+    click_failure_frame(&mut visual, "tests-failure-0-frame-1");
+    assert_eq!(
+        owner.read_with(&visual, |view, _| view.documents.active),
+        active
+    );
+}

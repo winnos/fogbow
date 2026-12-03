@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -7,7 +8,7 @@ use std::{
 
 use gpui::{prelude::*, *};
 use tempest_project::DocumentKey;
-use tempest_test::{Failure, Location, Status};
+use tempest_test::{Failure, Location, StackLine, Status};
 
 use crate::{
     actions,
@@ -21,7 +22,7 @@ use crate::{
         line_input::LineInput,
         measurement::Target,
         navigation,
-        test_runs::{ResultRow, format_duration},
+        test_runs::{ResultRow, format_duration, project_frame},
         tooltip::Content,
         virtual_tree::Key,
     },
@@ -33,6 +34,7 @@ struct OutputCache {
     revision: Option<u64>,
     selection: Option<Key>,
     failures: Vec<Failure>,
+    expanded_stacks: BTreeSet<usize>,
     console: Option<ConsoleText>,
 }
 
@@ -413,8 +415,11 @@ impl Foundation {
             let root = vec!["results".to_owned()];
             let output = state.output_for(selected.unwrap_or(&root));
             cached.revision = Some(revision);
-            cached.selection = selected.cloned();
-            cached.failures = output.failures;
+            if cached.selection.as_ref() != selected || cached.failures != output.failures {
+                cached.expanded_stacks.clear();
+                cached.selection = selected.cloned();
+                cached.failures = output.failures;
+            }
             if output.console.is_empty() {
                 cached.console = None;
             } else if !cached
@@ -447,21 +452,51 @@ impl Foundation {
                     .text_color(color(c.text_secondary))
                     .child(error.clone())
             }))
-            .children(
-                cached
-                    .failures
-                    .iter()
-                    .cloned()
-                    .enumerate()
-                    .map(|(index, failure)| {
+            .children(cached.failures.iter().enumerate().map(|(index, failure)| {
+                let shown = if cached.expanded_stacks.contains(&index) {
+                    failure.stack.len()
+                } else {
+                    failure.stack.len().min(10)
+                };
+                div()
+                    .font_family(a.code_family())
+                    .child(
                         div()
-                            .font_family(a.code_family())
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("tests-failure-{index}"))
-                                    .child(failure.message),
-                            )
-                            .children(failure.location.map(|location| {
+                            .debug_selector(move || format!("tests-failure-{index}"))
+                            .child(failure.message.clone()),
+                    )
+                    .children(
+                        failure
+                            .stack
+                            .iter()
+                            .take(shown)
+                            .enumerate()
+                            .map(|(frame, line)| self.test_stack_line(index, frame, line, a, cx)),
+                    )
+                    .when(shown < failure.stack.len(), |el| {
+                        el.child(
+                            div()
+                                .id(("tests-failure-more", index))
+                                .debug_selector(move || format!("tests-failure-{index}-more"))
+                                .text_color(color(c.accent_fg))
+                                .cursor_pointer()
+                                .child(format!("Show {} more", failure.stack.len() - shown))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.tests_panel
+                                        .output
+                                        .borrow_mut()
+                                        .expanded_stacks
+                                        .insert(index);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .children(
+                        failure
+                            .location
+                            .clone()
+                            .filter(|_| failure.stack.is_empty())
+                            .map(|location| {
                                 let label = location
                                     .file
                                     .file_name()
@@ -482,15 +517,66 @@ impl Foundation {
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         view.open_test_location(location.clone(), window, cx);
                                     }))
-                            }))
-                    }),
-            )
+                            }),
+                    )
+            }))
             .children(cached.console.clone().map(|console| {
                 div()
                     .debug_selector(|| "tests-console".into())
                     .font_family(a.code_family())
                     .child(console)
             }))
+    }
+
+    fn test_stack_line(
+        &self,
+        failure: usize,
+        index: usize,
+        frame: &StackLine,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let c = &a.theme.color;
+        let root = self.canonical_file_operation_root.as_deref();
+        let location = frame.location.as_ref();
+        let relative = root
+            .zip(location)
+            .and_then(|(root, location)| Some((location, location.file.strip_prefix(root).ok()?)));
+        let label = if let Some((location, path)) = relative {
+            let mut target = format!("{}:{}", path.display(), location.line);
+            if let Some(column) = location.column {
+                target.push_str(&format!(":{column}"));
+            }
+            match frame
+                .text
+                .strip_suffix(')')
+                .and_then(|text| text.rsplit_once(" ("))
+            {
+                Some((name, _)) => format!("{name} ({target})"),
+                None if frame.text.starts_with("at async ") => format!("at async {target}"),
+                None => format!("at {target}"),
+            }
+        } else {
+            frame.text.clone()
+        };
+        let link = location
+            .filter(|_| root.is_some_and(|root| project_frame(root, frame)))
+            .cloned();
+        div()
+            .id(format!("tests-failure-{failure}-frame-{index}"))
+            .debug_selector(move || format!("tests-failure-{failure}-frame-{index}"))
+            .text_color(color(if link.is_some() {
+                c.accent_fg
+            } else {
+                c.text_muted
+            }))
+            .child(single_line(&label))
+            .when_some(link, |row, location| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_test_location(location.clone(), window, cx);
+                    }))
+            })
     }
 
     fn open_test_row(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {

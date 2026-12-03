@@ -23,6 +23,6 @@ pub use reporter::{MARKER_ENV, REPORT_ENV, StreamSplitter, reporter_source};
 #[cfg(unix)]
 pub use run::{RemoteTestError, TestError, TestKiller, TestRequest, TestRun, run, run_on};
 pub use tree::{
-    Failure, FileNode, Location, Modifier, NodeKind, Status, TestEvent, TestNode, TestTree,
-    TreeNode,
+    Failure, FileNode, Location, Modifier, NodeKind, StackLine, Status, TestEvent, TestNode,
+    TestTree, TreeNode,
 };

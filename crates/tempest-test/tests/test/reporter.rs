@@ -144,6 +144,14 @@ fn result_records_carry_status_line_and_failures() {
                 duration_ms: None,
                 failures: vec![Failure {
                     message: "expected 3".into(),
+                    stack: vec![tempest_test::StackLine {
+                        text: "at /p/test.js:5:18".into(),
+                        location: Some(Location {
+                            file: "/p/test.js".into(),
+                            line: 5,
+                            column: Some(18),
+                        }),
+                    }],
                     location: Some(Location {
                         file: "/p/test.js".into(),
                         line: 5,
@@ -341,4 +349,23 @@ fn karma_attributes_fileless_results_and_omits_started_events() {
         TestEvent::FileFinished { file, failed: true, message: Some(message) }
         if file == &config && message == "browser error"
     )));
+}
+
+#[test]
+fn a_streamed_result_carries_its_stack() {
+    let bytes = record(
+        r#"{"event":"result","file":"/p/test.js","names":["mocha test"],"status":"failed","line":4,"messages":["AssertionError: Expected 1\n    at Context.<anonymous> (/p/test.js:5:18)\n    at run (/p/node_modules/mocha/lib/runner.js:642:10)\n    at process.processImmediate (node:internal/timers:504:21)"]}"#,
+    );
+    let events = StreamSplitter::new(MARKER).push(&bytes);
+    let [TestEvent::Finished { test, .. }] = events.as_slice() else {
+        panic!("expected one finished test, got {events:?}");
+    };
+    let stack = &test.failures[0].stack;
+    assert_eq!(stack.len(), 3);
+    assert_eq!(stack[0].location, test.failures[0].location);
+    assert_eq!(
+        stack[1].location.as_ref().unwrap().file,
+        std::path::Path::new("/p/node_modules/mocha/lib/runner.js")
+    );
+    assert!(stack[2].location.is_none());
 }

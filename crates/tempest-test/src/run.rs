@@ -454,7 +454,7 @@ fn run_inner(
                 (!preflight).then_some(&job.invocation),
                 preflight_deadline.take(),
                 karma.as_mut(),
-                &mut normalize_path,
+                (paths.is_none(), &mut normalize_path),
             );
             if invocation_events {
                 let _ = sender.send(TestEvent::InvocationEnded);
@@ -506,6 +506,7 @@ fn run_inner(
                             &job.output,
                             &job.invocation,
                             runner.kind,
+                            false,
                             &mut normalize_path,
                         )
                     } else {
@@ -1000,7 +1001,7 @@ fn pump(
     invocation: Option<&Invocation>,
     mut deadline: Option<Instant>,
     mut karma: Option<&mut karma::Results<'_>>,
-    normalize_path: &mut impl FnMut(&mut PathBuf) -> bool,
+    (local, normalize_path): (bool, &mut impl FnMut(&mut PathBuf) -> bool),
 ) -> Option<Pumped> {
     let mut splitter = StreamSplitter::new(marker);
     if let Some(results) = &karma {
@@ -1047,7 +1048,9 @@ fn pump(
         for mut event in events {
             let include = match (&mut karma, invocation) {
                 (Some(results), _) => results.record(&event),
-                (_, Some(invocation)) => normalize_event(&mut event, invocation, normalize_path),
+                (_, Some(invocation)) => {
+                    normalize_event(&mut event, invocation, local, normalize_path)
+                }
                 _ => matches!(event, TestEvent::Output { .. }),
             };
             if let Some(invocation) = named {
@@ -1083,6 +1086,7 @@ fn pump(
 fn normalize_event(
     event: &mut TestEvent,
     invocation: &Invocation,
+    local: bool,
     normalize_path: &mut impl FnMut(&mut PathBuf) -> bool,
 ) -> bool {
     match event {
@@ -1090,11 +1094,11 @@ fn normalize_event(
             normalize_path(file) && invocation.includes(file, names)
         }
         TestEvent::Finished { file, test } => {
-            if !normalize_path(file) {
+            if !normalize_path(file) || !invocation.includes(file, &test.names) {
                 return false;
             }
-            normalize_locations(file, test);
-            invocation.includes(file, &test.names)
+            normalize_locations(file, test, local);
+            true
         }
         TestEvent::FileFinished { file, .. } => {
             normalize_path(file) && invocation.includes_file(file)
@@ -1108,7 +1112,7 @@ fn read_report(
     invocation: &Invocation,
     kind: RunnerKind,
 ) -> Option<Vec<FileReport>> {
-    read_report_with_paths(output, invocation, kind, |file| {
+    read_report_with_paths(output, invocation, kind, true, |file| {
         canonicalize(file);
         true
     })
@@ -1118,6 +1122,7 @@ fn read_report_with_paths(
     output: &Path,
     invocation: &Invocation,
     kind: RunnerKind,
+    local: bool,
     mut normalize_path: impl FnMut(&mut PathBuf) -> bool,
 ) -> Option<Vec<FileReport>> {
     let bytes = read_bounded(output, MAX_REPORT_BYTES).ok()?;
@@ -1139,8 +1144,11 @@ fn read_report_with_paths(
         }
         let load_failed = file.failed && file.tests.is_empty();
         file.tests.retain_mut(|test| {
-            normalize_locations(&file.path, test);
-            invocation.includes(&file.path, &test.names)
+            let included = invocation.includes(&file.path, &test.names);
+            if included {
+                normalize_locations(&file.path, test, local);
+            }
+            included
         });
         if invocation.names.is_empty() || load_failed {
             return true;
@@ -1160,11 +1168,27 @@ fn canonicalize(file: &mut PathBuf) {
     }
 }
 
-fn normalize_locations(file: &Path, test: &mut TestReport) {
+fn normalize_locations(file: &Path, test: &mut TestReport, local: bool) {
     for failure in &mut test.failures {
         if let Some(location) = &mut failure.location {
-            // The report parser only returns locations within the test file.
+            // The fallback and the primary stack location refer to the test file.
             location.file = file.to_owned();
+        }
+        if local {
+            for location in failure
+                .stack
+                .iter_mut()
+                .filter_map(|frame| frame.location.as_mut())
+            {
+                // A dependency remains a library frame when its path contains a symlink.
+                if !location
+                    .file
+                    .components()
+                    .any(|part| part.as_os_str() == "node_modules")
+                {
+                    canonicalize(&mut location.file);
+                }
+            }
         }
     }
 }
@@ -1217,6 +1241,40 @@ mod tests {
             assert_eq!(files[0].tests.len(), 1);
             assert_eq!(files[0].tests[0].names, [title]);
             assert_eq!(files[0].failed, expected, "{title}: {files:?}");
+        }
+    }
+
+    #[test]
+    fn local_stack_paths_follow_symlinks_and_remote_stack_paths_keep_their_spelling() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("project");
+        fs::create_dir(&root).unwrap();
+        let helper = root.join("helper.js");
+        fs::write(&helper, "throw new Error();").unwrap();
+        let alias = root.with_file_name("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let reported = alias.join("helper.js");
+        let file = root.join("example.test.js");
+        let output = json!({
+            "testResults": [{
+                "name": file,
+                "status": "failed",
+                "assertionResults": [{
+                    "title": "fails",
+                    "status": "failed",
+                    "failureMessages": [format!("failed\n    at {}:1:1", reported.display())],
+                }],
+            }]
+        });
+
+        for (local, expected) in [(true, helper), (false, reported)] {
+            let mut report = parse_report(output.to_string().as_bytes()).unwrap();
+            let test = &mut report.files[0].tests[0];
+            normalize_locations(&file, test, local);
+            assert_eq!(
+                test.failures[0].stack[0].location.as_ref().unwrap().file,
+                expected
+            );
         }
     }
 }

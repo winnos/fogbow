@@ -144,6 +144,7 @@ fn file(tree: &TestTree) -> &tempest_test::FileNode {
 fn result(parts: &[&str], status: Status, line: Option<u32>) -> TestReport {
     let failures = if status == Status::Failed {
         vec![Failure {
+            stack: Vec::new(),
             message: "failed on purpose".into(),
             location: None,
         }]

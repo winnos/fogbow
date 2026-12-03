@@ -173,7 +173,7 @@ fn enter_or_double_click_opens_the_declaration_line(cx: &mut TestAppContext) {
 fn a_failure_location_link_opens_its_line(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
     let (owner, mut visual) = arrange(&fixture, TestScene::WindowFailedOutput, cx);
-    click(&mut visual, "tests-failure-location-0");
+    click(&mut visual, "tests-failure-0-frame-0");
     assert_source(&owner, &visual, 3);
     owner.read_with(&visual, |view, _| {
         let doc = view.documents.active().unwrap();
@@ -267,7 +267,7 @@ fn every_tests_window_scene_arranges_and_paints_in_both_themes(cx: &mut TestAppC
                 TestScene::WindowFailedOutput,
                 &[
                     "tests-failure-0",
-                    "tests-failure-location-0",
+                    "tests-failure-0-frame-0",
                     "tests-console",
                 ][..],
             ),
