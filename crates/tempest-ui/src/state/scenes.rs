@@ -3978,6 +3978,18 @@ pub const SCENES: &[Scene] = &[
             Step::Web(super::web_scenes::WebScene::EmmetError),
         ],
     },
+    Scene {
+        name: "perf-inline-values",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-coverage",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4855,4 +4867,20 @@ fn vcs_operations_scenes_are_registered() {
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Git(kind)]);
         assert_eq!(names().iter().filter(|&&entry| entry == name).count(), 1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_inline_values_is_registered() {
+    let scene = find("perf-inline-values").unwrap();
+    assert!(!scene.tree_required && !scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell]);
+}
+
+#[cfg(test)]
+#[test]
+fn perf_coverage_is_registered() {
+    let scene = find("perf-coverage").unwrap();
+    assert!(!scene.tree_required && !scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell]);
 }

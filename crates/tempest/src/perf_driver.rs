@@ -3638,6 +3638,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-postfix" => Some(run_postfix),
         "perf-safe-delete" => Some(run_safe_delete),
         "perf-web" => Some(run_web),
+        "perf-inline-values" | "perf-coverage" => test_debug::workload(scene),
         _ => None,
     }
 }
@@ -5537,3 +5538,5 @@ fn the_in_memory_driver_routes_perf_web_to_its_workload() {
     let run = in_memory_workload(scene.name).expect("web perf driver");
     assert!(std::ptr::fn_addr_eq(run, run_web as InMemoryWorkload));
 }
+
+mod test_debug;
