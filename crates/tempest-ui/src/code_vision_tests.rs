@@ -704,7 +704,7 @@ fn code_vision_settings_dialog_checkbox_writes_the_key_and_removes_lenses(cx: &m
     h.draw();
     let todo = h.visual.debug_bounds("settings-todo").unwrap();
     let page = h.visual.debug_bounds("settings-code-vision").unwrap();
-    assert!(page.top() > todo.bottom());
+    assert_eq!(page.top(), todo.bottom());
     h.click(page.center());
     let checkbox = h
         .visual

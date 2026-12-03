@@ -758,15 +758,10 @@ fn version_control_precedes_the_postfix_templates_group(cx: &mut TestAppContext)
     assert!(typescript.bottom() <= version_control.top());
     let completion = work.bounds("settings-completion-group").unwrap();
     assert!(version_control.bottom() <= completion.top());
-    work.click("settings-version-control-group");
-    assert!(work.bounds("settings-version-control").is_none());
-    assert!(work.bounds("settings-typescript-server").is_some());
-    work.click("settings-version-control-group");
-    assert!(work.bounds("settings-version-control").is_some());
 }
 
 #[gpui::test]
-fn settings_groups_end_with_debugger_todo_and_code_vision(cx: &mut TestAppContext) {
+fn settings_sidebar_ends_with_debugger_todo_and_code_vision(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
     open(&mut work);
@@ -774,28 +769,17 @@ fn settings_groups_end_with_debugger_todo_and_code_vision(cx: &mut TestAppContex
     let typescript = work.bounds("settings-typescript-server").unwrap();
     let web = work.bounds("settings-web-languages").unwrap();
     let version_control = work.bounds("settings-version-control").unwrap();
-    let debugger_group = work.bounds("settings-debugger-group").unwrap();
     let debugger = work.bounds("settings-debugger").unwrap();
-    let todo_group = work.bounds("settings-todo-group").unwrap();
     let todo = work.bounds("settings-todo").unwrap();
-    let code_vision_group = work.bounds("settings-code-vision-group").unwrap();
     let code_vision = work.bounds("settings-code-vision").unwrap();
     assert!(editor.bottom() <= typescript.top());
     assert_eq!(typescript.bottom(), web.top());
     assert!(web.bottom() <= version_control.top());
     let postfix = work.bounds("settings-postfix-templates").unwrap();
     assert!(version_control.bottom() <= postfix.top());
-    assert_eq!(postfix.bottom(), debugger_group.top());
-    assert_eq!(debugger_group.bottom(), debugger.top());
-    assert_eq!(debugger.bottom(), todo_group.top());
-    assert_eq!(todo_group.bottom(), todo.top());
-    assert_eq!(todo.bottom(), code_vision_group.top());
-    assert_eq!(code_vision_group.bottom(), code_vision.top());
-    work.click("settings-version-control-group");
-    assert!(work.bounds("settings-version-control").is_none());
-    assert!(work.bounds("settings-typescript-server").is_some());
-    work.click("settings-version-control-group");
-    assert!(work.bounds("settings-version-control").is_some());
+    assert_eq!(postfix.bottom(), debugger.top());
+    assert_eq!(debugger.bottom(), todo.top());
+    assert_eq!(todo.bottom(), code_vision.top());
     work.click("settings-todo");
     assert!(work.bounds("settings-todo-page").is_some());
 }
@@ -1069,11 +1053,10 @@ fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
     let code_style = work.bounds("settings-code-style").unwrap();
     assert_eq!(editor.bottom(), code_style.top());
     assert_eq!(code_style.bottom(), group.top());
-    let version_control = work.bounds("settings-version-control-group").unwrap();
+    let version_control = work.bounds("settings-version-control").unwrap();
     assert_eq!(web.bottom(), version_control.top());
-    let version_control_page = work.bounds("settings-version-control").unwrap();
     let completion = work.bounds("settings-completion-group").unwrap();
-    assert_eq!(version_control_page.bottom(), completion.top());
+    assert_eq!(version_control.bottom(), completion.top());
     let postfix = work.bounds("settings-postfix-templates").unwrap();
     assert_eq!(completion.bottom(), postfix.top());
     work.click("settings-languages-group");
@@ -1122,4 +1105,41 @@ mod formatter_note_typography {
         assert_eq!(note.size.height, length(xs));
         assert!(note.size.height < label.size.height);
     }
+}
+
+#[gpui::test]
+fn settings_same_name_single_page_groups_are_selectable_leaves(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+
+    for (group, row, page) in [
+        (
+            "settings-version-control-group",
+            "settings-version-control",
+            Page::VersionControl,
+        ),
+        (
+            "settings-debugger-group",
+            "settings-debugger",
+            Page::Debugger,
+        ),
+        ("settings-todo-group", "settings-todo", Page::Todo),
+        (
+            "settings-code-vision-group",
+            "settings-code-vision",
+            Page::CodeVision,
+        ),
+    ] {
+        assert!(work.bounds(group).is_none(), "{group} duplicated its page");
+        work.click(row);
+        work.read(|view, _| assert_eq!(view.settings_dialog.as_ref().unwrap().page, page));
+    }
+
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-typescript-server").is_none());
+    assert!(work.bounds("settings-web-languages").is_none());
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-typescript-server").is_some());
+    assert!(work.bounds("settings-web-languages").is_some());
 }

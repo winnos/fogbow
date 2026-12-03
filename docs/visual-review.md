@@ -2188,3 +2188,10 @@ their content in the bottom dock. Bookmarks belongs to the lower group of the le
 
 Narrow a dock until its tab titles no longer fit. The active tab keeps its full title. Hover over
 an inactive icon to see its title.
+
+### Settings sidebar leaf rows
+
+In both Squall themes, `settings-version-control`, `settings-todo`, `settings-code-vision` and
+`settings-debugger` show a single selectable row without a chevron for the corresponding page.
+In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server and
+Web Languages. Debugger, TODO and Code Vision remain the final three rows in that order.

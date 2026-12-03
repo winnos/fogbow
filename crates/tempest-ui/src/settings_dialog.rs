@@ -869,6 +869,11 @@ fn settings_group(
     };
     let s = &a.scales;
     let c = &a.theme.color;
+    if let &[page] = pages
+        && settings_page_identity(page).0 == title
+    {
+        return div().child(settings_page_row(dialog, page, s.space.step_1_5, a, cx));
+    }
     let expanded = dialog.group_expanded(group);
     div()
         .child(
@@ -905,40 +910,56 @@ fn settings_group(
         )
         .when(expanded, |el| {
             el.children(pages.iter().copied().map(|page| {
-                let (title, page_id) = match page {
-                    Page::CodeStyle => ("Code Style", "settings-code-style"),
-                    Page::TypeScriptServer => ("TypeScript Server", "settings-typescript-server"),
-                    Page::VersionControl => ("Version Control", "settings-version-control"),
-                    Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
-                    Page::WebLanguages => ("Web Languages", "settings-web-languages"),
-                    Page::Debugger => ("Debugger", "settings-debugger"),
-                    Page::Todo => ("TODO", "settings-todo"),
-                    Page::CodeVision => ("Code Vision", "settings-code-vision"),
-                };
-                div()
-                    .id(page_id)
-                    .debug_selector(move || page_id.into())
-                    .w_full()
-                    .h(length(s.metric.tree_row_height))
-                    .flex()
-                    .items_center()
-                    .pl(length(s.space.step_1_5 + s.metric.tree_indent))
-                    .rounded(length(s.radius.sm))
-                    .when(dialog.page == page, |el| el.bg(color(c.fill_selected)))
-                    .when(dialog.page != page, |el| {
-                        el.hover(|style| style.bg(color(c.fill_hover)))
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.commit_composition();
-                        this.settings_dialog.as_mut().unwrap().page = page;
-                        this.input.line_bounds = None;
-                        this.reset_caret(cx);
-                        window.notify_text_input_changed(&this.focus_handle);
-                    }))
-                    .child(title)
+                settings_page_row(dialog, page, s.space.step_1_5 + s.metric.tree_indent, a, cx)
             }))
         })
+}
+
+fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
+    match page {
+        Page::CodeStyle => ("Code Style", "settings-code-style"),
+        Page::TypeScriptServer => ("TypeScript Server", "settings-typescript-server"),
+        Page::VersionControl => ("Version Control", "settings-version-control"),
+        Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
+        Page::WebLanguages => ("Web Languages", "settings-web-languages"),
+        Page::Debugger => ("Debugger", "settings-debugger"),
+        Page::Todo => ("TODO", "settings-todo"),
+        Page::CodeVision => ("Code Vision", "settings-code-vision"),
+    }
+}
+
+fn settings_page_row(
+    dialog: &SettingsDialog,
+    page: Page,
+    indent: f32,
+    a: &ThemeAdapter,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    let (title, page_id) = settings_page_identity(page);
+    let s = &a.scales;
+    let c = &a.theme.color;
+    div()
+        .id(page_id)
+        .debug_selector(move || page_id.into())
+        .w_full()
+        .h(length(s.metric.tree_row_height))
+        .flex()
+        .items_center()
+        .pl(length(indent))
+        .rounded(length(s.radius.sm))
+        .when(dialog.page == page, |el| el.bg(color(c.fill_selected)))
+        .when(dialog.page != page, |el| {
+            el.hover(|style| style.bg(color(c.fill_hover)))
+        })
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.commit_composition();
+            this.settings_dialog.as_mut().unwrap().page = page;
+            this.input.line_bounds = None;
+            this.reset_caret(cx);
+            window.notify_text_input_changed(&this.focus_handle);
+        }))
+        .child(title)
 }
 
 pub(crate) fn settings_button(

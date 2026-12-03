@@ -520,15 +520,14 @@ fn the_debugger_page_toggle_writes_debugger_inline_values(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn the_debugger_group_follows_completion_and_precedes_todo(cx: &mut TestAppContext) {
+fn the_debugger_page_follows_completion_and_precedes_todo(cx: &mut TestAppContext) {
     let (_fixture, view, mut visual) = setup(cx, SOURCE);
     open_settings(&view, &mut visual, Page::TypeScriptServer);
     let completion = visual.debug_bounds("settings-postfix-templates").unwrap();
-    let group = visual.debug_bounds("settings-debugger-group").unwrap();
     let page = visual.debug_bounds("settings-debugger").unwrap();
-    assert!(completion.bottom() <= group.top() && group.bottom() <= page.top());
-    let todo_group = visual.debug_bounds("settings-todo-group").unwrap();
-    assert!(page.bottom() <= todo_group.top());
+    let todo = visual.debug_bounds("settings-todo").unwrap();
+    assert_eq!(completion.bottom(), page.top());
+    assert_eq!(page.bottom(), todo.top());
     let position = visual
         .debug_bounds("settings-editor-group")
         .unwrap()
