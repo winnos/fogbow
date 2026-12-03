@@ -1,6 +1,6 @@
 use gpui::{
-    Bounds, ClipboardItem, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
-    VisualTestContext, point, size,
+    Bounds, ClipboardItem, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels,
+    TestAppContext, VisualTestContext, point, size,
 };
 use tempest_text::{Selection, SelectionSet};
 
@@ -280,6 +280,106 @@ fn enter_on_several_rows_pastes_them_joined_in_list_order(cx: &mut TestAppContex
         );
         assert!(item.metadata().is_none());
     });
+}
+
+fn assert_paste_history_focus_ring(
+    visual: &mut VisualTestContext,
+    rows: &[Bounds<Pixels>],
+    cursor: Option<usize>,
+) {
+    let popup = visual.debug_bounds("paste-history").unwrap();
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let theme = cx.global::<ThemeAdapter>();
+        let scale = window.scale_factor();
+        let popup = popup.scale(scale);
+        let rings: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                quad.border_color == color(theme.theme.color.focus_ring)
+                    && quad.bounds.is_contained_within(&popup)
+            })
+            .map(|quad| quad.bounds)
+            .collect();
+        let Some(cursor) = cursor else {
+            assert!(rings.is_empty(), "a single picked cursor needs no ring");
+            return;
+        };
+        // GPUI can emit several clipped quads for one border.
+        let ring = rings
+            .iter()
+            .copied()
+            .reduce(|bounds, quad| bounds.union(&quad))
+            .expect("the cursor row should have a focus ring");
+        assert_eq!(ring, rows[cursor].scale(scale));
+        for (index, row) in rows.iter().enumerate() {
+            if index != cursor {
+                assert!(
+                    rings.iter().all(|ring| !ring.intersects(&row.scale(scale))),
+                    "focus ring intersects row {index}"
+                );
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn every_picked_row_keeps_the_selection_fill_under_the_pointer(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["third", "second", "first"]);
+    work.open();
+    assert_paste_history_focus_ring(&mut work.visual, &[], None);
+    work.press("shift-down");
+    work.press("shift-down");
+    let row_bounds = |visual: &mut VisualTestContext| {
+        [
+            "paste-history-row-0",
+            "paste-history-row-1",
+            "paste-history-row-2",
+        ]
+        .map(|selector| visual.debug_bounds(selector).unwrap())
+    };
+    let rows = row_bounds(&mut work.visual);
+    work.visual
+        .simulate_mouse_move(rows[2].center(), None, Modifiers::default());
+    work.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let theme = cx.global::<ThemeAdapter>();
+        let selected = color(theme.theme.color.fill_selected).into();
+        let hover = color(theme.theme.color.fill_hover).into();
+        let scale = window.scale_factor();
+        let quads = window.painted_quads();
+        for (index, row) in rows.iter().enumerate() {
+            assert!(
+                quads
+                    .iter()
+                    .any(|quad| { quad.background == selected && quad.bounds == row.scale(scale) }),
+                "picked row {index} must carry the selection fill"
+            );
+        }
+        assert!(
+            !quads
+                .iter()
+                .any(|quad| { quad.background == hover && quad.bounds == rows[2].scale(scale) }),
+            "hover must leave the picked row's fill unchanged"
+        );
+    });
+    assert_paste_history_focus_ring(&mut work.visual, &rows, Some(2));
+
+    let command = Modifiers {
+        platform: true,
+        ..Modifiers::default()
+    };
+    work.click("paste-history-row-2", command);
+    work.click("paste-history-row-1", command);
+    work.session(|session| {
+        assert!(session.picks.picked(&session.shown).eq([session.shown[0]]));
+        assert_eq!(session.picks.cursor(), Some(1));
+    });
+    let rows = row_bounds(&mut work.visual);
+    assert_paste_history_focus_ring(&mut work.visual, &rows, Some(1));
 }
 
 #[gpui::test]
