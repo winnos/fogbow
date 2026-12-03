@@ -2,9 +2,10 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
-use tempest_test::{DetectError, RunnerKind, detect, detect_all};
+use tempest_test::{ConfigCache, DetectError, RunnerKind, detect, detect_all, runner_for_file};
 
 fn manifest(dir: &Path, contents: &str) {
     fs::write(dir.join("package.json"), contents).unwrap();
@@ -256,4 +257,132 @@ fn rejects_a_package_directory_outside_the_project() {
         detect(project.path(), outside.path()),
         Err(DetectError::OutsideProject)
     ));
+}
+
+fn playwright_package(other: &str) -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let dependencies = serde_json::json!({"@playwright/test": "1", other: "1"});
+    manifest(
+        project.path(),
+        &serde_json::json!({"devDependencies": dependencies}).to_string(),
+    );
+    project
+}
+
+fn file_runner(root: &Path, file: &str, source: &str, cache: &ConfigCache) -> RunnerKind {
+    runner_for_file(root, root, &root.join(file), source, cache)
+        .unwrap()
+        .unwrap()
+        .kind
+}
+
+#[test]
+fn a_file_importing_playwright_test_uses_playwright_in_a_vitest_package() {
+    let project = playwright_package("vitest");
+    let cache = ConfigCache::default();
+    for source in [
+        "import { test } from '@playwright/test';",
+        "const { test } = require('@playwright/test');",
+    ] {
+        assert_eq!(
+            file_runner(project.path(), "auth.spec.ts", source, &cache),
+            RunnerKind::Playwright
+        );
+    }
+}
+
+#[test]
+fn a_file_under_test_dir_uses_playwright() {
+    let project = playwright_package("vitest");
+    let root = project.path();
+    fs::write(root.join("playwright.config.ts"), "import { defineConfig } from '@playwright/test'; export default defineConfig({ testDir: './e2e' });").unwrap();
+    let cache = ConfigCache::default();
+    assert_eq!(
+        file_runner(root, "e2e/auth.spec.ts", "", &cache),
+        RunnerKind::Playwright
+    );
+    assert_eq!(
+        file_runner(root, "e2e-helpers/auth.spec.ts", "", &cache),
+        RunnerKind::Vitest
+    );
+}
+
+#[test]
+fn a_unit_test_in_a_mixed_package_keeps_vitest() {
+    let project = playwright_package("vitest");
+    let source = "// import { test } from '@playwright/test';\nimport { test } from 'vitest';";
+    assert_eq!(
+        file_runner(
+            project.path(),
+            "math.test.ts",
+            source,
+            &ConfigCache::default()
+        ),
+        RunnerKind::Vitest
+    );
+}
+
+#[test]
+fn a_playwright_only_package_is_unchanged() {
+    let project = tempfile::tempdir().unwrap();
+    manifest(
+        project.path(),
+        r#"{"devDependencies":{"@playwright/test":"1"}}"#,
+    );
+    assert_eq!(
+        file_runner(project.path(), "math.test.ts", "", &ConfigCache::default()),
+        RunnerKind::Playwright
+    );
+}
+
+#[test]
+fn mocha_keeps_precedence_without_a_playwright_import() {
+    let project = playwright_package("mocha");
+    let root = project.path();
+    fs::write(
+        root.join("playwright.config.js"),
+        "module.exports = { testDir: process.env.TEST_DIR };",
+    )
+    .unwrap();
+    assert_eq!(
+        file_runner(root, "math.test.js", "", &ConfigCache::default()),
+        RunnerKind::Mocha
+    );
+}
+
+#[test]
+fn a_changed_config_mtime_refreshes_the_test_dir() {
+    let project = playwright_package("vitest");
+    let root = project.path();
+    let config = root.join("playwright.config.mjs");
+    let write = |source, seconds| {
+        fs::write(&config, source).unwrap();
+        fs::File::open(&config)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    write("export default { testDir: './e2e' };", 100);
+    let cache = ConfigCache::default();
+    assert_eq!(
+        file_runner(root, "e2e/auth.spec.ts", "", &cache),
+        RunnerKind::Playwright
+    );
+    write("export default { testDir: './browser' };", 100);
+    assert_eq!(
+        file_runner(root, "e2e/auth.spec.ts", "", &cache),
+        RunnerKind::Playwright
+    );
+    fs::File::open(&config)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(200))
+        .unwrap();
+    assert_eq!(
+        file_runner(root, "e2e/auth.spec.ts", "", &cache),
+        RunnerKind::Vitest
+    );
+    assert_eq!(
+        file_runner(root, "browser/auth.spec.ts", "", &cache),
+        RunnerKind::Playwright
+    );
 }

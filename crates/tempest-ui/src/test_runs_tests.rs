@@ -737,6 +737,55 @@ fn debug_stays_disabled_for_karma_with_the_new_reason(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn a_playwright_spec_in_a_vite_package_lists_and_runs_with_playwright(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (_, entry, _) = debug_runner_fixture(&fixture, RunnerKind::Playwright, cx);
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"vitest":"5","@playwright/test":"1"}}"#,
+    )
+    .unwrap();
+    let file = fixture.project.join("auth.spec.js");
+    fs::write(&file, "import { test } from '@playwright/test';\ntest.describe('auth', () => {\n  test('logs in', () => {});\n});\n").unwrap();
+    let view = open(&fixture, &file, cx);
+    view.read_with(cx, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(view.test_runner(doc).unwrap().kind, RunnerKind::Playwright);
+        assert_eq!(
+            view.tests.state.gutter_tests(&file)[1].chain,
+            ["auth", "logs in"]
+        );
+    });
+    let mut visual = debug_gutter_menu(&fixture, &view, 2, cx);
+    visual.simulate_keystrokes("down down enter");
+    visual.run_until_parked();
+    view.read_with(&visual, |view, _| {
+        let [crate::state::debug::DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one debug launch: {:?}", view.debug_commands());
+        };
+        assert_eq!(
+            request.target,
+            crate::state::debug::LaunchKind::Program(entry)
+        );
+    });
+    view.update(&mut visual, |view, cx| {
+        let scope = view
+            .tests
+            .state
+            .scope_for(&file, &["auth".into(), "logs in".into()], Some(3));
+        view.run_tests(scope, cx).unwrap();
+        assert_eq!(view.tests.last_runner, Some(RunnerKind::Playwright));
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Test {
+                file,
+                names: vec!["auth".into(), "logs in".into()]
+            }
+        );
+    });
+}
+
 fn tests_window_fixture(
     source: &str,
     cx: &mut TestAppContext,

@@ -16,7 +16,9 @@ pub use command::{DEBUG_TEST_TIMEOUT_MS, Scope, arguments, debug_command, name_f
 pub use coverage::{
     BranchHits, Coverage, FileCoverage, LineHits, LineState, parse_istanbul, parse_lcov,
 };
-pub use detect::{DetectError, Runner, RunnerKind, detect, detect_all};
+pub use detect::{
+    ConfigCache, DetectError, Runner, RunnerKind, detect, detect_all, runner_for_file,
+};
 pub use discover::{list_tests, list_tests_for};
 pub use report::{FileReport, Report, TestReport, parse_report};
 pub use reporter::{MARKER_ENV, REPORT_ENV, StreamSplitter, reporter_source};

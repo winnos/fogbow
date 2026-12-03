@@ -13,10 +13,10 @@ use futures::{
     future::{BoxFuture, Either, Shared, select},
 };
 use gpui::{Context, Task, Window};
-use tempest_project::TrustStore;
+use tempest_project::{TrustStore, read_bounded};
 use tempest_test::{
-    Runner, RunnerKind, Scope, TestEvent, TestKiller, TestNode, TestRequest, debug_command, detect,
-    list_tests_for, run,
+    ConfigCache, Runner, RunnerKind, Scope, TestEvent, TestKiller, TestNode, TestRequest,
+    debug_command, list_tests_for, run, runner_for_file,
 };
 
 use crate::{
@@ -36,6 +36,7 @@ use crate::{
 
 pub(crate) const DISCOVERY_DEBOUNCE: Duration = Duration::from_millis(150);
 const TEST_DEBUG_RETRY: Duration = Duration::from_secs(1);
+const MAX_RUNNER_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 type Exit = Shared<BoxFuture<'static, ()>>;
 
 #[derive(Default)]
@@ -43,6 +44,7 @@ pub(crate) struct Host {
     pub(crate) state: TestRuns,
     pub(crate) menu_target: Option<MenuTarget>,
     pub(crate) last_runner: Option<RunnerKind>,
+    config_cache: Arc<ConfigCache>,
     documents: HashMap<DocumentId, Discovery>,
     debug_availability: Vec<Availability<TestDebugKey>>,
     worker: Option<Worker>,
@@ -61,6 +63,7 @@ pub(crate) struct Host {
 struct TestDebugKey {
     root: PathBuf,
     file: PathBuf,
+    listed: Option<RunnerKind>,
     last: Option<(PathBuf, RunnerKind)>,
 }
 
@@ -139,6 +142,7 @@ impl Foundation {
             self.tests.state.expect_listing(path, version);
             let work_root = root.to_owned();
             let work_path = path.to_owned();
+            let config_cache = self.tests.config_cache.clone();
             let task = cx.spawn(async move |this, cx| {
                 if debounce {
                     cx.background_executor().timer(DISCOVERY_DEBOUNCE).await;
@@ -147,10 +151,21 @@ impl Foundation {
                 let (runner, nodes) = cx
                     .background_executor()
                     .spawn(async move {
-                        let runner = package_dir_for(&lookup_path, &work_root)
-                            .and_then(|package| detect(&work_root, &package).ok().flatten());
+                        let source = snapshot.to_string();
+                        let runner =
+                            package_dir_for(&lookup_path, &work_root).and_then(|package| {
+                                runner_for_file(
+                                    &work_root,
+                                    &package,
+                                    &lookup_path,
+                                    &source,
+                                    &config_cache,
+                                )
+                                .ok()
+                                .flatten()
+                            });
                         let nodes = runner.as_ref().map_or_else(Vec::new, |runner| {
-                            list_tests_for(runner.kind, &lookup_path, &snapshot.to_string())
+                            list_tests_for(runner.kind, &lookup_path, &source)
                         });
                         (runner, nodes)
                     })
@@ -191,6 +206,15 @@ impl Foundation {
             .get(&doc.id)
             .filter(|entry| entry.path == doc.path)
             .and_then(|entry| entry.runner.as_ref())
+    }
+
+    fn listed_test_runner(&self, file: &Path) -> Option<&Runner> {
+        self.tests
+            .documents
+            .values()
+            .find(|entry| entry.path == file)?
+            .runner
+            .as_ref()
     }
 
     /// Start a scope in the active test file's package.
@@ -391,6 +415,12 @@ impl Foundation {
             &state.last,
             state.scope_for_result(row),
         ) {
+            // The selected file may use another runner in the same package.
+            let kind = state
+                .file_for(row)
+                .and_then(|file| self.listed_test_runner(file))
+                .filter(|runner| runner.package_dir == last.package_dir)
+                .map_or(kind, |runner| runner.kind);
             let request = LastRun {
                 package_dir: last.package_dir.clone(),
                 scope,
@@ -703,6 +733,7 @@ impl Foundation {
         Some(TestDebugKey {
             root: self.project_root.clone()?,
             file: file.to_owned(),
+            listed: self.listed_test_runner(file).map(|runner| runner.kind),
             last: self
                 .tests
                 .state
@@ -750,12 +781,16 @@ impl Foundation {
                 continue;
             }
             let lookup = key.clone();
+            let config_cache = self.tests.config_cache.clone();
             let task = cx.spawn(async move |this, cx| {
                 let executor = cx.background_executor().clone();
                 loop {
                     let key = lookup.clone();
+                    let config_cache = config_cache.clone();
                     let result = executor
-                        .spawn(async move { debug_test_target(&key, &[], None, None).map(|_| ()) })
+                        .spawn(async move {
+                            debug_test_target(&key, &[], None, None, &config_cache).map(|_| ())
+                        })
                         .await;
                     let current = this
                         .update(cx, |this, cx| {
@@ -827,6 +862,7 @@ impl Foundation {
         let lookup_key = key.clone();
         let chain = chain.to_vec();
         let nodes = self.tests.state.listed_nodes(file);
+        let config_cache = self.tests.config_cache.clone();
         #[cfg(test)]
         let gate = self.tests.debug_lookup_gate.take();
         let lookup = cx.background_executor().spawn(async move {
@@ -834,7 +870,7 @@ impl Foundation {
             if let Some(gate) = gate {
                 gate.await.unwrap();
             }
-            debug_test_target(&lookup_key, &chain, line, nodes.as_deref())
+            debug_test_target(&lookup_key, &chain, line, nodes.as_deref(), &config_cache)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = lookup.await;
@@ -866,6 +902,7 @@ fn debug_test_target(
     chain: &[String],
     line: Option<u32>,
     nodes: Option<&[TestNode]>,
+    config_cache: &ConfigCache,
 ) -> Result<LaunchRequest, &'static str> {
     let root = key
         .root
@@ -878,16 +915,29 @@ fn debug_test_target(
         .filter(|file| file.starts_with(&root) && file.is_file())
         .ok_or("Test file is missing or is outside the project")?;
     let package_dir = package_dir_for(&file, &root).ok_or("No test package in the project")?;
-    let runner = match key.last.as_ref().filter(|(last, _)| *last == package_dir) {
-        Some((_, kind)) => Runner {
-            kind: *kind,
-            package_dir,
-            bin: None,
-        },
-        None => detect(&root, &package_dir)
-            .ok()
-            .flatten()
-            .ok_or("No test runner for this file")?,
+    let kind = key
+        .listed
+        .or_else(|| {
+            let source = read_bounded(&file, MAX_RUNNER_SOURCE_BYTES)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_default();
+            runner_for_file(&root, &package_dir, &file, &source, config_cache)
+                .ok()
+                .flatten()
+                .map(|runner| runner.kind)
+        })
+        .or_else(|| {
+            key.last
+                .as_ref()
+                .filter(|(last, _)| *last == package_dir)
+                .map(|(_, kind)| *kind)
+        })
+        .ok_or("No test runner for this file")?;
+    let runner = Runner {
+        kind,
+        package_dir,
+        bin: None,
     };
     if matches!(runner.kind, RunnerKind::Karma | RunnerKind::Cypress) {
         return Err("Debug is available for Jest, Vitest, Mocha and Playwright");
