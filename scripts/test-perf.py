@@ -722,7 +722,8 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
             'welcome': 1440, 'welcome-search': 1440, 'welcome-empty': 1440,
             'quality-worker-live': 1440, 'quality-prettier-live': 1440,
             'web-css-highlight': 1440, 'web-stylelint-live': 1440,
-            'web-tailwind-completion': 1440, 'bookmarks-gutter': 1440,
+            'web-tailwind-completion': 1440, 'settings-debugger': 1440,
+            'bookmarks-gutter': 1440,
         }
         scene = None
         appearance = None
@@ -788,7 +789,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
             shots.main()
         fixture_copies = [call for call in copytree.call_args_list
                           if Path(call.args[0]).parent == self.root / 'fixtures']
-        self.assertEqual(len(fixture_copies), 16)
+        self.assertEqual(len(fixture_copies), 18)
         for scene, width in expected_widths.items():
             for appearance in ['dark', 'light']:
                 path = self.root / f'target/shots/selected/{scene}-{appearance}.capture.json'
@@ -1966,7 +1967,7 @@ class TodoTreeTests(unittest.TestCase):
         self.assertEqual(len(rows), 5)
         self.assertTrue(all(row.endswith('NOT MEASURED') for row in rows))
 
-    def test_opts_in_without_a_typescript_fixture(self):
+    def test_todo_and_coverage_opt_in_without_a_typescript_fixture(self):
         import sys
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
@@ -1975,17 +1976,29 @@ class TodoTreeTests(unittest.TestCase):
             destination = Path(directory)
             display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
             identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
-            with patch.object(sys, 'argv', ['perf.sh', 'todo', 'perf-todo-tree']), \
+
+            def record(scenario, project, *_args, **_options):
+                if scenario == 'perf-coverage':
+                    self.assertEqual(project.name, 'test-debug')
+                    self.assertTrue((project / 'README.md').is_file())
+                    return TestDebugWorkloadTests.coverage_record()
+                self.assertEqual(scenario, 'perf-todo-tree')
+                self.assertIsNone(project)
+                return self.record()
+
+            argv = ['perf.sh', 'coverage-todo', 'perf-coverage', 'perf-todo-tree']
+            with patch.object(sys, 'argv', argv), \
                  patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
                  patch.object(perf, 'command', return_value=display), \
                  patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
-                 patch.object(perf, 'run', return_value=self.record()) as launch:
+                 patch.object(perf, 'run', side_effect=record) as launch:
                 options = perf.arguments()
                 table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
-            launch.assert_called_once()
-            self.assertEqual(launch.call_args.args[:2], ('perf-todo-tree', None))
+            self.assertEqual([call.args[0] for call in launch.call_args_list], argv[2:])
             self.assertFalse(missed)
-            self.assertIn('todo_tree_hit_count | informational | 20000 hits', table)
+            coverage = table.index('coverage_apply_p95 | informational | 18.000 ms')
+            todo = table.index('todo_tree_hit_count | informational | 20000 hits')
+            self.assertLess(coverage, todo)
             self.assertNotIn('perf-todo-tree', perf.SCENARIOS)
 
 
@@ -3243,6 +3256,75 @@ class WebTests(unittest.TestCase):
         frames[-1].update(ms=float('nan'), edits=1)
         with self.assertRaisesRegex(RuntimeError, 'valid drag timings'):
             perf.web_readings(record)
+
+
+class TestDebugWorkloadTests(unittest.TestCase):
+    @staticmethod
+    def inline_record():
+        return {'inline_values': {
+            'complete': True, 'variable_count': 200,
+            'step_ms': list(reversed(range(100))), 'scroll_ms': list(range(300)),
+        }}
+
+    @staticmethod
+    def coverage_record():
+        return {'coverage': {
+            'complete': True, 'file_count': 20_000, 'folder_count': 1_000,
+            'apply_ms': list(range(20)), 'tree_scroll_ms': list(range(300)),
+            'gutter_scroll_ms': list(reversed(range(300))),
+        }}
+
+    def test_inline_values_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'inline-values', 'perf-inline-values']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-inline-values'])
+        self.assertNotIn('perf-inline-values', perf.SCENARIOS)
+
+    def test_inline_values_readings_take_the_p95(self):
+        self.assertEqual(perf.inline_values_readings(self.inline_record()), {
+            'inline_values_step_p95': 94, 'inline_values_scroll_frame_p95': 284,
+        })
+
+    def test_inline_values_rejects_an_incomplete_record(self):
+        for field, value in [('complete', False), ('variable_count', 199),
+                             ('step_ms', [1] * 99), ('scroll_ms', [1] * 299)]:
+            with self.subTest(field=field):
+                record = self.inline_record()
+                record['inline_values'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.inline_values_readings(record)
+
+    def test_coverage_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'coverage', 'perf-coverage']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-coverage'])
+        self.assertNotIn('perf-coverage', perf.SCENARIOS)
+
+    def test_coverage_readings_take_the_p95(self):
+        values = perf.coverage_readings(self.coverage_record())
+        self.assertEqual(values, {
+            'coverage_apply_p95': 18, 'coverage_tree_scroll_frame_p95': 284,
+            'coverage_gutter_scroll_frame_p95': 284,
+        })
+        rows, missed = perf.compare({}, values | {'inline_values_scroll_frame_p95': 11})
+        self.assertFalse(missed)
+        self.assertIn('coverage_apply_p95 | informational | 18.000 ms | informational; above report threshold 16 ms', rows)
+        self.assertIn('inline_values_scroll_frame_p95 | informational | 11.000 ms | informational; above report threshold 10 ms', rows)
+
+    def test_coverage_rejects_too_few_files_or_samples(self):
+        for field, value in [('file_count', 19_999), ('folder_count', 999),
+                             ('apply_ms', [1] * 19), ('tree_scroll_ms', [1] * 299),
+                             ('gutter_scroll_ms', [1] * 299), ('complete', 1),
+                             ('apply_ms', [1] * 19 + [float('nan')])]:
+            with self.subTest(field=field):
+                record = self.coverage_record()
+                record['coverage'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.coverage_readings(record)
 
 
 if __name__ == '__main__':

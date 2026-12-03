@@ -169,6 +169,17 @@ pub fn start(
             None
         };
         let mut test_ready_frame = None;
+        let test_debug_scene = test_debug_kind(scene);
+        let mut test_debug_fixture = if let Some(kind) = test_debug_scene {
+            executor.spawn(async move { crate::test_debug_fixture::build(kind) })
+                .await.unwrap_or_else(|error| {
+                    eprintln!("tempest-scene-failed: test and debug fixture: {error}");
+                    std::process::exit(1);
+                })
+        } else {
+            None
+        };
+        let mut test_debug_ready_frame = None;
         let chrome = chrome_kind(scene);
         let mut chrome_ready_frame = None;
         if test_scene == Some(tempest_ui::state::scenes::TestScene::SubjectChooser)
@@ -638,6 +649,26 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && test_ready;
+            let test_debug_ready = test_debug_scene.is_none_or(|kind| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    let root = test_debug_fixture.as_ref().map(|(_, root)| root.as_path());
+                    advance_test_debug_scene(kind, root, view, window, cx)
+                })).unwrap_or(false);
+                if !ready {
+                    test_debug_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *test_debug_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && test_debug_ready;
             let chrome_ready = chrome.is_none_or(|kind| {
                 let ready = foreground && cx.update(|window, cx| view.update(cx, |view, cx| {
                     advance_chrome_scene(kind, view, window, cx)
@@ -948,6 +979,11 @@ pub fn start(
                     && cx.update(|_, cx| keep_chrome_fixture(temporary, cx)).is_err() {
                     break;
                 }
+                if let Some((temporary, _)) = test_debug_fixture.take()
+                    && cx.update(|_, cx| keep_chrome_fixture(temporary, cx)).is_err()
+                {
+                    break;
+                }
                 let mut project_fixtures = [debug_fixture, test_fixture, quality_fixture, breakpoint_fixture, json_fixture]
                     .map(|fixture| fixture.map(|(temporary, _)| temporary));
                 if project_fixtures.iter().any(Option::is_some)
@@ -1121,6 +1157,7 @@ fn arrange(
             Step::Analysis(_) => {}
             Step::RefactorGen(_) => {}
             Step::Web(kind) => view.arrange_tree(tempest_ui::tree::TreeScene::Web(kind.file()), cx),
+            Step::TestDebug(_) => {}
             Step::NavWorkbench(_) => {}
         }
     }
@@ -4053,4 +4090,53 @@ fn additional_nav_workbench_scenes_are_registered() {
         assert_eq!(scene.steps.contains(&Step::MainTree), tree_required);
         assert_eq!(nav_workbench_kind(scene), Some(kind));
     }
+}
+
+fn test_debug_kind(scene: &Scene) -> Option<tempest_ui::state::test_debug_scenes::TestDebugScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::TestDebug(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_test_debug_scene(
+    kind: tempest_ui::state::test_debug_scenes::TestDebugScene,
+    fixture: Option<&std::path::Path>,
+    view: &mut tempest_ui::foundation::Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<tempest_ui::foundation::Foundation>,
+) -> bool {
+    if !view.test_debug_scene_ready(kind) {
+        view.arrange_test_debug_scene(kind, fixture, window, cx);
+    }
+    view.test_debug_scene_ready(kind)
+}
+
+#[test]
+fn the_driver_routes_test_debug_scenes() {
+    use tempest_ui::state::test_debug_scenes::TestDebugScene;
+
+    for kind in TestDebugScene::ALL {
+        let scene = Scene {
+            name: "test-debug-route",
+            tree_required: false,
+            tooltip_required: false,
+            steps: Box::leak(Box::new([Step::ShowShell, Step::TestDebug(kind)])),
+        };
+        assert_eq!(test_debug_kind(&scene), Some(kind));
+        let fixture = crate::test_debug_fixture::build(kind).unwrap();
+        assert_eq!(fixture.is_some(), !kind.fixture_files().is_empty());
+        if let Some((_temporary, root)) = fixture {
+            for (relative, source) in kind.fixture_files() {
+                assert_eq!(
+                    std::fs::read_to_string(root.join(relative)).unwrap(),
+                    *source
+                );
+            }
+        }
+    }
+    assert_eq!(
+        test_debug_kind(tempest_ui::state::scenes::find("services").unwrap()),
+        None
+    );
 }

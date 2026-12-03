@@ -85,6 +85,10 @@ maximum length of 2,048 bytes. The Run header and Services row show the printed
 URL. **Open in Browser** revalidates the URL and opens a `0.0.0.0` address as
 `localhost`. Rerun clears the previous URL.
 
+**Debug in Browser** starts a Chrome debug launch for that local URL. The same action is available from the command palette while the dev server
+is selected. Source-map breakpoints work in the editor as described in
+[Browser debugging](debugger.md#browser-debugging).
+
 ### Closing runs and sessions
 
 Hiding the dock leaves processes running. Closing a Terminal session or Run
@@ -128,6 +132,33 @@ resolved run directory stays inside the project before launching.
 
 Each save atomically rewrites the entire file as plain JSON. Comments and
 hand-written formatting are lost. [Configuration file implementation](../crates/tempest-run/src/config.rs)
+
+### JavaScript Debug
+
+Add a **JavaScript Debug** configuration in **Run Configurations**. Choose the
+browser, then **Launch** with a URL or **Attach** to a running browser's DevTools
+port. Use **Before launch** to select an existing script or command configuration.
+Tempest reuses a running instance with a discovered local URL or starts the
+configuration and waits up to 60 seconds for its first URL. A configured URL can
+override the discovered URL. Stop Debugging cancels a pending launch.
+
+This example runs the saved `dev` configuration before launching Chrome.
+
+```json
+{
+  "name": "Debug checkout",
+  "type": "javascript-debug",
+  "browser": "chrome",
+  "request": "launch",
+  "webRoot": ".",
+  "beforeLaunch": "dev"
+}
+```
+
+Use `"edge"` for Microsoft Edge and `"attach"` for attach mode. `url`, `port`,
+`webRoot` and `beforeLaunch` are optional. `port` defaults to `9222` and
+`webRoot` defaults to the project root. A launch needs a URL from the
+configuration or the dev server.
 
 ## Script core
 

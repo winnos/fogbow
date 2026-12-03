@@ -164,6 +164,40 @@ fn the_url_button_is_shown_only_for_a_run_with_a_url(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_services_row_offers_debug_in_browser_for_a_run_with_a_url(cx: &mut TestAppContext) {
+    use crate::state::debug::{BrowserLaunchRequest, DebugCommand, LaunchKind};
+
+    let f = Fixture::new(cx, true);
+    arrange(&f, Step::Services, cx);
+    let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+    assert!(visual.debug_bounds("service-debug-in-browser-0").is_some());
+    assert!(visual.debug_bounds("service-debug-in-browser-1").is_none());
+    assert!(visual.debug_bounds("service-debug-in-browser-2").is_none());
+    let view = f.view(cx);
+    view.update(cx, |view, cx| {
+        view.runs.scene = None;
+        view.debug.browser_paths = Some([Some("/bin/sleep".into()), None]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(&f, "service-debug-in-browser-0", cx);
+    view.read_with(cx, |view, _| {
+        let [DebugCommand::Launch(request)] = view.debug_commands() else {
+            panic!("expected one browser launch");
+        };
+        let LaunchKind::Browser(browser) = &request.target else {
+            panic!("expected a browser request");
+        };
+        assert_eq!(
+            browser.request,
+            BrowserLaunchRequest::Launch {
+                url: Some("http://localhost:5173/".into())
+            }
+        );
+    });
+}
+
+#[gpui::test]
 fn stop_and_rerun_follow_the_services_selection(cx: &mut TestAppContext) {
     let f = Fixture::new(cx, true);
     f.manager(JOB);

@@ -690,6 +690,23 @@ mod tests {
     }
 
     #[test]
+    fn shipped_bindings_are_unique_within_each_context() {
+        let keymap = Keymap::default();
+        let mut keys = HashSet::new();
+        for binding in &keymap.bindings {
+            let key = binding.keystroke();
+            assert!(keys.insert(key.clone()), "{:?}: {key}", binding.action);
+        }
+        let mut contextual = HashSet::new();
+        for (action, shortcut, context) in CONTEXT_DEFAULTS {
+            assert!(
+                contextual.insert((shortcut, context)),
+                "{action:?}: {shortcut:?} in {context}"
+            );
+        }
+    }
+
+    #[test]
     fn malformed_entries_reject_the_whole_file() {
         for source in [
             "",

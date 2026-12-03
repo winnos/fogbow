@@ -158,6 +158,11 @@ tokens!(Colors {
     editor_swatch_checker_dark: Color => "editor.swatch.checker-dark",
     color_picker_light: Color => "color-picker.light",
     color_picker_dark: Color => "color-picker.dark",
+    debug_inline_value: Color => "debug.inline-value",
+    debug_inline_value_changed: Color => "debug.inline-value-changed",
+    coverage_covered: Color => "coverage.covered",
+    coverage_partial: Color => "coverage.partial",
+    coverage_uncovered: Color => "coverage.uncovered",
     annotate_tint_1: Color => "annotate.tint-1",
     annotate_tint_2: Color => "annotate.tint-2",
     annotate_tint_3: Color => "annotate.tint-3",
@@ -476,6 +481,9 @@ tokens!(Metric {
     color_picker_strip: f32 => "color-picker.strip",
     color_picker_thumb: f32 => "color-picker.thumb",
     color_picker_thumb_ring: f32 => "color-picker.thumb-ring",
+    coverage_lane_width: f32 => "coverage.lane-width",
+    coverage_lines_column_width: f32 => "coverage.lines-column-width",
+    coverage_branches_column_width: f32 => "coverage.branches-column-width",
     settings_dialog_width_ratio: f32 => "settings-dialog.width-ratio",
     settings_dialog_max_width: f32 => "settings-dialog.max-width",
     settings_dialog_height_ratio: f32 => "settings-dialog.height-ratio",
@@ -566,7 +574,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 92] {
+    pub fn entries(&self) -> [(&'static str, Color); 97] {
         [
             (
                 "editor.snippet-placeholder",
@@ -699,6 +707,14 @@ impl Colors {
             ),
             ("color-picker.light", self.color_picker_light),
             ("color-picker.dark", self.color_picker_dark),
+            ("debug.inline-value", self.debug_inline_value),
+            (
+                "debug.inline-value-changed",
+                self.debug_inline_value_changed,
+            ),
+            ("coverage.covered", self.coverage_covered),
+            ("coverage.partial", self.coverage_partial),
+            ("coverage.uncovered", self.coverage_uncovered),
         ]
     }
 }
@@ -714,7 +730,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                92,
+                97,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

@@ -21,6 +21,7 @@ pub(crate) enum SettingWrite {
     TailwindUnknownClass,
     StylelintEnabled,
     Emmet,
+    InlineValues,
     Setting(&'static str),
 }
 
@@ -126,6 +127,8 @@ impl Foundation {
                             "Finish saving the settings tab before changing Stylelint.".into(),
                         SettingWrite::Emmet =>
                             "Finish saving the settings tab before changing Emmet.".into(),
+                        SettingWrite::InlineValues =>
+                            "Finish saving the settings tab before changing inline values.".into(),
                         SettingWrite::Setting(name) =>
                             format!("Finish saving the settings tab before changing {name}."),
                     },
@@ -188,6 +191,11 @@ impl Foundation {
                         self.apply_settings(read_settings(&directory), cx);
                         "Toggle Emmet again to use the current settings.".to_owned()
                     }
+                    SettingWrite::InlineValues => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        self.sync_debug_inline_values();
+                        "Toggle inline values again to use the current settings.".to_owned()
+                    }
                     SettingWrite::Setting(name) => {
                         self.apply_settings(read_settings(&directory), cx);
                         format!("Change {name} again to use the current settings.")
@@ -203,6 +211,7 @@ impl Foundation {
             }
         }
         self.apply_settings(Ok(settings), cx);
+        self.sync_debug_inline_values();
         if edited != source
             && let Some(id) = tab
         {

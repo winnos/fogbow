@@ -209,6 +209,8 @@ pub struct ActionContext {
     pub can_web_hover: bool,
     pub stylelint_active: bool,
     pub emmet_document: bool,
+    pub run_can_debug_url: bool,
+    pub tests_can_rerun_with_coverage: bool,
     pub bookmark_target: bool,
     pub bookmarks_available: bool,
     pub bookmark_file_target: bool,
@@ -273,6 +275,7 @@ impl ActionSpec {
                         ActionId::NextRecentTab | ActionId::PreviousRecentTab
                     )))
             && handler_present
+            && (self.id != ActionId::RunTestsWithCoverage || context.tests_can_rerun_with_coverage)
             && (self.enabled_rule.is_some_and(|rule| rule(context))
                 || self.id == ActionId::GoToDefinition && context.local_definition)
     }
@@ -854,6 +857,10 @@ fn stylelint_fix(c: &ActionContext) -> bool {
 
 fn expand_emmet(c: &ActionContext) -> bool {
     text_plain(c) && c.document_writable && c.emmet_document
+}
+
+fn run_debug_url(c: &ActionContext) -> bool {
+    run_url(c) && c.run_can_debug_url
 }
 
 fn bookmark_target(c: &ActionContext) -> bool {

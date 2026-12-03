@@ -3638,6 +3638,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-postfix" => Some(run_postfix),
         "perf-safe-delete" => Some(run_safe_delete),
         "perf-web" => Some(run_web),
+        "perf-inline-values" | "perf-coverage" => test_debug::workload(scene),
         "perf-todo-tree" => Some(run_todo_tree),
         "perf-code-vision" => Some(run_code_vision),
         "perf-navigation-dropdown" => Some(run_navigation_dropdown),
@@ -5651,6 +5652,7 @@ fn the_in_memory_driver_routes_perf_web_to_its_workload() {
     assert!(std::ptr::fn_addr_eq(run, run_web as InMemoryWorkload));
 }
 
+mod test_debug;
 fn run_code_vision<'a>(
     view: &'a Entity<Foundation>,
     cx: &'a mut gpui::AsyncWindowContext,

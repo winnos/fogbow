@@ -36,6 +36,9 @@ impl From<&Target> for Identity {
                 cwd: cwd.clone(),
                 line: line.clone(),
             },
+            // A bare target lacks the saved configuration's name. An empty name
+            // cannot match a saved configuration or create a Run.
+            Target::JavaScriptDebug(_) => Self::Saved(String::new()),
         }
     }
 }
@@ -45,6 +48,9 @@ pub(crate) enum Kind {
     Script,
     Command,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct NotRunnable;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum State {
@@ -103,10 +109,11 @@ impl Runs {
         label: &str,
         target: Target,
         now: Instant,
-    ) -> RunId {
+    ) -> Result<RunId, NotRunnable> {
         let kind = match target {
             Target::Script { .. } => Kind::Script,
             Target::Command { .. } => Kind::Command,
+            Target::JavaScriptDebug(_) => return Err(NotRunnable),
         };
         let label = super::label::single_line(label);
         let id = if let Some(run) = self.entries.iter_mut().find(|run| run.identity == identity) {
@@ -131,7 +138,7 @@ impl Runs {
             id
         };
         self.current = Some(id);
-        id
+        Ok(id)
     }
 
     pub(crate) fn promote_script(&mut self, target: &Target, name: &str) {
@@ -194,10 +201,33 @@ impl Runs {
 }
 
 #[cfg(test)]
+pub(super) fn browser_target() -> Target {
+    Target::JavaScriptDebug(Box::new(tempest_run::BrowserDebug {
+        browser: tempest_run::Browser::Chrome,
+        request: tempest_run::DebugRequest::Launch,
+        url: Some("http://localhost".into()),
+        web_root: "/project".into(),
+        before_launch: None,
+    }))
+}
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn promoting_a_javascript_debug_target_leaves_existing_runs_alone() {
+        let mut runs = Runs::default();
+        let id = start(&mut runs, "build");
+        let identity = runs.get(id).unwrap().identity.clone();
+        let target = browser_target();
+        assert!(matches!(Identity::from(&target), Identity::Saved(_)));
+        runs.promote_script(&target, "Web");
+        assert_eq!(runs.get(id).unwrap().identity, identity);
+        assert_eq!(runs.get(id).unwrap().label, "build");
+    }
 
     fn start(runs: &mut Runs, name: &str) -> RunId {
         let target = Target::Script {
@@ -205,6 +235,7 @@ mod tests {
             script: name.into(),
         };
         runs.start(Identity::from(&target), name, target, Instant::now())
+            .unwrap()
     }
 
     #[test]

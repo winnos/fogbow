@@ -11,6 +11,7 @@ pub enum Page {
     VersionControl,
     PostfixTemplates,
     WebLanguages,
+    Debugger,
     Todo,
     CodeVision,
 }
@@ -21,6 +22,7 @@ pub(crate) enum Group {
     Languages,
     VersionControl,
     Completion,
+    Debugger,
     Todo,
     CodeVision,
 }
@@ -71,6 +73,8 @@ pub struct SettingsDialog {
     pub(crate) postfix_selected: usize,
     pub(crate) postfix_error: Option<String>,
     pub(crate) tailwind_error: Option<String>,
+    debugger_expanded: bool,
+    pub(crate) inline_values_error: Option<String>,
     todo_expanded: bool,
     pub(crate) todo_input: LineInput,
     pub(crate) todo_scroll: Cell<f32>,
@@ -106,6 +110,8 @@ impl SettingsDialog {
             postfix_selected: 0,
             postfix_error: None,
             tailwind_error: None,
+            debugger_expanded: true,
+            inline_values_error: None,
             todo_expanded: true,
             todo_input: LineInput::default(),
             todo_scroll: Cell::default(),
@@ -145,6 +151,7 @@ impl SettingsDialog {
             Group::Languages => self.languages_expanded,
             Group::VersionControl => self.version_control_expanded,
             Group::Completion => self.completion_expanded,
+            Group::Debugger => self.debugger_expanded,
             Group::Todo => self.todo_expanded,
             Group::CodeVision => self.code_vision_expanded,
         }
@@ -156,6 +163,7 @@ impl SettingsDialog {
             Group::Languages => &mut self.languages_expanded,
             Group::VersionControl => &mut self.version_control_expanded,
             Group::Completion => &mut self.completion_expanded,
+            Group::Debugger => &mut self.debugger_expanded,
             Group::Todo => &mut self.todo_expanded,
             Group::CodeVision => &mut self.code_vision_expanded,
         };

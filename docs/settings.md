@@ -94,6 +94,7 @@ use their defaults. For example:
 | `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
 | `emmet.enabled` | `true` | Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less. |
 | `emmet.jsx` | `true` | Expand Emmet abbreviations with Tab in JSX and TSX. |
+| `debugger.inlineValues` | `true` | Show variable values at the ends of lines while paused in the debugger. |
 | `todo.patterns` | `[]` | Array of additional comment regexes. Each entry has a nonempty `pattern` string and a `caseSensitive` boolean. |
 | `navigationBar.enabled` | `false` | Boolean. Show project, folders, file and symbols above the editor area. **View → Navigation Bar** updates this setting. |
 | `editor.codeVision.enabled` | `true` | Show usage and implementation counts above JavaScript and TypeScript declarations. |
@@ -556,6 +557,9 @@ expanded when recent projects are available.
 | `WebLanguageSettings` | Web Languages Settings… | Unbound | Built |
 | `StylelintFixAll` | Fix All Stylelint Problems | Unbound | Built |
 | `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
+| `DebugInBrowser` | Debug in Browser | Unbound | Built |
+| `RunTestsWithCoverage` | Run Tests with Coverage | Unbound | Built |
+| `Coverage` | Coverage | Unbound | Built |
 | `ToggleBookmark` | Toggle Bookmark | `f3` | Built |
 | `ToggleBookmarkWithMnemonic` | Toggle Bookmark with Mnemonic | `alt-f3` | Built |
 | `ShowBookmarks` | Show Bookmarks | `cmd-f3` | Built |
@@ -1030,6 +1034,14 @@ of CSS, HTML, Tailwind CSS and Stylelint. **Restart Web Language Servers**
 restarts the web language sessions for open files. The status rows show any
 discovery reason, including the CSS and HTML install command when the server
 is missing. See [CSS and HTML language servers](language-features.md#css-and-html-language-servers).
+
+### Debugger
+
+Use **Settings → Debugger → Inline values** to show or hide variable values
+while paused. The control saves `debugger.inlineValues`, which defaults to
+`true`. See [Inline values](debugger.md#inline-values).
+
+### Code Vision
 
 The **Code Vision** page at the end of the Settings list controls usage and
 implementation counts above TypeScript and JavaScript declarations. Its checkbox

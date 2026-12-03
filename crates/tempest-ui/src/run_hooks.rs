@@ -22,7 +22,7 @@ const CAPTURE_LIMIT: usize = 16 * 1024 * 1024;
 
 pub(crate) fn temporary_identity(entry: &RunConfiguration) -> Identity {
     match entry.target {
-        Target::Command { .. } => Identity::Saved(entry.name.clone()),
+        Target::Command { .. } | Target::JavaScriptDebug(_) => Identity::Saved(entry.name.clone()),
         Target::Script { .. } => Identity::from(&entry.target),
     }
 }

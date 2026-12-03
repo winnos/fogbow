@@ -164,6 +164,16 @@ impl Foundation {
                     .border_color(color(c.border_subtle))
                     .children(tabs),
             )
+            .when_some(self.debug.before_launch_status(), |view, status| {
+                view.child(
+                    div()
+                        .debug_selector(|| "debug-before-launch-status".into())
+                        .px(length(s.metric.dock_tab_padding_x))
+                        .py(length(s.space.step_1))
+                        .text_color(color(c.text_secondary))
+                        .child(status),
+                )
+            })
             .child(match self.debug.tab {
                 DebugTab::Debugger => self.debugger_view(a, cx),
                 DebugTab::Console => self.debug_console_view(a, cx),
@@ -184,7 +194,9 @@ impl Foundation {
                 _ => true,
             })
             .map(|&(action, id, title, icon)| {
-                let enabled = action.spec().enabled(&context, true);
+                let enabled = action.spec().enabled(&context, true)
+                    && (action != ActionId::DebugRestart
+                        || self.debug.controller.can(DebugAction::Restart));
                 let detach = action == ActionId::DebugDetach;
                 let label = if detach { "Detach" } else { title };
                 header_control(id, label, icon, enabled, a)

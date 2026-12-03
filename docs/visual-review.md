@@ -1969,6 +1969,33 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `web-emmet-error` | Squall Dark | The notice shows the parse error for `div>>`. | pending-manager |
 | `web-emmet-error` | Squall Light | The notice shows the parse error for `div>>`. | pending-manager |
 
+## M6 test and debug
+
+| Scene | Theme | Visual check | Status |
+|---|---|---|---|
+| `debug-inline-values` | Squall Dark | Paused Node function with inline values and a highlighted change. | pending-manager |
+| `debug-inline-values` | Squall Light | Paused Node function with inline values and a highlighted change. | pending-manager |
+| `settings-debugger` | Squall Dark | Debugger settings with Inline values enabled. | pending-manager |
+| `settings-debugger` | Squall Light | Debugger settings with Inline values enabled. | pending-manager |
+| `run-config-javascript-debug` | Squall Dark | JavaScript Debug configuration with Before launch set to dev. | pending-manager |
+| `run-config-javascript-debug` | Squall Light | JavaScript Debug configuration with Before launch set to dev. | pending-manager |
+| `debug-browser-paused` | Squall Dark | Chrome debugging paused in src/main.ts. | pending-manager |
+| `debug-browser-paused` | Squall Light | Chrome debugging paused in src/main.ts. | pending-manager |
+| `debug-browser-not-found` | Squall Dark | Chrome discovery error with the checked executable paths. | pending-manager |
+| `debug-browser-not-found` | Squall Light | Chrome discovery error with the checked executable paths. | pending-manager |
+| `tests-mocha-stack` | Squall Dark | Mocha failure with project-local stack links and Show N more. | pending-manager |
+| `tests-mocha-stack` | Squall Light | Mocha failure with project-local stack links and Show N more. | pending-manager |
+| `tests-playwright-projects` | Squall Dark | Playwright project rows, attachment links, project selector and Headed toggle. | pending-manager |
+| `tests-playwright-projects` | Squall Light | Playwright project rows, attachment links, project selector and Headed toggle. | pending-manager |
+| `editor-coverage-gutter` | Squall Dark | Covered, partial and uncovered bars with the hit-count popover. | pending-manager |
+| `editor-coverage-gutter` | Squall Light | Covered, partial and uncovered bars with the hit-count popover. | pending-manager |
+| `coverage-window` | Squall Dark | Coverage tree in the Right dock at its default 248-point width. | pending-manager |
+| `coverage-window` | Squall Light | Coverage tree in the Right dock at its default 248-point width. | pending-manager |
+| `coverage-window-empty` | Squall Dark | Coverage empty state. | pending-manager |
+| `coverage-window-empty` | Squall Light | Coverage empty state. | pending-manager |
+| `run-config-javascript-debug-telex` | Squall Dark | Marked Vietnamese text in the JavaScript Debug URL field. | pending-manager |
+| `run-config-javascript-debug-telex` | Squall Light | Marked Vietnamese text in the JavaScript Debug URL field. | pending-manager |
+
 ## Navigation workbench
 
 ### Settings dialog size

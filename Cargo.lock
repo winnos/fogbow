@@ -7249,6 +7249,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shlex",
+ "tempest-dap",
  "tempest-interpreter",
  "tempest-process",
  "tempest-project",

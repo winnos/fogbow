@@ -20,25 +20,31 @@ use futures::{
 };
 use gpui::{Context, FocusHandle, Task, UniformListScrollHandle, Window};
 use tempest_dap::{
-    AttachConfig, EndReason, JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session,
-    SessionEvent, SessionShutdown, locate, protocol::EvaluateResult,
+    AttachConfig, BrowserConfig, BrowserKind, BrowserRequest, BrowserTarget, EndReason,
+    JS_DEBUG_ENV, LaunchConfig, LaunchTarget, Pending, Session, SessionError, SessionEvent,
+    SessionShutdown, discover, locate, protocol::EvaluateResult,
 };
 use tempest_project::TrustStore;
-use tempest_run::{Target, command_line, detect_package_manager};
+use tempest_run::{
+    Browser, BrowserDebug, DebugRequest, Target, command_line, detect_package_manager,
+};
 
 use crate::{
     foundation::Foundation,
     run::node_command,
     state::{
         actions::ActionId,
+        browser_debug::{PendingBrowserDebug, Poll as BeforeLaunchPoll, URL_WAIT},
         debug::{
-            DebugAction, DebugCommand, DebugController, DebugReply, EvaluatePurpose,
-            FrameSelection, LaunchKind, LaunchRequest, Ticket,
+            BrowserLaunch, BrowserLaunchRequest, DebugAction, DebugCommand, DebugController,
+            DebugReply, EvaluatePurpose, FrameSelection, LaunchKind, LaunchRequest, Ticket,
         },
         debug_console::Completion,
         dock::ToolWindowId,
         evaluate::Evaluation,
         hover::WordKey,
+        run_configs::Invalid,
+        runs::{Identity, RunId, State as RunState},
     },
 };
 
@@ -68,9 +74,13 @@ pub(crate) struct Host {
     pub(crate) variables_focus: FocusHandle,
     pub(crate) variables_scroll: UniformListScrollHandle,
     pub(crate) watch_editor: Option<crate::debug_panel::WatchEditor>,
-    canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
+    pub(crate) canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
     configuration: Option<Availability<(PathBuf, Target)>>,
+    pending_browser: Option<PendingBrowserDebug>,
+    pending_browser_timer: Option<Task<()>>,
+    inline_hold_timer: Option<Task<()>>,
+    pub(crate) inline_labels: Option<std::rc::Rc<crate::editor::inline_values::Labels>>,
     lookup_ticket: u64,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
@@ -78,6 +88,8 @@ pub(crate) struct Host {
     commands: Vec<DebugCommand>,
     #[cfg(test)]
     pub(crate) adapter_env: Option<OsString>,
+    #[cfg(test)]
+    pub(crate) browser_paths: Option<[Option<PathBuf>; 2]>,
     #[cfg(test)]
     wake: Option<worker_channel::Receiver<()>>,
     pub(crate) evaluate_panel: crate::evaluate_panel::EvaluatePanel,
@@ -202,6 +214,9 @@ impl Foundation {
     pub(crate) fn debug_disabled_reason(&self) -> Option<&'static str> {
         let entry = self.run_configs.selected()?;
         self.debug_start_disabled_reason().or_else(|| {
+            if matches!(entry.target, Target::JavaScriptDebug(_)) {
+                return self.run_config_error.map(Invalid::message);
+            }
             let reason = self
                 .debug
                 .configuration
@@ -219,7 +234,13 @@ impl Foundation {
     }
 
     pub(crate) fn sync_debug_configuration(&mut self, cx: &mut Context<Self>) {
-        let target = self.run_configs.selected().map(|entry| &entry.target);
+        self.sync_debug_inline_values();
+        self.refresh_inline_value_labels();
+        let target = self
+            .run_configs
+            .selected()
+            .map(|entry| &entry.target)
+            .filter(|target| !matches!(target, Target::JavaScriptDebug(_)));
         let (Some(root), Some(target)) = (&self.project_root, target) else {
             self.debug.configuration = None;
             return;
@@ -307,8 +328,18 @@ impl Foundation {
                         && this.run_configs.selected() == Some(&entry)
                         && this.debug_start_disabled_reason().is_none()
                     {
+                        if let Target::JavaScriptDebug(config) = &entry.target
+                            && let Some(dependency) = &config.before_launch
+                            && let LaunchKind::Browser(browser) = &target
+                        {
+                            this.debug_before_launch(dependency, browser.clone(), window, cx);
+                            return;
+                        }
                         let request = LaunchRequest {
-                            name: entry.name,
+                            name: match &target {
+                                LaunchKind::Browser(browser) => browser.name(),
+                                _ => entry.name,
+                            },
                             root,
                             target,
                             args,
@@ -322,6 +353,117 @@ impl Foundation {
             }
         })
         .detach();
+    }
+
+    fn debug_before_launch(
+        &mut self,
+        name: &str,
+        mut browser: BrowserLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dependency) = self
+            .run_configs
+            .saved
+            .iter()
+            .find(|entry| entry.name == name && !matches!(entry.target, Target::JavaScriptDebug(_)))
+            .cloned()
+        else {
+            return;
+        };
+        let identity = Identity::Saved(dependency.name);
+        let existing = self
+            .runs
+            .model
+            .entries()
+            .iter()
+            .find(|run| run.identity == identity && run.state.can_stop())
+            .map(|run| run.id);
+        let Some(run) =
+            existing.or_else(|| self.start_run(identity, name, dependency.target, window, cx))
+        else {
+            return;
+        };
+        let own_url = match &mut browser.request {
+            BrowserLaunchRequest::Launch { url } | BrowserLaunchRequest::Attach { url, .. } => {
+                url.take()
+            }
+        };
+        let deadline = cx.background_executor().now() + URL_WAIT;
+        self.debug.pending_browser = Some(PendingBrowserDebug {
+            run,
+            name: name.to_owned(),
+            launch: browser,
+            own_url,
+            deadline,
+        });
+        self.debug.controller.wait_for_dev_server();
+        self.clear_menu(cx);
+        self.debug.tab = crate::debug_panel::DebugTab::Debugger;
+        self.show_tool_window(ToolWindowId::Debug, window, cx);
+        let timer = cx
+            .background_executor()
+            .timer(deadline.saturating_duration_since(cx.background_executor().now()));
+        self.debug.pending_browser_timer = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| this.poll_before_launch(run, cx));
+        }));
+        self.poll_before_launch(run, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn poll_before_launch(&mut self, id: RunId, cx: &mut Context<Self>) {
+        let Some(pending) = self
+            .debug
+            .pending_browser
+            .as_ref()
+            .filter(|pending| pending.run == id)
+        else {
+            return;
+        };
+        let run = self.runs.model.get(id);
+        let poll = pending.poll(
+            run.and_then(|run| run.url.as_deref()),
+            run.map_or(&RunState::Stopped, |run| &run.state),
+            cx.background_executor().now(),
+        );
+        if poll == BeforeLaunchPoll::Waiting {
+            return;
+        }
+        let pending = self.debug.pending_browser.take().unwrap();
+        self.debug.pending_browser_timer = None;
+        if let BeforeLaunchPoll::Ready(url) = poll {
+            self.debug.controller.event(&SessionEvent::Ended {
+                reason: EndReason::Disconnected,
+            });
+            if let Some(root) = self.project_root.clone()
+                && self.debug_start_disabled_reason().is_none()
+            {
+                let mut browser = pending.launch;
+                match &mut browser.request {
+                    BrowserLaunchRequest::Launch { url: target }
+                    | BrowserLaunchRequest::Attach { url: target, .. } => {
+                        *target = Some(url);
+                    }
+                }
+                let request = LaunchRequest {
+                    name: browser.name(),
+                    root: root.clone(),
+                    target: LaunchKind::Browser(browser),
+                    args: Vec::new(),
+                    cwd: root,
+                    breakpoints: self.breakpoint_requests(),
+                    exception_filters: Vec::new(),
+                };
+                let commands = self.debug.controller.launch(request);
+                self.send_debug_commands(commands, cx);
+            }
+        } else if let BeforeLaunchPoll::Failed(message) = poll {
+            self.debug
+                .controller
+                .reply(DebugReply::StartFailed(message));
+        }
+        cx.notify();
     }
 
     pub(crate) fn start_debug(
@@ -413,6 +555,13 @@ impl Foundation {
     pub(crate) fn debug_act(&mut self, action: DebugAction) {
         if action == DebugAction::Stop {
             self.debug.next_lookup_ticket();
+            if self.debug.pending_browser.take().is_some() {
+                self.debug.pending_browser_timer = None;
+                self.debug.controller.event(&SessionEvent::Ended {
+                    reason: EndReason::Disconnected,
+                });
+                return;
+            }
         }
         let commands = self.debug.controller.act(action);
         if !commands.is_empty() && action != DebugAction::Pause {
@@ -444,6 +593,7 @@ impl Foundation {
             self.clear_terminal_inspector_offers(host, port, cx);
             self.refresh_terminal_attach_offers(cx);
         }
+        self.sync_debug_inline_values();
         let previous_location = self.debug.controller.paused_location();
         let commands = match update.payload {
             Payload::Event(event) => {
@@ -531,6 +681,7 @@ impl Foundation {
                 }
             }
         };
+        self.arm_inline_hold(cx);
         self.send_debug_commands(commands, cx);
         let location = self.debug.controller.paused_location();
         if location != previous_location {
@@ -540,6 +691,37 @@ impl Foundation {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn sync_debug_inline_values(&mut self) {
+        let enabled = self.settings.debugger_inline_values;
+        self.debug.controller.inline_values.set_enabled(enabled);
+        if !enabled {
+            self.debug.inline_labels = None;
+            self.debug.inline_hold_timer = None;
+        }
+    }
+
+    fn arm_inline_hold(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor();
+        let now = executor.now();
+        let Some(deadline) = self.debug.controller.inline_values.arm_hold(now) else {
+            return;
+        };
+        let timer = executor.timer(deadline - now);
+        self.debug.inline_hold_timer = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |view, cx| {
+                if view
+                    .debug
+                    .controller
+                    .inline_values
+                    .expire(cx.background_executor().now())
+                {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub(crate) fn paused_row(&self, doc: &crate::state::documents::Document) -> Option<usize> {
@@ -682,6 +864,7 @@ impl Foundation {
             cx,
         );
         let adapter_env = self.debug.adapter_env();
+        let find_browser = self.debug.browser_discovery();
         let launch = self.debug.controller.launch_id();
         let (commands, inbox) = worker_channel::channel();
         let (cancel, cancellation) = oneshot::channel();
@@ -724,6 +907,7 @@ impl Foundation {
                         adapter_env,
                         resolution.path,
                         &cancelled,
+                        find_browser,
                     ) {
                         Ok((session, events)) => {
                             let handle = Arc::new(session.shutdown_handle());
@@ -777,8 +961,10 @@ impl Foundation {
 
 impl Host {
     pub(crate) fn new(cx: &Context<Foundation>) -> Self {
+        let mut controller = DebugController::default();
+        controller.inline_values.set_enabled(true);
         Self {
-            controller: DebugController::default(),
+            controller,
             tab: Default::default(),
             variables_focus: cx.focus_handle(),
             variables_scroll: UniformListScrollHandle::new(),
@@ -786,6 +972,10 @@ impl Host {
             canonical_pause: None,
             worker: None,
             configuration: None,
+            pending_browser: None,
+            pending_browser_timer: None,
+            inline_hold_timer: None,
+            inline_labels: None,
             lookup_ticket: 0,
             #[cfg(test)]
             spawn_worker: false,
@@ -793,6 +983,8 @@ impl Host {
             commands: Vec::new(),
             #[cfg(test)]
             adapter_env: None,
+            #[cfg(test)]
+            browser_paths: None,
             #[cfg(test)]
             wake: None,
             evaluate_panel: Default::default(),
@@ -814,6 +1006,12 @@ impl Host {
     pub(crate) fn next_lookup_ticket(&mut self) -> u64 {
         self.lookup_ticket += 1;
         self.lookup_ticket
+    }
+
+    pub(crate) fn before_launch_status(&self) -> Option<String> {
+        self.pending_browser
+            .as_ref()
+            .map(PendingBrowserDebug::status)
     }
 
     pub(crate) fn request_console_completion(&mut self) {
@@ -842,6 +1040,23 @@ impl Host {
             return self.adapter_env.clone();
         }
         std::env::var_os(JS_DEBUG_ENV)
+    }
+
+    pub(crate) fn browser_discovery(
+        &self,
+    ) -> impl Fn(BrowserKind) -> Result<PathBuf, Vec<PathBuf>> + Send + 'static + use<> {
+        #[cfg(test)]
+        let browser_paths = self.browser_paths.clone();
+        move |browser| {
+            #[cfg(test)]
+            if let Some(paths) = &browser_paths {
+                let index = usize::from(browser == BrowserKind::Edge);
+                return paths[index]
+                    .clone()
+                    .ok_or_else(|| tempest_dap::browser_candidates(browser, &browser_home()));
+            }
+            discover(browser, &browser_home(), &Path::exists)
+        }
     }
 
     fn send(&mut self, command: DebugCommand) {
@@ -886,7 +1101,35 @@ fn debug_configuration<'a>(
                 cwd,
             ))
         }
+        Target::JavaScriptDebug(debug) => {
+            let browser = match debug.browser {
+                Browser::Chrome => BrowserKind::Chrome,
+                Browser::Edge => BrowserKind::Edge,
+            };
+            let request = match debug.request {
+                DebugRequest::Launch => BrowserLaunchRequest::Launch {
+                    url: debug.url.clone(),
+                },
+                DebugRequest::Attach { port } => BrowserLaunchRequest::Attach {
+                    port,
+                    url: debug.url.clone(),
+                },
+            };
+            Ok((
+                LaunchKind::Browser(BrowserLaunch {
+                    browser,
+                    request,
+                    web_root: debug.web_root.clone(),
+                }),
+                Vec::new(),
+                &debug.web_root,
+            ))
+        }
     }
+}
+
+fn browser_home() -> PathBuf {
+    std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn launch_session(
@@ -895,16 +1138,17 @@ fn launch_session(
     adapter_env: Option<OsString>,
     path_env: OsString,
     cancelled: &dyn Fn() -> bool,
+    find_browser: impl Fn(BrowserKind) -> Result<PathBuf, Vec<PathBuf>>,
 ) -> Result<(Session, worker_channel::Receiver<SessionEvent>), String> {
     let adapter =
-        locate(None, adapter_env.as_deref(), &trust_dir).map_err(|error| error.to_string())?;
-    let trust = TrustStore::load(trust_dir);
+        || locate(None, adapter_env.as_deref(), &trust_dir).map_err(|error| error.to_string());
+    let trust = TrustStore::load(&trust_dir);
     let target = match &request.target {
         LaunchKind::Program(program) => LaunchTarget::Program(program),
         LaunchKind::Runtime { executable, args } => LaunchTarget::Runtime { executable, args },
         LaunchKind::Attach { host, port } => {
             return Session::attach_cancellable(
-                &adapter,
+                &adapter()?,
                 AttachConfig {
                     project_root: &request.root,
                     host,
@@ -918,9 +1162,47 @@ fn launch_session(
             )
             .map_err(|error| error.to_string());
         }
+        LaunchKind::Browser(browser) => {
+            let browser_request = match &browser.request {
+                BrowserLaunchRequest::Launch { url } => {
+                    let url = url.clone().ok_or(BrowserDebug::URL_ERROR)?;
+                    let executable = find_browser(browser.browser).map_err(|checked| {
+                        SessionError::BrowserNotFound {
+                            browser: browser.browser,
+                            checked,
+                        }
+                        .to_string()
+                    })?;
+                    BrowserRequest::Launch {
+                        target: BrowserTarget::Url(url),
+                        executable,
+                        runtime_args: Vec::new(),
+                    }
+                }
+                BrowserLaunchRequest::Attach { port, url } => BrowserRequest::Attach {
+                    port: *port,
+                    url: url.clone(),
+                },
+            };
+            return Session::launch_browser(
+                &adapter()?,
+                BrowserConfig {
+                    project_root: &request.root,
+                    browser: browser.browser,
+                    request: browser_request,
+                    web_root: &browser.web_root,
+                    path_env: &path_env,
+                    breakpoints: request.breakpoints,
+                    exception_filters: request.exception_filters,
+                },
+                &trust,
+                cancelled,
+            )
+            .map_err(|error| error.to_string());
+        }
     };
     Session::launch_cancellable(
-        &adapter,
+        &adapter()?,
         LaunchConfig {
             project_root: &request.root,
             target,
@@ -1040,6 +1322,31 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
                     key,
                     result,
                     watch_revision,
+                },
+            );
+            return;
+        }
+        InlineScopes { ticket, frame } => {
+            updates.wait(session.scopes(ticket.session, frame), move |result| {
+                DebugReply::InlineScopes {
+                    ticket,
+                    frame,
+                    result,
+                }
+            });
+            return;
+        }
+        InlineVariables {
+            ticket,
+            scope,
+            reference,
+        } => {
+            updates.wait(
+                session.variables(ticket.session, reference),
+                move |result| DebugReply::InlineVariables {
+                    ticket,
+                    scope,
+                    result,
                 },
             );
             return;

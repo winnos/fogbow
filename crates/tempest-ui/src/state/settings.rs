@@ -191,6 +191,7 @@ settings_schema! {
     actions_on_save_stylelint_fix: bool, "actionsOnSave.stylelintFix", Boolean, false, None, "Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S.";
     emmet_enabled: bool, "emmet.enabled", Boolean, true, None, "Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less.";
     emmet_jsx: bool, "emmet.jsx", Boolean, true, None, "Expand Emmet abbreviations with Tab in JSX and TSX.";
+    debugger_inline_values: bool, "debugger.inlineValues", Boolean, true, None, "Show variable values at the ends of lines while paused in the debugger.";
     todo_patterns: Vec<TodoPattern>, "todo.patterns", TodoPatterns, Vec::new(), None, "Additional regular expressions to match in comments alongside TODO and FIXME.";
     navigation_bar_enabled: bool, "navigationBar.enabled", Boolean, false, None, "Show the Navigation Bar above the editor area.";
     code_vision_enabled: bool, "editor.codeVision.enabled", Boolean, true, None, "Show usage and implementation counts above JavaScript and TypeScript declarations.";
@@ -453,6 +454,7 @@ mod tests {
             "actionsOnSave.stylelintFix",
             "emmet.enabled",
             "emmet.jsx",
+            "debugger.inlineValues",
             "todo.patterns",
             "navigationBar.enabled",
             "editor.codeVision.enabled",
@@ -708,6 +710,19 @@ mod tests {
             assert!(error.message.contains(key));
             assert!(error.message.contains("unknown variant"));
         }
+    }
+
+    #[test]
+    fn debugger_inline_values_defaults_to_true() {
+        assert!(Settings::default().debugger_inline_values);
+        assert!(
+            !load(
+                &Settings::default(),
+                Some(r#"{"debugger.inlineValues":false}"#)
+            )
+            .unwrap()
+            .debugger_inline_values
+        );
     }
 }
 

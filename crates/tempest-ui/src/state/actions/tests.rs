@@ -431,6 +431,7 @@ fn enabled_rule_table() {
         CodeStyleSettings,
         PostfixTemplateSettings,
         WebLanguageSettings,
+        Coverage,
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
@@ -484,6 +485,7 @@ fn enabled_rule_table() {
         CodeStyleSettings,
         PostfixTemplateSettings,
         WebLanguageSettings,
+        Coverage,
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
@@ -1068,19 +1070,24 @@ fn enabled_rule_table() {
         (
             ActionContext {
                 tests_can_rerun: true,
+                tests_can_rerun_with_coverage: true,
                 ..ready()
             },
-            live.iter().copied().chain([RerunTests]).collect(),
+            live.iter()
+                .copied()
+                .chain([RerunTests, RunTestsWithCoverage])
+                .collect(),
         ),
         (
             ActionContext {
                 tests_can_rerun: true,
+                tests_can_rerun_with_coverage: true,
                 tests_have_failures: true,
                 ..ready()
             },
             live.iter()
                 .copied()
-                .chain([RerunTests, RerunFailedTests])
+                .chain([RerunTests, RerunFailedTests, RunTestsWithCoverage])
                 .collect(),
         ),
         (
@@ -1464,6 +1471,9 @@ fn enabled_rule_table() {
             RestartWebLanguageServers,
             StylelintFixAll,
             ExpandEmmetAbbreviation,
+            DebugInBrowser,
+            RunTestsWithCoverage,
+            Coverage,
             ToggleBookmark,
             ToggleBookmarkWithMnemonic,
             ShowBookmarks,
@@ -1570,7 +1580,7 @@ fn open_folder_is_built_and_listed_and_open_recent_is_built_but_not_listed() {
 #[test]
 fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     use ActionId::*;
-    let expected: HashSet<_> = [
+    let expected = [
         LastEditLocation,
         ReindentLines,
         ToggleBlockComment,
@@ -1874,6 +1884,9 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         WebLanguageSettings,
         StylelintFixAll,
         ExpandEmmetAbbreviation,
+        DebugInBrowser,
+        RunTestsWithCoverage,
+        Coverage,
         ToggleBookmark,
         ToggleBookmarkWithMnemonic,
         ShowBookmarks,
@@ -1897,13 +1910,17 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ToggleZen,
         TogglePresentation,
         QuickSwitch,
-    ]
-    .into_iter()
-    .collect();
+    ];
     assert_eq!(
         ACTIONS.iter().map(|spec| spec.id).collect::<HashSet<_>>(),
-        expected
+        expected.into_iter().collect()
     );
+    let actual: Vec<_> = ACTIONS.iter().map(|spec| spec.id).collect();
+    let append_start = expected
+        .iter()
+        .position(|&id| id == DebugInBrowser)
+        .unwrap();
+    assert!(actual.ends_with(&expected[append_start..]));
     assert_eq!(CloseTab.spec().context_title, Some("Close"));
     assert_eq!(NewFile.spec().context_title, Some("File…"));
     assert_eq!(NewFolder.spec().context_title, Some("Folder…"));
@@ -2501,6 +2518,29 @@ fn the_web_language_actions_are_unbound_and_registered_in_order() {
     context.web_servers_restartable = true;
     assert!(menu.enabled(&context, true));
     assert!(restart.enabled(&context, true));
+}
+
+#[test]
+fn debug_in_browser_needs_a_url_and_an_idle_debugger() {
+    let spec = ActionId::DebugInBrowser.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    for (url, can_debug, enabled) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        assert_eq!(
+            spec.enabled(
+                &ActionContext {
+                    run_has_url: url,
+                    run_can_debug_url: can_debug,
+                    ..Default::default()
+                },
+                true
+            ),
+            enabled
+        );
+    }
 }
 
 #[test]

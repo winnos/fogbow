@@ -766,7 +766,7 @@ fn version_control_precedes_the_postfix_templates_group(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn todo_settings_page_follows_postfix_templates(cx: &mut TestAppContext) {
+fn settings_groups_end_with_debugger_todo_and_code_vision(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
     open(&mut work);
@@ -774,15 +774,23 @@ fn todo_settings_page_follows_postfix_templates(cx: &mut TestAppContext) {
     let typescript = work.bounds("settings-typescript-server").unwrap();
     let web = work.bounds("settings-web-languages").unwrap();
     let version_control = work.bounds("settings-version-control").unwrap();
+    let debugger_group = work.bounds("settings-debugger-group").unwrap();
+    let debugger = work.bounds("settings-debugger").unwrap();
     let todo_group = work.bounds("settings-todo-group").unwrap();
     let todo = work.bounds("settings-todo").unwrap();
+    let code_vision_group = work.bounds("settings-code-vision-group").unwrap();
+    let code_vision = work.bounds("settings-code-vision").unwrap();
     assert!(editor.bottom() <= typescript.top());
     assert_eq!(typescript.bottom(), web.top());
     assert!(web.bottom() <= version_control.top());
     let postfix = work.bounds("settings-postfix-templates").unwrap();
     assert!(version_control.bottom() <= postfix.top());
-    assert_eq!(postfix.bottom(), todo_group.top());
+    assert_eq!(postfix.bottom(), debugger_group.top());
+    assert_eq!(debugger_group.bottom(), debugger.top());
+    assert_eq!(debugger.bottom(), todo_group.top());
     assert_eq!(todo_group.bottom(), todo.top());
+    assert_eq!(todo.bottom(), code_vision_group.top());
+    assert_eq!(code_vision_group.bottom(), code_vision.top());
     work.click("settings-version-control-group");
     assert!(work.bounds("settings-version-control").is_none());
     assert!(work.bounds("settings-typescript-server").is_some());

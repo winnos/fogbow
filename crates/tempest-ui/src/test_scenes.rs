@@ -156,6 +156,8 @@ impl Foundation {
                 let epoch = state.begin(LastRun {
                     package_dir: root.to_owned(),
                     scope: Scope::File(path.clone()),
+                    options: Default::default(),
+                    coverage: false,
                 });
                 for (name, status) in [
                     ("totals the order", Status::Passed),
@@ -167,6 +169,7 @@ impl Foundation {
                         &TestEvent::Finished {
                             file: path.clone(),
                             test: TestReport {
+                                projects: Vec::new(),
                                 names: vec![name.into()],
                                 status,
                                 line: None,
@@ -283,6 +286,8 @@ impl Foundation {
             let epoch = state.begin(LastRun {
                 package_dir: root.to_owned(),
                 scope: Scope::File(file.clone()),
+                options: Default::default(),
+                coverage: false,
             });
             for (name, status, ms, failures) in [
                 ("totals the order", Status::Passed, 12, Vec::new()),
@@ -291,6 +296,14 @@ impl Foundation {
                     Status::Failed,
                     148,
                     vec![Failure {
+                        stack: vec![tempest_test::StackLine {
+                            text: format!("at {}:3:3", file.display()),
+                            location: Some(Location {
+                                file: file.clone(),
+                                line: 3,
+                                column: Some(3),
+                            }),
+                        }],
                         message: "Expected 12.45 to equal 12.46".into(),
                         location: Some(Location {
                             file: file.clone(),
@@ -307,6 +320,7 @@ impl Foundation {
                     &TestEvent::Finished {
                         file: file.clone(),
                         test: TestReport {
+                            projects: Vec::new(),
                             names: vec!["pricing".into(), name.into()],
                             status,
                             line: None,

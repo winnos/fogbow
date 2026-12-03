@@ -1890,7 +1890,6 @@ def compare(limits, values, snippet=None):
                             *DEBUG_VARS_INFORMATIONAL_ROWS.items(), *TEST_TREE_INFORMATIONAL_ROWS.items(),
                             *REFACTOR_INFORMATIONAL_ROWS.items(),
                             *PROBLEMS_TREE_INFORMATIONAL_ROWS.items(),
-                            *TODO_TREE_INFORMATIONAL_ROWS.items(),
                             *JSON_VALIDATE_INFORMATIONAL_ROWS.items(),
                             *DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS.items(),
                             *DEBUG_CONSOLE_INFORMATIONAL_ROWS.items(),
@@ -1903,7 +1902,9 @@ def compare(limits, values, snippet=None):
                             *POWER_SAVE_INFORMATIONAL_ROWS.items(),
                             *GIT_LOG_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items(),
                             *SAFE_DELETE_INFORMATIONAL_ROWS.items(),
-                            *WEB_INFORMATIONAL_ROWS.items(), *CODE_VISION_INFORMATIONAL_ROWS.items(),
+                            *WEB_INFORMATIONAL_ROWS.items(), *INLINE_VALUES_INFORMATIONAL_ROWS.items(),
+                            *COVERAGE_INFORMATIONAL_ROWS.items(), *TODO_TREE_INFORMATIONAL_ROWS.items(),
+                            *CODE_VISION_INFORMATIONAL_ROWS.items(),
                             *NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
@@ -1938,7 +1939,8 @@ def compare(limits, values, snippet=None):
               or name in POWER_SAVE_INFORMATIONAL_ROWS
               or name in POSTFIX_INFORMATIONAL_ROWS
               or name in SAFE_DELETE_INFORMATIONAL_ROWS
-              or name in WEB_INFORMATIONAL_ROWS) and name in values:
+              or name in WEB_INFORMATIONAL_ROWS or name in INLINE_VALUES_INFORMATIONAL_ROWS
+              or name in COVERAGE_INFORMATIONAL_ROWS) and name in values:
             reason = values.get('usages_timeout') if name in {'usages_response_ms', 'usages_tree_ms'} else None
             status = f'NOT MEASURED ({reason})' if reason else 'NOT MEASURED'
             rows.append(f'{name} | informational | n/a | {status}')
@@ -1998,13 +2000,13 @@ def arguments():
     if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git', 'perf-find-tree',
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
-                                      'perf-json-validate', 'perf-todo-tree', 'perf-code-vision',
-                                      'perf-navigation-dropdown',
+                                      'perf-json-validate',
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
                                       'perf-large-untracked', 'perf-power-save', 'perf-git-log',
-                                      'perf-postfix', 'perf-safe-delete', 'perf-web'}:
+                                      'perf-postfix', 'perf-safe-delete', 'perf-web', *TEST_DEBUG_SCENARIOS,
+                                      'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -2141,8 +2143,8 @@ def run_set(destination, scenarios, identity, window, options):
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
-        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', 'perf-todo-tree', 'perf-code-vision',
-                         'perf-navigation-dropdown'}
+        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', *TEST_DEBUG_SCENARIOS,
+                         'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}
         for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
@@ -2183,6 +2185,7 @@ def run_set(destination, scenarios, identity, window, options):
     postfix = None
     safe_delete = None
     web = None
+    test_debug_records = {}
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -2195,6 +2198,10 @@ def run_set(destination, scenarios, identity, window, options):
             for copy_number in range(1, 4):
                 shutil.copyfile(web_fixture / 'perf/large.css',
                                 web_fixture / f'perf/copy-{copy_number}.css')
+        if set(scenarios).intersection(TEST_DEBUG_SCENARIOS):
+            test_debug_fixture = Path(copy, 'test-debug')
+            test_debug_fixture.mkdir()
+            (test_debug_fixture / 'README.md').write_text('# Test and debug workload\n')
         if options.diagnostic:
             diagnostic = run_diagnostic(destination, fixture, identity, window, options, display)
             if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -2231,6 +2238,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('sample', fixture)]
             if scenario == 'perf-web':
                 projects = [('css', web_fixture)]
+            if scenario in TEST_DEBUG_SCENARIOS:
+                projects = [('in-memory', test_debug_fixture)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2274,6 +2283,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-postfix': postfix = result
                 elif scenario == 'perf-safe-delete': safe_delete = result
                 elif scenario == 'perf-web': web = result
+                elif scenario in TEST_DEBUG_SCENARIOS: test_debug_records[scenario] = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2290,9 +2300,6 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(test_tree_readings(test_tree))
     values.update(refactor_readings(refactor))
     values.update(problems_tree_readings(problems_tree))
-    values.update(todo_tree_readings(todo_tree))
-    values.update(code_vision_readings(code_vision))
-    values.update(navigation_dropdown_readings(navigation_dropdown))
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
     values.update(debug_console_readings(debug_console))
@@ -2310,6 +2317,11 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(postfix_readings(postfix))
     values.update(safe_delete_readings(safe_delete))
     values.update(web_readings(web))
+    values.update(inline_values_readings(test_debug_records.get('perf-inline-values')))
+    values.update(coverage_readings(test_debug_records.get('perf-coverage')))
+    values.update(todo_tree_readings(todo_tree))
+    values.update(code_vision_readings(code_vision))
+    values.update(navigation_dropdown_readings(navigation_dropdown))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
@@ -2489,6 +2501,55 @@ def large_untracked_readings(record):
         'large_untracked_typing_latency_max': max(latencies),
         'large_untracked_peak_resident': resident,
     }
+
+
+TEST_DEBUG_SCENARIOS = ('perf-inline-values', 'perf-coverage')
+INLINE_VALUES_INFORMATIONAL_ROWS = {
+    'inline_values_step_p95': 16,
+    'inline_values_scroll_frame_p95': 10,
+}
+COVERAGE_INFORMATIONAL_ROWS = {
+    'coverage_tree_scroll_frame_p95': 10,
+    'coverage_apply_p95': 16,
+    'coverage_gutter_scroll_frame_p95': 10,
+}
+
+
+def inline_values_readings(record):
+    return test_debug_readings(
+        record, 'perf-inline-values', 'inline_values', {'variable_count': 200},
+        INLINE_VALUES_INFORMATIONAL_ROWS, [('step_ms', 100), ('scroll_ms', 300)],
+    )
+
+
+def coverage_readings(record):
+    return test_debug_readings(
+        record, 'perf-coverage', 'coverage', {'file_count': 20_000, 'folder_count': 1_000},
+        COVERAGE_INFORMATIONAL_ROWS,
+        [('tree_scroll_ms', 300), ('apply_ms', 20), ('gutter_scroll_ms', 300)],
+    )
+
+
+def test_debug_readings(record, scenario, section, counts, rows, samples):
+    if record is None:
+        return dict.fromkeys(rows)
+    workload = record.get(section) if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError(f'{scenario} requires a completed workload record')
+    for name, minimum in counts.items():
+        count = workload.get(name)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'{scenario} requires {name} of at least {minimum}')
+    values = {}
+    for name, (field, minimum) in zip(rows, samples, strict=True):
+        timings = workload.get(field)
+        if not isinstance(timings, list) or len(timings) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                   and math.isfinite(value) for value in timings):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(timings)[(len(timings) * 95 + 99) // 100 - 1]
+    return values
 
 
 if __name__ == '__main__':

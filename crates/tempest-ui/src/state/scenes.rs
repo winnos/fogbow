@@ -92,6 +92,7 @@ pub enum Step {
     Analysis(AnalysisScene),
     RefactorGen(super::refactor_gen_scenes::RefactorGenScene),
     Web(super::web_scenes::WebScene),
+    TestDebug(super::test_debug_scenes::TestDebugScene),
     NavWorkbench(NavWorkbenchScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3980,6 +3981,117 @@ pub const SCENES: &[Scene] = &[
         ],
     },
     Scene {
+        name: "perf-inline-values",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-coverage",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "debug-inline-values",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::InlineValues),
+        ],
+    },
+    Scene {
+        name: "settings-debugger",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::SettingsDebugger),
+        ],
+    },
+    Scene {
+        name: "run-config-javascript-debug",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserConfiguration),
+        ],
+    },
+    Scene {
+        name: "debug-browser-paused",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserPaused),
+        ],
+    },
+    Scene {
+        name: "debug-browser-not-found",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserNotFound),
+        ],
+    },
+    Scene {
+        name: "tests-mocha-stack",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::MochaStack),
+        ],
+    },
+    Scene {
+        name: "tests-playwright-projects",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::PlaywrightProjects),
+        ],
+    },
+    Scene {
+        name: "editor-coverage-gutter",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::CoverageGutter),
+        ],
+    },
+    Scene {
+        name: "coverage-window",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::CoverageWindow),
+        ],
+    },
+    Scene {
+        name: "coverage-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::CoverageEmpty),
+        ],
+    },
+    Scene {
+        name: "run-config-javascript-debug-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserConfigurationTelex),
+        ],
+    },
+    Scene {
         name: "bookmarks-gutter",
         tree_required: true,
         tooltip_required: false,
@@ -5218,6 +5330,75 @@ fn vcs_operations_scenes_are_registered() {
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Git(kind)]);
         assert_eq!(names().iter().filter(|&&entry| entry == name).count(), 1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_inline_values_is_registered() {
+    let scene = find("perf-inline-values").unwrap();
+    assert!(!scene.tree_required && !scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell]);
+}
+
+#[cfg(test)]
+#[test]
+fn perf_coverage_is_registered() {
+    let scene = find("perf-coverage").unwrap();
+    assert!(!scene.tree_required && !scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell]);
+}
+
+#[cfg(test)]
+#[test]
+fn test_debug_scenes_are_registered() {
+    let names = [
+        "debug-inline-values",
+        "settings-debugger",
+        "run-config-javascript-debug",
+        "debug-browser-paused",
+        "debug-browser-not-found",
+        "tests-mocha-stack",
+        "tests-playwright-projects",
+        "editor-coverage-gutter",
+        "coverage-window",
+        "coverage-window-empty",
+        "run-config-javascript-debug-telex",
+    ];
+    for (name, kind) in names
+        .into_iter()
+        .zip(super::test_debug_scenes::TestDebugScene::ALL)
+    {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::TestDebug(kind)],
+            "{name}"
+        );
+    }
+    let count = SCENES
+        .iter()
+        .filter(|scene| matches!(scene.steps, [Step::ShowShell, Step::TestDebug(_)]))
+        .count();
+    assert_eq!(count, 11);
+    let all = self::names();
+    assert_eq!(
+        all.len(),
+        all.iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    );
+    let start = all
+        .iter()
+        .position(|&name| name == "perf-inline-values")
+        .unwrap();
+    assert_eq!(
+        &all[start..start + 2],
+        &["perf-inline-values", "perf-coverage"]
+    );
+    assert_eq!(&all[start + 2..start + 2 + names.len()], &names);
+    assert_eq!(all[start + 2 + names.len()], "bookmarks-gutter");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

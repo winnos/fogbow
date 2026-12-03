@@ -238,6 +238,7 @@ impl Foundation {
             Page::VersionControl => self.version_control_page(a, cx),
             Page::PostfixTemplates => self.settings_postfix_page(a, cx),
             Page::WebLanguages => self.web_settings_page(a, cx),
+            Page::Debugger => self.debugger_page(a, cx),
             Page::Todo => self.todo_settings_page(a, cx),
             Page::CodeVision => self.code_vision_settings_page(a, cx),
         };
@@ -317,6 +318,13 @@ impl Foundation {
                                             dialog,
                                             Group::Completion,
                                             &[Page::PostfixTemplates],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Debugger,
+                                            &[Page::Debugger],
                                             a,
                                             cx,
                                         ))
@@ -423,6 +431,64 @@ impl Foundation {
                             .err()
                             .map(|(title, detail)| format!("{title}. {detail}"));
                         this.settings_dialog.as_mut().unwrap().inline_author_error = error;
+                        cx.notify();
+                    })),
+            )
+            .when_some(error, |page, message| {
+                page.child(div().text_color(color(c.diag_error)).child(message))
+            })
+            .into_any_element()
+    }
+
+    fn debugger_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let checked = self.settings.debugger_inline_values;
+        let error = self
+            .settings_dialog
+            .as_ref()
+            .unwrap()
+            .inline_values_error
+            .clone();
+        div()
+            .debug_selector(|| "settings-debugger-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("Debugger", a))
+            .child(
+                div()
+                    .id("settings-inline-values")
+                    .debug_selector(|| "settings-inline-values".into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .cursor_pointer()
+                    .child(
+                        checkbox(
+                            "settings-inline-values-checkbox",
+                            if checked { Check::On } else { Check::Off },
+                            true,
+                            a,
+                        )
+                        .debug_selector(|| "settings-inline-values-checkbox".into()),
+                    )
+                    .child("Show inline values")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let enabled = !this.settings.debugger_inline_values;
+                        let error = this
+                            .write_setting(
+                                |source| {
+                                    crate::state::settings_write::edit_inline_values(
+                                        source, enabled,
+                                    )
+                                },
+                                crate::typescript::SettingWrite::InlineValues,
+                                cx,
+                            )
+                            .err()
+                            .map(|(title, detail)| format!("{title}. {detail}"));
+                        this.settings_dialog.as_mut().unwrap().inline_values_error = error;
                         cx.notify();
                     })),
             )
@@ -797,6 +863,7 @@ fn settings_group(
         Group::Languages => ("Languages", "settings-languages-group"),
         Group::VersionControl => ("Version Control", "settings-version-control-group"),
         Group::Completion => ("Completion", "settings-completion-group"),
+        Group::Debugger => ("Debugger", "settings-debugger-group"),
         Group::Todo => ("TODO", "settings-todo-group"),
         Group::CodeVision => ("Code Vision", "settings-code-vision-group"),
     };
@@ -844,6 +911,7 @@ fn settings_group(
                     Page::VersionControl => ("Version Control", "settings-version-control"),
                     Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
                     Page::WebLanguages => ("Web Languages", "settings-web-languages"),
+                    Page::Debugger => ("Debugger", "settings-debugger"),
                     Page::Todo => ("TODO", "settings-todo"),
                     Page::CodeVision => ("Code Vision", "settings-code-vision"),
                 };

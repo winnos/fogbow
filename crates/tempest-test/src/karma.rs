@@ -36,7 +36,7 @@ pub(crate) fn has_coverage(root: &Path, package: &Path) -> bool {
 pub(crate) fn grep(scope: &Scope) -> Option<String> {
     let mut chains = Vec::new();
     match scope {
-        Scope::All => return None,
+        Scope::All | Scope::PlaywrightFailed(_) => return None,
         Scope::Test { names, .. } => chains.push(names.clone()),
         Scope::File(file) => chains.extend(file_selection(file)?),
         Scope::Failed(tests) => {
@@ -235,6 +235,7 @@ impl<'a> Results<'a> {
     fn includes(&self, file: &Path, chain: Option<&[String]>) -> bool {
         match self.scope {
             Scope::All => true,
+            Scope::PlaywrightFailed(_) => false,
             Scope::File(path) => path == file,
             Scope::Test { file: path, names } => {
                 path == file && chain.is_none_or(|chain| names == chain)

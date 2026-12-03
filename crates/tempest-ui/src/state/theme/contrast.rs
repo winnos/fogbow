@@ -844,6 +844,21 @@ impl Theme {
                 add(name, ink, background, fill, 4.5);
             }
         }
+        for (name, ink) in [
+            ("debug.inline-value", self.color.debug_inline_value),
+            (
+                "debug.inline-value-changed",
+                self.color.debug_inline_value_changed,
+            ),
+        ] {
+            for (background, fill) in [
+                ("surface.editor", self.color.surface_editor),
+                ("editor.current-line", self.color.editor_current_line),
+                ("editor.paused-line", self.color.editor_paused_line),
+            ] {
+                add(name, ink, background, fill, 4.5);
+            }
+        }
         for (name, tint) in [
             ("annotate.tint-1", self.color.annotate_tint_1),
             ("annotate.tint-2", self.color.annotate_tint_2),

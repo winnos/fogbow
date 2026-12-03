@@ -20,7 +20,7 @@ use tempest_dap::{
 use tempest_project::TrustStore;
 
 use crate::{
-    debug_tests::{launch, node_fixture, stopped},
+    debug_tests::{browser_config, launch, node_fixture, select_browser, stopped},
     foundation::Foundation,
     project_switch::{EXIT_LIMIT, bounded_exit},
     run_tests::Fixture,
@@ -981,6 +981,222 @@ fn switching_to_another_project_with_an_attach_session_detaches_and_the_target_s
         Some(fixture.next.clone())
     );
     assert_detached(&fixture.project, &mut target, adapter, started);
+}
+
+const SPAWN_BROWSER: &str = r#"
+      if (request.command === 'launch') {
+        const {spawn} = require('node:child_process');
+        const {join} = require('node:path');
+        const {runtimeExecutable, userDataDir} = request.arguments;
+        const browser = spawn('/bin/sh', ['-c', 'trap "" TERM; exec "$1" 600', 'browser',
+            runtimeExecutable], {detached: true, stdio: 'ignore'});
+        browser.unref();
+        fs.symlinkSync('fixture-host-' + browser.pid, join(userDataDir, 'SingletonLock'));
+        fs.writeFileSync('browser.json', JSON.stringify({pid: browser.pid, profile: userDataDir}));
+        fs.writeFileSync('adapter.pid', String(process.pid));
+        send({type: 'event', event: 'thread', body: {threadId: 1, reason: 'started'}});
+        send({type: 'event', event: 'output', body: {output: 'browser launched'}});
+      }
+"#;
+
+struct BrowserProcess {
+    pid: libc::pid_t,
+    profile: PathBuf,
+}
+
+impl BrowserProcess {
+    fn assert_reaped(mut self) {
+        let deadline = Instant::now() + EXIT_LIMIT;
+        while unsafe { libc::kill(self.pid, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "browser {} was not reaped",
+                self.pid
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        self.pid = 0;
+        assert!(!self.profile.exists(), "browser profile survived exit");
+    }
+}
+
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        if self.pid > 1 {
+            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+            let _ = fs::remove_dir_all(&self.profile);
+        }
+    }
+}
+
+fn start_browser_stub(cx: &mut TestAppContext) -> (Fixture, BrowserProcess, Adapter) {
+    let fixture = node_fixture(cx, true);
+    select_browser(&fixture, cx, browser_config(&fixture));
+    install_adapter(
+        &fixture,
+        cx,
+        &ADAPTER.replace("/* request */", SPAWN_BROWSER),
+    );
+    fixture.view(cx).update(cx, |view, _| {
+        view.debug.browser_paths = Some([Some("/bin/sleep".into()), None]);
+    });
+    launch(&fixture, cx);
+    wait_for_output(&fixture, cx, "browser launched");
+    let request = read_json(&fixture.project, "browser.json");
+    let pid = libc::pid_t::try_from(request["pid"].as_i64().unwrap()).unwrap();
+    assert!(pid > 1);
+    let browser = BrowserProcess {
+        pid,
+        profile: request["profile"].as_str().unwrap().into(),
+    };
+    let adapter = Adapter::pid(&fixture.project);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "fake browser never ran");
+    assert_eq!(
+        unsafe { libc::getpgid(pid) },
+        pid,
+        "fake browser is not detached"
+    );
+    assert_ne!(pid, adapter.0);
+    assert!(browser.profile.join("SingletonLock").is_symlink());
+    (fixture, browser, adapter)
+}
+
+#[gpui::test]
+fn stopping_a_browser_session_reaps_the_browser_and_removes_its_profile(cx: &mut TestAppContext) {
+    let (fixture, browser, adapter) = start_browser_stub(cx);
+    let view = fixture.view(cx);
+    let exit = view.read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = stop_stub(&fixture, cx);
+    futures::executor::block_on(bounded_exit(exit.clone().boxed()));
+    assert!(
+        exit.now_or_never().is_some(),
+        "browser debug worker survived Stop"
+    );
+    browser.assert_reaped();
+    adapter.assert_reaped(started);
+}
+
+#[gpui::test]
+fn stopping_a_browser_session_does_not_block_the_caller(cx: &mut TestAppContext) {
+    let (fixture, browser, adapter) = start_browser_stub(cx);
+    let view = fixture.view(cx);
+    let exit = view.read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = Instant::now();
+    view.update(cx, |view, _| view.debug_act(DebugAction::Stop));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "Stop blocked the caller for {:?}",
+        started.elapsed()
+    );
+    futures::executor::block_on(bounded_exit(exit.clone().boxed()));
+    assert!(
+        exit.now_or_never().is_some(),
+        "browser debug worker survived Stop"
+    );
+    browser.assert_reaped();
+    adapter.assert_reaped(started);
+}
+
+#[gpui::test]
+fn switching_projects_reaps_the_browser_session(cx: &mut TestAppContext) {
+    let (fixture, browser, adapter) = start_browser_stub(cx);
+    let exit = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = Instant::now();
+    cx.update(|app| {
+        app.dispatch_action(&crate::project_switch::OpenRecentProject {
+            path: fixture.next.clone(),
+        });
+    });
+    futures::executor::block_on(bounded_exit(exit.clone().boxed()));
+    assert!(
+        exit.now_or_never().is_some(),
+        "browser debug worker survived the project switch"
+    );
+    browser.assert_reaped();
+    adapter.assert_reaped(started);
+    cx.run_until_parked();
+    assert_eq!(
+        fixture
+            .view(cx)
+            .read_with(cx, |view, _| view.project_root.clone()),
+        Some(fixture.next.clone())
+    );
+}
+
+#[gpui::test]
+fn quitting_reaps_the_browser_session(cx: &mut TestAppContext) {
+    let (fixture, browser, adapter) = start_browser_stub(cx);
+    let exit = fixture
+        .view(cx)
+        .read_with(cx, |view, _| view.debug_exit_for_test());
+    let started = Instant::now();
+    // SIGTERM reaches the same App::quit hook from tempest's signal handler.
+    cx.quit();
+    assert!(
+        exit.now_or_never().is_some(),
+        "browser debug worker survived App Quit"
+    );
+    browser.assert_reaped();
+    adapter.assert_reaped(started);
+}
+
+#[gpui::test]
+fn detaching_an_attach_session_leaves_the_browser_running(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let mut browser = Target::stub(&fixture.project);
+    let mut config = browser_config(&fixture);
+    config.request = tempest_run::DebugRequest::Attach { port: PORT };
+    select_browser(&fixture, cx, config);
+    install_adapter(&fixture, cx, ADAPTER);
+    launch(&fixture, cx);
+    wait_for_output(&fixture, cx, "attach received");
+    assert_eq!(
+        read_json(&fixture.project, "attach.json")["type"],
+        "pwa-chrome"
+    );
+    browser.assert_survived();
+    let adapter = Adapter::pid(&fixture.project);
+    let started = Instant::now();
+    cx.dispatch_action(fixture.window.into(), crate::actions::DebugDetach);
+    wait_for_end(&fixture.view(cx), cx);
+    assert_detached(&fixture.project, &mut browser, adapter, started);
+}
+
+#[gpui::test]
+fn a_refused_browser_attach_explains_how_to_start_chrome(cx: &mut TestAppContext) {
+    let fixture = node_fixture(cx, true);
+    let mut config = browser_config(&fixture);
+    config.request = tempest_run::DebugRequest::Attach { port: PORT };
+    select_browser(&fixture, cx, config);
+    install_adapter(
+        &fixture,
+        cx,
+        &ADAPTER.replace(
+            "/* request */",
+            r#"
+      if (request.command === 'attach') {
+        send({type: 'response', request_seq: request.seq, command: request.command, success: false,
+              message: 'connect ECONNREFUSED 127.0.0.1:9330'});
+        continue;
+      }
+    "#,
+        ),
+    );
+    launch(&fixture, cx);
+    let view = fixture.view(cx);
+    Foundation::debug_wait_for(&view, cx, |debug| debug.failure.is_some(), READY_TIMEOUT);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.debug.controller.failure.as_deref(),
+            Some("No browser is listening on 127.0.0.1:9330. Start Chrome with --remote-debugging-port=9330 and a separate --user-data-dir.")
+        );
+    });
 }
 
 #[gpui::test]

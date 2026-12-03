@@ -14,6 +14,10 @@ mod inlays;
 
 mod annotate;
 
+pub(crate) mod inline_values;
+
+mod coverage;
+
 mod bookmarks;
 
 use crate::state::editor::{
@@ -273,6 +277,7 @@ struct DisplayRow {
     continuation: bool,
     slice: Option<Range<usize>>,
     ends_line: bool,
+    coverage: Option<tempest_test::LineState>,
     bookmark: Option<bookmarks::Mark>,
 }
 impl std::ops::Deref for DisplayRow {
@@ -1185,10 +1190,12 @@ impl Foundation {
     ) -> GutterLanes {
         let change = doc.map_or(0., |doc| self.change_lane_width(doc, a));
         let run = doc.map_or(0., |doc| self.run_lane_width(doc, a));
+        let coverage = doc.map_or(0., |doc| self.coverage_lane_width(doc, a));
         let bookmark = doc
             .filter(|doc| doc.bookmark_edits.is_some() && !doc.is_diff() && doc.merge().is_none())
             .map_or(0., |_| a.scales.metric.gutter_bookmark_lane);
         GutterLanes::new(line_count, cell, gutter_metrics(a), run, change)
+            .with_coverage_lane(coverage)
             .with_bookmark_lane(bookmark)
     }
 
@@ -1657,6 +1664,7 @@ impl Element for EditorElement {
         let annotate_hitbox = (annotate_bounds.size.width > Pixels::ZERO)
             .then(|| window.insert_hitbox(annotate_bounds, HitboxBehavior::Normal));
         let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
+        let coverage = doc.and_then(|doc| owner.coverage_marks(doc));
         let gutter = lanes.width;
         let test_file = doc
             .filter(|_| !lanes.run.is_empty())
@@ -2052,6 +2060,11 @@ impl Element for EditorElement {
                     continuation,
                     slice: source.slice.map(|slice| slice.bytes),
                     ends_line,
+                    coverage: coverage.and_then(|entry| {
+                        entry
+                            .coverage
+                            .line_state(u32::try_from(index).ok()?.checked_add(1)?)
+                    }),
                 }
             })
             .collect::<Vec<_>>();
@@ -2610,6 +2623,7 @@ impl Element for EditorElement {
                             }
                         }
                         self.paint_inline_author(layout, text_bounds, a, window, cx);
+                        self.paint_inline_values(layout, text_bounds, a, window, cx);
                         if self.focused && self.caret_visible {
                             let virtual_carets = column::VirtualCarets::new(
                                 column::block_for_element(self, cx),
@@ -2703,6 +2717,17 @@ impl Element for EditorElement {
                             window,
                         );
                     }
+                    if let Some(mark) = row.coverage {
+                        coverage::paint(
+                            mark,
+                            coverage::lane_bounds(origin.x, y, layout.line_height, &layout.lanes),
+                            row.index,
+                            a,
+                            window,
+                        );
+                    }
+                    #[cfg(test)]
+                    crate::coverage_gutter_tests::observe_text_left(text_left);
                     if row.continuation {
                         continue;
                     }
@@ -3204,6 +3229,11 @@ impl Element for EditorElement {
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );
+            let coverage_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && within_row
+                && row.coverage.is_some()
+                && lanes.hits(false).coverage.contains(&gutter_x);
             let strip = Bounds::new(strip.origin, size(strip.size.width, length(line_height)));
             let run_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
@@ -3268,6 +3298,15 @@ impl Element for EditorElement {
                         this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.run_press_at(event.position, bounds, window, cx);
                     window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if coverage_target {
+                    this.focus_editor(window, cx);
+                    this.open_coverage_mark(
+                        row.index,
+                        coverage::lane_bounds(bounds.left(), row_top, line_height, &lanes),
+                        cx,
+                    );
                     return;
                 }
                 if change_target {

@@ -244,6 +244,7 @@ pub const MENUS: &[Menu] = &[
             A(SaveConfiguration),
             S,
             A(OpenInBrowser),
+            A(DebugInBrowser),
         ],
     },
     Menu {
@@ -429,6 +430,7 @@ mod tests {
                 EditConfigurations,
                 SaveConfiguration,
                 OpenInBrowser,
+                DebugInBrowser,
                 KeyboardShortcuts
             ]
         );

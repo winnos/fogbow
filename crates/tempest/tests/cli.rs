@@ -138,6 +138,25 @@ fn scene_inventory_is_available_without_a_folder() {
     output
         .stdout
         .truncate(output.stdout.len() - nav_workbench_scenes.len());
+    let test_debug_scenes = concat!(
+        "perf-inline-values\n",
+        "perf-coverage\n",
+        "debug-inline-values\n",
+        "settings-debugger\n",
+        "run-config-javascript-debug\n",
+        "debug-browser-paused\n",
+        "debug-browser-not-found\n",
+        "tests-mocha-stack\n",
+        "tests-playwright-projects\n",
+        "editor-coverage-gutter\n",
+        "coverage-window\n",
+        "coverage-window-empty\n",
+        "run-config-javascript-debug-telex\n",
+    );
+    assert!(output.stdout.ends_with(test_debug_scenes.as_bytes()));
+    output
+        .stdout
+        .truncate(output.stdout.len() - test_debug_scenes.len());
     let web_scenes = concat!(
         "web-css-highlight\n",
         "web-scss-highlight\n",
