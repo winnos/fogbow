@@ -584,6 +584,9 @@ mod frameworks_settings_page;
 mod framework_lsp;
 
 mod angular;
+mod file_watchers;
+#[cfg(test)]
+mod file_watchers_tests;
 mod framework_definition;
 mod sfc_outline;
 mod sveltekit_routes;

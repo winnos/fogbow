@@ -5584,7 +5584,14 @@ fn run_frameworks<'a>(
 
         let script = sfc_typing(view, cx, workload.script_position).await;
         let template = sfc_typing(view, cx, workload.template_position).await;
-        tempest_ui::frameworks_perf::finish_sfc_perf(workload, script, template);
+        let (watchers_save_ms, watchers_frames) = measure_file_watchers(view, cx).await;
+        tempest_ui::frameworks_perf::finish_sfc_perf(
+            workload,
+            script,
+            template,
+            watchers_save_ms,
+            watchers_frames,
+        );
         cx.update(|_, cx| cx.quit())
             .expect("frameworks perf shutdown");
     })
@@ -5636,4 +5643,106 @@ async fn sfc_typing(
         samples.push(started.elapsed().as_secs_f64() * 1_000.);
     }
     samples
+}
+
+async fn measure_file_watchers(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> (f64, Vec<f64>) {
+    use gpui::profiler::{FrameEvent, FrameTimingCollector};
+
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.prepare_perf_watcher(window, cx))
+            .unwrap_or_else(|error| fail(&error));
+    })
+    .expect("watcher perf fixture window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(5),
+        |view| view.server_trust() == Some(true) || view.trust_dialog_visible(),
+        "the isolated watcher fixture trust",
+    )
+    .await;
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            if view.trust_dialog_visible() {
+                view.answer_folder_trust(true, cx);
+            }
+        });
+    })
+    .expect("watcher perf trust window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(8),
+        Foundation::perf_watcher_ready,
+        "the trusted watcher and its input document",
+    )
+    .await;
+    let save = cx
+        .update(|_, cx| view.update(cx, Foundation::save_perf_watcher_document))
+        .expect("watcher perf save window");
+    language_wait(
+        view,
+        cx,
+        save + Duration::from_secs(5),
+        |view| view.perf_watcher_started().is_some(),
+        "the watcher tool start",
+    )
+    .await;
+    let started = cx
+        .update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.show_perf_watcher_console(window, cx);
+                view.perf_watcher_started().unwrap()
+            })
+        })
+        .expect("watcher perf console window");
+    let window_id = cx
+        .update(|window, _| window.window_handle().window_id())
+        .unwrap();
+    let mut timings = FrameTimingCollector::new();
+    let payload = "styles/Watcher.scss · compiled the generated stylesheet\r\n".repeat(64);
+    let mut samples = Vec::with_capacity(300);
+    for _ in 0..300 {
+        let fed = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let fed = Instant::now();
+                view.update(cx, |view, cx| {
+                    view.stream_perf_watcher_console(payload.as_bytes(), cx)
+                });
+                fed
+            })
+            .expect("watcher perf stream window");
+        let mut draw_at = None;
+        'frame: loop {
+            for event in timings.collect_unseen() {
+                match event {
+                    FrameEvent::Draw(frame)
+                        if frame.window_id == window_id && frame.draw_start >= fed =>
+                    {
+                        draw_at = Some(frame.draw_start);
+                    }
+                    FrameEvent::Present(frame) if frame.window_id == window_id => {
+                        if let Some(draw_at) = draw_at {
+                            samples.push(
+                                frame.present_end.duration_since(draw_at).as_secs_f64() * 1_000.,
+                            );
+                            break 'frame;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            if fed.elapsed() > Duration::from_secs(2) {
+                fail("a submitted Run console frame after a watcher output chunk");
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+        }
+    }
+    (started.duration_since(save).as_secs_f64() * 1_000., samples)
 }

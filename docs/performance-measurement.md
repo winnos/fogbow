@@ -1852,3 +1852,5 @@ The workload generates a 20,000-line Vue component in a temporary project. A rec
 | `sfc_vue_keystroke_p95` | Edit and syntax adoption time while typing inside the TypeScript block. |
 | `sfc_vue_keystroke_template_p95` | Edit and syntax adoption time while typing above the script, shifting the script and style trees. |
 | `vue_structure_build_ms` | Time to build the Structure outline for the generated 20,000-line Vue component. |
+| `watchers_save_to_start_ms` | Time from saving a generated SCSS input to receiving the watcher tool's Started event. |
+| `watchers_console_stream_frame_p95` | Nearest-rank p95 of 300 submitted Run console frames while streaming watcher output. |

@@ -22,6 +22,8 @@ pub struct Rule {
     pub cwd: String,
     pub debounce_ms: u64,
     pub output_filter: Option<String>,
+    pub output_paths: Vec<String>,
+    pub auto_save: bool,
 }
 
 #[derive(Debug)]
@@ -132,6 +134,8 @@ impl Config<'_> {
         let mut debounce_ms = 300;
         let mut filter = None;
         let mut output_filter = None;
+        let mut output_paths = Vec::new();
+        let mut auto_save = false;
         for property in &object.properties {
             let field = &property.value;
             match property.name.as_str() {
@@ -165,6 +169,19 @@ impl Config<'_> {
                         Some(Filter::new(&template).map_err(|error| self.error(field, error))?);
                     output_filter = Some(template);
                 }
+                "output_paths" => {
+                    output_paths = self
+                        .array(field)?
+                        .iter()
+                        .map(|path| self.string(path))
+                        .collect::<Result<_, _>>()?;
+                }
+                "auto_save" => {
+                    auto_save = field
+                        .as_boolean_lit()
+                        .ok_or_else(|| self.error(field, "Expected a boolean"))?
+                        .value;
+                }
                 key => return Err(self.error(&property.name, format!("Unknown rule key '{key}'"))),
             }
         }
@@ -186,6 +203,8 @@ impl Config<'_> {
                 cwd,
                 debounce_ms,
                 output_filter,
+                output_paths,
+                auto_save,
             },
             files,
             exclude: exclude.1,

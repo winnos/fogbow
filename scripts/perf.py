@@ -907,6 +907,7 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'sfc_split_parse_ms', 'sfc_vue_scroll_frame_p95',
     'sfc_vue_keystroke_p95', 'sfc_vue_keystroke_template_p95',
     'vue_structure_build_ms',
+    'watchers_save_to_start_ms', 'watchers_console_stream_frame_p95',
 ))
 
 
@@ -924,6 +925,7 @@ def frameworks_readings(record):
         ('sfc_vue_scroll_frame_p95', 'scroll', 300),
         ('sfc_vue_keystroke_p95', 'script_keys', 100),
         ('sfc_vue_keystroke_template_p95', 'template_keys', 100),
+        ('watchers_console_stream_frame_p95', 'watchers_frames', 300),
     ):
         samples = workload.get(phase)
         if (not isinstance(samples, list) or len(samples) < minimum
@@ -934,6 +936,10 @@ def frameworks_readings(record):
     if not search_timing(structure_ms):
         raise RuntimeError('vue_structure_build_ms requires a timed Structure build')
     readings['vue_structure_build_ms'] = structure_ms
+    watchers_save_ms = workload.get('watchers_save_ms')
+    if not search_timing(watchers_save_ms):
+        raise RuntimeError('watchers_save_to_start_ms requires a timed watcher launch')
+    readings['watchers_save_to_start_ms'] = watchers_save_ms
     return readings
 
 

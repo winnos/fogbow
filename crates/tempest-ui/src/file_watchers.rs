@@ -1,0 +1,720 @@
+//! Own the project's tool watcher and feed its output into Run.
+
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant, SystemTime},
+};
+
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc as async_mpsc, oneshot},
+    future::BoxFuture,
+};
+use gpui::{AppContext, Context, Entity, Task, Window};
+use tempest_process::{ExitStatus, Stream};
+use tempest_project::{ChangeKind, ProjectChange, ProjectEvent, TrustStore};
+use tempest_run::Target;
+use tempest_watchers::{Rule, WatcherEvent, Watchers, expand_output_paths, load_rules};
+
+use crate::{
+    foundation::Foundation,
+    run::Console,
+    state::{
+        dock::ToolWindowId,
+        documents::DocumentId,
+        file_watchers::State,
+        label::single_line,
+        runs::{Identity, RunId, State as RunState},
+        terminal::{Emulator, Stream as ConsoleStream},
+    },
+    tree::{ProjectFilesChanged, ProjectTree, TailwindInputsRescan},
+};
+
+pub(crate) const CONFIG_PATH: &str = ".tempest/watchers.json";
+const POLL: Duration = Duration::from_millis(10);
+
+#[derive(Default)]
+pub(crate) struct FileWatchers {
+    pub state: State,
+    session: Option<Session>,
+    pump: Option<Task<()>>,
+    autosave_timer: Option<(Instant, Task<()>)>,
+    pending_focus: Option<RunId>,
+    jobs: HashMap<String, RunId>,
+    pub(crate) live_save_sent: bool,
+    pub(crate) allow_seeded_perf: bool,
+}
+
+struct Session {
+    sender: mpsc::Sender<Input>,
+    controls: Arc<Mutex<Controls>>,
+    exit: oneshot::Receiver<()>,
+}
+
+struct Controls {
+    paused: bool,
+    watchers: Option<Watchers>,
+    stopping: bool,
+    started_engine: bool,
+}
+
+enum Input {
+    Project(ProjectEvent),
+    Saved { path: PathBuf, modified: SystemTime },
+}
+
+enum Update {
+    Rules(Result<Vec<Rule>, String>),
+    Event(WatcherEvent),
+    Outputs(Vec<PathBuf>),
+}
+
+impl Session {
+    fn start(
+        root: PathBuf,
+        trust_directory: PathBuf,
+        path: OsString,
+        paused: bool,
+    ) -> (Self, async_mpsc::UnboundedReceiver<Vec<Update>>) {
+        let (sender, input) = mpsc::channel();
+        let (updates, output) = async_mpsc::unbounded();
+        let (done, exit) = oneshot::channel();
+        let controls = Arc::new(Mutex::new(Controls {
+            paused,
+            watchers: None,
+            stopping: false,
+            started_engine: false,
+        }));
+        let background_controls = controls.clone();
+        std::thread::spawn(move || {
+            let trust = TrustStore::load(trust_directory);
+            Host::new(root, trust, path).run(input, updates, &background_controls);
+            let watchers = background_controls.lock().unwrap().watchers.take();
+            drop(watchers);
+            let _ = done.send(());
+        });
+        (
+            Self {
+                sender,
+                controls,
+                exit,
+            },
+            output,
+        )
+    }
+
+    fn pause(&self, paused: bool) {
+        let mut controls = self.controls.lock().unwrap();
+        controls.paused = paused;
+        if let Some(watchers) = &controls.watchers {
+            watchers.set_paused(paused);
+        }
+    }
+}
+
+struct Host {
+    root: PathBuf,
+    trust: TrustStore,
+    path: OsString,
+    changes: Option<mpsc::Sender<ProjectEvent>>,
+    rules: Vec<Rule>,
+    outputs: HashMap<String, Vec<PathBuf>>,
+    saved: HashMap<PathBuf, (SystemTime, u64)>,
+}
+
+impl Host {
+    fn new(root: PathBuf, trust: TrustStore, path: OsString) -> Self {
+        Self {
+            root,
+            trust,
+            path,
+            changes: None,
+            rules: Vec::new(),
+            outputs: HashMap::new(),
+            saved: HashMap::new(),
+        }
+    }
+
+    fn run(
+        &mut self,
+        input: mpsc::Receiver<Input>,
+        output: async_mpsc::UnboundedSender<Vec<Update>>,
+        controls: &Mutex<Controls>,
+    ) {
+        let mut updates = Vec::new();
+        self.discover(controls, &mut updates);
+        loop {
+            if controls.lock().unwrap().stopping {
+                break;
+            }
+            if !updates.is_empty() && output.unbounded_send(std::mem::take(&mut updates)).is_err() {
+                break;
+            }
+            let message = if self.changes.is_some() {
+                input.recv_timeout(POLL)
+            } else {
+                input
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            };
+            match message {
+                Ok(input) => self.forward(input, controls, &mut updates),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            let events = controls
+                .lock()
+                .unwrap()
+                .watchers
+                .as_ref()
+                .map(|watchers| watchers.events().try_iter().take(64).collect::<Vec<_>>())
+                .unwrap_or_default();
+            for event in events {
+                self.receive(event, controls, &mut updates);
+            }
+        }
+    }
+
+    fn discover(&mut self, controls: &Mutex<Controls>, updates: &mut Vec<Update>) {
+        let result = load_rules(&self.root, &self.trust).and_then(|rules| {
+            if !rules.is_empty() {
+                let (send, receive) = mpsc::channel();
+                let watchers = Watchers::with_events(&self.root, &self.trust, &self.path, receive)?;
+                let mut controls = controls.lock().unwrap();
+                if controls.stopping {
+                    return Ok(rules);
+                }
+                watchers.set_paused(controls.paused);
+                controls.watchers = Some(watchers);
+                controls.started_engine = true;
+                self.changes = Some(send);
+            }
+            Ok(rules)
+        });
+        self.publish_rules(result.map_err(|error| error.to_string()), updates);
+    }
+
+    fn publish_rules(&mut self, rules: Result<Vec<Rule>, String>, updates: &mut Vec<Update>) {
+        if let Ok(rules) = &rules {
+            self.rules.clone_from(rules);
+        }
+        updates.push(Update::Rules(rules));
+    }
+
+    fn forward(&mut self, input: Input, controls: &Mutex<Controls>, updates: &mut Vec<Update>) {
+        let event = match input {
+            Input::Saved { path, modified } => {
+                if self.changes.is_none() && path != Path::new(CONFIG_PATH) {
+                    return;
+                }
+                if let Some(stamp) = self.stamp(&path).filter(|stamp| stamp.0 == modified) {
+                    if self.saved.len() >= 4096 {
+                        self.saved.clear();
+                    }
+                    self.saved.insert(path.clone(), stamp);
+                }
+                ProjectEvent::Changes(vec![ProjectChange {
+                    path,
+                    kind: ChangeKind::Changed,
+                }])
+            }
+            Input::Project(ProjectEvent::Changes(mut changes)) => {
+                changes.retain(|change| {
+                    if let Some(saved) = self.saved.get(&change.path) {
+                        if change.kind == ChangeKind::Changed
+                            && self.stamp(&change.path).as_ref() == Some(saved)
+                        {
+                            return false;
+                        }
+                        self.saved.remove(&change.path);
+                    }
+                    true
+                });
+                if changes.is_empty() {
+                    return;
+                }
+                ProjectEvent::Changes(changes)
+            }
+            Input::Project(ProjectEvent::Rescan) => ProjectEvent::Rescan,
+        };
+        if self.changes.is_none()
+            && (matches!(&event, ProjectEvent::Rescan)
+                || matches!(&event, ProjectEvent::Changes(changes)
+                    if changes.iter().any(|change| change.path == Path::new(CONFIG_PATH))))
+        {
+            self.discover(controls, updates);
+        }
+        if let Some(changes) = &self.changes {
+            let _ = changes.send(event);
+        }
+    }
+
+    fn stamp(&self, path: &Path) -> Option<(SystemTime, u64)> {
+        let metadata = self.root.join(path).metadata().ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    }
+
+    fn receive(
+        &mut self,
+        event: WatcherEvent,
+        controls: &Mutex<Controls>,
+        updates: &mut Vec<Update>,
+    ) {
+        match &event {
+            WatcherEvent::RulesReloaded(result) => {
+                // The engine keeps its old rules after an invalid edit.
+                let rules = match result {
+                    Ok(_) => load_rules(&self.root, &self.trust).map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                if matches!(result, Ok(0)) {
+                    self.changes = None;
+                    self.outputs.clear();
+                    let watchers = controls.lock().unwrap().watchers.take();
+                    drop(watchers);
+                    self.discover(controls, updates);
+                } else {
+                    self.publish_rules(rules, updates);
+                }
+                return;
+            }
+            WatcherEvent::Started { rule, file, .. } => {
+                if let Some(rule) = self.rules.iter().find(|entry| entry.name == *rule)
+                    && let Ok(paths) = expand_output_paths(rule, &self.root, file.as_deref())
+                {
+                    self.outputs.insert(rule.name.clone(), paths);
+                }
+            }
+            WatcherEvent::Finished { rule, .. } => {
+                if let Some(paths) = self.outputs.remove(rule) {
+                    let paths = paths
+                        .into_iter()
+                        .filter_map(|path| {
+                            let path = path.canonicalize().ok()?;
+                            path.starts_with(&self.root).then_some(path)
+                        })
+                        .collect();
+                    updates.push(Update::Outputs(paths));
+                }
+            }
+            _ => {}
+        }
+        updates.push(Update::Event(event));
+    }
+}
+
+impl FileWatchers {
+    pub(crate) fn set_paused(&self, paused: bool) {
+        if let Some(session) = &self.session {
+            session.pause(paused);
+        }
+    }
+
+    fn send(&self, input: Input) {
+        if let Some(session) = &self.session {
+            let _ = session.sender.send(input);
+        }
+    }
+
+    pub(crate) fn shutdown(&mut self) -> Option<BoxFuture<'static, ()>> {
+        self.pump = None;
+        self.autosave_timer = None;
+        self.pending_focus = None;
+        self.jobs.clear();
+        let session = self.session.take()?;
+        let needs_join = {
+            let mut controls = session.controls.lock().unwrap();
+            controls.stopping = true;
+            controls.paused = true;
+            if let Some(watchers) = &controls.watchers {
+                watchers.set_paused(true);
+            }
+            // A dormant config listener owns no tools and must not delay folder replacement.
+            controls.started_engine
+        };
+        let Session { sender, exit, .. } = session;
+        drop(sender);
+        needs_join.then(|| {
+            async move {
+                let _ = exit.await;
+            }
+            .boxed()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn engine_running(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.controls.lock().unwrap().watchers.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_started_for_test(&self) -> bool {
+        self.session.is_some()
+    }
+}
+
+impl Foundation {
+    pub(crate) fn attach_file_watchers(
+        &mut self,
+        tree: &Entity<ProjectTree>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(tree, |this, tree, event: &ProjectFilesChanged, _| {
+            if this.project.as_ref() == Some(&tree) {
+                this.file_watchers_project_event(ProjectEvent::Changes(event.0.to_vec()));
+            }
+        })
+        .detach();
+        // This existing tree signal covers an actual rescan and native registration readiness.
+        cx.subscribe(tree, |this, tree, _: &TailwindInputsRescan, _| {
+            if this.project.as_ref() == Some(&tree) {
+                this.file_watchers_project_event(ProjectEvent::Rescan);
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn file_watchers_project_event(&self, event: ProjectEvent) {
+        self.file_watchers.send(Input::Project(event));
+    }
+
+    pub(crate) fn file_watchers_saved(&self, id: DocumentId) {
+        if self.file_watchers.session.is_none() {
+            return;
+        }
+        if let Some(doc) = self.documents.get(id)
+            && let Some(file) = &doc.file
+            && let Some(root) = &self.canonical_file_operation_root
+            && let Ok(path) = file.key().path().strip_prefix(root)
+        {
+            self.file_watchers.send(Input::Saved {
+                path: path.to_owned(),
+                modified: file.known_mtime(),
+            });
+        }
+    }
+
+    fn ensure_file_watchers(&mut self, cx: &mut Context<Self>) {
+        if self.file_watchers.session.is_some()
+            || self.server_trust() != Some(true)
+            || (self.web_lsp.seeded_features && !self.file_watchers.allow_seeded_perf)
+            || self.quit_started
+            || self.project_switch_waiting
+            || self.pending_project.is_some()
+        {
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let trust = self
+            .folder_trust
+            .as_ref()
+            .unwrap()
+            .store()
+            .directory()
+            .to_owned();
+        let path = self
+            .run_environment
+            .clone()
+            .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default());
+        let (session, mut updates) = Session::start(root.clone(), trust, path, self.power_save());
+        self.file_watchers.session = Some(session);
+        self.file_watchers.pump = Some(cx.spawn(async move |view, cx| {
+            while let Some(batch) = updates.next().await {
+                if view
+                    .update(cx, |view, cx| {
+                        for update in batch {
+                            view.apply_watcher_update(&root, update, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn sync_file_watchers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_file_watchers(cx);
+        if let Some(id) = self.file_watchers.pending_focus.take()
+            && self.runs.model.get(id).is_some()
+        {
+            self.runs.model.activate(id);
+            self.show_tool_window(ToolWindowId::Run, window, cx);
+        }
+        self.sync_watcher_autosave(cx);
+    }
+
+    pub(crate) fn sync_watcher_autosave(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .file_watchers
+            .state
+            .rules
+            .iter()
+            .any(|rule| rule.enabled && rule.auto_save)
+        {
+            return;
+        }
+        let Some(root) = &self.canonical_file_operation_root else {
+            return;
+        };
+        let blocked = self.power_save()
+            || self.action_context().dialog_open
+            || self.composition().is_some()
+            || self.pending_project.is_some()
+            || self.project_switch_waiting;
+        let dirty = self
+            .documents
+            .tabs
+            .iter()
+            .filter_map(|doc| {
+                if !doc.dirty
+                    || doc.is_diff()
+                    || doc.merge().is_some()
+                    || doc.read_only_reason.is_some()
+                    || self.saving_with_actions(doc.id)
+                    || self.refactor_document_busy(doc.id)
+                {
+                    return None;
+                }
+                let path = doc.file.as_ref()?.key().path().strip_prefix(root).ok()?;
+                Some((doc.id, doc.version, path))
+            })
+            .collect::<Vec<_>>();
+        let now = cx.background_executor().now();
+        let (ready, wake) = self
+            .file_watchers
+            .state
+            .next_saves(dirty.into_iter(), now, blocked);
+        if wake
+            != self
+                .file_watchers
+                .autosave_timer
+                .as_ref()
+                .map(|(at, _)| *at)
+        {
+            self.file_watchers.autosave_timer = wake.map(|at| {
+                let timer = cx
+                    .background_executor()
+                    .timer(at.saturating_duration_since(now));
+                (
+                    at,
+                    cx.spawn(async move |view, cx| {
+                        timer.await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.file_watchers.autosave_timer = None;
+                            view.sync_watcher_autosave(cx);
+                        });
+                    }),
+                )
+            });
+        }
+        for id in ready {
+            self.save_document(id, cx);
+        }
+    }
+
+    fn apply_watcher_update(&mut self, root: &Path, update: Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Rules(Ok(rules)) => {
+                if self.file_watchers.state.rules == rules
+                    && self.file_watchers.state.config_error.is_none()
+                {
+                    return;
+                }
+                self.file_watchers.state.config_error = None;
+                self.file_watchers.state.replace_rules(rules);
+            }
+            Update::Rules(Err(error)) => self.file_watchers.state.config_error = Some(error),
+            Update::Event(WatcherEvent::Started { rule, file, paths }) => {
+                let Some(config) = self
+                    .file_watchers
+                    .state
+                    .rules
+                    .iter()
+                    .find(|config| config.name == rule)
+                else {
+                    return;
+                };
+                let line = shlex::try_join(
+                    std::iter::once(config.program.as_str())
+                        .chain(config.args.iter().map(String::as_str)),
+                )
+                .unwrap_or_else(|_| config.program.clone());
+                let cwd = config
+                    .working_directory(root, file.as_deref())
+                    .unwrap_or_else(|_| root.to_owned());
+                let id = self.attach_watcher_console(
+                    &rule,
+                    Target::Command { line, cwd },
+                    cx.background_executor().now(),
+                );
+                self.file_watchers.jobs.insert(rule.clone(), id);
+                let mut suffix = paths
+                    .first()
+                    .map(|path| format!(" · {}", single_line(&path.to_string_lossy())))
+                    .unwrap_or_default();
+                if paths.len() > 1 {
+                    suffix.push_str(&format!(" (+{})", paths.len() - 1));
+                }
+                self.write_watcher_console(
+                    id,
+                    ConsoleStream::Stdout,
+                    format!("{}{}\r\n", single_line(&rule), suffix).as_bytes(),
+                );
+            }
+            Update::Event(WatcherEvent::Output {
+                rule,
+                stream,
+                bytes,
+            }) => {
+                let Some(id) = self.file_watchers.jobs.get(&rule).copied() else {
+                    return;
+                };
+                let stream = match stream {
+                    Stream::Stdout => ConsoleStream::Stdout,
+                    Stream::Stderr => ConsoleStream::Stderr,
+                };
+                self.write_watcher_console(id, stream, &bytes);
+                if !self.dock.showing(ToolWindowId::Run)
+                    || !self.runs.model.current().is_some_and(|run| run.id == id)
+                {
+                    return;
+                }
+            }
+            Update::Event(WatcherEvent::Finished {
+                rule,
+                status,
+                problems,
+            }) => {
+                self.file_watchers
+                    .state
+                    .problems
+                    .insert(rule.clone(), problems);
+                let Some(id) = self.file_watchers.jobs.remove(&rule) else {
+                    return;
+                };
+                let succeeded = status == Some(ExitStatus::Code(0));
+                let state = status
+                    .map(RunState::Exited)
+                    .unwrap_or_else(|| RunState::Failed("Exit status unavailable".to_owned()));
+                let now = cx.background_executor().now();
+                self.write_watcher_console(
+                    id,
+                    ConsoleStream::Stdout,
+                    format!("\r\n{}\r\n", state.header(now, now)).as_bytes(),
+                );
+                self.runs.model.set_state(id, state);
+                if !succeeded {
+                    self.file_watchers.pending_focus = Some(id);
+                }
+            }
+            Update::Event(WatcherEvent::Disabled { rule, failure }) => {
+                self.file_watchers.state.disabled.insert(rule, failure);
+            }
+            Update::Event(WatcherEvent::Refused { rule }) => {
+                self.file_watchers.state.config_error =
+                    Some(format!("Trust this folder to run {}", single_line(&rule)));
+            }
+            Update::Outputs(paths) => self.refresh_watcher_outputs(paths, cx),
+            Update::Event(WatcherEvent::RulesReloaded(_)) => return,
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn attach_watcher_console(
+        &mut self,
+        rule: &str,
+        description: Target,
+        now: Instant,
+    ) -> RunId {
+        let id = self.runs.model.attach_console(
+            Identity::Watcher(rule.to_owned()),
+            rule,
+            description,
+            now,
+        );
+        self.runs.consoles.entry(id).or_insert_with(|| {
+            let mut emulator = Emulator::new(24, 80, true);
+            emulator.advance(ConsoleStream::Stdout, b"\x1b[?25l");
+            Console::new(emulator)
+        });
+        id
+    }
+
+    pub(crate) fn write_watcher_console(&self, id: RunId, stream: ConsoleStream, bytes: &[u8]) {
+        if let Some(console) = self.runs.consoles.get(&id) {
+            console.grid.emulator.lock().advance(stream, bytes);
+        }
+    }
+
+    fn refresh_watcher_outputs(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(root) = &self.canonical_file_operation_root else {
+            return;
+        };
+        if let Some(tree) = &self.project
+            && let Some(project) = &self.project_root
+        {
+            let parents: HashSet<_> = paths
+                .iter()
+                .filter_map(|path| path.parent()?.strip_prefix(root).ok())
+                .collect();
+            tree.update(cx, |tree, cx| {
+                for parent in parents {
+                    tree.refresh_after_file_operation(project.join(parent), None, cx);
+                }
+            });
+        }
+        if self.composition().is_some() {
+            return;
+        }
+        let reloads: Vec<_> = self
+            .documents
+            .tabs
+            .iter()
+            .filter_map(|doc| {
+                let path = doc.file.as_ref()?.key().path();
+                (!doc.dirty
+                    && doc.read_only_reason.is_none()
+                    && !doc.is_diff()
+                    && doc.merge().is_none()
+                    && paths.iter().any(|output| output == path))
+                .then(|| (doc.id, doc.version, path.to_owned()))
+            })
+            .collect();
+        for (id, version, path) in reloads {
+            let read = cx.background_spawn(async move {
+                tempest_project::open_file_with_limit(
+                    path,
+                    crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
+                )
+            });
+            cx.spawn(async move |view, cx| {
+                if let Ok(opened) = read.await {
+                    let _ = view.update(cx, |view, cx| {
+                        if view.composition().is_none()
+                            && view
+                                .documents
+                                .get(id)
+                                .is_some_and(|doc| !doc.dirty && doc.file.is_some())
+                            && view.documents.complete_reload(id, version, opened).is_ok()
+                        {
+                            view.request_syntax(id, Vec::new(), cx);
+                            view.sync_language_server(cx);
+                            view.reset_caret(cx);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+}

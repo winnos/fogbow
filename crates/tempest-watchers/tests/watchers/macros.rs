@@ -2,6 +2,22 @@ use super::*;
 use tempest_watchers::Failure;
 
 #[test]
+fn expand_output_paths_applies_the_file_macros() {
+    let project = Project::new();
+    project
+        .rule(r#""output_paths":["dist/$FileName$", "$FileDir$/$FileNameWithoutExtension$.css"],"#);
+    let rules = tempest_watchers::load_rules(&project.root, &project.trust).unwrap();
+    let file = project.file("src/check.ts", "");
+    assert_eq!(
+        tempest_watchers::expand_output_paths(&rules[0], &project.root, Some(&file)).unwrap(),
+        [
+            project.root.join("dist/check.ts"),
+            project.root.join("src/check.css")
+        ]
+    );
+}
+
+#[test]
 fn file_macros_expand_for_the_changed_file() {
     let project = Project::new();
     project.rule(r#""args":["$FilePath$","$FileDir$","$FileName$","$FileNameWithoutExtension$"],"#);

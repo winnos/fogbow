@@ -6,8 +6,8 @@ required to read the rules or start the watcher. The engine reloads trust
 before each config read and again immediately before each spawn. Revocation
 produces a `Refused` event and leaves the rule eligible for future runs.
 The watcher has no registry or other network client of its own. A launched
-tool runs as a normal process and can use the network. The editor UI is a
-later milestone. [Public exports](../crates/tempest-watchers/src/lib.rs) · [Process runner](process-and-pty.md)
+tool runs as a normal process and can use the network.
+[Public exports](../crates/tempest-watchers/src/lib.rs) · [Process runner](process-and-pty.md)
 
 ## Configuration
 
@@ -46,6 +46,30 @@ Each `args` entry is passed directly as one argument. Relative `cwd` values
 are resolved from the project root. A program name containing `/` is joined
 to the root, and other names are looked up on the supplied `PATH`.
 [Macro expansion](../crates/tempest-watchers/src/macros.rs)
+
+## In the app
+
+Tempest starts one watcher engine for the open trusted folder when it finds
+rules. The Project tree forwards disk changes. Saving a document sends an
+immediate change, and the matching filesystem notification is coalesced
+with that save. A filesystem rescan reloads the rules. Missed saves remain
+unreplayed after a rescan.
+
+Set `auto_save` to `true` to save a matching, dirty document after its
+debounce period, once the editor is clear of text composition and dialogs.
+This option defaults to `false`. The rule's normal debounce then applies to
+the resulting filesystem change.
+
+`output_paths` is an optional array of paths using the same macros as
+`args`. Relative paths resolve from the project root. When a tool exits,
+Tempest refreshes the listed project outputs and reloads matching clean
+tabs from disk.
+
+Each rule has a Run console with its input path, tool output and exit status.
+A failure opens and focuses its tab. Configure the watcher in
+`.tempest/watchers.json` and save a matching file to trigger it again.
+Power Save holds new launches and auto-saves while running tools finish.
+Switching folders or quitting Tempest stops and reaps the active tools.
 
 ## Debounce and coalescing
 
@@ -96,4 +120,4 @@ stay in effect.
 An engine host can call `Watchers::set_paused(true)` to hold tool launches.
 The engine keeps collecting and coalescing file changes while running tools
 finish. Calling `set_paused(false)` resumes launches for the queued changes.
-The editor's Power Save toggle has a hook for when the editor hosts the engine.
+The editor's Power Save toggle forwards to this pause control.

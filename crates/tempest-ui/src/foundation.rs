@@ -261,6 +261,7 @@ pub struct Foundation {
     pub(crate) refactor_gen: crate::refactor_gen::State,
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
+    pub(crate) file_watchers: crate::file_watchers::FileWatchers,
     pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
 }
 
@@ -503,6 +504,7 @@ impl Foundation {
             refactor_gen: crate::refactor_gen::State::default(),
             color_picker: None,
             web_lsp: Default::default(),
+            file_watchers: Default::default(),
             css_definitions: None,
         };
         let weak = cx.weak_entity();
@@ -909,6 +911,7 @@ impl Foundation {
         self.attach_tailwind_watcher(&project, cx);
         self.attach_angular_detection(&project, cx);
         self.attach_sveltekit_routes(&project, cx);
+        self.attach_file_watchers(&project, cx);
         self.reset_git_project();
         cx.subscribe(
             &project,
@@ -2031,6 +2034,7 @@ impl Render for Foundation {
         // newer session may already have reached its final state by then.
         self.restart_for_pending_tsdk(cx);
         self.sync_sveltekit_routes(cx);
+        self.sync_file_watchers(window, cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_symbol_rename(cx);

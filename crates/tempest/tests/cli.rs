@@ -115,6 +115,8 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-sveltekit-route-markers\n",
         "fw-svelte-server-live\n",
         "fw-vue-structure\n",
+        "fw-watchers-run-console\n",
+        "fw-watchers-live\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

@@ -928,6 +928,7 @@ fn frameworks_scene_roots_outlive_the_ready_line() {
         .into_iter()
         .filter(|name| name.starts_with("fw-"))
         .filter(|name| *name != "fw-svelte-server-live")
+        .filter(|name| *name != "fw-watchers-live")
     {
         let plan = scenes::find(name).unwrap();
         let file = plan
@@ -1035,5 +1036,61 @@ fn signal_quit_reaps_the_framework_language_server_process_group() {
     assert!(
         !group_exists(pid),
         "Svelte server group {pid} survived SIGTERM"
+    );
+}
+
+#[test]
+fn sigterm_reaps_a_running_file_watcher_program() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("watchers-project");
+    fs::create_dir_all(root.join(".tempest")).unwrap();
+    fs::create_dir_all(root.join("styles")).unwrap();
+    fs::write(root.join("styles/app.scss"), ".title { color: red; }\n").unwrap();
+    fs::write(
+        root.join(".tempest/watchers.json"),
+        r#"{"watchers":[{
+        "name":"Long-running Sass", "files":["**/*.scss"], "program":"/bin/sh", "debounce_ms":0,
+        "args":["-c","printf '%s\n' \"$$\" > watcher.pid; exec /bin/sleep 60"]
+    }]}"#,
+    )
+    .unwrap();
+    let mut scene = Scene::start_fixture("fw-watchers-live", &root);
+    scene.wait_ready();
+    let marker = scene._temp.path().join("watchers-project/watcher.pid");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(text) = fs::read_to_string(&marker)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "watcher pid missing\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    scene.record_groups();
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    assert!(scene.groups.contains(&pid));
+    assert_eq!(unsafe { libc::killpg(pid, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(pid),
+        "file watcher group {pid} survived SIGTERM"
     );
 }

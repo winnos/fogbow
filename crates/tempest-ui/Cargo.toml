@@ -39,6 +39,7 @@ globset = "=0.4.21"
 tempest-resolve = { path = "../tempest-resolve" }
 tempest-emmet = { path = "../tempest-emmet" }
 tempest-frameworks = { path = "../tempest-frameworks" }
+tempest-watchers = { path = "../tempest-watchers" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

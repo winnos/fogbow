@@ -37,6 +37,8 @@ fn rule_defaults_are_applied() {
             cwd: "$ProjectRoot$".into(),
             debounce_ms: 300,
             output_filter: None,
+            output_paths: Vec::new(),
+            auto_save: false,
         }]
     );
 }
@@ -109,4 +111,22 @@ fn invalid_output_filter_is_rejected() {
     );
     assert_eq!((error.line, error.column), (2, 17));
     assert!(error.message.contains("$LINE$"));
+}
+
+#[test]
+fn output_paths_and_auto_save_are_parsed() {
+    let project = Project::new();
+    project.rule(r#""output_paths":["dist/$FileName$"], "auto_save":true,"#);
+    let rules = load_rules(&project.root, &project.trust).unwrap();
+    assert_eq!(rules[0].output_paths, ["dist/$FileName$"]);
+    assert!(rules[0].auto_save);
+}
+
+#[test]
+fn both_new_keys_default_when_absent() {
+    let project = Project::new();
+    project.rule("");
+    let rules = load_rules(&project.root, &project.trust).unwrap();
+    assert!(rules[0].output_paths.is_empty());
+    assert!(!rules[0].auto_save);
 }

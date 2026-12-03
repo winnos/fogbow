@@ -82,9 +82,16 @@ impl Foundation {
     }
 }
 
-pub fn finish_sfc_perf(workload: SfcWorkload, script: Vec<f64>, template: Vec<f64>) {
+pub fn finish_sfc_perf(
+    workload: SfcWorkload,
+    script: Vec<f64>,
+    template: Vec<f64>,
+    watchers_save_ms: f64,
+    watchers_frames: Vec<f64>,
+) {
     let scroll = measurement::record(|record| record.scroll_samples.clone()).unwrap();
     assert!(scroll.len() >= 300 && script.len() >= 100 && template.len() >= 100);
+    assert!(watchers_frames.len() >= 300);
     eprintln!(
         "tempest-perf-frameworks-json {}",
         serde_json::json!({
@@ -95,6 +102,81 @@ pub fn finish_sfc_perf(workload: SfcWorkload, script: Vec<f64>, template: Vec<f6
             "script_keys": script,
             "template_keys": template,
             "structure_ms": workload.structure_ms,
+            "watchers_save_ms": watchers_save_ms,
+            "watchers_frames": watchers_frames,
         })
     );
+}
+
+const WATCHER_FILE: &str = "Watcher.scss";
+const WATCHER_RULE: &str = "Perf SCSS";
+
+impl Foundation {
+    pub fn prepare_perf_watcher(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let root = self
+            .canonical_file_operation_root
+            .as_ref()
+            .ok_or("missing frameworks perf root")?;
+        let support = self
+            .folder_trust
+            .as_ref()
+            .ok_or("missing isolated perf trust store")?
+            .store()
+            .directory()
+            .to_owned();
+        let config = root.join(crate::file_watchers::CONFIG_PATH);
+        let input = root.join(WATCHER_FILE);
+        std::fs::create_dir_all(config.parent().unwrap()).map_err(|error| error.to_string())?;
+        std::fs::write(
+            config,
+            r#"{"watchers":[{
+            "name":"Perf SCSS", "files":["Watcher.scss"], "program":"/bin/echo",
+            "args":["Watcher.scss"], "debounce_ms":0
+        }]}"#,
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(&input, ".title { color: red; }\n").map_err(|error| error.to_string())?;
+        self.file_watchers.allow_seeded_perf = true;
+        self.begin_folder_trust(support, cx);
+        self.open_document(input, cx);
+        self.focus_editor(window, cx);
+        Ok(())
+    }
+
+    pub fn perf_watcher_ready(&self) -> bool {
+        self.server_trust() == Some(true)
+            && self.web_document_ready(WATCHER_FILE)
+            && self
+                .file_watchers
+                .state
+                .rules
+                .iter()
+                .any(|rule| rule.name == WATCHER_RULE)
+    }
+
+    pub fn save_perf_watcher_document(&mut self, cx: &mut Context<Self>) -> Instant {
+        let document = self.documents.active.expect("watcher perf document");
+        let start = Instant::now();
+        self.save_document(document, cx);
+        start
+    }
+
+    pub fn perf_watcher_started(&self) -> Option<Instant> {
+        let run = self.runs.model.current()?;
+        (run.console_only && run.label == WATCHER_RULE).then_some(run.started)
+    }
+
+    pub fn show_perf_watcher_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tool_window(crate::state::dock::ToolWindowId::Run, window, cx);
+    }
+
+    pub fn stream_perf_watcher_console(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let id = self.runs.model.current().expect("watcher perf console").id;
+        self.write_watcher_console(id, crate::state::terminal::Stream::Stdout, bytes);
+        cx.notify();
+    }
 }

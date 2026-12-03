@@ -42,6 +42,7 @@ pub enum WatcherEvent {
     Started {
         rule: String,
         file: Option<PathBuf>,
+        paths: Vec<PathBuf>,
     },
     Output {
         rule: String,
@@ -214,9 +215,11 @@ impl Engine {
                 }) {
                     Ok((process, cwd)) => {
                         let file = job.file.as_ref().map(|path| self.root.join(path));
-                        let _ = self
-                            .sender
-                            .send(WatcherEvent::Started { rule: name(), file });
+                        let _ = self.sender.send(WatcherEvent::Started {
+                            rule: name(),
+                            file,
+                            paths: job.paths.iter().cloned().collect(),
+                        });
                         rule.running = Some(ActiveRun {
                             process,
                             cwd,
@@ -395,7 +398,10 @@ impl RuleState {
         }
         let Pending { paths, rerun, .. } = std::mem::take(&mut self.pending);
         let rule = &self.config.rule;
-        if macros::uses_file(&rule.cwd) || rule.args.iter().any(|arg| macros::uses_file(arg)) {
+        if macros::uses_file(&rule.cwd)
+            || rule.args.iter().any(|arg| macros::uses_file(arg))
+            || rule.output_paths.iter().any(|path| macros::uses_file(path))
+        {
             self.ready.extend(paths.into_iter().map(|path| Job {
                 file: Some(path.clone()),
                 paths: BTreeSet::from([path]),
@@ -415,7 +421,7 @@ impl RuleState {
         let rule = &self.config.rule;
         let file = job.file.as_ref().map(|path| root.join(path));
         let expand = |value: &str| macros::expand(value, root, file.as_deref());
-        let cwd = root.join(expand(&rule.cwd)?);
+        let cwd = rule.working_directory(root, file.as_deref())?;
         if !cwd.is_dir() {
             return Err(Failure::BadCwd(cwd));
         }

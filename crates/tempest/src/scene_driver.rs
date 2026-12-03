@@ -45,7 +45,9 @@ pub fn start(
         view.update(cx, |view, _| view.prepare_web_scene_driver());
     }
     let frameworks_scene = frameworks_kind(scene);
-    if frameworks_scene.is_some() && scene.name != "fw-svelte-server-live" {
+    if frameworks_scene.is_some()
+        && !matches!(scene.name, "fw-svelte-server-live" | "fw-watchers-live")
+    {
         view.update(cx, |view, _| view.prepare_frameworks_scene_driver());
     }
     profiler::set_trace_enabled(true);
@@ -375,7 +377,9 @@ pub fn start(
                         view.answer_folder_trust(scene.name.ends_with("-live"), cx);
                         return false;
                     }
-                    if scene.name == "fw-svelte-server-live" && view.trust_dialog_visible() {
+                    if matches!(scene.name, "fw-svelte-server-live" | "fw-watchers-live")
+                        && view.trust_dialog_visible()
+                    {
                         view.answer_folder_trust(true, cx);
                         return false;
                     }
@@ -3520,6 +3524,7 @@ mod tests {
             ("fw-svelte-diagnostics", "svelte-sample"),
             ("fw-sveltekit-route-markers", "svelte-sample"),
             ("fw-vue-structure", "vue-sample"),
+            ("fw-watchers-run-console", "watchers-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let (owner, mut visual) = analysis_test_window(root, cx);

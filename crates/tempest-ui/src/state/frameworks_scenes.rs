@@ -15,6 +15,8 @@ pub enum FrameworksScene {
     SvelteKitRouteMarkers,
     SvelteServerLive,
     VueStructure,
+    WatchersRunConsole,
+    WatchersLive,
 }
 
 impl FrameworksScene {
@@ -33,6 +35,7 @@ impl FrameworksScene {
             }
             Self::SvelteKitRouteMarkers => "src/routes/blog/[slug]/+page.svelte",
             Self::VueStructure => "src/App.vue",
+            Self::WatchersRunConsole | Self::WatchersLive => "styles/app.scss",
         }
     }
 }

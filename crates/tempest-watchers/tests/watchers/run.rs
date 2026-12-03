@@ -298,8 +298,10 @@ fn native_project_event_starts_the_tool() {
             WatcherEvent::Started {
                 rule,
                 file: changed,
+                paths,
             } => {
                 assert_eq!(rule, "check");
+                assert_eq!(paths, [file.strip_prefix(&project.root).unwrap()]);
                 assert_eq!(changed, Some(file));
                 break;
             }

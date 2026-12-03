@@ -19,6 +19,13 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            scene,
+            FrameworksScene::WatchersRunConsole | FrameworksScene::WatchersLive
+        ) {
+            self.arrange_file_watchers_scene(scene, window, cx);
+            return;
+        }
         let Some(path) = self.web_document_path(scene.file()) else {
             return;
         };
@@ -47,6 +54,12 @@ impl Foundation {
     }
 
     pub fn frameworks_scene_ready(&self, scene: FrameworksScene) -> bool {
+        if matches!(
+            scene,
+            FrameworksScene::WatchersRunConsole | FrameworksScene::WatchersLive
+        ) {
+            return self.file_watchers_scene_ready(scene);
+        }
         self.web_document_ready(scene.file())
             && (matches!(
                 scene,
@@ -104,6 +117,81 @@ impl Foundation {
                 FrameworksScene::VueStructure => self.structure_presentation_ready(),
                 _ => true,
             }
+    }
+}
+
+impl Foundation {
+    fn arrange_file_watchers_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::{dock::ToolWindowId, runs::State, terminal::Stream};
+        use tempest_process::ExitStatus;
+        use tempest_run::Target;
+
+        let Some(path) = self.web_document_path(scene.file()) else {
+            return;
+        };
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            self.focus_editor(window, cx);
+            self.hold_scene_caret(cx);
+            return;
+        }
+        if !self.web_document_ready(scene.file()) {
+            return;
+        }
+        if scene == FrameworksScene::WatchersLive {
+            if self.server_trust() == Some(true)
+                && !self.file_watchers.state.rules.is_empty()
+                && !self.file_watchers.live_save_sent
+            {
+                self.file_watchers.live_save_sent = true;
+                if let Some(id) = self.documents.active {
+                    self.save_document(id, cx);
+                }
+            }
+            return;
+        }
+        let Some(cwd) = self.project_root.clone() else {
+            return;
+        };
+        let id = self.attach_watcher_console(
+            "Compile SCSS",
+            Target::Command {
+                line: "tools/echo-tool.sh $FilePath$ styles/app.css".into(),
+                cwd,
+            },
+            cx.background_executor().now(),
+        );
+        self.write_watcher_console(id, Stream::Stdout,
+            b"Compile SCSS \xc2\xb7 styles/app.scss\r\nChecking styles/app.scss\r\nWrote styles/app.css\r\n\r\nExited 0\r\n");
+        self.runs
+            .model
+            .set_state(id, State::Exited(ExitStatus::Code(0)));
+        self.runs.model.activate(id);
+        self.show_tool_window(ToolWindowId::Run, window, cx);
+        self.hold_scene_caret(cx);
+    }
+
+    fn file_watchers_scene_ready(&self, scene: FrameworksScene) -> bool {
+        use crate::state::{dock::ToolWindowId, runs::State};
+        self.web_document_ready(scene.file())
+            && self.runs.model.current().is_some_and(|run| {
+                run.console_only
+                    && if scene == FrameworksScene::WatchersLive {
+                        run.state == State::Running
+                    } else {
+                        self.dock.showing(ToolWindowId::Run)
+                            && matches!(run.state, State::Exited(_))
+                    }
+            })
     }
 }
 
