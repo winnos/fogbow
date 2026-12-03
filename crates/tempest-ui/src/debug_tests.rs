@@ -2411,3 +2411,76 @@ fn real_js_debug_completes_a_member_in_a_multiline_console_input(cx: &mut TestAp
         Some(dot..dot + 1)
     );
 }
+
+#[gpui::test]
+fn inline_values_expire_on_the_debug_timer(cx: &mut TestAppContext) {
+    use tempest_dap::protocol::{Scope, Variable};
+
+    let fixture = node_fixture(cx, true);
+    launch(&fixture, cx);
+    let view = fixture.view(cx);
+    let path = fixture.project.join("app.js");
+    view.update(cx, |view, cx| {
+        stopped(view, cx);
+        frames_at(view, &path, 4, cx);
+        let controller = &view.debug.controller;
+        let ticket = controller.ticket(controller.selected_session().unwrap());
+        assert!(
+            view.debug_commands()
+                .contains(&DebugCommand::InlineScopes { ticket, frame: 1 })
+        );
+        view.debug_reply(
+            DebugReply::InlineScopes {
+                ticket,
+                frame: 1,
+                result: Ok(vec![Scope {
+                    name: "Local".into(),
+                    variables_reference: 2,
+                    expensive: false,
+                }]),
+            },
+            cx,
+        );
+        assert!(
+            view.debug_commands()
+                .contains(&DebugCommand::InlineVariables {
+                    ticket,
+                    scope: 0,
+                    reference: 2,
+                })
+        );
+        view.debug_reply(
+            DebugReply::InlineVariables {
+                ticket,
+                scope: 0,
+                result: Ok(vec![Variable {
+                    name: "count".into(),
+                    value: "1".into(),
+                    type_name: None,
+                    variables_reference: 0,
+                }]),
+            },
+            cx,
+        );
+        view.debug.controller.inline_values.publish(path.clone(), 0);
+        view.debug_reply(
+            DebugReply::Control {
+                ticket,
+                thread: 7,
+                action: DebugAction::StepInto,
+                result: Ok(()),
+            },
+            cx,
+        );
+    });
+    cx.executor().advance_clock(Duration::from_millis(249));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| {
+        view.debug.controller.inline_values.shown().is_some()
+    }));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| {
+        view.debug.controller.inline_values.shown().is_none()
+    }));
+}

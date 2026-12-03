@@ -79,6 +79,7 @@ pub(crate) struct Host {
     configuration: Option<Availability<(PathBuf, Target)>>,
     pending_browser: Option<PendingBrowserDebug>,
     pending_browser_timer: Option<Task<()>>,
+    inline_hold_timer: Option<Task<()>>,
     lookup_ticket: u64,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
@@ -676,6 +677,7 @@ impl Foundation {
                 }
             }
         };
+        self.arm_inline_hold(cx);
         self.send_debug_commands(commands, cx);
         let location = self.debug.controller.paused_location();
         if location != previous_location {
@@ -685,6 +687,28 @@ impl Foundation {
             }
         }
         cx.notify();
+    }
+
+    fn arm_inline_hold(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor();
+        let now = executor.now();
+        let Some(deadline) = self.debug.controller.inline_values.arm_hold(now) else {
+            return;
+        };
+        let timer = executor.timer(deadline - now);
+        self.debug.inline_hold_timer = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |view, cx| {
+                if view
+                    .debug
+                    .controller
+                    .inline_values
+                    .expire(cx.background_executor().now())
+                {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub(crate) fn paused_row(&self, doc: &crate::state::documents::Document) -> Option<usize> {
@@ -924,8 +948,10 @@ impl Foundation {
 
 impl Host {
     pub(crate) fn new(cx: &Context<Foundation>) -> Self {
+        let mut controller = DebugController::default();
+        controller.inline_values.set_enabled(true);
         Self {
-            controller: DebugController::default(),
+            controller,
             tab: Default::default(),
             variables_focus: cx.focus_handle(),
             variables_scroll: UniformListScrollHandle::new(),
@@ -935,6 +961,7 @@ impl Host {
             configuration: None,
             pending_browser: None,
             pending_browser_timer: None,
+            inline_hold_timer: None,
             lookup_ticket: 0,
             #[cfg(test)]
             spawn_worker: false,
@@ -1281,6 +1308,31 @@ fn execute(session: &Session, command: DebugCommand, updates: &Updates) {
                     key,
                     result,
                     watch_revision,
+                },
+            );
+            return;
+        }
+        InlineScopes { ticket, frame } => {
+            updates.wait(session.scopes(ticket.session, frame), move |result| {
+                DebugReply::InlineScopes {
+                    ticket,
+                    frame,
+                    result,
+                }
+            });
+            return;
+        }
+        InlineVariables {
+            ticket,
+            scope,
+            reference,
+        } => {
+            updates.wait(
+                session.variables(ticket.session, reference),
+                move |result| DebugReply::InlineVariables {
+                    ticket,
+                    scope,
+                    result,
                 },
             );
             return;

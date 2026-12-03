@@ -15,6 +15,7 @@ use tempest_dap::{
 use super::{
     breakpoints::{BreakpointRequests, BreakpointRows, next_revision},
     debug_console::{Completion, CompletionTarget, Console, RowView, Scope as ConsoleScope},
+    inline_values::{InlineValues, MAX_SCOPES, TopFrame},
     line_input::LineInput,
     virtual_tree::{Key, Node, VirtualTree},
 };
@@ -264,6 +265,15 @@ pub enum DebugCommand {
         caret: usize,
     },
     Detach,
+    InlineScopes {
+        ticket: Ticket,
+        frame: i64,
+    },
+    InlineVariables {
+        ticket: Ticket,
+        scope: usize,
+        reference: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -330,6 +340,16 @@ pub enum DebugReply {
         request: u64,
         result: Result<Vec<CompletionItem>, String>,
     },
+    InlineScopes {
+        ticket: Ticket,
+        frame: i64,
+        result: Result<Vec<Scope>, String>,
+    },
+    InlineVariables {
+        ticket: Ticket,
+        scope: usize,
+        result: Result<Vec<Variable>, String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,6 +415,7 @@ pub struct DebugController {
     live_exception_filters_empty: bool,
     enabled_exception_filters: BTreeSet<String>,
     exception_revision: u64,
+    pub inline_values: InlineValues,
 }
 
 impl DebugController {
@@ -485,6 +506,7 @@ impl DebugController {
             self.state.sessions[0].name.clone_from(&request.name);
         }
         self.console.clear();
+        self.inline_values.clear_session();
         self.selected_thread = None;
         self.all_stopped.clear();
         self.reset_frame();
@@ -561,7 +583,10 @@ impl DebugController {
             {
                 self.refresh_exception_filters();
             }
-            SessionEvent::ChildEnded { .. } => self.refresh_exception_filters(),
+            SessionEvent::ChildEnded { session, .. } => {
+                self.inline_values.child_ended(*session);
+                self.refresh_exception_filters();
+            }
             _ => {}
         }
         if reply.is_some()
@@ -613,6 +638,7 @@ impl DebugController {
             } => {
                 if let Some(stopped) = self.state.session(*session).filter(|s| !s.ended) {
                     let ticket = self.ticket(stopped);
+                    self.inline_values.stopped(*session);
                     if *all_threads_stopped {
                         self.all_stopped.insert(*session, BTreeSet::new());
                     } else {
@@ -630,6 +656,8 @@ impl DebugController {
                 thread_id,
                 all_threads_continued,
             } => {
+                self.inline_values
+                    .continued(*session, *thread_id, *all_threads_continued);
                 if *all_threads_continued {
                     self.all_stopped.remove(session);
                 } else if let Some(resumed) = self.all_stopped.get_mut(session) {
@@ -651,6 +679,7 @@ impl DebugController {
 
     fn finish_session(&mut self, reason: &EndReason, failure: Option<String>) -> Vec<DebugCommand> {
         self.console.finish_session();
+        self.inline_values.clear_session();
         self.state.apply(&SessionEvent::Ended {
             reason: reason.clone(),
         });
@@ -713,9 +742,44 @@ impl DebugController {
             } if self.current_stop(ticket) => {
                 self.state
                     .set_frames(ticket.session, ticket.generation, thread, frames);
+                let mut commands: Vec<_> = self
+                    .start_inline_values(ticket, thread)
+                    .into_iter()
+                    .collect();
                 if self.frame.is_none() && self.active_thread() == Some((ticket.session, thread)) {
-                    return self.inspect_top_frame();
+                    commands.extend(self.inspect_top_frame());
                 }
+                return commands;
+            }
+            DebugReply::InlineScopes {
+                ticket,
+                frame,
+                result,
+            } if self.accepts_inline_values(ticket, Some(frame))
+                && self.inline_values.waiting_for_scopes() =>
+            {
+                let commands: Vec<_> = result
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|scope| !scope.expensive && scope.variables_reference > 0)
+                    .take(MAX_SCOPES)
+                    .enumerate()
+                    .map(|(scope, entry)| DebugCommand::InlineVariables {
+                        ticket,
+                        scope,
+                        reference: entry.variables_reference,
+                    })
+                    .collect();
+                self.inline_values.expect_scopes(commands.len());
+                return commands;
+            }
+            DebugReply::InlineVariables {
+                ticket,
+                scope,
+                result,
+            } if self.accepts_inline_values(ticket, None) => {
+                self.inline_values
+                    .variables(scope, result.unwrap_or_default());
             }
             DebugReply::Scopes {
                 ticket,
@@ -828,13 +892,23 @@ impl DebugController {
                     match result {
                         Err(message) => self.failure = Some(message),
                         Ok(()) if action != DebugAction::Pause => {
+                            if matches!(
+                                action,
+                                DebugAction::StepOver
+                                    | DebugAction::StepInto
+                                    | DebugAction::StepOut
+                            ) {
+                                self.inline_values.prepare_step(ticket, thread);
+                            } else {
+                                self.inline_values.clear();
+                            }
                             return self.event(&SessionEvent::Continued {
                                 session: ticket.session,
                                 thread_id: thread,
                                 all_threads_continued: false,
                             });
                         }
-                        Ok(()) => {}
+                        Ok(()) => self.inline_values.clear(),
                     }
                 }
             }
@@ -859,12 +933,16 @@ impl DebugController {
         ) {
             self.restart_pending = action == DebugAction::Restart;
             self.phase = Phase::Ending;
+            self.inline_values.clear();
             self.reset_frame();
             return vec![if self.attached() {
                 DebugCommand::Detach
             } else {
                 DebugCommand::Disconnect
             }];
+        }
+        if matches!(action, DebugAction::Resume | DebugAction::Pause) {
+            self.inline_values.clear();
         }
         let (ticket, thread) = if action == DebugAction::Pause {
             self.running_thread()
@@ -1107,6 +1185,7 @@ impl DebugController {
         {
             return Vec::new();
         }
+        self.inline_values.select_session(session);
         self.selected = Some(session);
         self.selected_thread = Some(thread);
         self.reset_frame();
@@ -1450,6 +1529,48 @@ impl DebugController {
                 .is_some_and(|s| self.ticket(s) == ticket && s.stopped.is_some())
     }
 
+    fn start_inline_values(&mut self, ticket: Ticket, thread: i64) -> Option<DebugCommand> {
+        if self.selected != Some(ticket.session)
+            || self.stopped_thread(ticket.session) != Some(thread)
+        {
+            return None;
+        }
+        let top = self
+            .state
+            .session(ticket.session)?
+            .frames
+            .get(&thread)?
+            .first()?;
+        let path = PathBuf::from(top.source.as_ref()?.path.as_ref()?);
+        if !path.is_absolute() || top.line == 0 {
+            return None;
+        }
+        let frame = top.id;
+        self.inline_values
+            .begin(TopFrame {
+                ticket,
+                thread,
+                id: frame,
+                path,
+                line: top.line,
+                column: top.column,
+            })
+            .then_some(DebugCommand::InlineScopes { ticket, frame })
+    }
+
+    fn accepts_inline_values(&self, ticket: Ticket, frame: Option<i64>) -> bool {
+        self.current_stop(ticket)
+            && self.inline_values.frame().is_some_and(|top| {
+                top.ticket == ticket
+                    && frame.is_none_or(|id| id == top.id)
+                    && self
+                        .state
+                        .session(ticket.session)
+                        .and_then(|session| session.frames.get(&top.thread)?.first())
+                        .is_some_and(|frame| frame.id == top.id)
+            })
+    }
+
     fn stopped_thread(&self, id: SessionId) -> Option<i64> {
         let session = self.state.session(id)?;
         let stopped = session.stopped.as_ref()?;
@@ -1494,6 +1615,7 @@ impl DebugController {
         let Some((session, thread)) = current else {
             return Vec::new();
         };
+        self.inline_values.select_session(session);
         self.selected_thread = Some(thread);
         if self.frames().is_empty() {
             let ticket = self.ticket(self.selected_session().unwrap());
@@ -3427,5 +3549,190 @@ mod tests {
             panic!("expected a restart");
         };
         assert_eq!(restarted.exception_filters, ["all", "uncaught"]);
+    }
+    fn inline_stop(controller: &mut DebugController) -> Ticket {
+        controller.inline_values.set_enabled(true);
+        let ticket = stop(controller, ROOT);
+        assert!(
+            controller
+                .reply(frames(ticket))
+                .contains(&DebugCommand::InlineScopes { ticket, frame: 13 })
+        );
+        ticket
+    }
+
+    fn inline_scope(reference: i64, expensive: bool) -> Scope {
+        Scope {
+            name: format!("Scope {reference}"),
+            variables_reference: reference,
+            expensive,
+        }
+    }
+
+    fn inline_scopes(ticket: Ticket, scopes: Vec<Scope>) -> DebugReply {
+        DebugReply::InlineScopes {
+            ticket,
+            frame: 13,
+            result: Ok(scopes),
+        }
+    }
+
+    #[test]
+    fn the_top_frame_starts_an_inline_chain_and_skips_expensive_scopes() {
+        let mut controller = running();
+        let ticket = inline_stop(&mut controller);
+        assert_eq!(
+            controller.reply(inline_scopes(
+                ticket,
+                vec![
+                    inline_scope(1, true),
+                    inline_scope(2, false),
+                    inline_scope(0, false)
+                ]
+            )),
+            [DebugCommand::InlineVariables {
+                ticket,
+                scope: 0,
+                reference: 2
+            }]
+        );
+    }
+
+    #[test]
+    fn an_inline_reply_from_an_older_stop_is_dropped() {
+        let mut controller = running();
+        let old = inline_stop(&mut controller);
+        controller.reply(inline_scopes(old, vec![inline_scope(1, false)]));
+        let current = inline_stop(&mut controller);
+        assert!(
+            controller
+                .reply(inline_scopes(old, vec![inline_scope(1, false)]))
+                .is_empty()
+        );
+        controller.reply(inline_scopes(current, vec![inline_scope(1, false)]));
+        controller.reply(DebugReply::InlineVariables {
+            ticket: old,
+            scope: 0,
+            result: Ok(Vec::new()),
+        });
+        assert!(controller.inline_values.ready().is_none());
+    }
+
+    #[test]
+    fn selecting_another_frame_does_not_change_inline_values() {
+        let mut controller = running();
+        controller.inline_values.set_enabled(true);
+        let ticket = stop(&mut controller, ROOT);
+        let DebugReply::Frames {
+            result: Ok(mut entries),
+            ..
+        } = frames(ticket)
+        else {
+            unreachable!()
+        };
+        entries.push(StackFrame {
+            id: 14,
+            ..entries[0].clone()
+        });
+        controller.reply(DebugReply::Frames {
+            ticket,
+            thread: 7,
+            result: Ok(entries),
+        });
+        controller.select_frame(14);
+        controller.reply(inline_scopes(ticket, Vec::new()));
+        assert_eq!(controller.inline_values.ready().unwrap().id, 13);
+    }
+
+    #[test]
+    fn the_chain_is_capped_at_4_scopes_and_200_variables() {
+        let mut controller = running();
+        let ticket = inline_stop(&mut controller);
+        assert_eq!(
+            controller
+                .reply(inline_scopes(
+                    ticket,
+                    (1..=6).map(|id| inline_scope(id, false)).collect()
+                ))
+                .len(),
+            4
+        );
+        for scope in 0..4 {
+            controller.reply(DebugReply::InlineVariables {
+                ticket,
+                scope,
+                result: Ok((0..201)
+                    .map(|i| Variable {
+                        name: format!("v{scope}_{i}"),
+                        value: "1".into(),
+                        type_name: None,
+                        variables_reference: 0,
+                    })
+                    .collect()),
+            });
+        }
+        controller
+            .inline_values
+            .publish("/project/app.js".into(), 0);
+        let values = &controller.inline_values.shown().unwrap().values;
+        assert_eq!(values.len(), 800);
+        assert!(values.contains_key("v3_199"));
+        assert!(!values.contains_key("v3_200"));
+    }
+
+    #[test]
+    fn no_inline_requests_are_sent_when_the_setting_is_off() {
+        let mut controller = running();
+        let ticket = inline_stop(&mut controller);
+        controller.inline_values.set_enabled(false);
+        assert!(
+            controller
+                .reply(inline_scopes(ticket, vec![inline_scope(1, false)]))
+                .is_empty()
+        );
+        let ticket = stop(&mut controller, ROOT);
+        assert!(
+            !controller
+                .reply(frames(ticket))
+                .iter()
+                .any(|command| matches!(command, DebugCommand::InlineScopes { .. }))
+        );
+    }
+
+    #[test]
+    fn a_step_reply_keeps_inline_values_through_its_own_continued() {
+        let mut controller = running();
+        let ticket = inline_stop(&mut controller);
+        controller.reply(inline_scopes(ticket, Vec::new()));
+        controller
+            .inline_values
+            .publish("/project/app.js".into(), 0);
+        let now = std::time::Instant::now();
+        assert_eq!(
+            controller.act(DebugAction::StepOver),
+            [DebugCommand::StepOver { ticket, thread: 7 }]
+        );
+        assert!(controller.inline_values.arm_hold(now).is_none());
+        controller.reply(DebugReply::Control {
+            ticket,
+            thread: 7,
+            action: DebugAction::StepOver,
+            result: Err("step failed".into()),
+        });
+        assert!(controller.inline_values.arm_hold(now).is_none());
+        controller.reply(DebugReply::Control {
+            ticket,
+            thread: 7,
+            action: DebugAction::StepOver,
+            result: Ok(()),
+        });
+        assert_eq!(controller.phase, Phase::Running);
+        assert!(controller.inline_values.shown().is_some());
+        assert!(controller.inline_values.arm_hold(now).is_some());
+        assert!(
+            controller
+                .inline_values
+                .expire(now + std::time::Duration::from_millis(250))
+        );
     }
 }
