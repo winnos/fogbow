@@ -317,3 +317,26 @@ fn left_and_right_collapse_and_expand_a_folder(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert!(visual.debug_bounds("coverage-row-1").is_none());
 }
+
+#[gpui::test]
+fn an_empty_coverage_rerun_replaces_the_rows_with_the_empty_state(cx: &mut TestAppContext) {
+    let (owner, mut visual) = setup(cx);
+    let root = Path::new("/coverage-project");
+    publish(
+        &owner,
+        &mut visual,
+        result(root, [("a.js", &[1][..])], true),
+    );
+    assert!(visual.debug_bounds("coverage-row-0").is_some());
+    assert!(visual.debug_bounds("dock-empty").is_none());
+    publish(&owner, &mut visual, result(root, [], true));
+    assert!(visual.debug_bounds("coverage-row-0").is_none());
+    assert!(visual.debug_bounds("dock-empty").is_some());
+    assert!(visual.debug_bounds("coverage-incomplete").is_none());
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tests.state.coverage.folders.totals.line_percent(),
+            None
+        );
+    });
+}

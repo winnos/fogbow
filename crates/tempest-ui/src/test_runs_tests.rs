@@ -1987,3 +1987,40 @@ fn a_file_changed_on_disk_after_the_run_is_stale_without_paint_io(cx: &mut TestA
         assert!(!view.documents.active().unwrap().dirty);
     });
 }
+
+#[gpui::test]
+#[ignore = "product bug: a Playwright config without projects reports one project named \"\", and the project selector lists it as an empty row"]
+fn the_project_selector_does_not_offer_the_unnamed_default_project(cx: &mut TestAppContext) {
+    // A Playwright config without `projects` runs one project named "".
+    let (_fixture, file, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        let epoch = view.tests.state.current_epoch();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Projects(vec![String::new()])),
+            cx,
+        );
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    click_tests_control(&mut visual, "tests-project-select");
+    assert!(visual.debug_bounds("menu-row-0-0").is_some());
+    assert!(
+        visual.debug_bounds("menu-row-0-1").is_none(),
+        "an empty project row is offered"
+    );
+    view.update(&mut visual, |view, cx| {
+        view.run_tests(Scope::File(file), cx).unwrap();
+        assert!(
+            view.tests
+                .requests
+                .last()
+                .unwrap()
+                .options
+                .projects
+                .is_empty()
+        );
+    });
+}

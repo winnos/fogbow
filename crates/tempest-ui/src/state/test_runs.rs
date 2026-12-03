@@ -2077,4 +2077,37 @@ mod tests {
             }
         ));
     }
+
+    #[test]
+    fn unnamed_single_and_three_project_runs_show_rows_only_for_many() {
+        // A Playwright config without `projects` reports one project named "".
+        for runs in [Vec::new(), vec![playwright_outcome("", Status::Failed)]] {
+            let state = playwright_leaf(runs);
+            assert!(state.rows.get(&result_key(&["adds"])).is_some());
+            assert!(state.rows.get(&result_key(&["adds", "project:"])).is_none());
+            assert!(
+                state.rows.rows().iter().all(|row| row
+                    .key
+                    .last()
+                    .is_none_or(|part| !part.starts_with("project:"))),
+                "no project child rows"
+            );
+        }
+        let state = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Passed),
+            playwright_outcome("firefox", Status::Passed),
+            playwright_outcome("webkit", Status::Failed),
+        ]);
+        for name in ["chromium", "firefox", "webkit"] {
+            assert!(
+                state
+                    .rows
+                    .get(&result_key(&["adds", &format!("project:{name}")]))
+                    .is_some(),
+                "{name}"
+            );
+        }
+        let output = state.output_for(&result_key(&["adds", "project:webkit"]));
+        assert_eq!(output.failures[0].message, "webkit failed");
+    }
 }

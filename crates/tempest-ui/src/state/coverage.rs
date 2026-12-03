@@ -409,4 +409,48 @@ mod tests {
             ["a", "z", "aa.js", "zz.js"]
         );
     }
+
+    #[test]
+    fn an_empty_report_replaces_the_previous_rows_and_has_no_percent() {
+        let mut state = CoverageState::default();
+        state.replace(result(&[("src/a.js", &[1])]), RunnerKind::Jest, &Scope::All);
+        state.replace(result(&[]), RunnerKind::Jest, &Scope::All);
+        assert!(state.files.is_empty());
+        assert!(state.folders.folders.is_empty());
+        assert!(state.folders.files.is_empty());
+        assert_eq!(state.folders.totals.line_percent(), None);
+        assert_eq!(state.folders.totals.branch_percent(), None);
+    }
+
+    #[test]
+    fn a_symlinked_root_keeps_project_files_with_relative_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().canonicalize().unwrap().join("project");
+        fs::create_dir_all(real.join("src")).unwrap();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        // The runner reports canonical paths; the project may be opened through the alias.
+        let result = CoverageResult::collect(
+            &alias,
+            Coverage {
+                files: vec![
+                    file(real.join("src/a.js"), &[1, 0]),
+                    file(temp.path().canonicalize().unwrap().join("outside.js"), &[1]),
+                ],
+                complete: true,
+            },
+        );
+        assert_eq!(
+            result.files.keys().collect::<Vec<_>>(),
+            [&real.join("src/a.js")]
+        );
+        assert_eq!(result.folders.folders.keys().collect::<Vec<_>>(), ["src"]);
+        let mut state = CoverageState::default();
+        state.replace(
+            result,
+            RunnerKind::Jest,
+            &Scope::File(real.join("src/a.js")),
+        );
+        assert_eq!(state.scope_label, "src/a.js");
+    }
 }

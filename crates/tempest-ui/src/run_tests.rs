@@ -1587,3 +1587,18 @@ fn header_rerun_uses_the_edited_saved_configuration_target(cx: &mut TestAppConte
     cx.quit();
     restarted.assert_stopped();
 }
+
+#[gpui::test]
+fn debug_in_browser_without_any_browser_starts_chrome_to_report_it_missing(
+    cx: &mut TestAppContext,
+) {
+    // The launch then fails with the Chrome "not found, checked: …" message.
+    let f = Fixture::new(cx, true);
+    let url = "http://localhost:5173/";
+    seed_browser_run(&f, Some(url), cx);
+    f.view(cx).update(cx, |view, _| {
+        view.debug.browser_paths = Some([None, None]);
+    });
+    cx.dispatch_action(f.window.into(), actions::DebugInBrowser);
+    assert_debug_run_browser(&f, cx, tempest_dap::BrowserKind::Chrome, url);
+}

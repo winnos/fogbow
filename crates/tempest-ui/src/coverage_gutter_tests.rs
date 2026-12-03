@@ -298,3 +298,34 @@ fn ime_bounds_and_click_x_match_the_text_origin_with_the_coverage_lane(cx: &mut 
         });
     });
 }
+
+#[gpui::test]
+fn undoing_the_edit_shows_the_marks_again(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut visual) = git_gutter_tests::setup(cx, SOURCE, SOURCE);
+    add_coverage(&owner, &mut visual);
+    let before = paint(&mut visual);
+    assert_eq!(before.marks.len(), 3);
+    visual.simulate_keystrokes("x");
+    visual.run_until_parked();
+    assert!(paint(&mut visual).marks.is_empty());
+    visual.simulate_keystrokes("cmd-z");
+    visual.run_until_parked();
+    assert!(!owner.read_with(&visual, |view, _| view.documents.active().unwrap().dirty));
+    // The first paint after the undo starts the disk-stamp check off the main thread.
+    paint(&mut visual);
+    visual.run_until_parked();
+    let restored = paint(&mut visual);
+    assert_eq!(
+        restored
+            .marks
+            .iter()
+            .map(|(row, state, _, _)| (*row, *state))
+            .collect::<Vec<_>>(),
+        before
+            .marks
+            .iter()
+            .map(|(row, state, _, _)| (*row, *state))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(restored.text_left, before.text_left);
+}
