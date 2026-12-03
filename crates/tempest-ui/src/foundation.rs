@@ -261,6 +261,8 @@ pub struct Foundation {
     pub(crate) refactor_gen: crate::refactor_gen::State,
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
+    pub(crate) alias_cache: crate::state::aliases::AliasCache,
+    pub(crate) alias_settings_scroll: gpui::ScrollHandle,
     pub(crate) file_watchers: crate::file_watchers::FileWatchers,
     pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
@@ -506,6 +508,8 @@ impl Foundation {
             refactor_gen: crate::refactor_gen::State::default(),
             color_picker: None,
             web_lsp: Default::default(),
+            alias_cache: Default::default(),
+            alias_settings_scroll: Default::default(),
             file_watchers: Default::default(),
             watcher_settings_scroll: Default::default(),
             angular_targets: Vec::new(),
@@ -913,6 +917,7 @@ impl Foundation {
         .detach();
         self.attach_history_events(&project, cx);
         self.attach_tailwind_watcher(&project, cx);
+        self.attach_alias_watcher(&project, cx);
         self.attach_angular_detection(&project, cx);
         self.attach_sveltekit_routes(&project, cx);
         self.attach_file_watchers(&project, cx);
@@ -1395,6 +1400,10 @@ impl Foundation {
                     .then(|| dialog.watchers.as_ref()?.input())
                     .flatten();
             }
+            if dialog.page == crate::state::settings_dialog::Page::Frameworks {
+                return (dialog.alias_manual && self.server_trust() == Some(true))
+                    .then_some(&dialog.alias_path);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1453,11 +1462,15 @@ impl Foundation {
         let color_picker_focused = self.color_picker_focused();
         if self.settings_dialog.is_some() {
             let trusted = self.watcher_folder_trusted();
+            let alias_trusted = self.server_trust() == Some(true);
             let dialog = self.settings_dialog.as_mut()?;
             if dialog.page == crate::state::settings_dialog::Page::FileWatchers {
                 return trusted
                     .then(|| dialog.watchers.as_mut()?.input_mut())
                     .flatten();
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Frameworks {
+                return (dialog.alias_manual && alias_trusted).then_some(&mut dialog.alias_path);
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
@@ -1945,6 +1958,9 @@ impl Foundation {
             .and_then(|target| target.definition_generation())
             .is_some();
         context.file_watchers_status = self.has_watcher_status();
+        context.local_definition |= self.alias_definition_available();
+        context.can_web_complete |=
+            !context.symbol_rename_active && self.alias_completion_available();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {

@@ -108,6 +108,13 @@ impl Foundation {
     }
 
     pub(crate) fn completion_can_resolve(&self, id: DocumentId, list: &List, item: u32) -> bool {
+        if list
+            .payload
+            .get(item as usize)
+            .is_some_and(|item| item.raw.is_null())
+        {
+            return false;
+        }
         self.completion_target(id, list.origin_at(item))
             .is_some_and(|target| target.completion().is_some_and(|options| options.resolve))
     }

@@ -384,7 +384,7 @@ pub fn start(
                         return false;
                     }
                     if frameworks_scene.is_some() && view.trust_dialog_visible() {
-                        if frameworks_scene.is_some_and(|kind| kind.requires_watcher_trust()) {
+                        if frameworks_scene.is_some_and(|kind| kind.requires_watcher_trust() || kind.alias_scene()) {
                             view.answer_folder_trust(true, cx);
                             return false;
                         }
@@ -3518,7 +3518,7 @@ mod tests {
             ("fw-svelte-highlight", "svelte-sample"),
             ("fw-vue-status-not-installed", "vue-sample"),
             ("fw-vue-status-untrusted", "vue-sample"),
-            ("fw-settings-frameworks", "vue-sample"),
+            ("fw-settings-frameworks", "alias-sample"),
             ("fw-vue-completion", "vue-sample"),
             ("fw-vue-diagnostics", "vue-sample"),
             ("fw-vue-hover", "vue-sample"),
@@ -3536,23 +3536,37 @@ mod tests {
             ("fw-watchers-settings-validation", "watchers-sample"),
             ("fw-watchers-error-status", "watchers-sample"),
             ("fw-watchers-paused", "watchers-sample"),
+            ("fw-alias-import-completion", "alias-sample"),
+            ("fw-settings-frameworks-manual-alias", "alias-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             let kind = frameworks_kind(scene).unwrap();
             // The capture driver also copies watcher fixtures outside the source
             // checkout. Trusting the checkout fixture prompts for repository trust.
-            let copy = kind
-                .requires_watcher_trust()
+            let copy = (kind.requires_watcher_trust() || kind.alias_scene())
                 .then(|| tempfile::tempdir().unwrap());
             let root = if let Some(copy) = &copy {
-                for relative in [
-                    ".tempest/watchers.json",
-                    "styles/app.scss",
-                    "styles/_tokens.scss",
-                    "tools/echo-tool.sh",
-                    "README.md",
-                ] {
+                let files: &[&str] = if kind.alias_scene() {
+                    &[
+                        "vite.config.ts",
+                        "tsconfig.json",
+                        "src/main.ts",
+                        "src/components/Button.ts",
+                        "src/assets/logo.ts",
+                        "src/lib/format.ts",
+                        "config/custom.vite.config.ts",
+                    ]
+                } else {
+                    &[
+                        ".tempest/watchers.json",
+                        "styles/app.scss",
+                        "styles/_tokens.scss",
+                        "tools/echo-tool.sh",
+                        "README.md",
+                    ]
+                };
+                for relative in files {
                     let destination = copy.path().join(relative);
                     std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
                     std::fs::copy(root.join(relative), destination).unwrap();
@@ -3571,7 +3585,7 @@ mod tests {
                 window.activate_window();
                 owner.update(cx, |view, cx| {
                     view.prepare_frameworks_scene_driver();
-                    if kind.requires_watcher_trust() {
+                    if kind.requires_watcher_trust() || kind.alias_scene() {
                         view.begin_folder_trust(trust_directory.path().to_owned(), cx);
                     }
                     assert!(!view.frameworks_scene_ready(kind));
@@ -3587,7 +3601,9 @@ mod tests {
                 });
                 if visual.update(|window, cx| {
                     owner.update(cx, |view, cx| {
-                        if kind.requires_watcher_trust() && view.trust_dialog_visible() {
+                        if (kind.requires_watcher_trust() || kind.alias_scene())
+                            && view.trust_dialog_visible()
+                        {
                             view.answer_folder_trust(true, cx);
                             return false;
                         }

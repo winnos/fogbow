@@ -7227,6 +7227,7 @@ name = "tempest-resolve"
 version = "0.1.0"
 dependencies = [
  "globset",
+ "serde_json",
  "tempest-project",
  "tempest-syntax",
  "tempfile",

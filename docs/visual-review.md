@@ -2017,3 +2017,7 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-watchers-error-status` | Squall Light | The status popover shows a failed and a disabled rule with their actions. | pending-manager |
 | `fw-watchers-paused` | Squall Dark | The status bar reads File Watchers · paused in Power Save Mode. | pending-manager |
 | `fw-watchers-paused` | Squall Light | The status bar reads File Watchers · paused in Power Save Mode. | pending-manager |
+| `fw-alias-import-completion` | Squall Dark | Import completion shows `@/components/` for `@/comp`. | pending-manager |
+| `fw-alias-import-completion` | Squall Light | Import completion shows `@/components/` for `@/comp`. | pending-manager |
+| `fw-settings-frameworks-manual-alias` | Squall Dark | The Manual path field shows marked text. | pending-manager |
+| `fw-settings-frameworks-manual-alias` | Squall Light | The Manual path field shows marked text. | pending-manager |

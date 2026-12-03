@@ -1020,3 +1020,9 @@ Open **Frameworks Settings…** from the command palette or choose **Frameworks*
 Open **File Watchers…** from the command palette or choose
 **Tools → File Watchers** in Settings. A trusted project can edit and apply
 its watcher rules from this page. [File Watchers settings](file-watchers.md#settings-page)
+
+### Import aliases
+
+In **Frameworks → Import aliases**, choose Automatic discovery or select one
+project-relative bundler config in Manual mode. The selection is stored in
+`.tempest/resolve.json`. [Import alias resolution](alias-resolution.md)

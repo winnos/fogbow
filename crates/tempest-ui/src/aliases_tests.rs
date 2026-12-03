@@ -1,0 +1,410 @@
+use std::{fs, path::Path, sync::Arc};
+
+use gpui::TestAppContext;
+use tempest_project::{ChangeKind, ProjectChange, TrustStore};
+use tempest_text::{Buffer, SelectionSet};
+
+use crate::{
+    aliases::completion_rows,
+    framework_lsp::framework_lsp_tests::{Workbench as ServerWorkbench, wait},
+    refactor_test_support::Workbench,
+    state::{settings_dialog::Page, trust::FolderTrust},
+    vue_bridge::vue_bridge_tests::{select, traffic},
+};
+
+const MAIN: &str = "src/main.ts";
+const BUTTON: &str = "src/components/Button.ts";
+const MANUAL: &str = "config/custom.vite.config.ts";
+
+fn copy_fixture(root: &Path) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/alias-sample");
+    for file in [
+        MAIN,
+        BUTTON,
+        MANUAL,
+        "src/assets/logo.ts",
+        "src/lib/format.ts",
+        "tsconfig.json",
+        "vite.config.ts",
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(source.join(file), path).unwrap();
+    }
+}
+
+struct Project {
+    _temp: tempfile::TempDir,
+    work: Workbench,
+}
+
+impl Project {
+    fn new(cx: &mut TestAppContext, trusted: bool, link: bool) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        copy_fixture(&root);
+        let project = if link {
+            let link = temp.path().join("linked-project");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            link
+        } else {
+            root
+        };
+        let mut work = Workbench::new(&project, cx);
+        work.update(|view, _, cx| {
+            view.prepare_frameworks_scene_driver();
+            let mut trust = FolderTrust::load(project.clone(), temp.path().join("trust"));
+            if trusted {
+                let (persisted, result) = trust.persist();
+                result.unwrap();
+                trust = persisted;
+            } else {
+                trust.dont_trust();
+            }
+            view.folder_trust = Some(trust);
+            cx.notify();
+        });
+        work.open(&project.join(MAIN).canonicalize().unwrap());
+        work.until("no syntax for alias fixture", |work| {
+            work.read(|view, _| view.active_syntax_ready())
+        });
+        work.update(|_, window, _| window.activate_window());
+        work.settle();
+        work.visual
+            .update(|window, _| assert!(window.is_window_active()));
+        Self { _temp: temp, work }
+    }
+
+    fn select(&mut self, marker: &str, offset: usize) {
+        self.work.update(|view, window, cx| {
+            view.focus_editor(window, cx);
+            let doc = view.documents.active().unwrap();
+            let text = doc.buffer.as_ref().unwrap().to_string();
+            view.select_at(text.find(marker).unwrap() + offset, false, false, cx);
+        });
+    }
+
+    fn settings(&mut self) {
+        self.work.update(|view, window, cx| {
+            window.activate_window();
+            view.open_settings_dialog(Page::Frameworks, window, cx);
+            view.alias_settings_scroll.scroll_to_bottom();
+        });
+        self.work
+            .visual
+            .update(|window, cx| window.simulate_next_frame(cx));
+        self.work.settle();
+        self.work.click("alias-manual");
+        self.work
+            .visual
+            .update(|window, cx| window.simulate_next_frame(cx));
+        assert!(
+            self.work
+                .read(|view, _| view.settings_dialog.as_ref().unwrap().alias_manual)
+        );
+    }
+
+    fn until_completion(&mut self, check: impl Fn(&crate::state::completion::List) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            self.work
+                .visual
+                .update(|window, cx| window.simulate_next_frame(cx));
+            self.work.settle();
+            if self.work.read(|view, _| {
+                view.documents
+                    .active()
+                    .unwrap()
+                    .completion
+                    .showing
+                    .as_ref()
+                    .is_some_and(&check)
+            }) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "alias completion did not reach the workbench"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+#[gpui::test]
+fn definition_on_an_alias_specifier_opens_the_file(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.select("@/components/Button", 5);
+    project
+        .work
+        .update(|view, _, cx| assert!(view.go_to_definition(cx)));
+    project.work.until("did not open alias target", |work| {
+        work.read(|view, _| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.path.ends_with(BUTTON))
+        })
+    });
+}
+
+fn definition_server(cx: &mut TestAppContext, import: &str, return_empty: bool) -> ServerWorkbench {
+    let work = ServerWorkbench::new(cx, true, &["typescript-language-server"]);
+    let root = &work.fixture.root;
+    copy_fixture(root);
+    fs::write(root.join(MAIN), import).unwrap();
+    fs::write(root.join("src/server-target.ts"), "export {};").unwrap();
+    if return_empty {
+        fs::write(root.join("no-framework-definitions"), "").unwrap();
+    }
+    let id = work.open(MAIN, cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.active_syntax_ready()
+                && view.lsp_status.connection.is_some()
+                && view.lsp_attached.contains_key(&id)
+        })
+    });
+    work
+}
+
+#[gpui::test]
+fn definition_on_a_relative_specifier_is_untouched(cx: &mut TestAppContext) {
+    let work = definition_server(cx, "import { Button } from './components/Button';", false);
+    select(&work, "./comp", cx);
+    work.owner
+        .update(cx, |view, cx| assert!(view.go_to_definition(cx)));
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.path.ends_with("src/server-target.ts"))
+        })
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn an_imported_identifier_falls_back_to_the_resolved_file_export(cx: &mut TestAppContext) {
+    let work = definition_server(
+        cx,
+        "import { Button as LocalButton } from '@/components/Button';\nLocalButton('test');\n",
+        true,
+    );
+    select(&work, "\nLocal", cx);
+    work.owner
+        .update(cx, |view, cx| assert!(view.go_to_definition(cx)));
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.documents.active().is_some_and(|doc| {
+                doc.path.ends_with(BUTTON)
+                    && doc.selections.selections[0].head == "export function ".len()
+            })
+        })
+    });
+    assert!(
+        traffic(&work, "typescript-language-server")
+            .iter()
+            .any(|message| message["method"] == "textDocument/definition")
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn a_default_export_reports_not_found(cx: &mut TestAppContext) {
+    let work = definition_server(
+        cx,
+        "import Button from '@/components/Button';\nButton('test');",
+        true,
+    );
+    select(&work, "\nBut", cx);
+    work.owner
+        .update(cx, |view, cx| assert!(view.go_to_definition(cx)));
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| !view.definition_pending())
+    });
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.documents.active().unwrap().path.ends_with(MAIN))
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn completion_offers_alias_keys_then_directory_entries(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    for (typed, expected) in [("@", "@/"), ("@/comp", "@/components/")] {
+        project.select("@/components/Button", typed.len());
+        project
+            .work
+            .update(|view, _, cx| assert!(view.trigger_completion(cx)));
+        project.until_completion(|list| {
+            list.payload.iter().any(|row| row.label == expected) && !list.view.is_empty()
+        });
+    }
+}
+
+#[gpui::test]
+fn alias_rows_are_deduplicated_against_server_rows(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.select("@/components/Button", "@/comp".len());
+    project
+        .work
+        .update(|view, _, cx| assert!(view.trigger_completion(cx)));
+    project.until_completion(|list| !list.payload.is_empty());
+    project.work.read(|view, _| {
+        let list = view
+            .documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .unwrap();
+        let rows = completion_rows(
+            vec!["@/components/".into(), "@/assets/".into()],
+            0..0,
+            list.request_version,
+            Some(list),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].payload.label, "@/assets/");
+    });
+}
+
+#[gpui::test]
+fn a_config_change_drops_the_table(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    let alias = project.work.read(|view, _| view.alias_project().unwrap());
+    let before = alias.table(&alias.root).unwrap();
+    assert!(Arc::ptr_eq(&before, &alias.table(&alias.root).unwrap()));
+    project.work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |_, cx| {
+            cx.emit(crate::tree::ProjectFilesChanged(Arc::from([
+                ProjectChange {
+                    path: "vite.config.ts".into(),
+                    kind: ChangeKind::Changed,
+                },
+            ])));
+        })
+    });
+    project.work.settle();
+    assert!(!Arc::ptr_eq(&before, &alias.table(&alias.root).unwrap()));
+}
+
+#[gpui::test]
+fn power_save_rebuilds_only_on_an_explicit_request(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.select("@/components/Button", "@/comp".len());
+    project.work.update(|view, _, cx| {
+        view.set_power_save(true, cx);
+        let doc = view.documents.active().unwrap();
+        assert!(view.capture_alias_completion(doc, false).is_none());
+        assert!(view.capture_alias_completion(doc, true).is_some());
+        assert!(view.trigger_completion(cx));
+    });
+    project.until_completion(|list| list.payload.iter().any(|row| row.label == "@/components/"));
+}
+
+#[gpui::test]
+fn an_untrusted_folder_gets_no_alias_rows(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, false, false);
+    project.select("@/components/Button", "@/comp".len());
+    project
+        .work
+        .update(|view, _, cx| assert!(!view.trigger_completion(cx)));
+}
+
+#[gpui::test]
+fn paths_are_relative_under_a_symlinked_root(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, true);
+    project.settings();
+    project.work.update(|view, window, cx| {
+        let input = &mut view.settings_dialog.as_mut().unwrap().alias_path;
+        input.buffer = Buffer::new(MANUAL);
+        input.selections = SelectionSet::caret(MANUAL.len());
+        view.apply_alias_settings(window, cx);
+        assert_eq!(
+            view.settings_dialog
+                .as_ref()
+                .unwrap()
+                .alias_status
+                .as_deref(),
+            Some("Using config/custom.vite.config.ts")
+        );
+    });
+    let alias = project.work.read(|view, _| view.alias_project().unwrap());
+    assert_eq!(
+        tempest_resolve::manual_config(&alias.root, &TrustStore::load(&alias.trust_directory))
+            .unwrap()
+            .relative
+            .as_deref(),
+        Some(Path::new(MANUAL))
+    );
+}
+
+#[gpui::test]
+fn manual_path_field_telex_enter_escape_tab(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.settings();
+    for (key, expected) in [("enter", "đ"), ("tab", "đđ"), ("escape", "đđ")] {
+        project.work.mark("đ");
+        assert!(
+            project
+                .work
+                .read(|view, _| view.text_target().unwrap().composition().is_some())
+        );
+        project.work.keys(key);
+        project.work.read(|view, _| {
+            let input = view.text_target().unwrap();
+            assert!(input.composition().is_none());
+            assert_eq!(input.buffer.serialize(), expected);
+        });
+    }
+    assert!(!project.work.root.join(".tempest/resolve.json").exists());
+}
+
+#[gpui::test]
+fn space_in_a_text_field_types_a_space(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.settings();
+    project.work.keys("space");
+    assert_eq!(
+        project
+            .work
+            .read(|view, _| view.text_target().unwrap().buffer.serialize()),
+        " "
+    );
+}
+
+#[gpui::test]
+fn up_and_down_keep_alias_composition(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.settings();
+    project.work.mark("đ");
+    project.work.keys("up down");
+    assert!(
+        project
+            .work
+            .read(|view, _| view.text_target().unwrap().composition().is_some())
+    );
+}
+
+#[gpui::test]
+fn applying_a_bad_path_shows_the_error_and_writes_nothing(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.settings();
+    project.work.update(|view, _, _| {
+        let input = &mut view.settings_dialog.as_mut().unwrap().alias_path;
+        input.buffer = Buffer::new("config/missing.ts");
+    });
+    project.work.keys("enter");
+    assert!(project.work.read(|view, _| {
+        view.settings_dialog
+            .as_ref()
+            .unwrap()
+            .alias_error
+            .as_ref()
+            .is_some_and(|error| error.contains("config/missing.ts"))
+    }));
+    assert!(!project.work.root.join(".tempest/resolve.json").exists());
+}

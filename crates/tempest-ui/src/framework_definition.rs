@@ -35,6 +35,16 @@ impl Foundation {
     }
 
     pub(crate) fn start_framework_definition(&mut self, cx: &mut Context<Self>) -> bool {
+        self.start_alias_definition(cx) || self.start_language_framework_definition(cx)
+    }
+
+    pub(crate) fn continue_framework_definition(&mut self, cx: &mut Context<Self>) {
+        if !self.start_language_framework_definition(cx) && !self.start_web_definition(cx) {
+            self.go_to_server_definition(cx);
+        }
+    }
+
+    fn start_language_framework_definition(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.documents.active() else {
             return false;
         };

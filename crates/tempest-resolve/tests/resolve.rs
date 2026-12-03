@@ -74,3 +74,10 @@ fn assert_not_found(result: Result<Resolution, ResolveError>) {
         "{result:?}"
     );
 }
+
+#[path = "resolve/enumerate.rs"]
+mod enumerate;
+#[path = "resolve/manual.rs"]
+mod manual;
+#[path = "resolve/table.rs"]
+mod table;

@@ -136,6 +136,9 @@ impl Foundation {
         if page == Page::FileWatchers {
             self.load_watcher_settings();
         }
+        if page == Page::Frameworks {
+            self.load_alias_settings();
+        }
         self.focus_region(FocusRegion::Query, window, cx);
         if self.text_target().is_some() {
             self.reset_caret(cx);
@@ -178,6 +181,7 @@ impl Foundation {
         }
         let input = self.text_target();
         let marked = input.is_some_and(|input| input.composition().is_some());
+        let aliases = self.settings_dialog.as_ref().unwrap().page == Page::Frameworks;
         match key.key.as_str() {
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
@@ -192,6 +196,13 @@ impl Foundation {
             "tab" if watchers => {
                 self.tab_watcher_settings(key.modifiers.shift, window, cx);
                 return true;
+            }
+            "enter" if aliases && input.is_some() => {
+                self.apply_alias_settings(window, cx);
+                return true;
+            }
+            "up" | "down" if aliases && input.is_some() => {
+                return self.line_input_key(event, cx);
             }
             "enter" if input.is_some() => {
                 self.apply_settings_memory(window, cx);
@@ -357,6 +368,9 @@ impl Foundation {
                                         .overflow_y_scroll()
                                         .when(dialog.page == Page::WebLanguages, |content| {
                                             content.track_scroll(&self.web_lsp.settings_scroll)
+                                        })
+                                        .when(dialog.page == Page::Frameworks, |content| {
+                                            content.track_scroll(&self.alias_settings_scroll)
                                         })
                                         .child(page),
                                 ),
@@ -877,6 +891,9 @@ fn settings_group(
                         this.settings_dialog.as_mut().unwrap().page = page;
                         if page == Page::FileWatchers {
                             this.load_watcher_settings();
+                        }
+                        if page == Page::Frameworks {
+                            this.load_alias_settings();
                         }
                         this.input.line_bounds = None;
                         this.reset_caret(cx);

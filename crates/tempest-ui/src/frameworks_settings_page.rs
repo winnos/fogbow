@@ -105,8 +105,8 @@ impl Foundation {
         )
     }
 
-    fn alias_settings_section(&self, _a: &ThemeAdapter, _cx: &Context<Self>) -> Option<AnyElement> {
-        None
+    fn alias_settings_section(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {
+        Some(self.import_alias_settings(a, cx))
     }
 
     fn npm_settings_section(&self, _a: &ThemeAdapter, _cx: &Context<Self>) -> Option<AnyElement> {

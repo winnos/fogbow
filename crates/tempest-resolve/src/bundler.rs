@@ -33,40 +33,18 @@ pub(crate) fn resolve(
     specifier: &str,
     unsupported: &mut Vec<Unsupported>,
 ) -> Result<Option<Resolution>, ResolveError> {
-    let mut parser = Parser::new();
-    for (names, webpack) in [(VITE, false), (WEBPACK, true)] {
-        let paths = directory
-            .ancestors()
-            .take_while(|dir| dir.starts_with(root))
-            .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
-        for path in paths {
-            let Some(config) = config_file(root, &path)? else {
-                continue;
-            };
-            let source = read_config(&config)?;
-            let language = language_for_path(&path)
-                .ok_or_else(|| invalid_config(&config, "No grammar for bundler configuration"))?;
-            parser
-                .set_language(&language.grammar)
-                .map_err(|error| invalid_config(&config, error))?;
-            let tree = parser
-                .parse(&source, None)
-                .ok_or_else(|| invalid_config(&config, "Could not parse bundler configuration"))?;
-            let syntax = ConfigSyntax {
-                source: &source,
-                config: &config,
-                directory: config.parent().unwrap_or(root),
-                root: tree.root_node(),
-            };
-            if let Some(path) = syntax
-                .candidate(specifier, webpack, unsupported)
-                .and_then(|candidate| probe(&candidate))
-            {
-                return Ok(Some(Resolution {
-                    path,
-                    via: Via::BundlerAlias { config },
-                }));
-            }
+    let (paths, _) = config_candidates(root, directory)?;
+    for (path, webpack) in paths {
+        let Some(config) = config_file(root, &path)? else {
+            continue;
+        };
+        if let Some(path) =
+            read_aliases(root, &path, &config, webpack, unsupported)?.resolve(specifier)
+        {
+            return Ok(Some(Resolution {
+                path,
+                via: Via::BundlerAlias { config },
+            }));
         }
     }
     Ok(None)
@@ -91,12 +69,11 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
         &self.source[node.byte_range()]
     }
 
-    fn candidate(
+    fn aliases(
         &self,
-        specifier: &str,
         webpack: bool,
         unsupported: &mut Vec<Unsupported>,
-    ) -> Option<PathBuf> {
+    ) -> Option<Vec<StaticAlias>> {
         let exported = nodes(self.root)
             .filter_map(|statement| self.exported(statement))
             .last()?;
@@ -134,8 +111,7 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
                 .extend(nodes(aliases).filter_map(|entry| Some((self.key(entry)?, entry))));
         }
         let mut ambiguous = false;
-        let mut matched = false;
-        let mut candidate = None;
+        let mut rules = Vec::new();
         for mut entry in nodes(aliases) {
             ambiguous |= is_spread(entry)
                 || !object_aliases && entry.kind() == "object" && nodes(entry).any(is_spread);
@@ -158,20 +134,16 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
             if key.is_none() || target.is_none() {
                 self.unsupported(unsupported, entry, key.clone());
             }
-            if !matched
-                && let Some(suffix) = key
-                    .as_deref()
-                    .and_then(|key| alias_suffix(key, specifier, webpack, only_module))
-            {
-                matched = true;
-                candidate = target.map(|target| {
-                    let mut path = target.into_os_string();
-                    path.push(suffix);
-                    PathBuf::from(path)
-                });
+            if let Some(mut key) = key {
+                let exact = only_module == Some(true)
+                    || (only_module.is_none() && webpack && key.ends_with('$'));
+                if only_module.is_none() && exact {
+                    key.pop();
+                }
+                rules.push(StaticAlias { key, target, exact });
             }
         }
-        if ambiguous { None } else { candidate }
+        (!ambiguous).then_some(rules)
     }
 
     fn report_spreads(&self, object: Node<'tree>, unsupported: &mut Vec<Unsupported>) -> bool {
@@ -521,25 +493,6 @@ fn arguments(node: Node<'_>) -> Option<Vec<Node<'_>>> {
         .then(|| nodes(args).map(expression).collect())
 }
 
-fn alias_suffix<'a>(
-    key: &str,
-    specifier: &'a str,
-    webpack: bool,
-    only_module: Option<bool>,
-) -> Option<&'a str> {
-    match only_module {
-        Some(true) => return (specifier == key).then_some(""),
-        None if webpack => {
-            if let Some(key) = key.strip_suffix('$') {
-                return (specifier == key).then_some("");
-            }
-        }
-        _ => {}
-    }
-    let suffix = specifier.strip_prefix(key)?;
-    (suffix.is_empty() || key.ends_with('/') || suffix.starts_with('/')).then_some(suffix)
-}
-
 fn normalize(path: &Path, preserve_trailing_separator: bool) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -598,4 +551,82 @@ fn decode_escape(escape: &str, decoded: &mut Vec<u16>) -> Option<()> {
     };
     decoded.extend_from_slice(character.encode_utf16(&mut [0; 2]));
     Some(())
+}
+
+pub(crate) struct StaticAlias {
+    pub key: String,
+    pub target: Option<PathBuf>,
+    pub exact: bool,
+}
+
+pub(crate) struct BundlerAliases {
+    pub config: PathBuf,
+    pub rules: Vec<StaticAlias>,
+}
+
+impl BundlerAliases {
+    pub(crate) fn resolve(&self, specifier: &str) -> Option<PathBuf> {
+        let (rule, suffix) = self.rules.iter().find_map(|rule| {
+            let suffix = specifier.strip_prefix(&rule.key)?;
+            (suffix.is_empty()
+                || !rule.exact && (rule.key.ends_with('/') || suffix.starts_with('/')))
+            .then_some((rule, suffix))
+        })?;
+        let mut candidate = rule.target.as_ref()?.as_os_str().to_owned();
+        candidate.push(suffix);
+        probe(Path::new(&candidate))
+    }
+}
+
+pub(crate) fn config_candidates(
+    root: &Path,
+    directory: &Path,
+) -> Result<(Vec<(PathBuf, bool)>, Option<PathBuf>), ResolveError> {
+    let manual = crate::manual::read(root)?;
+    if let Some(path) = manual.relative {
+        let webpack = path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains("webpack"));
+        return Ok((vec![(root.join(path), webpack)], manual.input));
+    }
+    let mut paths = Vec::new();
+    for (names, webpack) in [(VITE, false), (WEBPACK, true)] {
+        paths.extend(
+            directory
+                .ancestors()
+                .take_while(|dir| dir.starts_with(root))
+                .flat_map(|dir| names.iter().map(move |name| (dir.join(name), webpack))),
+        );
+    }
+    Ok((paths, manual.input))
+}
+
+pub(crate) fn read_aliases(
+    root: &Path,
+    path: &Path,
+    config: &Path,
+    webpack: bool,
+    unsupported: &mut Vec<Unsupported>,
+) -> Result<BundlerAliases, ResolveError> {
+    let source = read_config(config)?;
+    let language = language_for_path(path)
+        .filter(|language| matches!(language.id, "javascript" | "typescript" | "tsx"))
+        .unwrap_or_else(|| language_for_path("config.ts").expect("TypeScript grammar"));
+    let mut parser = Parser::new();
+    parser
+        .set_language(&language.grammar)
+        .map_err(|error| invalid_config(config, error))?;
+    let tree = parser
+        .parse(&source, None)
+        .ok_or_else(|| invalid_config(config, "Could not parse bundler configuration"))?;
+    let syntax = ConfigSyntax {
+        source: &source,
+        config,
+        directory: config.parent().unwrap_or(root),
+        root: tree.root_node(),
+    };
+    Ok(BundlerAliases {
+        config: config.to_owned(),
+        rules: syntax.aliases(webpack, unsupported).unwrap_or_default(),
+    })
 }

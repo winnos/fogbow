@@ -21,6 +21,7 @@ pub struct SfcWorkload {
     pub script_position: usize,
     pub template_position: usize,
     pub structure_ms: f64,
+    aliases: AliasReadings,
 }
 
 impl Foundation {
@@ -36,6 +37,7 @@ impl Foundation {
         let path = self
             .web_document_path(FILE)
             .ok_or("missing frameworks perf root")?;
+        let aliases = measure_aliases(path.parent().unwrap()).map_err(|error| error.to_string())?;
         let mut source = format!("{TEMPLATE}{SCRIPT}");
         let fixed_lines =
             TEMPLATE.lines().count() + SCRIPT.lines().count() + SUFFIX.lines().count();
@@ -66,6 +68,7 @@ impl Foundation {
             script_position: TEMPLATE.len() + SCRIPT.len() - 1,
             template_position: TEMPLATE.find("Sample").unwrap(),
             structure_ms,
+            aliases,
         })
     }
 
@@ -104,8 +107,45 @@ pub fn finish_sfc_perf(
             "structure_ms": workload.structure_ms,
             "watchers_save_ms": watchers_save_ms,
             "watchers_frames": watchers_frames,
+            "alias_table_ms": workload.aliases.table,
+            "alias_enumerate_ms": workload.aliases.enumerate,
         })
     );
+}
+
+struct AliasReadings {
+    table: f64,
+    enumerate: f64,
+}
+
+fn measure_aliases(project: &std::path::Path) -> Result<AliasReadings, Box<dyn std::error::Error>> {
+    use std::fs;
+    use tempest_project::TrustStore;
+    use tempest_resolve::{enumerate, load_table};
+
+    let root = project.join("alias-workload");
+    let source = root.join("src");
+    fs::create_dir_all(&source)?;
+    for index in 0..5_000 {
+        fs::write(source.join(format!("source{index:04}.ts")), "export {};\n")?;
+    }
+    fs::write(
+        root.join("vite.config.ts"),
+        "export default {resolve:{alias:{'@':'./src'}}};",
+    )?;
+    let mut trust = TrustStore::load(root.join("trust"));
+    trust.trust(&root)?;
+    let started = Instant::now();
+    let table = load_table(&root, &source, &trust)?;
+    let build_ms = started.elapsed().as_secs_f64() * 1_000.;
+    let started = Instant::now();
+    let rows = enumerate(&table, &source, "@/source49");
+    let enumerate = started.elapsed().as_secs_f64() * 1_000.;
+    assert_eq!(rows.len(), 100);
+    Ok(AliasReadings {
+        table: build_ms,
+        enumerate,
+    })
 }
 
 const WATCHER_FILE: &str = "Watcher.scss";

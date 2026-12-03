@@ -4227,6 +4227,26 @@ pub const SCENES: &[Scene] = &[
             Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersPaused),
         ],
     },
+    Scene {
+        name: "fw-alias-import-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AliasImportCompletion),
+        ],
+    },
+    Scene {
+        name: "fw-settings-frameworks-manual-alias",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SettingsManualAlias),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

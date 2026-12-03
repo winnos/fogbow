@@ -908,6 +908,7 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'sfc_vue_keystroke_p95', 'sfc_vue_keystroke_template_p95',
     'vue_structure_build_ms',
     'watchers_save_to_start_ms', 'watchers_console_stream_frame_p95',
+    'alias_table_build_ms', 'alias_completion_enumerate_ms',
 ))
 
 
@@ -940,6 +941,14 @@ def frameworks_readings(record):
     if not search_timing(watchers_save_ms):
         raise RuntimeError('watchers_save_to_start_ms requires a timed watcher launch')
     readings['watchers_save_to_start_ms'] = watchers_save_ms
+    for name, field in (
+        ('alias_table_build_ms', 'alias_table_ms'),
+        ('alias_completion_enumerate_ms', 'alias_enumerate_ms'),
+    ):
+        value = workload.get(field)
+        if not search_timing(value):
+            raise RuntimeError(f'{name} requires a timed alias workload')
+        readings[name] = value
     return readings
 
 

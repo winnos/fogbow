@@ -1559,3 +1559,49 @@ mod pending_tests {
         }
     }
 }
+
+impl List {
+    pub(crate) fn with_alias_rows(
+        original: Option<Self>,
+        id: u64,
+        request: &Requesting,
+        rows: Vec<super::lsp::ItemAnswer>,
+    ) -> Option<Self> {
+        if rows.is_empty() {
+            return original;
+        }
+        if let Some(mut list) = original {
+            let mut payload = list.payload.to_vec();
+            let mut ranges = list.ranges.to_vec();
+            if Arc::get_mut(&mut list.prepared).is_none() {
+                list.prepared = Arc::new(
+                    payload
+                        .iter()
+                        .map(|item| PreparedCandidate::new(&item.filter_text))
+                        .collect(),
+                );
+            }
+            let prepared = Arc::get_mut(&mut list.prepared).unwrap();
+            for row in rows {
+                prepared.push(PreparedCandidate::new(&row.payload.filter_text));
+                payload.push(row.payload);
+                ranges.push(row.ranges);
+            }
+            list.payload = payload.into();
+            list.ranges = ranges.into();
+            list.incomplete = true;
+            Some(list)
+        } else {
+            Some(Self::prepare(
+                id,
+                request,
+                CompletionAnswer {
+                    version: request.ticket.version,
+                    items: rows,
+                    incomplete: true,
+                    truncated: false,
+                },
+            ))
+        }
+    }
+}

@@ -1854,3 +1854,5 @@ The workload generates a 20,000-line Vue component in a temporary project. A rec
 | `vue_structure_build_ms` | Time to build the Structure outline for the generated 20,000-line Vue component. |
 | `watchers_save_to_start_ms` | Time from saving a generated SCSS input to receiving the watcher tool's Started event. |
 | `watchers_console_stream_frame_p95` | Nearest-rank p95 of 300 submitted Run console frames while streaming watcher output. |
+| `alias_table_build_ms` | Cold discovery and static parsing of the generated Vite config. |
+| `alias_completion_enumerate_ms` | Filter the entries of a generated 5,000-file alias target by a typed prefix. |

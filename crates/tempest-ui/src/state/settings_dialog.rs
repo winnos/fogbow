@@ -43,6 +43,11 @@ pub struct SettingsDialog {
     frameworks_expanded: bool,
     tools_expanded: bool,
     pub(crate) watchers: Option<super::settings_watchers::WatcherSettings>,
+    pub(crate) alias_manual: bool,
+    pub(crate) alias_path: LineInput,
+    pub(crate) alias_status: Option<String>,
+    pub(crate) alias_error: Option<String>,
+    pub(crate) alias_scroll: Cell<f32>,
 }
 
 impl SettingsDialog {
@@ -75,6 +80,11 @@ impl SettingsDialog {
             frameworks_expanded: true,
             tools_expanded: true,
             watchers: None,
+            alias_manual: false,
+            alias_path: LineInput::default(),
+            alias_status: None,
+            alias_error: None,
+            alias_scroll: Cell::default(),
         }
     }
 

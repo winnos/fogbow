@@ -24,6 +24,8 @@ pub enum FrameworksScene {
     WatchersSettingsValidation,
     WatchersErrorStatus,
     WatchersPaused,
+    AliasImportCompletion,
+    SettingsManualAlias,
 }
 
 impl FrameworksScene {
@@ -31,9 +33,7 @@ impl FrameworksScene {
         match self {
             Self::VueSfcHighlight => "src/App.vue",
             Self::SvelteHighlight => "src/lib/Counter.svelte",
-            Self::VueStatusNotInstalled | Self::VueStatusUntrusted | Self::SettingsFrameworks => {
-                "src/App.vue"
-            }
+            Self::VueStatusNotInstalled | Self::VueStatusUntrusted => "src/App.vue",
             Self::VueCompletion | Self::VueDiagnostics | Self::VueHover => "src/App.vue",
             Self::AngularTemplateCompletion => "src/app/hero.component.html",
             Self::AngularInlineTemplateDiagnostics => "src/app/app.component.ts",
@@ -49,6 +49,9 @@ impl FrameworksScene {
             | Self::WatchersSettingsTelex
             | Self::WatchersSettingsValidation => "styles/app.scss",
             Self::WatchersErrorStatus | Self::WatchersPaused => "styles/app.scss",
+            Self::SettingsFrameworks | Self::AliasImportCompletion | Self::SettingsManualAlias => {
+                "src/main.ts"
+            }
         }
     }
 
@@ -68,5 +71,12 @@ impl FrameworksScene {
 
     pub fn requires_watcher_trust(self) -> bool {
         self.watcher_settings() || self.watcher_status()
+    }
+
+    pub fn alias_scene(self) -> bool {
+        matches!(
+            self,
+            Self::SettingsFrameworks | Self::AliasImportCompletion | Self::SettingsManualAlias
+        )
     }
 }

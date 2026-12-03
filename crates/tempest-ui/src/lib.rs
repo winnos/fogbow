@@ -602,3 +602,7 @@ mod settings_watchers_tests;
 mod file_watchers_status;
 #[cfg(test)]
 mod file_watchers_status_tests;
+
+mod aliases;
+#[cfg(test)]
+mod aliases_tests;

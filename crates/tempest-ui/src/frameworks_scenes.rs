@@ -46,6 +46,10 @@ impl Foundation {
             self.focus_editor(window, cx);
             self.hold_scene_caret(cx);
         } else if self.web_document_ready(scene.file()) {
+            if scene.alias_scene() {
+                self.arrange_alias_scene(scene, window, cx);
+                return;
+            }
             self.arrange_framework_server_scene(scene, window, cx);
             self.arrange_vue_feature_scene(scene, window, cx);
             self.arrange_angular_scene(scene, window, cx);
@@ -86,10 +90,11 @@ impl Foundation {
                 FrameworksScene::AngularTemplateCompletion
                     | FrameworksScene::AngularInlineTemplateDiagnostics
                     | FrameworksScene::AngularRunConfigs
-            ) || self
-                .documents
-                .active()
-                .is_some_and(|doc| doc.syntax.blocks(doc.version).is_some()))
+            ) || scene.alias_scene()
+                || self
+                    .documents
+                    .active()
+                    .is_some_and(|doc| doc.syntax.blocks(doc.version).is_some()))
             && match scene {
                 FrameworksScene::VueStatusNotInstalled | FrameworksScene::VueStatusUntrusted => {
                     self.web_language_server_menu_visible()
@@ -98,6 +103,12 @@ impl Foundation {
                     .settings_dialog
                     .as_ref()
                     .is_some_and(|dialog| dialog.page == Page::Frameworks),
+                FrameworksScene::AliasImportCompletion => {
+                    self.json_completion_ready("@/components/", false)
+                }
+                FrameworksScene::SettingsManualAlias => self
+                    .text_target()
+                    .is_some_and(|input| input.composition().is_some()),
                 FrameworksScene::VueCompletion => self.json_completion_ready("HelloCard", false),
                 FrameworksScene::VueDiagnostics => {
                     self.problems_window_showing()
@@ -691,6 +702,57 @@ impl Foundation {
                 self.sync_problems_window();
             }
             _ => return,
+        }
+        self.hold_scene_caret(cx);
+    }
+}
+
+impl Foundation {
+    fn arrange_alias_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler;
+
+        match scene {
+            FrameworksScene::SettingsFrameworks | FrameworksScene::SettingsManualAlias => {
+                if self.settings_dialog.is_none() {
+                    self.open_settings_dialog(Page::Frameworks, window, cx);
+                }
+                if scene == FrameworksScene::SettingsManualAlias
+                    && self.server_trust() == Some(true)
+                {
+                    self.settings_dialog.as_mut().unwrap().alias_manual = true;
+                    self.alias_settings_scroll.scroll_to_bottom();
+                    self.replace_and_mark_text_in_range(
+                        None,
+                        "config/custom.vite.config.ts",
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            FrameworksScene::AliasImportCompletion => {
+                let Some(doc) = self.documents.active() else {
+                    return;
+                };
+                if doc.completion.showing.is_some() || doc.completion.requesting.is_some() {
+                    return;
+                }
+                let Some(caret) = doc
+                    .buffer
+                    .as_ref()
+                    .and_then(|buffer| buffer.to_string().find("@/comp"))
+                else {
+                    return;
+                };
+                self.select_at(caret + "@/comp".len(), false, false, cx);
+                self.trigger_completion(cx);
+            }
+            _ => {}
         }
         self.hold_scene_caret(cx);
     }
