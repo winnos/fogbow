@@ -16,6 +16,7 @@ pub fn debug_command(
     runner: &Runner,
     file: &Path,
     chains: &[Vec<String>],
+    options: &RunnerOptions,
 ) -> Option<(PathBuf, Vec<OsString>)> {
     let mut args = match runner.kind {
         RunnerKind::Jest => vec!["--runTestsByPath".into()],
@@ -54,7 +55,10 @@ pub fn debug_command(
         ]),
         RunnerKind::Vitest => args.push("--testTimeout=0".into()),
         RunnerKind::Mocha => args.extend(["--timeout".into(), "0".into()]),
-        RunnerKind::Playwright => args.extend(["--workers=1".into(), "--timeout=0".into()]),
+        RunnerKind::Playwright => {
+            args.extend(["--workers=1".into(), "--timeout=0".into()]);
+            args.extend(playwright_options(options));
+        }
         RunnerKind::Karma | RunnerKind::Cypress => return None,
     }
     Some((entry, args))
@@ -346,6 +350,12 @@ fn karma_arguments(reporter: &Path) -> Vec<OsString> {
 
 pub(crate) fn playwright_arguments(reporter: &Path, options: &RunnerOptions) -> Vec<OsString> {
     let mut args = vec!["test".into(), path_option("--reporter=", reporter)];
+    args.extend(playwright_options(options));
+    args
+}
+
+fn playwright_options(options: &RunnerOptions) -> Vec<OsString> {
+    let mut args = Vec::new();
     if options.headed {
         args.push("--headed".into());
     }

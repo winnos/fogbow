@@ -1140,6 +1140,7 @@ impl crate::foundation::Foundation {
         let epoch = state.begin(LastRun {
             package_dir: root,
             scope: Scope::All,
+            options: Default::default(),
         });
         let file_count = state.tree.files.len();
         let test_count = state

@@ -156,6 +156,7 @@ impl Foundation {
                 let epoch = state.begin(LastRun {
                     package_dir: root.to_owned(),
                     scope: Scope::File(path.clone()),
+                    options: Default::default(),
                 });
                 for (name, status) in [
                     ("totals the order", Status::Passed),
@@ -284,6 +285,7 @@ impl Foundation {
             let epoch = state.begin(LastRun {
                 package_dir: root.to_owned(),
                 scope: Scope::File(file.clone()),
+                options: Default::default(),
             });
             for (name, status, ms, failures) in [
                 ("totals the order", Status::Passed, 12, Vec::new()),

@@ -86,6 +86,7 @@ fn status_icons_follow_started_and_finished_events(cx: &mut TestAppContext) {
         let epoch = view.tests.state.begin(LastRun {
             package_dir: fixture.project.clone(),
             scope: Scope::File(file.clone()),
+            options: Default::default(),
         });
         view.update_test_run(
             epoch,
@@ -195,6 +196,7 @@ fn an_event_batch_rebuilds_rows_once(cx: &mut TestAppContext) {
         let epoch = view.tests.state.begin(LastRun {
             package_dir: fixture.project.clone(),
             scope: Scope::File(file.clone()),
+            options: Default::default(),
         });
         for _ in 0..8 {
             view.update_test_run(
@@ -240,6 +242,7 @@ fn the_tree_renders_only_the_visible_range(cx: &mut TestAppContext) {
         state.begin(LastRun {
             package_dir: fixture.project.clone(),
             scope: Scope::File(file),
+            options: Default::default(),
         });
         cx.notify();
     });
@@ -412,6 +415,7 @@ fn rerun_failed_uses_only_the_last_package_and_runner(cx: &mut TestAppContext) {
             let epoch = view.tests.state.begin(LastRun {
                 package_dir: directory.clone(),
                 scope: Scope::File(path.clone()),
+                options: Default::default(),
             });
             view.update_test_run(epoch, Ok(failed_test(path, name)), cx);
             view.stop_tests(cx);
@@ -420,6 +424,7 @@ fn rerun_failed_uses_only_the_last_package_and_runner(cx: &mut TestAppContext) {
         let epoch = view.tests.state.begin(LastRun {
             package_dir: package,
             scope: Scope::File(file.clone()),
+            options: Default::default(),
         });
         assert!(!view.action_context().tests_have_failures);
         view.rerun_tests(true, cx);
@@ -827,6 +832,7 @@ fn the_tests_toolbar_debugs_a_result_from_an_earlier_package(cx: &mut TestAppCon
         let epoch = view.tests.state.begin(LastRun {
             package_dir,
             scope: Scope::File(other_file.clone()),
+            options: Default::default(),
         });
         view.update_test_run(
             epoch,

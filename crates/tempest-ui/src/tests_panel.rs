@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{prelude::*, *};
 use tempest_project::DocumentKey;
-use tempest_test::{Failure, Location, StackLine, Status};
+use tempest_test::{Attachment, Failure, Location, StackLine, Status};
 
 use crate::{
     actions,
@@ -34,6 +34,7 @@ struct OutputCache {
     revision: Option<u64>,
     selection: Option<Key>,
     failures: Vec<Failure>,
+    attachments: Vec<Attachment>,
     expanded_stacks: BTreeSet<usize>,
     console: Option<ConsoleText>,
 }
@@ -171,6 +172,7 @@ impl Foundation {
             self.tests.state.flush_rows();
             self.tests.state.filter(&self.tests_panel.search.text());
         }
+        self.sync_playwright_projects(cx);
     }
 
     pub(crate) fn tests_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
@@ -433,6 +435,7 @@ impl Foundation {
             let root = vec!["results".to_owned()];
             let output = state.output_for(selected.unwrap_or(&root));
             cached.revision = Some(revision);
+            cached.attachments = output.attachments;
             if cached.selection.as_ref() != selected || cached.failures != output.failures {
                 cached.expanded_stacks.clear();
                 cached.selection = selected.cloned();
@@ -448,7 +451,10 @@ impl Foundation {
                 cached.console = Some(ConsoleText::new(output.console));
             }
         }
-        let empty = cached.console.is_none() && cached.failures.is_empty() && state.error.is_none();
+        let empty = cached.console.is_none()
+            && cached.failures.is_empty()
+            && cached.attachments.is_empty()
+            && state.error.is_none();
         div()
             .id("tests-output")
             .debug_selector(|| "tests-output".into())
@@ -538,12 +544,59 @@ impl Foundation {
                             }),
                     )
             }))
+            .children(
+                cached
+                    .attachments
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, attachment)| {
+                        self.test_attachment(index, attachment, a, cx)
+                    }),
+            )
             .children(cached.console.clone().map(|console| {
                 div()
                     .debug_selector(|| "tests-console".into())
                     .font_family(a.code_family())
                     .child(console)
             }))
+    }
+
+    fn test_attachment(
+        &self,
+        index: usize,
+        attachment: &Attachment,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let path = attachment.path.clone();
+        let relative = path
+            .strip_prefix(self.canonical_file_operation_root.as_deref()?)
+            .ok()?;
+        let trace = attachment.name == "trace" && path.extension().is_some_and(|ext| ext == "zip");
+        let media = attachment_media_url(&path);
+        let label = single_line(&relative.to_string_lossy());
+        let label = if trace || media.is_some() {
+            label
+        } else {
+            format!("Reveal {label}")
+        };
+        Some(
+            div()
+                .id(("tests-attachment", index))
+                .debug_selector(move || format!("tests-attachment-{index}"))
+                .text_color(color(a.theme.color.accent_fg))
+                .cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if trace {
+                        view.open_test_trace(&path, window, cx);
+                    } else if let Some(url) = &media {
+                        cx.open_url(url);
+                    } else {
+                        cx.reveal_path(&path);
+                    }
+                })),
+        )
     }
 
     fn test_stack_line(
@@ -701,6 +754,51 @@ impl Foundation {
                 debug,
                 a,
             ))
+            .children(self.playwright_package().map(|package| {
+                let enabled = self.server_trust() == Some(true) && !running;
+                let selected = self
+                    .selected_playwright_project(package)
+                    .unwrap_or("All projects");
+                let projects = header_control(
+                    "tests-project-select",
+                    "",
+                    "icons/chevron-down.svg",
+                    enabled,
+                    a,
+                )
+                .child(single_line(selected))
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
+                        let position = event.position();
+                        view.open_playwright_projects(
+                            Rect {
+                                x: position.x.into(),
+                                y: position.y.into(),
+                                ..Rect::default()
+                            },
+                            cx,
+                        );
+                    }))
+                });
+                let headed = header_control(
+                    "tests-headed",
+                    if self.tests.state.headed {
+                        "Headed"
+                    } else {
+                        "Headless"
+                    },
+                    "icons/globe.svg",
+                    enabled,
+                    a,
+                )
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(|view, _, _, cx| {
+                        view.tests.state.headed = !view.tests.state.headed;
+                        cx.notify();
+                    }))
+                });
+                div().flex().items_center().children([projects, headed])
+            }))
             .child(self.tests_search_view(a, cx))
     }
 
@@ -923,4 +1021,27 @@ impl Foundation {
         }
         self.place_navigation(id, byte, cx);
     }
+}
+
+pub(crate) fn attachment_media_url(path: &Path) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !path.is_absolute()
+        || !matches!(
+            extension.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "webm" | "mp4"
+        )
+    {
+        return None;
+    }
+    let mut url = "file://".to_owned();
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            write!(url, "%{byte:02X}").expect("writing a string");
+        }
+    }
+    Some(url)
 }

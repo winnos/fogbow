@@ -428,6 +428,7 @@ fn vitest_debug_command_uses_the_bin_entry_and_disables_the_timeout() {
         &runner,
         &file,
         &[names(&["math › add", "a (b|c)"])],
+        &tempest_test::RunnerOptions::default(),
     )
     .unwrap();
     assert_eq!(actual, entry);
@@ -456,6 +457,7 @@ fn jest_debug_command_runs_in_band_by_path_with_a_long_timeout() {
         &runner,
         &file,
         &[names(&["math", "a (b|c)"]), names(&["math", "adds"])],
+        &tempest_test::RunnerOptions::default(),
     )
     .unwrap();
     assert_eq!(actual, entry);
@@ -482,7 +484,15 @@ fn debug_command_reads_string_and_map_bin_fields() {
     ] {
         let entry = install_debug_bin(root.path(), runner.kind, manifest);
         assert_eq!(
-            debug_command(root.path(), &runner, &file, &[]).unwrap().0,
+            debug_command(
+                root.path(),
+                &runner,
+                &file,
+                &[],
+                &tempest_test::RunnerOptions::default()
+            )
+            .unwrap()
+            .0,
             entry
         );
     }
@@ -498,12 +508,27 @@ fn debug_command_finds_a_hoisted_package() {
     std::fs::write(&local_file, "").unwrap();
     let manifest = r#"{"bin":{"jest":"bin/cli.js"}}"#;
     install_debug_bin(root.path(), runner.kind, manifest);
-    assert!(debug_command(&project, &runner, &local_file, &[]).is_none());
+    assert!(
+        debug_command(
+            &project,
+            &runner,
+            &local_file,
+            &[],
+            &tempest_test::RunnerOptions::default()
+        )
+        .is_none()
+    );
     let entry = install_debug_bin(&project, runner.kind, manifest);
     assert_eq!(
-        debug_command(&project, &runner, &local_file, &[])
-            .unwrap()
-            .0,
+        debug_command(
+            &project,
+            &runner,
+            &local_file,
+            &[],
+            &tempest_test::RunnerOptions::default()
+        )
+        .unwrap()
+        .0,
         entry
     );
 }
@@ -517,19 +542,46 @@ fn debug_command_rejects_an_entry_symlink_outside_the_project() {
     let entry = install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
     std::fs::remove_file(&entry).unwrap();
     std::os::unix::fs::symlink(outside_entry, entry).unwrap();
-    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+    assert!(
+        debug_command(
+            root.path(),
+            &runner,
+            &file,
+            &[],
+            &tempest_test::RunnerOptions::default()
+        )
+        .is_none()
+    );
 }
 
 #[test]
 fn debug_command_is_none_without_a_package_entry() {
     let (root, runner, file) = debug_fixture(RunnerKind::Vitest);
-    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+    assert!(
+        debug_command(
+            root.path(),
+            &runner,
+            &file,
+            &[],
+            &tempest_test::RunnerOptions::default()
+        )
+        .is_none()
+    );
     install_debug_bin(
         root.path(),
         runner.kind,
         r#"{"bin":{"other":"bin/cli.js"}}"#,
     );
-    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+    assert!(
+        debug_command(
+            root.path(),
+            &runner,
+            &file,
+            &[],
+            &tempest_test::RunnerOptions::default()
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -540,7 +592,16 @@ fn debug_command_rejects_an_oversized_runner_manifest() {
         "x".repeat(1024 * 1024)
     );
     install_debug_bin(root.path(), runner.kind, &manifest);
-    assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+    assert!(
+        debug_command(
+            root.path(),
+            &runner,
+            &file,
+            &[],
+            &tempest_test::RunnerOptions::default()
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -548,7 +609,16 @@ fn karma_and_cypress_have_no_debug_command() {
     for kind in [RunnerKind::Karma, RunnerKind::Cypress] {
         let (root, runner, file) = debug_fixture(kind);
         install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
-        assert!(debug_command(root.path(), &runner, &file, &[]).is_none());
+        assert!(
+            debug_command(
+                root.path(),
+                &runner,
+                &file,
+                &[],
+                &tempest_test::RunnerOptions::default()
+            )
+            .is_none()
+        );
     }
 }
 
@@ -560,8 +630,14 @@ fn mocha_debug_runs_its_bin_with_grep_and_no_timeout() {
         runner.kind,
         r#"{"bin":{"mocha":"bin/cli.js"}}"#,
     );
-    let (actual, args) =
-        debug_command(root.path(), &runner, &file, &[names(&["math", "adds"])]).unwrap();
+    let (actual, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        &[names(&["math", "adds"])],
+        &tempest_test::RunnerOptions::default(),
+    )
+    .unwrap();
     assert_eq!(actual, entry);
     assert_eq!(
         args,
@@ -597,10 +673,37 @@ fn playwright_debug_fixture() -> (
 #[test]
 fn playwright_debug_runs_cli_test_with_one_worker_and_no_timeout() {
     let (root, runner, file, entry) = playwright_debug_fixture();
-    let (actual, args) = debug_command(root.path(), &runner, &file, &[]).unwrap();
+    let (actual, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        &[],
+        &tempest_test::RunnerOptions::default(),
+    )
+    .unwrap();
     assert_eq!(actual, entry);
     assert_eq!(args[0], "test");
     assert_eq!(args[2..], ["--workers=1", "--timeout=0"]);
+}
+
+#[test]
+fn playwright_debug_adds_the_selected_projects_and_headed() {
+    let (root, runner, file, _) = playwright_debug_fixture();
+    let options = tempest_test::RunnerOptions {
+        headed: true,
+        projects: names(&["Desktop Chrome", "webkit"]),
+    };
+    let (_, args) = debug_command(root.path(), &runner, &file, &[], &options).unwrap();
+    assert_eq!(
+        args[2..],
+        [
+            "--workers=1",
+            "--timeout=0",
+            "--headed",
+            "--project=Desktop Chrome",
+            "--project=webkit"
+        ]
+    );
 }
 
 #[test]
@@ -610,7 +713,14 @@ fn playwright_debug_filters_by_a_space_joined_title() {
         names(&["auth", "login"]),
         names(&["auth", "logs out (admin)"]),
     ];
-    let (_, args) = debug_command(root.path(), &runner, &file, &chains).unwrap();
+    let (_, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        &chains,
+        &tempest_test::RunnerOptions::default(),
+    )
+    .unwrap();
     assert_eq!(
         args[2..4],
         ["-g", r"(^| )(auth login|auth logs out \(admin\))( @\S+)*$"]
@@ -622,7 +732,14 @@ fn a_playwright_file_path_is_regex_escaped() {
     let (root, runner, file, _) = playwright_debug_fixture();
     let selected = file.with_file_name("auth [draft].spec.ts");
     std::fs::rename(file, &selected).unwrap();
-    let (_, args) = debug_command(root.path(), &runner, &selected, &[]).unwrap();
+    let (_, args) = debug_command(
+        root.path(),
+        &runner,
+        &selected,
+        &[],
+        &tempest_test::RunnerOptions::default(),
+    )
+    .unwrap();
     assert!(
         args[1]
             .to_str()
@@ -635,7 +752,14 @@ fn a_playwright_file_path_is_regex_escaped() {
 fn empty_chains_debug_the_whole_file() {
     let (root, runner, file) = debug_fixture(RunnerKind::Jest);
     install_debug_bin(root.path(), runner.kind, r#"{"bin":"bin/cli.js"}"#);
-    let (_, args) = debug_command(root.path(), &runner, &file, &[]).unwrap();
+    let (_, args) = debug_command(
+        root.path(),
+        &runner,
+        &file,
+        &[],
+        &tempest_test::RunnerOptions::default(),
+    )
+    .unwrap();
     assert_eq!(
         args,
         [

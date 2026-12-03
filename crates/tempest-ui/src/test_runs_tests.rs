@@ -1342,6 +1342,7 @@ fn failure_with_frames(
             let epoch = state.begin(LastRun {
                 package_dir: fixture.project.clone(),
                 scope: Scope::File(file.clone()),
+                options: Default::default(),
             });
             state.apply(
                 epoch,
@@ -1414,4 +1415,298 @@ fn library_frames_are_not_links(cx: &mut TestAppContext) {
         owner.read_with(&visual, |view, _| view.documents.active),
         active
     );
+}
+
+fn playwright_panel(
+    cx: &mut TestAppContext,
+    trusted: bool,
+    runner: &str,
+) -> (Fixture, PathBuf, Entity<Foundation>, VisualTestContext) {
+    let fixture = Fixture::new(cx, trusted);
+    let bin = fixture.project.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink("/bin/sh", bin.join("node")).unwrap();
+    fs::write(bin.join("playwright"), runner).unwrap();
+    fs::set_permissions(bin.join("playwright"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1"}}"#,
+    )
+    .unwrap();
+    let file = fixture.project.join("auth.spec.js");
+    fs::write(
+        &file,
+        "import { test } from '@playwright/test';\ntest('login', () => {});\n",
+    )
+    .unwrap();
+    let view = open(&fixture, &file, cx);
+    view.update(cx, |view, cx| {
+        if !trusted {
+            view.answer_folder_trust(false, cx);
+        }
+        view.run_environment = Some(bin.into());
+    });
+    let visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    (fixture, file, view, visual)
+}
+
+fn show_playwright_tests(view: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.show_tool_window(crate::state::dock::ToolWindowId::Tests, window, cx);
+        });
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn the_project_selector_and_headed_toggle_show_only_for_playwright(cx: &mut TestAppContext) {
+    let (_fixture, _, _, mut jest) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    assert!(jest.debug_bounds("tests-project-select").is_none());
+    assert!(jest.debug_bounds("tests-headed").is_none());
+    let (_fixture, _, view, mut playwright) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut playwright, |view, cx| view.set_power_save(true, cx));
+    show_playwright_tests(&view, &mut playwright);
+    assert!(playwright.debug_bounds("tests-project-select").is_some());
+    assert!(playwright.debug_bounds("tests-headed").is_some());
+}
+
+#[gpui::test]
+fn selecting_a_project_and_headed_reaches_the_request(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        let epoch = view.tests.state.current_epoch();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Projects(vec![
+                "chromium".into(),
+                "webkit".into(),
+            ])),
+            cx,
+        );
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    click_tests_control(&mut visual, "tests-project-select");
+    click_tests_control(&mut visual, "menu-row-0-2");
+    click_tests_control(&mut visual, "tests-headed");
+    view.update(&mut visual, |view, cx| {
+        view.run_tests(Scope::File(file), cx).unwrap();
+        let options = &view.tests.requests.last().unwrap().options;
+        assert!(options.headed);
+        assert_eq!(options.projects, ["webkit"]);
+    });
+}
+
+#[gpui::test]
+fn rerun_failed_passes_each_failing_project(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        let report = tempest_test::parse_report(
+            serde_json::json!({"testResults": [{
+                "name": file,
+                "status": "failed",
+                "assertionResults": [
+                    {"ancestorTitles":[], "title":"login", "status":"passed", "project":"chromium"},
+                    {"ancestorTitles":[], "title":"login", "status":"failed", "project":"webkit"},
+                    {"ancestorTitles":[], "title":"login", "status":"failed", "project":"firefox"}
+                ]
+            }]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            view.tests.state.last.as_ref().unwrap().package_dir,
+            fixture.project
+        );
+        let epoch = view.tests.state.current_epoch();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Completed {
+                report: Some(report),
+                code: Some(1),
+                signal: None,
+            }),
+            cx,
+        );
+        view.rerun_tests(true, cx);
+        let request = view.tests.requests.last().unwrap();
+        assert_eq!(
+            request.scope,
+            Scope::Failed(vec![(file, vec!["login".into()])])
+        );
+        assert_eq!(request.options.projects, ["firefox", "webkit"]);
+    });
+}
+
+#[gpui::test]
+fn the_project_list_preflight_is_skipped_in_power_save(cx: &mut TestAppContext) {
+    let (fixture, _, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\n: > listed\n");
+    view.update(&mut visual, |view, cx| view.set_power_save(true, cx));
+    show_playwright_tests(&view, &mut visual);
+    assert!(!view.read_with(&visual, |view, _| view.project_preflight_pending()));
+    assert!(!fixture.project.join("listed").exists());
+}
+
+#[gpui::test]
+fn the_project_list_preflight_does_not_run_in_an_untrusted_folder(cx: &mut TestAppContext) {
+    let (fixture, _, view, mut visual) = playwright_panel(cx, false, "#!/bin/sh\n: > listed\n");
+    view.update(&mut visual, |view, cx| {
+        view.tests.last_runner = Some(RunnerKind::Playwright);
+        view.tests.state.begin(crate::state::test_runs::LastRun {
+            package_dir: fixture.project.clone(),
+            scope: Scope::All,
+            options: Default::default(),
+        });
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    assert!(!view.read_with(&visual, |view, _| view.project_preflight_pending()));
+    assert!(!fixture.project.join("listed").exists());
+}
+
+fn live_playwright_preflight(
+    cx: &mut TestAppContext,
+) -> (Fixture, Entity<Foundation>, RunnerProcess) {
+    use std::io::{BufRead, BufReader, Write};
+
+    let (fixture, _, view, mut visual) = playwright_panel(
+        cx,
+        true,
+        r#"#!/bin/sh
+case " $* " in
+  *" --list "*)
+    printf '%s\n' "$$" > preflight-started
+    exec 3<>preflight-hold
+    exec /bin/cat <&3
+    ;;
+esac
+exit 2
+"#,
+    );
+    let fifo_path = fixture.project.join("preflight-started");
+    assert!(
+        std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo_path)
+            .arg(fixture.project.join("preflight-hold"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut fifo = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(fifo_path)
+        .unwrap();
+    let mut reader = BufReader::new(fifo.try_clone().unwrap());
+    let (ready, started) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut pid = String::new();
+        reader.read_line(&mut pid).unwrap();
+        let _ = ready.send(pid);
+    });
+    show_playwright_tests(&view, &mut visual);
+    let pid = started.recv_timeout(WORKER_TIMEOUT);
+    if pid.is_err() {
+        writeln!(fifo).unwrap();
+    }
+    reader.join().unwrap();
+    let pid = pid
+        .expect("the Playwright preflight did not start")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid > 1);
+    let process = RunnerProcess(pid);
+    assert!(process.alive());
+    (fixture, view, process)
+}
+
+#[gpui::test]
+fn switching_projects_cancels_the_project_list_preflight(cx: &mut TestAppContext) {
+    let (fixture, view, process) = live_playwright_preflight(cx);
+    cx.update(|app| {
+        app.dispatch_action(&OpenRecentProject {
+            path: fixture.next.clone(),
+        })
+    });
+    assert!(view.read_with(cx, |view, _| view.project_switch_waiting));
+    let deadline = Instant::now() + WORKER_TIMEOUT;
+    while fixture.view(cx).read_with(cx, |view, _| {
+        view.project_root.as_ref() != Some(&fixture.next)
+    }) {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "project switch did not complete");
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        fixture
+            .view(cx)
+            .read_with(cx, |view, _| view.project_root.clone()),
+        Some(fixture.next.clone())
+    );
+    assert!(!process.alive());
+}
+
+#[gpui::test]
+fn quitting_cancels_the_project_list_preflight(cx: &mut TestAppContext) {
+    let (_fixture, _view, process) = live_playwright_preflight(cx);
+    cx.quit();
+    assert!(!process.alive());
+}
+
+#[test]
+fn a_trace_link_composes_a_show_trace_run() {
+    use crate::test_runs::trace_target;
+    let root = Path::new("/project");
+    let cwd = root.join("packages/app");
+    assert_eq!(
+        trace_target(root, &cwd, &cwd.join("test-results/trace.zip")),
+        Some(tempest_run::Target::Command {
+            cwd: cwd.clone(),
+            line: "node node_modules/@playwright/test/cli.js show-trace './test-results/trace.zip'"
+                .into(),
+        }),
+    );
+    assert!(trace_target(root, &cwd, &cwd.join("line\nbreak.zip")).is_none());
+}
+
+#[test]
+fn a_trace_path_with_a_quote_is_quoted_not_executed() {
+    use crate::test_runs::trace_target;
+    let root = Path::new("/project");
+    let cwd = root.join("packages/app");
+    assert_eq!(
+        trace_target(root, &cwd, &root.join("test-results/bob's $(test).zip")),
+        Some(tempest_run::Target::Command {
+            cwd,
+            line: r"node node_modules/@playwright/test/cli.js show-trace '../../test-results/bob'\''s $(test).zip'".into(),
+        }),
+    );
+}
+
+#[test]
+fn a_screenshot_uses_an_encoded_file_url_and_other_files_are_reveal_only() {
+    use crate::tests_panel::attachment_media_url;
+    assert_eq!(
+        attachment_media_url(Path::new("/project/test results/a #é.PNG")).as_deref(),
+        Some("file:///project/test%20results/a%20%23%C3%A9.PNG"),
+    );
+    for name in [
+        "run.command",
+        "App.app",
+        "notes.txt",
+        "trace.zip",
+        "photo.png.sh",
+    ] {
+        assert_eq!(
+            attachment_media_url(&Path::new("/project").join(name)),
+            None
+        );
+    }
 }

@@ -6,8 +6,8 @@ use std::{
 };
 
 use tempest_test::{
-    Failure, NodeKind, RunnerKind, Scope, StackLine, Status, TestEvent, TestNode, TestTree,
-    TreeNode,
+    Attachment, Failure, NodeKind, RunnerKind, RunnerOptions, Scope, StackLine, Status, TestEvent,
+    TestNode, TestTree, TreeNode,
 };
 
 use super::virtual_tree::{Key, Node, VirtualTree};
@@ -120,6 +120,7 @@ pub enum RowKind {
     File,
     Suite,
     Test,
+    Project,
 }
 
 pub struct ResultRow {
@@ -129,12 +130,14 @@ pub struct ResultRow {
     pub duration_ms: Option<u64>,
     pub line: Option<u32>,
     indices: Vec<usize>,
+    pub(crate) project: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct OutputView {
     pub failures: Vec<Failure>,
     pub console: String,
+    pub attachments: Vec<Attachment>,
 }
 
 pub(crate) fn project_frame(root: &Path, frame: &StackLine) -> bool {
@@ -160,6 +163,7 @@ pub fn format_duration(ms: u64) -> String {
 pub struct LastRun {
     pub package_dir: PathBuf,
     pub scope: Scope,
+    pub options: RunnerOptions,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +192,8 @@ struct FailureOwner {
 pub struct TestRuns {
     pub tree: TestTree,
     pub projects: Vec<String>,
+    pub selected_projects: Vec<String>,
+    pub headed: bool,
     pub last: Option<LastRun>,
     pub running: bool,
     pub error: Option<String>,
@@ -403,6 +409,11 @@ impl TestRuns {
         self.running && epoch == self.epoch
     }
 
+    #[cfg(test)]
+    pub(crate) fn current_epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub(crate) fn failed_for_last(
         &self,
         runner: RunnerKind,
@@ -423,6 +434,16 @@ impl TestRuns {
                         .then_some((file.as_path(), names.as_slice()))
                 })
             })
+    }
+
+    pub(crate) fn failing_projects(&self) -> Vec<String> {
+        let mut projects = BTreeSet::new();
+        for (path, names) in self.failed_for_last(RunnerKind::Playwright) {
+            if let Some(file) = self.tree.file(path) {
+                collect_failing_projects(&file.children, names, &mut projects);
+            }
+        }
+        projects.into_iter().collect()
     }
 
     pub(crate) fn apply_from_runner(&mut self, epoch: u64, event: &TestEvent, runner: RunnerKind) {
@@ -669,7 +690,9 @@ impl TestRuns {
         let (roots, branches) = self.result_nodes("");
         self.rows.set_roots(roots);
         for key in branches.difference(&self.known_branches) {
-            self.rows.toggle(key);
+            if !self.rows.expanded().contains(key) {
+                self.rows.toggle(key);
+            }
         }
         self.known_branches = branches;
         self.rows.prune();
@@ -740,6 +763,7 @@ impl TestRuns {
                         duration_ms: None,
                         line: Some(1),
                         indices,
+                        project: None,
                     },
                     expandable: !children.is_empty(),
                     children: Some(children),
@@ -774,6 +798,7 @@ impl TestRuns {
                     duration_ms: None,
                     line: None,
                     indices: Vec::new(),
+                    project: None,
                 },
                 expandable: !children.is_empty(),
                 children: Some(children),
@@ -808,7 +833,7 @@ impl TestRuns {
         // A report can contain tests from files never opened in the editor.
         // Their reported titles are concrete, even if produced dynamically.
         Some(match row.kind {
-            RowKind::Test => Scope::Test {
+            RowKind::Test | RowKind::Project => Scope::Test {
                 file: file.to_owned(),
                 names: chain,
             },
@@ -839,6 +864,7 @@ impl TestRuns {
             return OutputView {
                 failures: Vec::new(),
                 console: self.run_output.display(self.run_truncated),
+                attachments: Vec::new(),
             };
         }
         let Some((&index, chain)) = row.indices.split_first() else {
@@ -857,6 +883,7 @@ impl TestRuns {
                     })
                     .collect(),
                 console: self.run_output.display(self.run_truncated),
+                attachments: Vec::new(),
             };
         }
         let mut children = &file.children;
@@ -879,9 +906,23 @@ impl TestRuns {
                 node.output.len() > 1,
             )
         };
+        let project = row
+            .project
+            .as_ref()
+            .and_then(|name| node.projects.iter().find(|project| &project.name == name));
         OutputView {
-            failures: node.failures.clone(),
+            failures: project
+                .map_or(&node.failures, |project| &project.failures)
+                .clone(),
             console,
+            attachments: match project {
+                Some(project) => project.attachments.clone(),
+                None => node
+                    .projects
+                    .iter()
+                    .flat_map(|project| project.attachments.clone())
+                    .collect(),
+            },
         }
     }
 }
@@ -940,8 +981,33 @@ fn result_children(
             };
             let part = node.name.clone();
             key.push(part.clone());
-            let children = result_children(&node.children, indices, key, branches, query);
-            if !children.is_empty() {
+            let mut children = result_children(&node.children, indices, key, branches, query);
+            if kind == RowKind::Test && node.projects.len() > 1 {
+                children.extend(
+                    node.projects
+                        .iter()
+                        .filter(|project| {
+                            name_matches(&node.name, query) || name_matches(&project.name, query)
+                        })
+                        .map(|project| Node {
+                            part: format!("project:{}", project.name),
+                            value: ResultRow {
+                                kind: RowKind::Project,
+                                name: project.name.clone(),
+                                status: project.status,
+                                duration_ms: project.duration_ms,
+                                line: node.line,
+                                indices: indices.clone(),
+                                project: Some(project.name.clone()),
+                            },
+                            expandable: false,
+                            children: None,
+                        }),
+                );
+            }
+            if !children.is_empty()
+                && (kind != RowKind::Test || node.status == Status::Failed || !query.is_empty())
+            {
                 branches.insert(key.clone());
             }
             let row = (!children.is_empty() || name_matches(&node.name, query)).then(|| Node {
@@ -953,6 +1019,7 @@ fn result_children(
                     duration_ms: node.duration_ms,
                     line: node.line,
                     indices: indices.clone(),
+                    project: None,
                 },
                 expandable: !children.is_empty(),
                 children: Some(children),
@@ -1029,6 +1096,21 @@ fn has_failed_node(nodes: &[TreeNode], names: &[String]) -> bool {
     })
 }
 
+fn collect_failing_projects(nodes: &[TreeNode], names: &[String], projects: &mut BTreeSet<String>) {
+    let Some((name, descendants)) = names.split_first() else {
+        return;
+    };
+    for node in nodes.iter().filter(|node| node.name == *name) {
+        if descendants.is_empty() {
+            projects.extend(node.projects.iter().filter_map(|project| {
+                (project.status == Status::Failed).then(|| project.name.clone())
+            }));
+        } else {
+            collect_failing_projects(&node.children, descendants, projects);
+        }
+    }
+}
+
 fn matching_nodes<'a>(
     nodes: &'a [TestNode],
     chain: &[String],
@@ -1095,6 +1177,7 @@ mod tests {
         let next = state.begin(LastRun {
             package_dir: "/other".into(),
             scope: Scope::All,
+            options: Default::default(),
         });
         assert!(!state.apply(epoch, &TestEvent::Projects(names(&["stale"]))));
         assert!(state.projects.is_empty());
@@ -1118,6 +1201,7 @@ mod tests {
         state.begin(LastRun {
             package_dir: "/project".into(),
             scope: Scope::File(FILE.into()),
+            options: Default::default(),
         })
     }
 
@@ -1289,6 +1373,131 @@ mod tests {
         )
     }
 
+    fn playwright_outcome(name: &str, status: Status) -> tempest_test::ProjectOutcome {
+        tempest_test::ProjectOutcome {
+            name: name.into(),
+            status,
+            duration_ms: Some(12),
+            failures: if status == Status::Failed {
+                vec![Failure {
+                    message: format!("{name} failed"),
+                    location: None,
+                    stack: Vec::new(),
+                }]
+            } else {
+                Vec::new()
+            },
+            attachments: vec![Attachment {
+                name: "screenshot".into(),
+                content_type: "image/png".into(),
+                path: format!("/p/{name}.png").into(),
+            }],
+        }
+    }
+
+    fn playwright_leaf(projects: Vec<tempest_test::ProjectOutcome>) -> TestRuns {
+        let mut state = TestRuns::default();
+        let epoch = begin(&mut state);
+        let failed = projects
+            .iter()
+            .any(|project| project.status == Status::Failed);
+        state.apply_from_runner(
+            epoch,
+            &TestEvent::Finished {
+                file: FILE.into(),
+                test: tempest_test::TestReport {
+                    names: names(&["adds"]),
+                    status: if failed {
+                        Status::Failed
+                    } else {
+                        Status::Passed
+                    },
+                    line: Some(2),
+                    duration_ms: Some(12),
+                    failures: projects
+                        .iter()
+                        .flat_map(|project| project.failures.clone())
+                        .collect(),
+                    projects,
+                },
+            },
+            RunnerKind::Playwright,
+        );
+        state.flush_rows();
+        state
+    }
+
+    #[test]
+    fn project_rows_appear_only_when_more_than_one_project_ran() {
+        let one = playwright_leaf(vec![playwright_outcome("chromium", Status::Failed)]);
+        assert!(
+            one.rows
+                .get(&result_key(&["adds", "project:chromium"]))
+                .is_none()
+        );
+        assert_eq!(one.output_for(&result_key(&["adds"])).attachments.len(), 1);
+        let two = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Passed),
+            playwright_outcome("webkit", Status::Passed),
+        ]);
+        assert!(
+            two.rows
+                .get(&result_key(&["adds", "project:chromium"]))
+                .is_some()
+        );
+        assert!(
+            two.rows
+                .get(&result_key(&["adds", "project:webkit"]))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn project_rows_start_collapsed_unless_the_leaf_failed() {
+        for status in [Status::Passed, Status::Failed] {
+            let state = playwright_leaf(vec![
+                playwright_outcome("chromium", Status::Passed),
+                playwright_outcome("webkit", status),
+            ]);
+            assert_eq!(
+                state.rows.expanded().contains(&result_key(&["adds"])),
+                status == Status::Failed
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_row_reports_its_own_failures_and_attachments() {
+        let state = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Failed),
+            playwright_outcome("webkit", Status::Failed),
+        ]);
+        let output = state.output_for(&result_key(&["adds", "project:webkit"]));
+        assert_eq!(output.failures[0].message, "webkit failed");
+        assert_eq!(output.failures.len(), 1);
+        assert_eq!(output.attachments[0].path, Path::new("/p/webkit.png"));
+        assert_eq!(output.attachments.len(), 1);
+    }
+
+    #[test]
+    fn a_project_row_keeps_the_leafs_source_chain() {
+        let state = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Passed),
+            playwright_outcome("webkit", Status::Failed),
+        ]);
+        let leaf = state.rows.get(&result_key(&["adds"])).unwrap();
+        let project = state
+            .rows
+            .get(&result_key(&["adds", "project:webkit"]))
+            .unwrap();
+        assert_eq!(project.kind, RowKind::Project);
+        assert_eq!(state.source_chain(project), Some(names(&["adds"])));
+        assert_eq!(
+            state.scope_for_result(project),
+            state.scope_for_result(leaf)
+        );
+    }
+
     #[test]
     fn rows_are_root_file_suite_test() {
         let mut state = listed(SOURCE);
@@ -1427,6 +1636,7 @@ mod tests {
             OutputView {
                 failures: vec![the_failure],
                 console: "own".into(),
+                attachments: Vec::new(),
             }
         );
         assert_eq!(state.output_for(&result_key(&[])).console, "otherown");
@@ -1438,6 +1648,7 @@ mod tests {
         let epoch = state.begin(LastRun {
             package_dir: "/project".into(),
             scope: Scope::All,
+            options: Default::default(),
         });
         state.apply(epoch, &TestEvent::InvocationStarted { files: Vec::new() });
         for bytes in [&[0xc3][..], &[0xa9][..]] {

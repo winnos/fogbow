@@ -2,9 +2,12 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use futures::{
@@ -14,9 +17,10 @@ use futures::{
 };
 use gpui::{Context, Task, Window};
 use tempest_project::{TrustStore, read_bounded};
+use tempest_run::Target;
 use tempest_test::{
-    ConfigCache, Runner, RunnerKind, Scope, TestEvent, TestKiller, TestNode, TestRequest,
-    debug_command, list_tests_for, run, runner_for_file,
+    ConfigCache, Runner, RunnerKind, RunnerOptions, Scope, TestEvent, TestKiller, TestNode,
+    TestRequest, debug_command, list_tests_for, playwright_projects, run, runner_for_file,
 };
 
 use crate::{
@@ -24,9 +28,11 @@ use crate::{
     foundation::Foundation,
     state::{
         debug::{LaunchKind, LaunchRequest},
+        dock::ToolWindowId,
         documents::{Document, DocumentId},
         label::single_line,
         menu::Row,
+        runs::Identity,
         test_runs::{LastRun, ResultRow, TestRuns, package_dir_for},
         test_subject::is_test_path,
         tooltip::Rect,
@@ -49,6 +55,10 @@ pub(crate) struct Host {
     debug_availability: Vec<Availability<TestDebugKey>>,
     worker: Option<Worker>,
     stopping: Vec<Exit>,
+    project_probe: Option<ProjectProbe>,
+    project_probe_package: Option<PathBuf>,
+    project_catalog: HashMap<PathBuf, ProjectCatalog>,
+    project_selection_package: Option<PathBuf>,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
     #[cfg(test)]
@@ -75,6 +85,7 @@ pub(crate) enum MenuTarget {
         chains: Vec<Vec<String>>,
     },
     Result(Key),
+    PlaywrightProjects(PathBuf),
 }
 
 struct Discovery {
@@ -88,6 +99,26 @@ struct Worker {
     control: Arc<Mutex<Control>>,
     cancel_launch: oneshot::Sender<()>,
     exit: Exit,
+}
+
+#[derive(Clone)]
+struct ProjectCatalog {
+    config: Option<(PathBuf, SystemTime)>,
+    names: Vec<String>,
+}
+
+struct ProjectProbe {
+    cancelled: Arc<AtomicBool>,
+    cancel_path: oneshot::Sender<()>,
+    exit: Exit,
+}
+
+impl ProjectProbe {
+    fn stop(self) -> Exit {
+        self.cancelled.store(true, Ordering::Release);
+        let _ = self.cancel_path.send(());
+        self.exit
+    }
 }
 
 enum Control {
@@ -108,6 +139,11 @@ impl Worker {
 }
 
 impl Foundation {
+    #[cfg(test)]
+    pub(crate) fn project_preflight_pending(&self) -> bool {
+        self.tests.project_probe.is_some()
+    }
+
     pub(crate) fn sync_test_discovery(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self
             .project_root
@@ -217,6 +253,218 @@ impl Foundation {
             .as_ref()
     }
 
+    pub(crate) fn playwright_package(&self) -> Option<&Path> {
+        if let Some(runner) = self
+            .documents
+            .active()
+            .and_then(|doc| self.test_runner(doc))
+        {
+            return (runner.kind == RunnerKind::Playwright).then_some(&runner.package_dir);
+        }
+        (self.tests.last_runner == Some(RunnerKind::Playwright))
+            .then(|| {
+                self.tests
+                    .state
+                    .last
+                    .as_ref()
+                    .map(|run| run.package_dir.as_path())
+            })
+            .flatten()
+    }
+
+    pub(crate) fn playwright_project_names(&self, package: &Path) -> &[String] {
+        if self.tests.last_runner == Some(RunnerKind::Playwright)
+            && self
+                .tests
+                .state
+                .last
+                .as_ref()
+                .is_some_and(|last| last.package_dir == package)
+            && !self.tests.state.projects.is_empty()
+        {
+            &self.tests.state.projects
+        } else {
+            self.tests
+                .project_catalog
+                .get(package)
+                .map_or(&[], |catalog| catalog.names.as_slice())
+        }
+    }
+
+    pub(crate) fn selected_playwright_project(&self, package: &Path) -> Option<&str> {
+        (self.tests.project_selection_package.as_deref() == Some(package))
+            .then(|| {
+                self.tests
+                    .state
+                    .selected_projects
+                    .first()
+                    .map(String::as_str)
+            })
+            .flatten()
+    }
+
+    fn playwright_options(&self, package: &Path, project: Option<&str>) -> RunnerOptions {
+        RunnerOptions {
+            headed: self.tests.state.headed,
+            projects: project
+                .or_else(|| self.selected_playwright_project(package))
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    pub(crate) fn open_playwright_projects(&mut self, anchor: Rect, cx: &mut Context<Self>) {
+        let Some(package) = self.playwright_package().map(Path::to_owned) else {
+            return;
+        };
+        let rows = std::iter::once("All projects".to_owned())
+            .chain(
+                self.playwright_project_names(&package)
+                    .iter()
+                    .map(|name| single_line(name)),
+            )
+            .enumerate()
+            .map(|(index, name)| Row::choice(name, index))
+            .collect();
+        self.open_choice_menu(rows, anchor, cx);
+        self.tests.menu_target = Some(MenuTarget::PlaywrightProjects(package));
+    }
+
+    pub(crate) fn open_test_trace(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.tests.state;
+        let rows = state.visible_rows();
+        if let Some(root) = &self.canonical_file_operation_root
+            && let Some(file) = rows
+                .selected()
+                .and_then(|key| rows.get(key))
+                .and_then(|row| state.file_for(row))
+            && let Some(package) = package_dir_for(file, root)
+            && let Some(target) = trace_target(root, &package, path)
+        {
+            self.start_run(
+                Identity::from(&target),
+                "Playwright Trace",
+                target,
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn sync_playwright_projects(&mut self, cx: &mut Context<Self>) {
+        let package = (self.dock.showing(ToolWindowId::Tests)
+            && self.server_trust() == Some(true)
+            && !self.power_save()
+            && !self.quit_started
+            && !self.project_switch_waiting)
+            .then(|| self.playwright_package().map(Path::to_owned))
+            .flatten();
+        if self.tests.project_probe_package == package {
+            return;
+        }
+        self.tests.project_probe_package.clone_from(&package);
+        self.stop_project_probe(cx);
+        let (Some(package), Some(root), Some(trust)) = (
+            package,
+            self.project_root.clone(),
+            self.folder_trust.as_ref(),
+        ) else {
+            return;
+        };
+        if self.tests.last_runner == Some(RunnerKind::Playwright)
+            && self
+                .tests
+                .state
+                .last
+                .as_ref()
+                .is_some_and(|last| last.package_dir == package)
+            && !self.tests.state.projects.is_empty()
+        {
+            return;
+        }
+        let trust_dir = trust.store().directory().to_owned();
+        let path = crate::run_environment::path(
+            self.run_environment.as_ref(),
+            &mut self.runs.path_probe,
+            cx,
+        );
+        let (cancel_path, cancellation) = oneshot::channel();
+        let (exited, exit) = oneshot::channel();
+        let (finished, result) = oneshot::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.tests.project_probe = Some(ProjectProbe {
+            cancelled: cancelled.clone(),
+            cancel_path,
+            exit: async move {
+                let _ = exit.await;
+            }
+            .boxed()
+            .shared(),
+        });
+        let cached = self.tests.project_catalog.get(&package).cloned();
+        let worker_package = package.clone();
+        let worker_cancelled = cancelled.clone();
+        thread::spawn(move || {
+            if let Either::Right((resolution, _)) =
+                futures::executor::block_on(select(cancellation, path))
+            {
+                let config = playwright_config_stamp(&worker_package);
+                let catalog = if cached
+                    .as_ref()
+                    .is_some_and(|cached| cached.config == config)
+                {
+                    cached
+                } else {
+                    let request = TestRequest {
+                        project_root: &root,
+                        package_dir: &worker_package,
+                        runner: Some(RunnerKind::Playwright),
+                        scope: Scope::All,
+                        coverage: false,
+                        options: RunnerOptions::default(),
+                        invocation_events: false,
+                        path_env: &resolution.path,
+                    };
+                    playwright_projects(&request, &TrustStore::load(trust_dir), &worker_cancelled)
+                        .ok()
+                        .map(|names| ProjectCatalog { config, names })
+                };
+                let _ = finished.send(catalog);
+            }
+            let _ = exited.send(());
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(catalog) = result.await {
+                let _ = this.update(cx, |this, cx| {
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    this.stop_project_probe(cx);
+                    if let Some(catalog) = catalog {
+                        this.tests.project_catalog.insert(package, catalog);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn stop_project_probe(&mut self, cx: &mut Context<Self>) {
+        self.tests.stopping.retain(|exit| exit.peek().is_none());
+        if let Some(probe) = self.tests.project_probe.take() {
+            let exit = probe.stop();
+            cx.background_executor().spawn(exit.clone()).detach();
+            self.tests.stopping.push(exit);
+        }
+    }
+
     /// Start a scope in the active test file's package.
     pub fn run_tests(&mut self, scope: Scope, cx: &mut Context<Self>) -> Result<(), &'static str> {
         if self.server_trust() != Some(true) {
@@ -231,6 +479,11 @@ impl Foundation {
         let request = LastRun {
             package_dir: runner.package_dir.clone(),
             scope,
+            options: if runner.kind == RunnerKind::Playwright {
+                self.playwright_options(&runner.package_dir, None)
+            } else {
+                RunnerOptions::default()
+            },
         };
         self.start_test_run(runner.kind, request, cx)
     }
@@ -311,7 +564,7 @@ impl Foundation {
                     runner: Some(kind),
                     scope: request.scope,
                     coverage: false,
-                    options: Default::default(),
+                    options: request.options,
                     invocation_events: kind == RunnerKind::Jest,
                     path_env: &resolution.path,
                 };
@@ -428,6 +681,11 @@ impl Foundation {
             let request = LastRun {
                 package_dir: last.package_dir.clone(),
                 scope,
+                options: if kind == RunnerKind::Playwright {
+                    self.playwright_options(&last.package_dir, row.project.as_deref())
+                } else {
+                    RunnerOptions::default()
+                },
             };
             let _ = self.start_test_run(kind, request, cx);
         }
@@ -453,6 +711,12 @@ impl Foundation {
                 return;
             }
             request.scope = Scope::Failed(tests);
+            if kind == RunnerKind::Playwright {
+                let projects = self.tests.state.failing_projects();
+                if !projects.is_empty() {
+                    request.options.projects = projects;
+                }
+            }
         }
         let _ = self.start_test_run(kind, request, cx);
     }
@@ -474,6 +738,8 @@ impl Foundation {
         self.tests.state.stop();
         let mut exits = std::mem::take(&mut self.tests.stopping);
         exits.extend(self.tests.worker.take().map(Worker::stop));
+        exits.extend(self.tests.project_probe.take().map(ProjectProbe::stop));
+        self.tests.project_probe_package = None;
         exits.into_iter().map(FutureExt::boxed).collect()
     }
 
@@ -663,8 +929,16 @@ impl Foundation {
             && let Some(file) = state.file_for(row)
             && let Some(chain) = state.source_chain(row)
         {
-            let (file, line) = (file.to_owned(), row.line);
-            self.debug_test(&file, &chain, line, self.tests.last_runner, window, cx);
+            let (file, line, project) = (file.to_owned(), row.line, row.project.clone());
+            self.debug_test_with_project(
+                &file,
+                &chain,
+                line,
+                self.tests.last_runner,
+                project,
+                window,
+                cx,
+            );
         }
     }
 
@@ -685,12 +959,26 @@ impl Foundation {
             chains,
         } = target
         else {
-            if let MenuTarget::Result(key) = target {
-                match index {
+            match target {
+                MenuTarget::Result(key) => match index {
                     0 => self.run_test_result(&key, cx),
                     1 => self.debug_test_result(&key, window, cx),
                     _ => {}
+                },
+                MenuTarget::PlaywrightProjects(package) => {
+                    if let Some(name) = index
+                        .checked_sub(1)
+                        .and_then(|i| self.playwright_project_names(&package).get(i))
+                        .cloned()
+                    {
+                        self.tests.state.selected_projects = vec![name];
+                        self.tests.project_selection_package = Some(package);
+                    } else if index == 0 {
+                        self.tests.state.selected_projects.clear();
+                        self.tests.project_selection_package = None;
+                    }
                 }
+                MenuTarget::Gutter { .. } => unreachable!(),
             }
             return;
         };
@@ -793,7 +1081,10 @@ impl Foundation {
                     let config_cache = config_cache.clone();
                     let result = executor
                         .spawn(async move {
-                            debug_test_target(&key, &[], None, None, &config_cache).map(|_| ())
+                            debug_test_target(&key, &[], None, None, &config_cache, |_, _| {
+                                RunnerOptions::default()
+                            })
+                            .map(|_| ())
                         })
                         .await;
                     let current = this
@@ -856,6 +1147,19 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.debug_test_with_project(file, chain, line, kind, None, window, cx);
+    }
+
+    fn debug_test_with_project(
+        &mut self,
+        file: &Path,
+        chain: &[String],
+        line: Option<u32>,
+        kind: Option<RunnerKind>,
+        project: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.test_debug_disabled_reason(file, kind).is_some() {
             return;
         }
@@ -867,6 +1171,11 @@ impl Foundation {
         let chain = chain.to_vec();
         let nodes = self.tests.state.listed_nodes(file);
         let config_cache = self.tests.config_cache.clone();
+        let selected_package = self.tests.project_selection_package.clone();
+        let options = RunnerOptions {
+            headed: self.tests.state.headed,
+            projects: self.tests.state.selected_projects.clone(),
+        };
         #[cfg(test)]
         let gate = self.tests.debug_lookup_gate.take();
         let lookup = cx.background_executor().spawn(async move {
@@ -874,7 +1183,29 @@ impl Foundation {
             if let Some(gate) = gate {
                 gate.await.unwrap();
             }
-            debug_test_target(&lookup_key, &chain, line, nodes.as_deref(), &config_cache)
+            debug_test_target(
+                &lookup_key,
+                &chain,
+                line,
+                nodes.as_deref(),
+                &config_cache,
+                |package, kind| {
+                    if kind != RunnerKind::Playwright {
+                        return RunnerOptions::default();
+                    }
+                    let projects = if let Some(project) = project {
+                        vec![project]
+                    } else if selected_package.as_deref() == Some(package) {
+                        options.projects
+                    } else {
+                        Vec::new()
+                    };
+                    RunnerOptions {
+                        projects,
+                        headed: options.headed,
+                    }
+                },
+            )
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = lookup.await;
@@ -907,6 +1238,7 @@ fn debug_test_target(
     line: Option<u32>,
     nodes: Option<&[TestNode]>,
     config_cache: &ConfigCache,
+    options: impl FnOnce(&Path, RunnerKind) -> RunnerOptions,
 ) -> Result<LaunchRequest, &'static str> {
     let root = key
         .root
@@ -951,7 +1283,8 @@ fn debug_test_target(
         Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
         Scope::File(_) | Scope::All => Vec::new(),
     };
-    let (entry, args) = debug_command(&root, &runner, &file, &chains)
+    let options = options(&runner.package_dir, runner.kind);
+    let (entry, args) = debug_command(&root, &runner, &file, &chains, &options)
         .ok_or("The runner entry is missing or the runner is outside the project")?;
     let args = args
         .iter()
@@ -969,5 +1302,52 @@ fn debug_test_target(
         cwd: runner.package_dir,
         breakpoints: Vec::new(),
         exception_filters: Vec::new(),
+    })
+}
+
+fn playwright_config_stamp(package: &Path) -> Option<(PathBuf, SystemTime)> {
+    ["ts", "js", "mjs", "mts", "cjs", "cts"]
+        .into_iter()
+        .find_map(|extension| {
+            let path = package.join(format!("playwright.config.{extension}"));
+            let metadata = path.metadata().ok()?;
+            metadata
+                .is_file()
+                .then(|| Some((path, metadata.modified().ok()?)))
+                .flatten()
+        })
+}
+
+pub(crate) fn trace_target(root: &Path, package: &Path, path: &Path) -> Option<Target> {
+    let path = path.strip_prefix(root).ok()?;
+    let package_relative = package
+        .strip_prefix(root)
+        .ok()
+        .map(Path::to_owned)
+        .or_else(|| {
+            package
+                .canonicalize()
+                .ok()?
+                .strip_prefix(root)
+                .ok()
+                .map(Path::to_owned)
+        })?;
+    let relative = if let Ok(path) = path.strip_prefix(&package_relative) {
+        Path::new("./").join(path)
+    } else {
+        let mut base = PathBuf::new();
+        for _ in package_relative.components() {
+            base.push("..");
+        }
+        base.join(path)
+    };
+    let relative = relative.to_str()?;
+    if relative.contains(['\0', '\n', '\r']) {
+        return None;
+    }
+    let quoted = relative.replace('\'', "'\\''");
+    Some(Target::Command {
+        line: format!("node node_modules/@playwright/test/cli.js show-trace '{quoted}'"),
+        cwd: package.to_owned(),
     })
 }

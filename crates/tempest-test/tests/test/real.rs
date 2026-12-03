@@ -2722,8 +2722,14 @@ fn playwright_debug_arguments_list_exactly_the_selected_test() {
             )
             .unwrap();
             let runner = detect(&fixture.root, &fixture.root).unwrap().unwrap();
-            let (entry, mut args) =
-                debug_command(&fixture.root, &runner, &file, &[names(&["auth", "login"])]).unwrap();
+            let (entry, mut args) = debug_command(
+                &fixture.root,
+                &runner,
+                &file,
+                &[names(&["auth", "login"])],
+                &tempest_test::RunnerOptions::default(),
+            )
+            .unwrap();
             args.insert(0, entry.into_os_string());
             args.push("--list".into());
             let output = collect(

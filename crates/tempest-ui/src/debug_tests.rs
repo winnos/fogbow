@@ -1920,7 +1920,14 @@ fn real_runner_debug_stops(kind: tempest_test::RunnerKind, name: &str, prefix_co
     let runner = detect(&root, &root).unwrap().unwrap();
     assert_eq!(runner.kind, kind);
     let chain = ["math", "add", "adds two numbers"].map(str::to_owned);
-    let (entry, args) = debug_command(&root, &runner, &file, &[chain.to_vec()]).unwrap();
+    let (entry, args) = debug_command(
+        &root,
+        &runner,
+        &file,
+        &[chain.to_vec()],
+        &Default::default(),
+    )
+    .unwrap();
     let mut args = args
         .into_iter()
         .map(|arg| arg.into_string().unwrap())
