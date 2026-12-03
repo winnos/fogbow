@@ -188,8 +188,9 @@ fn each_validation_message_blocks_apply(cx: &mut TestAppContext) {
         });
         update_field(&mut work, field, value);
         work.read(|view, _| {
-            let (rules, errors) = model(view).validate();
-            assert!(rules.is_none());
+            let settings = model(view);
+            let errors = settings.selected_errors();
+            assert!(!settings.can_apply());
             assert!(errors[field as usize].as_ref().unwrap().contains(expected));
         });
         assert!(work.bounds("watcher-settings-error").is_some());
@@ -472,6 +473,26 @@ fn an_output_path_matching_the_input_warns_without_blocking_apply(cx: &mut TestA
                 .unwrap()
                 .output_matches_input(&settings.root)
         );
-        assert!(settings.validate().0.is_some());
+        assert!(settings.can_apply());
     });
+}
+
+#[gpui::test]
+fn repaint_reuses_validation_and_only_revalidates_the_edited_draft(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+
+    use crate::state::settings_watchers::DRAFT_VALIDATIONS;
+
+    let Project { mut work, .. } = Project::new(cx, RULES, true, false);
+    select_first(&mut work);
+    work.click("watcher-rule-1");
+    select_first(&mut work);
+    DRAFT_VALIDATIONS.with(|count| count.set(0));
+    work.update(|_, _, cx| cx.notify());
+    work.settle();
+    assert_eq!(DRAFT_VALIDATIONS.with(Cell::get), 0, "unchanged repaint");
+
+    update_field(&mut work, Field::Files, "[");
+    assert_eq!(DRAFT_VALIDATIONS.with(Cell::get), 1, "one edited draft");
+    work.read(|view, _| assert!(model(view).selected_errors()[Field::Files as usize].is_some()));
 }

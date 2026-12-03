@@ -190,3 +190,47 @@ fn a_symlinked_root_saves_the_same_file_and_reports_relative_errors() {
     let error = RuleFile::load(&link).err().unwrap().to_string();
     assert!(error.starts_with(".tempest/watchers.json:2:"));
 }
+
+#[test]
+fn configuration_reads_reject_oversized_files() {
+    let project = Project::new();
+    let source = format!("{{\"watchers\":[]}}{}", " ".repeat(2 * 1024 * 1024));
+    fs::write(project.config(), source).unwrap();
+    assert!(
+        RuleFile::load(&project.root)
+            .err()
+            .is_some_and(|error| error.to_string().contains("too large")),
+        "Settings read an oversized watcher configuration"
+    );
+    let (_, feed) = mpsc::channel();
+    assert!(
+        Watchers::with_events(&project.root, &project.trust, OsStr::new("/bin"), feed)
+            .err()
+            .is_some_and(|error| error.to_string().contains("too large")),
+        "the engine read an oversized watcher configuration"
+    );
+}
+
+#[test]
+fn a_contended_configuration_save_returns_a_retry_error_without_waiting() {
+    let (project, source, loaded) = fixture();
+    let lock = fs::File::open(&project.root).unwrap();
+    lock.lock().unwrap();
+    let mut rules = entries(&loaded);
+    rules[0].1.name = "renamed".into();
+    let (finished, result) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let saved = save_rules(&project.root, &project.trust, &loaded, &rules);
+            let _ = finished.send(saved.map(|_| ()));
+        });
+        let contested = result.recv_timeout(Duration::from_secs(1));
+        lock.unlock().unwrap();
+        let error = contested
+            .expect("save waited for the configuration lock")
+            .unwrap_err();
+        assert!(error.to_string().contains("Try Apply again"));
+    });
+    assert_eq!(fs::read_to_string(project.config()).unwrap(), source);
+    save_rules(&project.root, &project.trust, &loaded, &rules).unwrap();
+}

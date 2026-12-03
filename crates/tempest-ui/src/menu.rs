@@ -605,10 +605,6 @@ impl Foundation {
             .collect();
         self.append_angular_run_rows(&mut rows);
         let mut edit = Row::action(ActionId::EditConfigurations, &context, true);
-        if self.watcher_console_focused() {
-            edit.enabled = false;
-            edit.disabled_reason = Some("File watcher consoles have no run configuration");
-        }
         if rows.is_empty() {
             edit.label = Some(ADD_CONFIGURATION.to_owned());
         } else {

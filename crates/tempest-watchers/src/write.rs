@@ -8,7 +8,7 @@ use tempest_project::{
 
 use crate::{
     Rule, WatchersError,
-    config::{CONFIG_PATH, parse_rules},
+    config::{CONFIG_PATH, check_source_size, parse_rules, read_source},
     filter::Filter,
 };
 
@@ -47,7 +47,15 @@ pub fn save_rules(
     let io_error = WatchersError::Io;
     let root = root.canonicalize().map_err(io_error)?;
     let lock = fs::File::open(&root).map_err(io_error)?;
-    lock.lock().map_err(io_error)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            return Err(io_error(io::Error::other(
+                "Watcher configuration is busy. Try Apply again.",
+            )));
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(io_error(error)),
+    }
     if !TrustStore::load(trust.directory()).is_trusted(&root) {
         return Err(WatchersError::Untrusted);
     }
@@ -64,6 +72,7 @@ pub fn save_rules(
         Err(error) => return Err(io_error(error)),
     }
     let source = edit(loaded, rules).map_err(io_error)?;
+    check_source_size(source.len())?;
     let expected: Vec<_> = rules.iter().map(|(_, rule)| rule.clone()).collect();
     let parsed = parse_rules(CONFIG_PATH, &source).map_err(WatchersError::Config)?;
     if !parsed.iter().map(|entry| &entry.rule).eq(&expected) {
@@ -88,19 +97,6 @@ pub fn save_rules(
 
 pub fn validate_output_filter(template: &str) -> Result<(), String> {
     Filter::new(template).map(|_| ())
-}
-
-fn read_source(path: &Path) -> Result<Option<String>, WatchersError> {
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => fs::read_to_string(path)
-            .map(Some)
-            .map_err(WatchersError::Io),
-        Ok(_) => Err(WatchersError::Io(io::Error::other(
-            "Watcher configuration must be a regular file",
-        ))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(WatchersError::Io(error)),
-    }
 }
 
 fn edit(loaded: &RuleFile, rules: &[(Option<usize>, Rule)]) -> io::Result<String> {

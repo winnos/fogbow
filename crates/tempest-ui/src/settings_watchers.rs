@@ -116,12 +116,11 @@ impl Foundation {
         let (Some(trust), Some(settings)) = (&self.folder_trust, self.watcher_settings()) else {
             return;
         };
+        if !settings.can_apply() {
+            return;
+        }
         let Ok(loaded) = &settings.loaded else { return };
-        let Some(entries) = settings
-            .validate()
-            .0
-            .filter(|entries| settings.changed(entries))
-        else {
+        let Some(entries) = settings.validate().0 else {
             return;
         };
         let saved = tempest_watchers::save_rules(&settings.root, trust.store(), loaded, &entries);
@@ -162,14 +161,8 @@ impl Foundation {
         if let Some(settings) = self.watcher_settings_mut() {
             let changed = settings.selected != Some(row);
             settings.select(row);
-            if toggle
-                && trusted
-                && let Some(draft) = settings
-                    .drafts
-                    .get_mut(row)
-                    .filter(|draft| !draft.read_only)
-            {
-                draft.rule.enabled = !draft.rule.enabled;
+            if toggle && trusted {
+                settings.toggle_enabled(row);
             }
             if changed {
                 self.watcher_settings_scroll.form.scroll_to_top_of_item(0);
@@ -228,8 +221,8 @@ impl Foundation {
 
         let selected = settings.selected();
         let editable = trusted && selected.is_some_and(|draft| !draft.read_only);
-        let (rules, errors) = settings.validate();
-        let can_apply = trusted && rules.as_ref().is_some_and(|rules| settings.changed(rules));
+        let errors = settings.selected_errors();
+        let can_apply = trusted && settings.can_apply();
         page.child(
             div()
                 .flex()
@@ -423,8 +416,7 @@ impl Foundation {
                     .when(editable, |el| el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                         this.commit_composition();
                         let settings = this.watcher_settings_mut().unwrap();
-                        let selected = settings.selected.unwrap();
-                        settings.drafts[selected].rule.auto_save = !settings.drafts[selected].rule.auto_save;
+                        settings.toggle_auto_save();
                         cx.notify();
                     }))),
             )

@@ -126,3 +126,12 @@ fn relative_path_resolves_against_the_cwd() {
         )
     );
 }
+
+#[test]
+fn a_run_bounds_the_number_of_retained_problems() {
+    let (_, problems) = problems(
+        FILTER,
+        "i=0; while [ \"$i\" -lt 1024 ]; do printf 'check.ts:1:2: error\\n'; i=$((i+1)); done",
+    );
+    assert_eq!(problems.len(), 512);
+}

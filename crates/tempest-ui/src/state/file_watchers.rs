@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -28,13 +28,21 @@ pub(crate) struct State {
 }
 
 struct AutoSave {
+    rule: String,
     files: GlobSet,
     exclude: GlobSet,
     debounce: Duration,
 }
 
+impl AutoSave {
+    fn matches(&self, path: &Path) -> bool {
+        self.files.is_match(path) && !self.exclude.is_match(path)
+    }
+}
+
 struct Edit {
     version: u64,
+    path: PathBuf,
     deadline: Option<Instant>,
 }
 
@@ -63,6 +71,7 @@ impl State {
             .filter(|rule| rule.enabled && rule.auto_save)
             .filter_map(|rule| {
                 Some(AutoSave {
+                    rule: rule.name.clone(),
                     files: globs(&rule.files)?,
                     exclude: globs(&rule.exclude)?,
                     debounce: Duration::from_millis(rule.debounce_ms),
@@ -71,6 +80,23 @@ impl State {
             .collect();
         self.edits.clear();
         self.rules = rules;
+    }
+
+    pub(crate) fn disable(&mut self, rule: String, failure: Failure) {
+        self.invalidate_auto_saves(&rule);
+        self.disabled.insert(rule, failure);
+    }
+
+    pub(crate) fn enable(&mut self, rule: &str) {
+        if self.disabled.remove(rule).is_some() {
+            self.invalidate_auto_saves(rule);
+        }
+    }
+
+    fn invalidate_auto_saves(&mut self, rule: &str) {
+        if let Some(entry) = self.autosave.iter().find(|entry| entry.rule == rule) {
+            self.edits.retain(|_, edit| !entry.matches(&edit.path));
+        }
     }
 
     pub(crate) fn replace_problems(&mut self, rule: &str, problems: Vec<Problem>) {
@@ -97,24 +123,27 @@ impl State {
         let mut ready = Vec::new();
         let mut wake = None;
         for (id, version, path) in dirty {
-            let mut edit =
-                if let Some(edit) = previous.remove(&id).filter(|edit| edit.version == version) {
-                    edit
-                } else {
-                    let Some(debounce) = self
-                        .autosave
-                        .iter()
-                        .filter(|rule| rule.files.is_match(path) && !rule.exclude.is_match(path))
-                        .map(|rule| rule.debounce)
-                        .min()
-                    else {
-                        continue;
-                    };
-                    Edit {
-                        version,
-                        deadline: now.checked_add(debounce),
-                    }
+            let mut edit = if let Some(edit) = previous
+                .remove(&id)
+                .filter(|edit| edit.version == version && edit.path == path)
+            {
+                edit
+            } else {
+                let Some(debounce) = self
+                    .autosave
+                    .iter()
+                    .filter(|entry| !self.disabled.contains_key(&entry.rule) && entry.matches(path))
+                    .map(|rule| rule.debounce)
+                    .min()
+                else {
+                    continue;
                 };
+                Edit {
+                    version,
+                    path: path.to_owned(),
+                    deadline: now.checked_add(debounce),
+                }
+            };
             if let Some(deadline) = edit.deadline.filter(|_| !blocked) {
                 if deadline <= now {
                     ready.push(id);

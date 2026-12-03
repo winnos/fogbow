@@ -4,8 +4,8 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
-    time::{Duration, Instant, SystemTime},
+    sync::{Arc, Mutex, Weak, mpsc},
+    time::{Instant, SystemTime},
 };
 
 use futures::{
@@ -39,7 +39,6 @@ use crate::{
 };
 
 pub(crate) const CONFIG_PATH: &str = ".tempest/watchers.json";
-const POLL: Duration = Duration::from_millis(10);
 
 #[derive(Default)]
 pub(crate) struct FileWatchers {
@@ -57,7 +56,7 @@ pub(crate) struct FileWatchers {
 }
 
 struct Session {
-    sender: mpsc::Sender<Input>,
+    sender: Arc<mpsc::Sender<Input>>,
     controls: Arc<Mutex<Controls>>,
     exit: oneshot::Receiver<()>,
 }
@@ -72,6 +71,7 @@ struct Controls {
 enum Input {
     Project(ProjectEvent),
     Saved { path: PathBuf, modified: SystemTime },
+    Wake,
 }
 
 pub(crate) enum Update {
@@ -88,6 +88,8 @@ impl Session {
         paused: bool,
     ) -> (Self, async_mpsc::UnboundedReceiver<Vec<Update>>) {
         let (sender, input) = mpsc::channel();
+        let sender = Arc::new(sender);
+        let wake = Arc::downgrade(&sender);
         let (updates, output) = async_mpsc::unbounded();
         let (done, exit) = oneshot::channel();
         let controls = Arc::new(Mutex::new(Controls {
@@ -99,7 +101,7 @@ impl Session {
         let background_controls = controls.clone();
         std::thread::spawn(move || {
             let trust = TrustStore::load(trust_directory);
-            Host::new(root, trust, path).run(input, updates, &background_controls);
+            Host::new(root, trust, path, wake).run(input, updates, &background_controls);
             let watchers = background_controls.lock().unwrap().watchers.take();
             drop(watchers);
             let _ = done.send(());
@@ -132,6 +134,7 @@ impl Session {
         if let Some(watchers) = &controls.watchers {
             watchers.set_paused(true);
         }
+        let _ = self.sender.send(Input::Wake);
         controls.started_engine
     }
 }
@@ -144,10 +147,18 @@ struct Host {
     rules: Vec<Rule>,
     outputs: HashMap<String, Vec<PathBuf>>,
     saved: HashMap<PathBuf, (SystemTime, u64)>,
+    wake: Weak<mpsc::Sender<Input>>,
+    #[cfg(test)]
+    waits: usize,
 }
 
 impl Host {
-    fn new(root: PathBuf, trust: TrustStore, path: OsString) -> Self {
+    fn new(
+        root: PathBuf,
+        trust: TrustStore,
+        path: OsString,
+        wake: Weak<mpsc::Sender<Input>>,
+    ) -> Self {
         Self {
             root,
             trust,
@@ -156,6 +167,9 @@ impl Host {
             rules: Vec::new(),
             outputs: HashMap::new(),
             saved: HashMap::new(),
+            wake,
+            #[cfg(test)]
+            waits: 0,
         }
     }
 
@@ -174,27 +188,14 @@ impl Host {
             if !updates.is_empty() && output.unbounded_send(std::mem::take(&mut updates)).is_err() {
                 break;
             }
-            let message = if self.changes.is_some() {
-                input.recv_timeout(POLL)
-            } else {
-                input
-                    .recv()
-                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-            };
-            match message {
-                Ok(input) => self.forward(input, controls, &mut updates),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            let message = input.recv();
+            #[cfg(test)]
+            {
+                self.waits += 1;
             }
-            let events = controls
-                .lock()
-                .unwrap()
-                .watchers
-                .as_ref()
-                .map(|watchers| watchers.events().try_iter().take(64).collect::<Vec<_>>())
-                .unwrap_or_default();
-            for event in events {
-                self.receive(event, controls, &mut updates);
+            let Ok(message) = message else { break };
+            for message in std::iter::once(message).chain(input.try_iter().take(63)) {
+                self.forward(message, controls, &mut updates);
             }
         }
     }
@@ -203,7 +204,18 @@ impl Host {
         let result = load_rules(&self.root, &self.trust).and_then(|rules| {
             if !rules.is_empty() {
                 let (send, receive) = mpsc::channel();
-                let watchers = Watchers::with_events(&self.root, &self.trust, &self.path, receive)?;
+                let wake = self.wake.clone();
+                let watchers = Watchers::with_events_notifying(
+                    &self.root,
+                    &self.trust,
+                    &self.path,
+                    receive,
+                    move || {
+                        if let Some(sender) = wake.upgrade() {
+                            let _ = sender.send(Input::Wake);
+                        }
+                    },
+                )?;
                 let mut controls = controls.lock().unwrap();
                 if controls.stopping {
                     return Ok(rules);
@@ -227,6 +239,18 @@ impl Host {
 
     fn forward(&mut self, input: Input, controls: &Mutex<Controls>, updates: &mut Vec<Update>) {
         let event = match input {
+            Input::Wake => {
+                let event = controls
+                    .lock()
+                    .unwrap()
+                    .watchers
+                    .as_ref()
+                    .and_then(|watchers| watchers.events().try_recv().ok());
+                if let Some(event) = event {
+                    self.receive(event, controls, updates);
+                }
+                return;
+            }
             Input::Saved { path, modified } => {
                 if self.changes.is_none() && path != Path::new(CONFIG_PATH) {
                     return;
@@ -280,11 +304,11 @@ impl Host {
 
     fn receive(
         &mut self,
-        event: WatcherEvent,
+        mut event: WatcherEvent,
         controls: &Mutex<Controls>,
         updates: &mut Vec<Update>,
     ) {
-        match &event {
+        match &mut event {
             WatcherEvent::RulesReloaded(result) => {
                 // The engine keeps its old rules after an invalid edit.
                 let rules = match result {
@@ -309,7 +333,17 @@ impl Host {
                     self.outputs.insert(rule.name.clone(), paths);
                 }
             }
-            WatcherEvent::Finished { rule, .. } => {
+            WatcherEvent::Finished { rule, problems, .. } => {
+                problems.retain_mut(|problem| {
+                    let Ok(path) = self.root.join(&problem.path).canonicalize() else {
+                        return false;
+                    };
+                    if !path.starts_with(&self.root) {
+                        return false;
+                    }
+                    problem.path = path;
+                    true
+                });
                 if let Some(paths) = self.outputs.remove(rule) {
                     let paths = paths
                         .into_iter()
@@ -320,6 +354,9 @@ impl Host {
                         .collect();
                     updates.push(Update::Outputs(paths));
                 }
+            }
+            WatcherEvent::Stopped { rule } => {
+                self.outputs.remove(rule);
             }
             _ => {}
         }
@@ -613,18 +650,8 @@ impl Foundation {
             Update::Event(WatcherEvent::Finished {
                 rule,
                 status,
-                mut problems,
+                problems,
             }) => {
-                problems.retain_mut(|problem| {
-                    let Ok(path) = root.join(&problem.path).canonicalize() else {
-                        return false;
-                    };
-                    if !path.starts_with(root) {
-                        return false;
-                    }
-                    problem.path = path;
-                    true
-                });
                 self.file_watchers.state.replace_problems(&rule, problems);
                 let now = cx.background_executor().now();
                 let run_state = status
@@ -654,6 +681,16 @@ impl Foundation {
                     self.file_watchers.pending_focus = Some(id);
                 }
             }
+            Update::Event(WatcherEvent::Stopped { rule }) => {
+                self.file_watchers.state.replace_problems(&rule, Vec::new());
+                if let Some(id) = self.file_watchers.jobs.remove(&rule) {
+                    self.write_watcher_console(id, ConsoleStream::Stdout, b"\r\nStopped\r\n");
+                    self.runs.model.set_state(id, RunState::Stopped);
+                    if self.file_watchers.pending_focus == Some(id) {
+                        self.file_watchers.pending_focus = None;
+                    }
+                }
+            }
             Update::Event(WatcherEvent::Disabled { rule, failure }) => {
                 self.file_watchers.state.failed.remove(&rule);
                 if let Some(id) = self.attach_configured_watcher_console(&rule, root, None, cx) {
@@ -665,7 +702,7 @@ impl Foundation {
                     );
                     self.runs.model.set_state(id, RunState::Failed(message));
                 }
-                self.file_watchers.state.disabled.insert(rule, failure);
+                self.file_watchers.state.disable(rule, failure);
             }
             Update::Event(WatcherEvent::Refused { rule }) => {
                 self.file_watchers.state.refused = true;
@@ -703,7 +740,7 @@ impl Foundation {
         let controls = session.controls.lock().unwrap();
         if let Some(watchers) = &controls.watchers {
             watchers.enable(rule);
-            self.file_watchers.state.disabled.remove(rule);
+            self.file_watchers.state.enable(rule);
             cx.notify();
         }
     }
@@ -897,4 +934,96 @@ fn watcher_diagnostic(rule: &str, problem: &Problem, buffer: &tempest_text::Buff
         Some(single_line(rule)),
         problem.message.clone(),
     )
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink, thread, time::Duration};
+
+    fn controls(paused: bool) -> Mutex<Controls> {
+        Mutex::new(Controls {
+            paused,
+            watchers: None,
+            stopping: false,
+            started_engine: false,
+        })
+    }
+
+    #[test]
+    fn the_host_publishes_only_canonical_project_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("project");
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source.ts");
+        fs::write(&source, "").unwrap();
+        fs::write(base.join("outside.ts"), "").unwrap();
+        symlink(&source, root.join("internal.ts")).unwrap();
+        symlink(base.join("outside.ts"), root.join("escaped.ts")).unwrap();
+        let mut host = Host::new(
+            root.clone(),
+            TrustStore::load(base.join("trust")),
+            "/bin".into(),
+            Weak::new(),
+        );
+        let mut updates = Vec::new();
+        host.receive(
+            WatcherEvent::Finished {
+                rule: "check".into(),
+                status: Some(ExitStatus::Code(1)),
+                problems: ["internal.ts", "escaped.ts", "missing.ts"]
+                    .map(|path| Problem {
+                        path: root.join(path),
+                        line: 1,
+                        column: None,
+                        message: "error".into(),
+                    })
+                    .into(),
+            },
+            &controls(false),
+            &mut updates,
+        );
+        let [Update::Event(WatcherEvent::Finished { problems, .. })] = updates.as_slice() else {
+            panic!("expected a finished event");
+        };
+        assert_eq!(
+            problems
+                .iter()
+                .map(|problem| &problem.path)
+                .collect::<Vec<_>>(),
+            [&source]
+        );
+    }
+
+    #[test]
+    fn a_paused_host_blocks_when_its_input_is_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("project");
+        fs::create_dir_all(root.join(".tempest")).unwrap();
+        fs::write(
+            root.join(CONFIG_PATH),
+            r#"{"watchers":[{"name":"check","files":["*.ts"],"program":"/usr/bin/true"}]}"#,
+        )
+        .unwrap();
+        let mut trust = TrustStore::load(dir.path().join("trust"));
+        trust.trust(&root).unwrap();
+        let (send, input) = mpsc::channel();
+        let send = Arc::new(send);
+        let mut host = Host::new(root, trust, "/bin".into(), Arc::downgrade(&send));
+        let (output, mut updates) = async_mpsc::unbounded();
+        let controls = controls(true);
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                host.run(input, output, &controls);
+                host.waits
+            });
+            let batch = futures::executor::block_on(updates.next()).unwrap();
+            assert!(matches!(batch.as_slice(), [Update::Rules(Ok(rules))] if rules.len() == 1));
+            thread::sleep(Duration::from_millis(150));
+            drop(send);
+            let waits = worker.join().unwrap();
+            assert_eq!(waits, 1, "the idle host did not block");
+        });
+    }
 }

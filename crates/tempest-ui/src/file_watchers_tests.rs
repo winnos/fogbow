@@ -315,7 +315,7 @@ fn save_configuration_is_unavailable_for_watcher_sessions(cx: &mut TestAppContex
     let dir = tempfile::tempdir().unwrap();
     let mut work = project(dir.path(), &dir.path().join("support"), cx, true);
     attach(&mut work);
-    work.update(|view, window, cx| {
+    work.update(|view, _, cx| {
         view.run_configs.record_temporary(
             "Build",
             Target::Command {
@@ -326,9 +326,7 @@ fn save_configuration_is_unavailable_for_watcher_sessions(cx: &mut TestAppContex
         assert!(view.watcher_console_focused());
         assert!(!view.action_context().temporary_selected);
         view.save_selected_configuration(cx);
-        view.open_run_dialog(window, cx);
         assert!(view.run_configs.saved.is_empty());
-        assert!(view.run_dialog.is_none());
     });
 }
 
@@ -526,4 +524,147 @@ fn project_switch_and_quit_join_the_engine(cx: &mut TestAppContext) {
             "watcher group {pid} survived"
         );
     }
+}
+
+fn running_rules(count: usize) -> Vec<serde_json::Value> {
+    (0..count)
+        .map(|index| {
+            json!({
+                "name": format!("Watcher {index}"),
+                "files": ["**/*.scss"],
+                "program": "/bin/sh",
+                "debounce_ms": 0,
+                "args": ["-c", "exec /bin/sleep 60"],
+            })
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_removed_or_renamed_watcher_settles_its_run_console(cx: &mut TestAppContext) {
+    for rename in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        populate(root);
+        let mut rules = running_rules(1);
+        write_rules(root, json!(rules));
+        let mut work = project(root, &root.join("support"), cx, true);
+        ready(&mut work);
+        change(&mut work);
+        work.until("watcher console did not start", |work| {
+            work.read(|view, _| {
+                view.runs.model.current().is_some_and(|run| {
+                    run.identity == Identity::Watcher("Watcher 0".into())
+                        && run.state == State::Running
+                })
+            })
+        });
+        if rename {
+            rules[0]["name"] = "Renamed".into();
+        } else {
+            rules.clear();
+        }
+        write_rules(root, json!(rules));
+        work.update(|view, _, _| view.file_watchers_project_event(changed(CONFIG_PATH)));
+        work.until("watcher rules did not reload", |work| {
+            work.read(|view, _| {
+                view.file_watchers
+                    .state
+                    .rules
+                    .iter()
+                    .all(|rule| rule.name != "Watcher 0")
+            })
+        });
+        work.read(|view, _| {
+            assert_eq!(view.runs.model.current().unwrap().state, State::Stopped);
+        });
+        assert!(console(&work).contains("Stopped"));
+    }
+}
+
+#[gpui::test]
+fn global_configuration_editor_opens_with_a_focused_watcher_console(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = project(dir.path(), &dir.path().join("support"), cx, true);
+    attach(&mut work);
+    work.update(|view, window, cx| {
+        assert!(view.watcher_console_focused() && view.can_edit_configurations());
+        view.open_run_dialog(window, cx);
+        assert!(view.run_config_load.is_some());
+    });
+    work.until("configuration editor did not open", |work| {
+        work.read(|view, _| view.run_dialog.is_some())
+    });
+}
+
+#[gpui::test]
+fn run_menu_offers_edit_configurations_with_a_focused_watcher_console(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = project(dir.path(), &dir.path().join("support"), cx, true);
+    attach(&mut work);
+    work.update(|view, _, cx| {
+        assert!(view.watcher_console_focused());
+        view.toggle_run_menu(cx);
+        let edit = view.menu.as_ref().unwrap().state.levels[0]
+            .rows
+            .iter()
+            .find(|row| row.action == Some(crate::state::actions::ActionId::EditConfigurations))
+            .unwrap();
+        assert!(
+            edit.enabled,
+            "global configuration editor is disabled in the Run menu"
+        );
+    });
+}
+
+#[gpui::test]
+fn disabling_and_reenabling_a_rule_invalidates_its_pending_auto_saves(cx: &mut TestAppContext) {
+    use crate::file_watchers::Update;
+    use tempest_watchers::{Failure, WatcherEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    populate(&root);
+    let mut rules = running_rules(2);
+    rules[0]["auto_save"] = true.into();
+    rules[0]["debounce_ms"] = 100.into();
+    rules[1]["auto_save"] = true.into();
+    rules[1]["files"] = json!(["*.js"]);
+    rules[1]["debounce_ms"] = 200.into();
+    write_rules(&root, json!(rules));
+    let mut work = project(&root, &root.join("support"), cx, true);
+    ready(&mut work);
+    work.update(|view, _, cx| {
+        let now = Instant::now();
+        let deadline = now + Duration::from_millis(100);
+        let other_deadline = now + Duration::from_millis(200);
+        let dirty = || [(1, 1, Path::new(INPUT)), (2, 1, Path::new("index.js"))].into_iter();
+        assert_eq!(
+            view.file_watchers.state.next_saves(dirty(), now, false),
+            (Vec::new(), Some(deadline))
+        );
+        view.apply_watcher_update(
+            &root,
+            Update::Event(WatcherEvent::Disabled {
+                rule: "Watcher 0".into(),
+                failure: Failure::ProgramNotFound,
+            }),
+            cx,
+        );
+        assert_eq!(
+            view.file_watchers
+                .state
+                .next_saves(dirty(), deadline, false),
+            (Vec::new(), Some(other_deadline)),
+            "the disabled rule must never save, and unrelated deadlines must survive"
+        );
+        view.reenable_watcher_rule("Watcher 0", cx);
+        assert_eq!(
+            view.file_watchers
+                .state
+                .next_saves(dirty(), other_deadline, false),
+            (vec![2], Some(other_deadline + Duration::from_millis(100))),
+            "re-enabling must start a fresh deadline for the existing edit"
+        );
+    });
 }

@@ -155,9 +155,6 @@ impl Foundation {
     }
 
     pub(crate) fn open_run_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.watcher_console_focused() {
-            return;
-        }
         if !self.can_edit_configurations() || self.action_context().dialog_open {
             return;
         }

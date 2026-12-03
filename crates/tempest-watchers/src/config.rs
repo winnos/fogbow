@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fmt, fs, io, path::Path};
+use std::{
+    collections::BTreeSet,
+    fmt, fs,
+    io::{self, Read},
+    path::Path,
+};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use tempest_project::{
@@ -10,6 +15,7 @@ use tempest_project::{
 use crate::filter::Filter;
 
 pub(crate) const CONFIG_PATH: &str = ".tempest/watchers.json";
+pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rule {
@@ -76,12 +82,43 @@ pub(crate) fn read(root: &Path, trust_dir: &Path) -> Result<Vec<CompiledRule>, W
         return Err(WatchersError::Untrusted);
     }
     let path = root.join(CONFIG_PATH);
-    let source = match fs::read_to_string(&path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(WatchersError::Io(error)),
+    let Some(source) = read_source(&path)? else {
+        return Ok(Vec::new());
     };
     parse_rules(&path.to_string_lossy(), &source).map_err(WatchersError::Config)
+}
+
+pub(crate) fn read_source(path: &Path) -> Result<Option<String>, WatchersError> {
+    let io_error = WatchersError::Io;
+    match fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(io_error(io::Error::other(
+                "Watcher configuration must be a regular file",
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(io_error)?
+        .take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    check_source_size(bytes.len())?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|error| io_error(io::Error::new(io::ErrorKind::InvalidData, error)))
+}
+
+pub(crate) fn check_source_size(size: usize) -> Result<(), WatchersError> {
+    if size > MAX_CONFIG_BYTES {
+        return Err(WatchersError::Io(io::Error::other(
+            "Watcher configuration is too large (maximum 1 MiB)",
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_rules(file: &str, source: &str) -> Result<Vec<CompiledRule>, ConfigError> {

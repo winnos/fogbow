@@ -1,6 +1,6 @@
 //! Draft rules for the File Watchers Settings page.
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::HashMap,
     path::{Path, PathBuf},
 };
@@ -68,6 +68,7 @@ pub(crate) struct WatcherSettings {
     pub(crate) focus: Focus,
     pub(crate) write_error: Option<String>,
     pub(crate) text_scroll: Cell<f32>,
+    validation: OnceCell<Validation>,
 }
 
 pub(crate) struct Draft {
@@ -75,10 +76,23 @@ pub(crate) struct Draft {
     pub(crate) rule: Rule,
     pub(crate) form: Option<[LineInput; Field::ALL.len()]>,
     pub(crate) read_only: bool,
+    parsed: OnceCell<Result<Rule, Box<Errors>>>,
+    output_overlap: OnceCell<bool>,
 }
 
 type Errors = [Option<String>; Field::ALL.len()];
 type RuleEdits = Vec<(Option<usize>, Rule)>;
+
+struct Validation {
+    names: HashMap<String, usize>,
+    valid: bool,
+    changed: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DRAFT_VALIDATIONS: Cell<usize> = const { Cell::new(0) };
+}
 
 impl WatcherSettings {
     pub(crate) fn load(root: PathBuf) -> Self {
@@ -102,6 +116,7 @@ impl WatcherSettings {
             focus: Focus::None,
             write_error: None,
             text_scroll: Cell::default(),
+            validation: OnceCell::new(),
         }
     }
 
@@ -111,7 +126,11 @@ impl WatcherSettings {
 
     pub(crate) fn select(&mut self, row: usize) {
         if let Some(draft) = self.drafts.get_mut(row) {
-            draft.open();
+            if draft.form.is_none() {
+                draft.open();
+                draft.invalidate();
+                self.validation.take();
+            }
             self.selected = Some(row);
         }
         self.focus = Focus::List;
@@ -128,7 +147,26 @@ impl WatcherSettings {
         let Focus::Field(field) = self.focus else {
             return None;
         };
-        Some(&mut self.drafts.get_mut(self.selected?)?.form.as_mut()?[field as usize])
+        let draft = self.drafts.get_mut(self.selected?)?;
+        draft.invalidate();
+        self.validation.take();
+        Some(&mut draft.form.as_mut()?[field as usize])
+    }
+
+    pub(crate) fn toggle_enabled(&mut self, row: usize) {
+        if let Some(draft) = self.drafts.get_mut(row).filter(|draft| !draft.read_only) {
+            draft.rule.enabled = !draft.rule.enabled;
+            draft.invalidate();
+            self.validation.take();
+        }
+    }
+
+    pub(crate) fn toggle_auto_save(&mut self) {
+        if let Some(draft) = self.selected.and_then(|row| self.drafts.get_mut(row)) {
+            draft.rule.auto_save = !draft.rule.auto_save;
+            draft.invalidate();
+            self.validation.take();
+        }
     }
 
     pub(crate) fn add(&mut self) {
@@ -151,7 +189,8 @@ impl WatcherSettings {
 
     pub(crate) fn duplicate(&mut self) {
         if let Some(draft) = self.selected().filter(|draft| !draft.read_only) {
-            let Ok(mut rule) = draft.parse() else { return };
+            let Ok(rule) = draft.parse() else { return };
+            let mut rule = rule.clone();
             rule.name = self.unique_name(&format!("{} copy", rule.name));
             self.drafts.push(Draft::new(None, rule));
             self.select(self.drafts.len() - 1);
@@ -162,32 +201,60 @@ impl WatcherSettings {
         if self.selected().is_some_and(|draft| !draft.read_only) {
             let row = self.selected.take().unwrap();
             self.drafts.remove(row);
+            self.validation.take();
             self.select(row.min(self.drafts.len().saturating_sub(1)));
         }
     }
 
-    pub(crate) fn validate(&self) -> (Option<RuleEdits>, Errors) {
-        let names = self.names();
-        let mut errors = Errors::default();
-        let mut valid = true;
-        let mut rules = Vec::with_capacity(self.drafts.len());
-        for (index, draft) in self.drafts.iter().enumerate() {
-            let mut current = match draft.parse() {
-                Ok(rule) => {
-                    rules.push((draft.index, rule));
-                    Errors::default()
-                }
-                Err(errors) => *errors,
-            };
-            if names.get(&draft.name()).is_some_and(|count| *count > 1) {
-                current[Field::Name as usize] = Some("A watcher already uses this name".into());
-            }
-            valid &= current.iter().all(Option::is_none);
-            if self.selected == Some(index) {
-                errors = current;
-            }
+    pub(crate) fn selected_errors(&self) -> Errors {
+        let Some(draft) = self.selected() else {
+            return Errors::default();
+        };
+        let mut errors = draft.parse().err().cloned().unwrap_or_default();
+        if self
+            .validation()
+            .names
+            .get(&draft.name())
+            .is_some_and(|count| *count > 1)
+        {
+            errors[Field::Name as usize] = Some("A watcher already uses this name".into());
         }
-        (valid.then_some(rules), errors)
+        errors
+    }
+
+    pub(crate) fn can_apply(&self) -> bool {
+        let validation = self.validation();
+        self.loaded.is_ok() && validation.valid && validation.changed
+    }
+
+    pub(crate) fn validate(&self) -> (Option<RuleEdits>, Errors) {
+        let edits = self.validation().valid.then(|| {
+            self.drafts
+                .iter()
+                .map(|draft| (draft.index, draft.parse().expect("validated rule").clone()))
+                .collect()
+        });
+        (edits, self.selected_errors())
+    }
+
+    fn validation(&self) -> &Validation {
+        self.validation.get_or_init(|| {
+            let names = self.names();
+            let mut valid = names.values().all(|count| *count == 1);
+            let loaded = self.loaded.as_ref().map_or(&[][..], RuleFile::rules);
+            let mut changed = loaded.len() != self.drafts.len();
+            for (row, draft) in self.drafts.iter().enumerate() {
+                match draft.parse() {
+                    Ok(rule) => changed |= loaded.get(row) != Some(rule),
+                    Err(_) => valid = false,
+                }
+            }
+            Validation {
+                names,
+                valid,
+                changed,
+            }
+        })
     }
 
     pub(crate) fn accept(&mut self, saved: RuleFile) {
@@ -197,12 +264,7 @@ impl WatcherSettings {
         }
         self.loaded = Ok(saved);
         self.write_error = None;
-    }
-
-    pub(crate) fn changed(&self, rules: &[(Option<usize>, Rule)]) -> bool {
-        self.loaded
-            .as_ref()
-            .is_ok_and(|loaded| !loaded.rules().iter().eq(rules.iter().map(|(_, rule)| rule)))
+        self.validation.take();
     }
 
     fn names(&self) -> HashMap<String, usize> {
@@ -242,6 +304,8 @@ impl Draft {
             rule,
             form: None,
             read_only,
+            parsed: OnceCell::new(),
+            output_overlap: OnceCell::new(),
         }
     }
 
@@ -277,13 +341,24 @@ impl Draft {
         )
     }
 
-    pub(crate) fn parse(&self) -> Result<Rule, Box<Errors>> {
-        let Some(form) = &self.form else {
-            return Ok(self.rule.clone());
+    fn invalidate(&mut self) {
+        self.parsed.take();
+        self.output_overlap.take();
+    }
+
+    fn parse(&self) -> Result<&Rule, &Errors> {
+        let Some(form) = self.form.as_ref().filter(|_| !self.read_only) else {
+            return Ok(&self.rule);
         };
-        if self.read_only {
-            return Ok(self.rule.clone());
-        }
+        self.parsed
+            .get_or_init(|| self.parse_fields(form))
+            .as_ref()
+            .map_err(Box::as_ref)
+    }
+
+    fn parse_fields(&self, form: &[LineInput; Field::ALL.len()]) -> Result<Rule, Box<Errors>> {
+        #[cfg(test)]
+        DRAFT_VALIDATIONS.with(|count| count.set(count.get() + 1));
         let original = Self::values(&self.rule);
         let [
             name,
@@ -362,6 +437,12 @@ impl Draft {
     }
 
     pub(crate) fn output_matches_input(&self, root: &Path) -> bool {
+        *self
+            .output_overlap
+            .get_or_init(|| self.check_output_overlap(root))
+    }
+
+    fn check_output_overlap(&self, root: &Path) -> bool {
         let Ok(rule) = self.parse() else { return false };
         if rule.output_paths.is_empty() {
             return false;
@@ -385,7 +466,7 @@ impl Draft {
                 && !excludes.iter().any(|glob| glob.is_match(path))
         };
         let output_matches = |path: Option<&Path>| {
-            expand_output_paths(&rule, root, path).is_ok_and(|paths| {
+            expand_output_paths(rule, root, path).is_ok_and(|paths| {
                 paths
                     .iter()
                     .any(|path| path.strip_prefix(root).is_ok_and(matches))

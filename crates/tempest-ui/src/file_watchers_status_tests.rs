@@ -363,13 +363,30 @@ fn a_clean_run_clears_that_rules_problems(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn problem_paths_are_relative_under_a_symlinked_root(cx: &mut TestAppContext) {
-    let mut fixture = Fixture::new(cx, "/usr/bin/true", false, true);
+    let mut fixture = Fixture::new(cx, "/bin/sh", true, true);
     fixture.work.open(&fixture.work.root.join(INPUT));
-    fixture.finish(
-        "Check",
-        1,
-        vec![problem(&fixture.spelling.join(INPUT), "Expected width")],
-    );
+    let config = fixture.work.root.join(CONFIG_PATH);
+    let mut source: serde_json::Value =
+        serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let rule = &mut source["watchers"][0];
+    rule["args"] = serde_json::json!([
+        "-c",
+        "printf '%s:2:3: Expected width\\n' \"$1\"",
+        "--",
+        fixture.spelling.join(INPUT)
+    ]);
+    rule["output_filter"] = serde_json::json!("$FILE_PATH$:$LINE$:$COLUMN$: $MESSAGE$");
+    fs::write(config, source.to_string()).unwrap();
+    fixture.change(CONFIG_PATH);
+    fixture
+        .work
+        .until("rule did not load its output filter", |work| {
+            work.read(|view, _| view.file_watchers.state.rules[0].output_filter.is_some())
+        });
+    fixture.change(INPUT);
+    fixture.work.until("tool output was not parsed", |work| {
+        work.read(|view, _| view.file_watchers.state.problems.contains_key("Check"))
+    });
     fixture.work.update(|view, window, cx| {
         view.toggle_tool_window(ToolWindowId::Problems, window, cx);
         view.problems_window.model.tab = Tab::Project;
