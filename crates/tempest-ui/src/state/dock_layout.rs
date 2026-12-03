@@ -107,6 +107,7 @@ impl LayoutWriter {
             }
         }
         layout.maximized = file["docks"]["bottom"]["maximized"].as_bool() == Some(true);
+        layout.view_mode = super::view_mode::ViewMode::restore(file["view"]["mode"].as_str());
     }
 
     fn encode(&self, layout: &DocksLayout) -> Value {
@@ -132,6 +133,7 @@ impl LayoutWriter {
             "root": self.root.to_string_lossy(),
             "docks": docks,
             "moved": moved,
+            "view": { "mode": layout.view_mode.persisted_name() },
         })
     }
 

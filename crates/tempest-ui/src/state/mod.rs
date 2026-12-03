@@ -252,3 +252,5 @@ pub mod scratch;
 pub(crate) mod todo;
 
 pub(crate) mod code_vision;
+
+pub(crate) mod view_mode;

@@ -2114,3 +2114,12 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `code-vision-implementations` | Squall Light | The picker lists Greeter implementations with project-relative paths. | pending-manager |
 | `settings-code-vision` | Squall Dark | Code Vision appears after TODO and its checkbox is checked by default. | pending-manager |
 | `settings-code-vision` | Squall Light | Code Vision appears after TODO and its checkbox is checked by default. | pending-manager |
+
+### View modes
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `view-distraction-free` | Squall Dark | The editor is centered with its gutter. Workbench chrome is hidden. | pending-manager |
+| `view-distraction-free` | Squall Light | The editor is centered with its gutter. Workbench chrome is hidden. | pending-manager |
+| `view-presentation` | Squall Dark | The same centered editor uses a 24-point font. | pending-manager |
+| `view-presentation` | Squall Light | The same centered editor uses a 24-point font. | pending-manager |

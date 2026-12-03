@@ -602,3 +602,7 @@ mod scratch_tests;
 mod code_vision;
 #[cfg(test)]
 mod code_vision_tests;
+
+mod view_mode;
+#[cfg(test)]
+mod view_mode_tests;

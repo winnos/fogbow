@@ -75,7 +75,11 @@ impl Foundation {
             resizing: false,
         });
         if let Some(layout) = layout {
+            let mode = layout.view_mode;
             self.restore_dock_layout(layout);
+            self.restore_view_mode(mode);
+        } else {
+            self.restore_view_mode(Default::default());
         }
     }
 
@@ -96,7 +100,7 @@ impl Foundation {
             let Ok(Some((writer, layout))) = view.update(cx, |view, _| {
                 let state = view.dock_persistence.as_ref()?;
                 (state.generation == generation && !state.resizing)
-                    .then(|| (state.writer.clone(), view.dock_layout()))
+                    .then(|| (state.writer.clone(), view.saved_window_layout()))
             }) else {
                 return;
             };
@@ -120,7 +124,7 @@ impl Foundation {
         }
         if state.generation != 0 {
             let (writer, generation) = (state.writer.clone(), state.generation);
-            if let Err(error) = writer.write(generation, &self.dock_layout()) {
+            if let Err(error) = writer.write(generation, &self.saved_window_layout()) {
                 eprintln!("Could not save dock layout: {error}");
             }
         }
@@ -241,7 +245,7 @@ impl Foundation {
     }
 
     pub(crate) fn restore_editor_from_dock(&mut self, cx: &mut Context<Self>) {
-        if self.dock.maximized() {
+        if self.visible_dock_maximized() {
             self.dock.set_maximized(false);
             self.mark_dock_layout_dirty(cx);
             cx.notify();
@@ -257,6 +261,12 @@ impl Foundation {
         self.dock.layout(self.tool_window_available())
     }
 
+    fn saved_window_layout(&self) -> DocksLayout {
+        let mut layout = self.dock_layout();
+        layout.view_mode = self.view_mode.mode();
+        layout
+    }
+
     pub(crate) fn restore_dock_layout(&mut self, layout: DocksLayout) {
         self.dock.restore(layout, self.tool_window_available());
         if self.focus.owns(FocusRegion::Tree) && !self.dock.showing(ToolWindowId::Project) {
@@ -270,7 +280,7 @@ impl Foundation {
         viewport: Pixels,
         a: &ThemeAdapter,
     ) -> Pixels {
-        let (body, limits) = Self::side_dock_limits(a, viewport);
+        let (body, limits) = self.side_dock_limits(a, viewport);
         length(self.dock.drawn_extent(id, body, limits))
     }
 
@@ -314,6 +324,10 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.view_mode.suppresses(self.dock.side_of(id)) {
+            self.show_tool_window(id, window, cx);
+            return;
+        }
         if id == ToolWindowId::RefactorPreview
             && self.dock.showing(id)
             && self.dock.focused_side(&self.focus) == Some(self.dock.side_of(id))
@@ -359,6 +373,11 @@ impl Foundation {
         }
         let available = self.tool_window_available();
         if !available(id) {
+            return;
+        }
+        let side = self.dock.side_of(id);
+        if self.view_mode.suppresses(side) && self.dock.showing(id) {
+            self.focus_dock(side, window, cx);
             return;
         }
         let changed = !self.dock.showing(id);
@@ -455,6 +474,7 @@ impl Foundation {
     }
 
     fn focus_dock(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.view_mode.reveal(side);
         if self.focus.owns(FocusRegion::Dock) && self.dock.focused_side(&self.focus) != Some(side) {
             self.deactivate_dock_panel(window, cx);
         }
@@ -504,12 +524,15 @@ impl Foundation {
         actions::dock_blocks_keystroke(key, cx)
     }
 
-    fn dock_limits(a: &ThemeAdapter, window: &Window) -> (f32, Limits) {
+    fn dock_limits(&self, a: &ThemeAdapter, window: &Window) -> (f32, Limits) {
         let metric = &a.scales.metric;
+        let chrome = if self.view_mode.hides_chrome() {
+            0.
+        } else {
+            metric.titlebar_height + metric.statusbar_height
+        };
         (
-            f32::from(window.viewport_size().height)
-                - metric.titlebar_height
-                - metric.statusbar_height,
+            f32::from(window.viewport_size().height) - chrome,
             Limits {
                 min: metric.dock_height_min,
                 editor_min: metric.dock_editor_min_height,
@@ -517,10 +540,18 @@ impl Foundation {
         )
     }
 
-    fn side_dock_limits(a: &ThemeAdapter, viewport: Pixels) -> (f32, Limits) {
+    fn stripe_width(&self, a: &ThemeAdapter) -> f32 {
+        if self.view_mode.hides_chrome() {
+            0.
+        } else {
+            a.scales.metric.stripe_width
+        }
+    }
+
+    fn side_dock_limits(&self, a: &ThemeAdapter, viewport: Pixels) -> (f32, Limits) {
         let metric = &a.scales.metric;
         (
-            f32::from(viewport) - 2. * metric.stripe_width,
+            f32::from(viewport) - 2. * self.stripe_width(a),
             Limits {
                 min: metric.tree_width_min,
                 editor_min: metric.dock_editor_min_width,
@@ -529,7 +560,7 @@ impl Foundation {
     }
 
     pub(crate) fn resize_dock(&mut self, height: f32, a: &ThemeAdapter, window: &Window) {
-        let (body, limits) = Self::dock_limits(a, window);
+        let (body, limits) = self.dock_limits(a, window);
         self.dock.resize(Side::Bottom, height, body, limits);
     }
 
@@ -539,10 +570,10 @@ impl Foundation {
         };
         let a = cx.global::<ThemeAdapter>();
         let (body, limits, extent) = if side == Side::Bottom {
-            let (body, limits) = Self::dock_limits(a, window);
+            let (body, limits) = self.dock_limits(a, window);
             (body, limits, limits.clamp(self.dock.extent(side), body))
         } else {
-            let (body, limits) = Self::side_dock_limits(a, window.viewport_size().width);
+            let (body, limits) = self.side_dock_limits(a, window.viewport_size().width);
             let Some(id) = self.dock.active_on(side) else {
                 return;
             };
@@ -582,10 +613,10 @@ impl Foundation {
         let width = window.viewport_size().width;
         let x = window.mouse_position().x;
         let pointer = if side == Side::Left { x } else { width - x };
-        let extent = f32::from(pointer) - a.scales.metric.stripe_width
+        let extent = f32::from(pointer) - self.stripe_width(a)
             + a.scales.metric.dock_resize_handle / 2.
             + a.scales.border.hairline;
-        let (body, limits) = Self::side_dock_limits(a, width);
+        let (body, limits) = self.side_dock_limits(a, width);
         let previous = self.dock.extent(side);
         self.dock.resize(side, extent, body, limits);
         if self.dock.extent(side) != previous {
@@ -645,6 +676,10 @@ impl Foundation {
             )
     }
 
+    pub(crate) fn visible_dock_maximized(&self) -> bool {
+        !self.view_mode.suppresses(Side::Bottom) && self.dock.maximized()
+    }
+
     fn dock_view(
         &mut self,
         side: Side,
@@ -652,16 +687,17 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.dock.visible_on(side) {
+        if self.view_mode.suppresses(side) || !self.dock.visible_on(side) {
             return None;
         }
         let s = &a.scales;
         let c = &a.theme.color;
         let available = self.tool_window_available();
         let active = self.dock.active_on(side).filter(|&id| available(id))?;
-        let (body, limits) = Self::dock_limits(a, window);
-        let maximized = self.dock.maximized();
-        let bottom_open = self.dock.visible_on(Side::Bottom);
+        let (body, limits) = self.dock_limits(a, window);
+        let maximized = self.visible_dock_maximized();
+        let bottom_open =
+            !self.view_mode.suppresses(Side::Bottom) && self.dock.visible_on(Side::Bottom);
         let bottom_height = if maximized {
             body.max(0.)
         } else if bottom_open {
@@ -896,15 +932,35 @@ impl Foundation {
         if self.welcome_visible() {
             return self.render_welcome(a, cx);
         }
-        let maximized = self.dock.maximized();
-        let editor = self.editor_group_columns(a, window, cx);
+        let maximized = self.visible_dock_maximized();
+        let [editor] = self.editor_group_columns(a, window, cx);
         if self.is_projectless_workbench() {
             return div()
                 .flex()
                 .flex_1()
                 .min_h(length(a.scales.space.step_0))
-                .children(editor);
+                .child(editor);
         }
+        let hide_chrome = self.view_mode.hides_chrome();
+        let editor = if hide_chrome {
+            div()
+                .flex()
+                .flex_1()
+                .min_w(length(a.scales.space.step_0))
+                .justify_center()
+                .bg(color(a.theme.color.surface_editor))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w(length(a.scales.space.step_0))
+                        .max_w(length(a.scales.metric.distraction_free_max_width))
+                        .child(editor),
+                )
+                .into_any_element()
+        } else {
+            editor
+        };
         let sides: Vec<_> = TOOL_WINDOWS
             .iter()
             .map(|spec| self.dock.side_of(spec.id))
@@ -913,7 +969,9 @@ impl Foundation {
             .flex()
             .flex_1()
             .min_h(length(a.scales.space.step_0))
-            .child(self.stripe(Side::Left, &sides, a, cx))
+            .when(!hide_chrome, |el| {
+                el.child(self.stripe(Side::Left, &sides, a, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -927,13 +985,15 @@ impl Foundation {
                                 .flex_1()
                                 .min_h(length(a.scales.space.step_0))
                                 .children(self.dock_view(Side::Left, a, window, cx))
-                                .children(editor)
+                                .child(editor)
                                 .children(self.dock_view(Side::Right, a, window, cx)),
                         )
                     })
                     .children(self.dock_view(Side::Bottom, a, window, cx)),
             )
-            .child(self.stripe(Side::Right, &sides, a, cx))
+            .when(!hide_chrome, |el| {
+                el.child(self.stripe(Side::Right, &sides, a, cx))
+            })
     }
 
     fn stripe_button(

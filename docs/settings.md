@@ -574,6 +574,10 @@ expanded when recent projects are available.
 | `ToggleNavigationBar` | Navigation Bar | Unbound | Built |
 | `JumpToNavigationBar` | Jump to Navigation Bar | `alt-home` | Built |
 | `NewScratchFile` | New Scratch File… | `shift-cmd-n` | Built |
+| `ToggleFullScreen` | Full Screen | Unbound | Built |
+| `ToggleDistractionFree` | Distraction-Free Mode | Unbound | Built |
+| `ToggleZen` | Zen Mode | Unbound | Built |
+| `TogglePresentation` | Presentation Mode | Unbound | Built |
 
 <!-- /actions -->
 
@@ -743,6 +747,10 @@ folder in `layout/v1/<key>.json` under the application support directory. The
 key identifies the canonical folder so a symlink to the same folder uses the
 same layout. The file stays outside the repository. A corrupt file or an
 unsupported version restores the default layout.
+
+The same file records the window's view mode in `view.mode`. Supported values
+are `normal`, `distraction-free`, and `zen`. Missing and unknown values open
+in Normal mode.
 
 Hide All Tool Windows and Jump to Last Tool Window are unbound by default so
 Tempest can retain the existing editor and tool window shortcuts. Run either
@@ -1103,3 +1111,20 @@ In a trusted project, TypeScript and JavaScript scratch files use the existing
 project server for completion and diagnostics. Imports from the project's
 packages do not resolve from the scratch directory. Scratch saves are outside
 the project's Local History.
+
+## View modes
+
+Choose **View → Enter Full Screen** or press ⌃⌘F for native macOS full screen.
+View also offers **Distraction-Free Mode**, **Zen Mode**, and **Presentation
+Mode**. Choose the checked mode again to exit it.
+
+Distraction-Free Mode hides the toolbar, Navigation Bar, tool window stripes,
+tool windows, status bar, tabs, and breadcrumbs. It centers the editor at up
+to 960 points wide. A tool window shortcut such as ⌘1 can still show its side.
+
+Zen adds native full screen. Presentation fixes the editor font at 24 points
+and restores the prior session zoom on exit. Leaving native full screen also
+exits Zen or Presentation.
+
+Distraction-Free and Zen reopen with the project. Presentation lasts for the
+current window session and reopens in Normal mode.

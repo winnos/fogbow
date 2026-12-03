@@ -1204,6 +1204,7 @@ impl Foundation {
             let buffer = doc.buffer.as_ref()?;
             let map = self.visible_display_map(None)?;
             let a = cx.global::<ThemeAdapter>();
+            let a = a.for_view_mode(self.view_mode.mode());
             let scales = &a.scales;
             let cell =
                 f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
@@ -1379,6 +1380,7 @@ impl Foundation {
         );
         let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.view_mode.mode());
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
@@ -1485,6 +1487,7 @@ impl Foundation {
         };
         let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.view_mode.mode());
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
@@ -1640,6 +1643,7 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Layout {
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.owner.read(cx).view_mode.mode());
         let s = &a.scales;
         let line_height = s.typography.code_md.line;
         let match_min_width = s.border.indicator;
@@ -2284,6 +2288,7 @@ impl Element for EditorElement {
         let mut breakpoint_tooltips = Vec::new();
         let mut bookmark_tooltips = Vec::new();
         cx.update_global::<ThemeAdapter, _>(|a, cx| {
+            let a = a.for_view_mode(self.owner.read(cx).view_mode.mode());
             let s = &a.scales;
             let c = &a.theme.color;
             let v = self.viewport.borrow();
@@ -3208,6 +3213,7 @@ impl Element for EditorElement {
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );
+            let strip = Bounds::new(strip.origin, size(strip.size.width, length(line_height)));
             let run_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
@@ -3362,6 +3368,7 @@ impl Element for EditorElement {
                         &mut viewport.borrow_mut(),
                         cx.global::<ThemeAdapter>(),
                         window,
+                        this.view_mode.mode(),
                     )
                 } else {
                     x
@@ -5212,6 +5219,7 @@ impl Foundation {
                 &map,
                 cx.global::<ThemeAdapter>(),
                 window,
+                self.view_mode.mode(),
             )?;
             let range = byte..byte + literal.range.len();
             let painted = painted_buffer.slice(literal.range).ok()?;

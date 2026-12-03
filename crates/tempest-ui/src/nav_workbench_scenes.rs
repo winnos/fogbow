@@ -8,7 +8,7 @@ use crate::{
     owned_popup::Owned,
     state::{
         actions::ActionId, dock::ToolWindowId, documents::Document, scenes::NavWorkbenchScene,
-        settings_dialog::Page,
+        settings_dialog::Page, view_mode::ViewMode,
     },
 };
 
@@ -88,6 +88,20 @@ impl Foundation {
                     self.open_settings_dialog(Page::CodeVision, window, cx);
                     self.hold_scene_caret(cx);
                 }
+            }
+            NavWorkbenchScene::ViewDistractionFree | NavWorkbenchScene::ViewPresentation => {
+                let Some(doc) = self.bookmarks_gutter_document() else {
+                    if let Some(root) = &self.project_root {
+                        self.open_document(root.join(BOOKMARKS_FILE), cx);
+                    }
+                    return;
+                };
+                if doc.buffer.is_none() {
+                    return;
+                }
+                self.skip_native_view_mode();
+                self.set_view_mode(scene_view_mode(kind), window, cx);
+                self.hold_scene_caret(cx);
             }
         }
     }
@@ -230,6 +244,14 @@ impl Foundation {
                 .settings_dialog
                 .as_ref()
                 .is_some_and(|dialog| dialog.page == Page::CodeVision),
+            NavWorkbenchScene::ViewDistractionFree | NavWorkbenchScene::ViewPresentation => {
+                self.view_mode.mode() == scene_view_mode(kind)
+                    && self.documents_ready()
+                    && self.active_syntax_ready()
+                    && self
+                        .bookmarks_gutter_document()
+                        .is_some_and(|doc| self.input.bounds.is_some_and(|(id, _)| id == doc.id))
+            }
         }
     }
 
@@ -469,6 +491,14 @@ impl Foundation {
             self.replace_and_mark_text_in_range(Some(0..len), "tiếng", None, window, cx);
             self.hold_scene_caret(cx);
         }
+    }
+}
+
+fn scene_view_mode(kind: NavWorkbenchScene) -> ViewMode {
+    match kind {
+        NavWorkbenchScene::ViewDistractionFree => ViewMode::DistractionFree,
+        NavWorkbenchScene::ViewPresentation => ViewMode::Presentation,
+        _ => unreachable!("view mode scene"),
     }
 }
 

@@ -328,6 +328,10 @@ macro_rules! action_table {
             ToggleNavigationBar, "ToggleNavigationBar", "Navigation Bar", None, None, 6, Some(always), true;
             JumpToNavigationBar, "JumpToNavigationBar", "Jump to Navigation Bar", None, key("home", ALT), 6, Some(|context| context.has_project && !context.text_field_target), true;
             NewScratchFile, "NewScratchFile", "New Scratch File…", None, key("n", SHIFT | CMD), 2, Some(|context| context.has_project), true;
+            ToggleFullScreen, "ToggleFullScreen", "Full Screen", None, None, 6, Some(always), true;
+            ToggleDistractionFree, "ToggleDistractionFree", "Distraction-Free Mode", None, None, 6, Some(|context| context.has_project), true;
+            ToggleZen, "ToggleZen", "Zen Mode", None, None, 6, Some(|context| context.has_project), true;
+            TogglePresentation, "TogglePresentation", "Presentation Mode", None, None, 6, Some(|context| context.has_project), true;
         }
     };
 }

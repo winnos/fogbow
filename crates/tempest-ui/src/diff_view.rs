@@ -454,6 +454,7 @@ impl Foundation {
     }
 
     pub(crate) fn toggle_diff_layout(&mut self, cx: &mut Context<Self>) {
+        let height = self.editor_theme(cx).scales.typography.code_md.line;
         let Some(id) = self.documents.active else {
             return;
         };
@@ -466,7 +467,6 @@ impl Foundation {
         {
             let from = data.layout(tab.mode);
             let to = data.layout(other);
-            let height = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
             let top = ui.top(height).min(from.rows.len().saturating_sub(1));
             let change = ui.selected_change(from, height);
             ui.reveal(anchor(&from.rows, &to.rows, top));
@@ -489,11 +489,11 @@ impl Foundation {
             return;
         };
         let Some(tab) = doc.diff() else { return };
+        let height = self.editor_theme(cx).scales.typography.code_md.line;
         let (Some(Ok(data)), Some(ui)) = (&tab.content, self.diff.tabs.get_mut(&doc.id)) else {
             return;
         };
         let rows = data.layout(tab.mode);
-        let height = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
         let top = ui.top(height);
         let selected = ui.selected_change(rows, height);
         let next = if forward {
@@ -548,7 +548,7 @@ impl Foundation {
         change_control: Option<ChangeControl>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let s = &a.scales;
         let c = &a.theme.color;
         let path = relative.to_string_lossy().into_owned();

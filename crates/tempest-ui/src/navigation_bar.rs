@@ -56,7 +56,8 @@ impl Foundation {
     }
 
     fn navigation_bar_shown(&self) -> bool {
-        self.settings.navigation_bar_enabled || self.navigation_bar.keyboard.temporary
+        !self.view_mode.hides_chrome()
+            && (self.settings.navigation_bar_enabled || self.navigation_bar.keyboard.temporary)
     }
 
     pub(crate) fn focused_navigation_crumb(&self, count: usize) -> Option<usize> {
@@ -67,7 +68,7 @@ impl Foundation {
     }
 
     pub(crate) fn jump_to_navigation_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_root.is_none() {
+        if self.project_root.is_none() || self.view_mode.hides_chrome() {
             return;
         }
         self.clear_menu(cx);

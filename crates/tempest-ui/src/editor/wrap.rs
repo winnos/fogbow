@@ -511,7 +511,7 @@ impl Foundation {
             return None;
         }
         let folds = self.display_map_for(doc, buffer, &doc.selections, None);
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
         viewport.sync_segments(
@@ -603,7 +603,7 @@ impl Foundation {
             return bounds;
         };
         let folds = self.display_map_for(doc, buffer, &doc.selections, None);
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());

@@ -147,7 +147,7 @@ impl Foundation {
         let doc = self.documents.active()?;
         let buffer = doc.buffer.as_ref()?;
         let map = self.visible_display_map(None)?;
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());

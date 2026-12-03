@@ -52,7 +52,9 @@ pub(crate) struct Breadcrumbs {
 
 impl Foundation {
     pub(crate) fn breadcrumbs_visible(&self) -> bool {
-        self.settings.breadcrumbs_enabled && self.symbol_crumbs_available()
+        !self.view_mode.hides_chrome()
+            && self.settings.breadcrumbs_enabled
+            && self.symbol_crumbs_available()
     }
 
     pub(crate) fn symbol_crumbs_available(&self) -> bool {

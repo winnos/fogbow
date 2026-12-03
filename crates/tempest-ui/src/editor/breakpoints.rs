@@ -186,7 +186,7 @@ impl Foundation {
         let doc = self.documents.active()?;
         let buffer = doc.buffer.as_ref()?;
         let (caret, area) = self.caret_anchor_rect(buffer.line_to_byte(row), window, cx)?;
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
         let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
@@ -333,7 +333,7 @@ impl Foundation {
             .filter(|doc| doc.supports_breakpoints())?;
         let buffer = doc.buffer.as_ref()?;
         let map = self.visible_display_map(None)?;
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
         let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);

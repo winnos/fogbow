@@ -3992,3 +3992,20 @@ fn code_vision_click_and_settings_scenes_use_the_project_tree() {
         assert_eq!(nav_workbench_trusted(Some(kind)), trusted);
     }
 }
+
+#[test]
+fn view_mode_scenes_use_the_nav_workbench_hook_with_docks_hidden() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind) in [
+        (
+            "view-distraction-free",
+            NavWorkbenchScene::ViewDistractionFree,
+        ),
+        ("view-presentation", NavWorkbenchScene::ViewPresentation),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required);
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::NavWorkbench(kind)]);
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+    }
+}

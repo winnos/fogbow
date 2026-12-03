@@ -4248,6 +4248,24 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree],
     },
+    Scene {
+        name: "view-distraction-free",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::ViewDistractionFree),
+        ],
+    },
+    Scene {
+        name: "view-presentation",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::ViewPresentation),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -5155,6 +5173,8 @@ pub enum NavWorkbenchScene {
     CodeVisionUsages,
     CodeVisionImplementations,
     CodeVisionSettings,
+    ViewDistractionFree,
+    ViewPresentation,
 }
 
 #[cfg(test)]

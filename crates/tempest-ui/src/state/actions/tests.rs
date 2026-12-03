@@ -434,6 +434,7 @@ fn enabled_rule_table() {
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
+        ToggleFullScreen,
     ]
     .into_iter()
     .collect();
@@ -485,6 +486,7 @@ fn enabled_rule_table() {
         Bookmarks,
         TodoWindow,
         ToggleNavigationBar,
+        ToggleFullScreen,
     ]
     .into_iter()
     .collect();
@@ -928,6 +930,7 @@ fn enabled_rule_table() {
                 .chain([TypeScriptServerMenu])
                 .chain([JumpToNavigationBar])
                 .chain([NewScratchFile])
+                .chain([ToggleDistractionFree, ToggleZen, TogglePresentation])
                 .collect(),
         ),
         (
@@ -1243,6 +1246,7 @@ fn enabled_rule_table() {
                 .chain([TypeScriptServerMenu])
                 .chain([JumpToNavigationBar])
                 .chain([NewScratchFile])
+                .chain([ToggleDistractionFree, ToggleZen, TogglePresentation])
                 .collect(),
         ),
         (
@@ -1473,6 +1477,9 @@ fn enabled_rule_table() {
             JumpToBookmark9,
             JumpToNavigationBar,
             NewScratchFile,
+            ToggleDistractionFree,
+            ToggleZen,
+            TogglePresentation,
         ]))
         .copied()
         .collect()
@@ -1883,6 +1890,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ToggleNavigationBar,
         JumpToNavigationBar,
         NewScratchFile,
+        ToggleFullScreen,
+        ToggleDistractionFree,
+        ToggleZen,
+        TogglePresentation,
     ]
     .into_iter()
     .collect();

@@ -581,10 +581,11 @@ impl Paint<'_> {
         window: &mut Window,
         cx: &App,
     ) -> Frame {
+        let view = view.read(cx);
+        let a = a.for_view_mode(view.view_mode.mode());
         let ink = color(a.theme.color.editor_inlay_hint);
         let style = &a.scales.typography.code_sm;
         let zoom = crate::editor::fold_zoom(a);
-        let view = view.read(cx);
         let interactive = self.preview.is_none()
             && (view.code_vision.perf_document == Some(self.document)
                 || view.code_vision_connection().is_some())

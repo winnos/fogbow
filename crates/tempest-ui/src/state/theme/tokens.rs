@@ -483,6 +483,8 @@ tokens!(Metric {
     gutter_bookmark_lane: f32 => "gutter.bookmark-lane",
     bookmark_badge_size: f32 => "bookmark.badge.size",
     navigation_bar_height: f32 => "navigation-bar.height",
+    distraction_free_max_width: f32 => "distraction-free.max-width",
+    presentation_font_size: f32 => "presentation.font-size",
 });
 
 tokens!(UiFont {

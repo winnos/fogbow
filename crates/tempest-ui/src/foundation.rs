@@ -271,6 +271,8 @@ pub struct Foundation {
     pub(crate) navigation_bar: crate::navigation_bar::NavigationBar,
     pub(crate) scratches_root: Option<PathBuf>,
     pub(crate) scratch_create: Option<Task<()>>,
+    pub(crate) view_mode: crate::state::view_mode::ViewModeState,
+    pub(crate) native_fullscreen: crate::view_mode::NativeFullscreen,
 }
 
 impl Foundation {
@@ -305,6 +307,12 @@ impl Foundation {
             if window.is_window_active() {
                 crate::clipboard_history::sync(cx);
             }
+        })
+        .detach();
+        cx.observe_window_bounds(window, Self::sync_view_mode)
+            .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.sync_view_mode_menu(window, cx);
         })
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
@@ -522,6 +530,8 @@ impl Foundation {
             navigation_bar: Default::default(),
             scratches_root: None,
             scratch_create: None,
+            view_mode: Default::default(),
+            native_fullscreen: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -2070,6 +2080,7 @@ impl Foundation {
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_view_mode(window, cx);
         self.sync_color_picker();
         self.sync_analysis(cx);
         self.sync_syntax_errors();
@@ -2090,6 +2101,7 @@ impl Render for Foundation {
         self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
         let adapter = cx.global::<ThemeAdapter>();
+        let adapter = adapter.for_view_mode(self.view_mode.mode());
         let font = (
             adapter.code_family(),
             adapter.scales.typography.code_md.size,
@@ -2176,6 +2188,7 @@ impl Render for Foundation {
         self.sync_run_header_timer(cx);
         self.ensure_npm_scripts(cx);
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.view_mode.mode());
         if self.specimen {
             if !self.font_sample_recorded {
                 specimen::record_font_runs(a, window, cx);
@@ -2188,6 +2201,8 @@ impl Render for Foundation {
         self.terminal_action_context(&mut context, cx);
         self.focused_git_history_action_context(&mut context, cx);
         context.bookmark_file_target = self.file_bookmark_target(cx).is_some();
+        let can_zoom_editor =
+            self.view_mode.mode() != crate::state::view_mode::ViewMode::Presentation;
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
@@ -2397,16 +2412,25 @@ impl Render for Foundation {
                 }))
             })
             .when(ActionId::ZoomIn.spec().enabled(&context, true), |el| {
+                if !can_zoom_editor {
+                    return el;
+                }
                 el.on_action(cx.listener(|_, _: &actions::ZoomIn, _, cx| {
                     crate::theme_adapter::zoom_editor(Some(1), cx)
                 }))
             })
             .when(ActionId::ZoomOut.spec().enabled(&context, true), |el| {
+                if !can_zoom_editor {
+                    return el;
+                }
                 el.on_action(cx.listener(|_, _: &actions::ZoomOut, _, cx| {
                     crate::theme_adapter::zoom_editor(Some(-1), cx)
                 }))
             })
             .when(ActionId::ActualSize.spec().enabled(&context, true), |el| {
+                if !can_zoom_editor {
+                    return el;
+                }
                 el.on_action(cx.listener(|_, _: &actions::ActualSize, _, cx| {
                     crate::theme_adapter::zoom_editor(None, cx)
                 }))
@@ -2868,6 +2892,7 @@ impl Render for Foundation {
                     )
                 },
             )
+            .map(|el| crate::view_mode::register(el, &context, cx))
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3279,6 +3304,7 @@ impl Render for Foundation {
                     .border_color(color(a.theme.color.border_subtle))
                     .px(length(a.scales.space.step_3))
                     .flex()
+                    .when(self.view_mode.hides_chrome(), |el| el.hidden())
                     .items_center()
                     .justify_between()
                     .gap(length(a.scales.space.step_4))

@@ -331,5 +331,8 @@
     "gutter.bookmark-lane": 14,
     "bookmark.badge.size": 12,
     "navigation-bar.height": 28
+    ,
+    "distraction-free.max-width": 960,
+    "presentation.font-size": 24
   }
 }

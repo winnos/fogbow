@@ -92,7 +92,7 @@ impl Foundation {
             let doc = self.documents.active()?;
             let buffer = doc.buffer.as_ref()?;
             let map = self.visible_display_map(None)?;
-            let a = cx.global::<ThemeAdapter>();
+            let a = self.editor_theme(cx);
             let scales = &a.scales;
             let cell = shape("0".into(), color(a.theme.color.text_primary), a, window)
                 .width()
@@ -144,7 +144,7 @@ impl Foundation {
         let (id, bounds) = self.input.bounds?;
         let doc = self.documents.active().filter(|doc| doc.id == id)?;
         let buffer = doc.buffer.as_ref()?;
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell = shape("0".into(), color(a.theme.color.text_primary), a, window)
             .width()
             .into();

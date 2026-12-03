@@ -157,6 +157,23 @@ mod tests {
             Some(MenuItem::Separator)
         ));
     }
+
+    #[test]
+    fn view_mode_menu_checks_only_the_selected_mode() {
+        use ActionId::{ToggleDistractionFree, TogglePresentation, ToggleZen};
+        let modes = [ToggleDistractionFree, ToggleZen, TogglePresentation];
+        for active in modes {
+            let native = rows(MENUS[3].rows, &Keymap::default(), &[], &[active]);
+            for mode in modes {
+                assert!(native.iter().any(|item| matches!(
+                    item,
+                    MenuItem::Action { action, checked, disabled: false, .. }
+                        if action.partial_eq(actions::action(mode).as_ref())
+                            && *checked == (mode == active)
+                )));
+            }
+        }
+    }
     #[test]
     fn automatic_system_menu_groups_supply_their_own_separator() {
         for menu in MENUS {
