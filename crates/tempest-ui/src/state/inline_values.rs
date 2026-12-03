@@ -70,7 +70,7 @@ struct Collection {
 
 enum Progress {
     Scopes,
-    Variables(Vec<Option<Bindings>>),
+    Variables(Vec<Option<BTreeMap<String, String>>>),
     Ready(Bindings),
 }
 
@@ -167,17 +167,27 @@ impl InlineValues {
         };
         let mut bindings = BTreeMap::new();
         for variable in variables.into_iter().take(MAX_VARIABLES) {
-            bindings
-                .entry(variable.name)
-                .or_insert_with(|| Binding::new(&variable.value));
+            bindings.entry(variable.name).or_insert(variable.value);
         }
         *slot = Some(bindings);
         if scopes.iter().all(Option::is_some) {
             let mut bindings = BTreeMap::new();
             for (name, value) in std::mem::take(scopes).into_iter().flatten().flatten() {
-                bindings.entry(name).or_insert(value);
+                bindings
+                    .entry(name)
+                    .and_modify(|previous: &mut Option<String>| {
+                        if previous.as_ref().is_some_and(|previous| *previous != value) {
+                            *previous = None;
+                        }
+                    })
+                    .or_insert(Some(value));
             }
-            collection.progress = Progress::Ready(bindings);
+            collection.progress = Progress::Ready(
+                bindings
+                    .into_iter()
+                    .filter_map(|(name, value)| Some((name, Binding::new(&value?))))
+                    .collect(),
+            );
         }
     }
 
@@ -492,13 +502,13 @@ mod tests {
     }
 
     #[test]
-    fn the_innermost_scope_wins_a_name() {
+    fn different_values_in_two_scopes_hide_the_name() {
         let mut values = enabled();
         assert!(values.begin(frame(1)));
         values.expect_scopes(2);
         values.variables(1, vec![variable("outer")]);
         values.variables(0, vec![variable("inner")]);
         values.publish(frame(1).path, 0);
-        assert_eq!(shown(&values).text, "inner");
+        assert!(!values.shown().unwrap().values.contains_key("count"));
     }
 }

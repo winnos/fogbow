@@ -151,6 +151,89 @@ fn values_paint_after_the_lines_of_the_paused_function(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn inline_values_hide_shadowed_bindings_from_the_paused_frame(cx: &mut TestAppContext) {
+    let source = "function inspect() {\n  let count = 1;\n  {\n    let count = 2;\n    const visible = count;\n  }\n}\n";
+    let (fixture, view, mut visual) = setup(cx, source);
+    let path = fixture.project.join("values.js");
+    view.update(&mut visual, |view, cx| {
+        stopped(view, cx);
+        frames_at(view, &path, 5, cx);
+        let controller = &view.debug.controller;
+        let ticket = controller.ticket(controller.selected_session().unwrap());
+        view.debug_reply(
+            DebugReply::InlineScopes {
+                ticket,
+                frame: 1,
+                result: Ok(["Block", "Local"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| Scope {
+                        name: name.into(),
+                        variables_reference: index as i64 + 2,
+                        expensive: false,
+                    })
+                    .collect()),
+            },
+            cx,
+        );
+        for (scope, bindings) in [
+            &[("count", "2"), ("visible", "2")][..],
+            &[("count", "1")][..],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            view.debug_reply(
+                DebugReply::InlineVariables {
+                    ticket,
+                    scope,
+                    result: Ok(bindings
+                        .iter()
+                        .map(|&(name, value)| Variable {
+                            name: name.into(),
+                            value: value.into(),
+                            type_name: None,
+                            variables_reference: 0,
+                        })
+                        .collect()),
+                },
+                cx,
+            );
+        }
+    });
+    visual.run_until_parked();
+    let painted = paint(&mut visual);
+    assert_eq!(
+        painted
+            .iter()
+            .map(|row| (row.row, row.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(4, "visible = 2")]
+    );
+}
+
+#[gpui::test]
+fn inline_values_hide_repeated_declarations_even_with_one_scope(cx: &mut TestAppContext) {
+    let source = "function inspect() {\n  let count = 1;\n  {\n    let count = 2;\n    const visible = count;\n  }\n}\n";
+    let (fixture, view, mut visual) = setup(cx, source);
+    pause_at(
+        &view,
+        &mut visual,
+        &fixture.project,
+        5,
+        &[("count", "2"), ("visible", "2")],
+    );
+    let painted = paint(&mut visual);
+    assert_eq!(
+        painted
+            .iter()
+            .map(|row| (row.row, row.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(4, "visible = 2")]
+    );
+}
+
+#[gpui::test]
 fn a_changed_value_uses_the_changed_colour(cx: &mut TestAppContext) {
     let (fixture, view, mut visual) = setup(cx, SOURCE);
     pause_at(

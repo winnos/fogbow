@@ -639,18 +639,25 @@ pub fn inline_value_lines(
     let start_line = key_line.max(paused_line.saturating_sub(MAX_LINES - 1));
     let range = buffer.line_to_byte(start_line)..buffer.line_to_byte(paused_line + 1);
 
-    // Inline values only need the names. Scope resolution would index declarations
-    // in the whole document, including functions that cannot contribute to this frame.
+    // Count declarations throughout the paused function, even outside the displayed lines.
+    // Nested function bodies belong to other frames.
+    let search = enclosing.map_or_else(|| range.clone(), |node| node.byte_range());
+    let mut declarations = HashMap::<String, usize>::new();
     let mut occurrences = Vec::new();
     let mut nodes = vec![enclosing.unwrap_or(root)];
     while let Some(node) = nodes.pop() {
         let nested = function(node) && Some(node) != enclosing;
         let mut record = |name: Node<'_>, reference: bool| {
-            if contains(&range, name)
+            let displayed = contains(&range, name);
+            let declaration = !reference && enclosing.is_some();
+            if (displayed || declaration)
                 && let Ok(text) = buffer.slice(name.byte_range())
             {
                 let text = text.to_string();
-                if !reference || is_reference(name, &text) {
+                if declaration {
+                    *declarations.entry(text.clone()).or_default() += 1;
+                }
+                if displayed && (!reference || is_reference(name, &text)) {
                     occurrences.push((name.start_byte(), name.start_position().row as u32, text));
                 }
             }
@@ -671,10 +678,10 @@ pub fn inline_value_lines(
         }
 
         let mut cursor = node.walk();
-        if cursor.goto_first_child_for_byte(range.start).is_some() {
+        if cursor.goto_first_child_for_byte(search.start).is_some() {
             loop {
                 let child = cursor.node();
-                if child.start_byte() >= range.end {
+                if child.start_byte() >= search.end {
                     break;
                 }
                 if child.is_named() && !child.is_extra() {
@@ -690,6 +697,9 @@ pub fn inline_value_lines(
     occurrences.sort_unstable_by_key(|(byte, _, _)| *byte);
     let mut lines: Vec<(u32, Vec<String>)> = Vec::new();
     for (_, line, name) in occurrences {
+        if declarations.get(&name).is_some_and(|count| *count > 1) {
+            continue;
+        }
         if lines.last().is_none_or(|(previous, _)| *previous != line) {
             lines.push((line, Vec::new()));
         }
