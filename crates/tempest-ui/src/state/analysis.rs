@@ -42,6 +42,7 @@ pub enum Passive {
     GitBlame,
     TailwindUnknownClass,
     StylelintLint,
+    NpmHints,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +183,7 @@ pub fn allows(passive: Passive, effective: Level, power_save: bool) -> bool {
         Passive::GitBlame => !power_save,
         Passive::TailwindUnknownClass => effective == Level::All && !power_save,
         Passive::StylelintLint => effective == Level::All && !power_save,
+        Passive::NpmHints => !power_save,
     }
 }
 

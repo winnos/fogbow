@@ -21,7 +21,7 @@ use std::{
 };
 use tempest_syntax::{JsonDialect, json_needs_probe, looks_like_json};
 
-const QUIET: Duration = Duration::from_millis(150);
+pub(crate) const QUIET: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -212,6 +212,7 @@ impl Foundation {
         if let Some((id, version)) = measured_edit {
             crate::measurement::json_validation_sync(id, version, start.elapsed());
         }
+        self.sync_npm_hints(cx);
     }
 
     fn json_key_is_current(&self, id: DocumentId, key: &Key) -> bool {

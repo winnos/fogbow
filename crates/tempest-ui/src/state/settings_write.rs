@@ -197,6 +197,16 @@ pub(crate) fn edit_framework_server(
     Ok((edited, settings))
 }
 
+pub(crate) fn edit_npm_registry(
+    source: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, "npm.checkRegistry", Some(enabled.to_string()))?;
+    let settings = load(&before, Some(&edited))?;
+    Ok((edited, settings))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

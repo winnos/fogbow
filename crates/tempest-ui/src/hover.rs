@@ -356,6 +356,9 @@ impl Foundation {
         {
             return None;
         }
+        if self.npm_document_path(doc).is_some() {
+            return Some(key.current(self.lsp_epoch, Some(JSON_GENERATION)));
+        }
         if self.json_dialect_for(key.document).is_some() {
             self.json_schema_for(key.document)?;
             return Some(key.current(self.lsp_epoch, Some(JSON_GENERATION)));
@@ -602,6 +605,9 @@ impl Foundation {
         let Some(current) = self.hover_current(&key) else {
             return;
         };
+        if self.request_npm_hover(&key, &current, cx) {
+            return;
+        }
         if self.json_dialect_for(key.document).is_some() {
             if let Some(query) = self.json_schema_query(key.document) {
                 let byte = key.range.start;

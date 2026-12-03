@@ -28,6 +28,9 @@ pub enum FrameworksScene {
     SettingsManualAlias,
     AliasFindUsages,
     AliasProjectErrors,
+    NpmHintsInlay,
+    NpmHintsHover,
+    NpmUpgradeIntention,
 }
 
 impl FrameworksScene {
@@ -56,6 +59,7 @@ impl FrameworksScene {
             }
             Self::AliasFindUsages => "src/components/Button.ts",
             Self::AliasProjectErrors => "src/main.ts",
+            Self::NpmHintsInlay | Self::NpmHintsHover | Self::NpmUpgradeIntention => "package.json",
         }
     }
 
@@ -85,6 +89,13 @@ impl FrameworksScene {
                 | Self::SettingsManualAlias
                 | Self::AliasFindUsages
                 | Self::AliasProjectErrors
+        )
+    }
+
+    pub fn npm_scene(self) -> bool {
+        matches!(
+            self,
+            Self::NpmHintsInlay | Self::NpmHintsHover | Self::NpmUpgradeIntention
         )
     }
 }

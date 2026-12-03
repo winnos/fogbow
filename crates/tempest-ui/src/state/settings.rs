@@ -190,6 +190,7 @@ settings_schema! {
     vue_language_server: bool, "frameworks.vue.languageServer", Boolean, true, None, "Start the Vue language server automatically in trusted folders.";
     angular_language_server: bool, "frameworks.angular.languageServer", Boolean, true, None, "Start the Angular language server automatically in trusted folders.";
     svelte_language_server: bool, "frameworks.svelte.languageServer", Boolean, true, None, "Start the Svelte language server automatically in trusted folders.";
+    npm_check_registry: bool, "npm.checkRegistry", Boolean, false, None, "Check the npm registry for newer dependency versions.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -452,6 +453,7 @@ mod tests {
             "frameworks.vue.languageServer",
             "frameworks.angular.languageServer",
             "frameworks.svelte.languageServer",
+            "npm.checkRegistry",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

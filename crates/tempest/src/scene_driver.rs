@@ -3540,15 +3540,21 @@ mod tests {
             ("fw-settings-frameworks-manual-alias", "alias-sample"),
             ("fw-alias-find-usages", "alias-sample"),
             ("fw-alias-project-errors-unsupported", "alias-sample"),
+            ("fw-npm-hints-inlay", "npm-hints-sample"),
+            ("fw-npm-hints-hover", "npm-hints-sample"),
+            ("fw-npm-upgrade-intention", "npm-hints-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             let kind = frameworks_kind(scene).unwrap();
             // The capture driver also copies watcher fixtures outside the source
             // checkout. Trusting the checkout fixture prompts for repository trust.
-            let copy = (kind.requires_watcher_trust() || kind.alias_scene())
+            let copy = (kind.requires_watcher_trust() || kind.alias_scene() || kind.npm_scene())
                 .then(|| tempfile::tempdir().unwrap());
             let root = if let Some(copy) = &copy {
+                if kind.npm_scene() {
+                    copy_npm_scene_fixture(&root, copy.path());
+                }
                 let files: &[&str] = if kind.alias_scene() {
                     &[
                         "vite.config.ts",
@@ -3559,6 +3565,8 @@ mod tests {
                         "src/lib/format.ts",
                         "config/custom.vite.config.ts",
                     ]
+                } else if kind.npm_scene() {
+                    &[]
                 } else {
                     &[
                         ".tempest/watchers.json",
@@ -3596,7 +3604,7 @@ mod tests {
             });
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                if name == "fw-alias-find-usages" {
+                if name == "fw-alias-find-usages" || kind.npm_scene() {
                     visual.executor().advance_clock(Duration::from_millis(32));
                 }
                 visual.run_until_parked();
@@ -3618,6 +3626,19 @@ mod tests {
                     break;
                 }
                 assert!(Instant::now() < deadline, "{name} did not reach readiness");
+            }
+        }
+    }
+
+    fn copy_npm_scene_fixture(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let destination = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_npm_scene_fixture(&entry.path(), &destination);
+            } else {
+                std::fs::copy(entry.path(), destination).unwrap();
             }
         }
     }

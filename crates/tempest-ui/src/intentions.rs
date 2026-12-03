@@ -74,6 +74,7 @@ pub(crate) struct IntentionsPopup {
     bounds: Rc<Cell<Rect>>,
     preview_bounds: Rc<Cell<Rect>>,
     window: Option<gpui::AnyWindowHandle>,
+    npm: Option<npm_intentions::Intention>,
 }
 
 #[derive(Default)]
@@ -198,6 +199,7 @@ impl IntentionsPopup {
             mode: Mode::Context,
             target: None,
             stylelint_target: None,
+            npm: None,
             input: LineInput::default(),
             list: ActionList::new(max_rows, false),
             parent: None,
@@ -319,6 +321,9 @@ impl Foundation {
         self.break_edit_run();
         self.sync_language_server(cx);
         if mode == Mode::Context && self.open_stylelint_intentions(window, cx) {
+            return;
+        }
+        if mode == Mode::Context && self.open_npm_intentions(window, cx) {
             return;
         }
         let Some(target) = self.intentions_target() else {
@@ -645,6 +650,9 @@ impl Foundation {
         if let Some(current) = self.ensure_current_stylelint_intentions(cx) {
             return current;
         }
+        if let Some(current) = self.ensure_current_npm_intentions(cx) {
+            return current;
+        }
         let Some(previous) = self
             .intentions
             .as_ref()
@@ -877,6 +885,9 @@ impl Foundation {
             return;
         }
         if self.accept_stylelint_intention(cx) {
+            return;
+        }
+        if self.accept_npm_intention(cx) {
             return;
         }
         let popup = self.intentions.as_mut().unwrap();
@@ -1157,6 +1168,10 @@ impl Foundation {
         };
         if self.documents.active != Some(popup.document) || !self.intentions_focused() {
             self.close_intentions(cx);
+            return;
+        }
+        let popup = self.intentions.as_ref().unwrap();
+        if popup.npm.is_some() && !self.ensure_current_intentions(cx) {
             return;
         }
         let popup = self.intentions.as_ref().unwrap();
@@ -1698,3 +1713,6 @@ fn uses_listing_versions(action: &Action) -> bool {
 
 #[path = "stylelint_actions.rs"]
 pub(crate) mod stylelint_actions;
+
+#[path = "npm_intentions.rs"]
+mod npm_intentions;

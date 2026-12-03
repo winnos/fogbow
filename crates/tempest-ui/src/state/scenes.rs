@@ -4267,6 +4267,36 @@ pub const SCENES: &[Scene] = &[
             Step::Frameworks(super::frameworks_scenes::FrameworksScene::AliasProjectErrors),
         ],
     },
+    Scene {
+        name: "fw-npm-hints-inlay",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmHintsInlay),
+        ],
+    },
+    Scene {
+        name: "fw-npm-hints-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmHintsHover),
+        ],
+    },
+    Scene {
+        name: "fw-npm-upgrade-intention",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmUpgradeIntention),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

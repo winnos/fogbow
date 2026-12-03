@@ -606,3 +606,7 @@ mod file_watchers_status_tests;
 mod aliases;
 #[cfg(test)]
 mod aliases_tests;
+
+mod npm_hints;
+#[cfg(test)]
+mod npm_hints_tests;

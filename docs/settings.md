@@ -97,6 +97,7 @@ use their defaults. For example:
 | `frameworks.vue.languageServer` | `true` | Start the Vue language server automatically in trusted folders. |
 | `frameworks.angular.languageServer` | `true` | Start the Angular language server automatically in trusted folders. |
 | `frameworks.svelte.languageServer` | `true` | Start the Svelte language server automatically in trusted folders. |
+| `npm.checkRegistry` | `false` | Check the npm registry for newer dependency versions. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

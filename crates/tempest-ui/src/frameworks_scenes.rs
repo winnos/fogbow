@@ -11,6 +11,7 @@ use tempest_lsp::{
 impl Foundation {
     pub fn prepare_frameworks_scene_driver(&mut self) {
         self.prepare_web_scene_driver();
+        self.pause_npm_autoload_for_driver();
     }
 
     pub fn arrange_frameworks_scene(
@@ -46,6 +47,10 @@ impl Foundation {
             self.focus_editor(window, cx);
             self.hold_scene_caret(cx);
         } else if self.web_document_ready(scene.file()) {
+            if scene.npm_scene() {
+                self.arrange_npm_scene(scene, window, cx);
+                return;
+            }
             if scene.alias_scene() {
                 self.arrange_alias_scene(scene, window, cx);
                 return;
@@ -69,6 +74,20 @@ impl Foundation {
     }
 
     pub fn frameworks_scene_ready(&self, scene: FrameworksScene) -> bool {
+        if scene.npm_scene() {
+            return self.web_document_ready(scene.file())
+                && self.npm_inlays_ready()
+                && match scene {
+                    FrameworksScene::NpmHintsHover => {
+                        self.hover_documentation.documentation.is_some()
+                    }
+                    FrameworksScene::NpmUpgradeIntention => self
+                        .intentions
+                        .as_ref()
+                        .is_some_and(|popup| popup.list.selected().is_some()),
+                    _ => true,
+                };
+        }
         if scene.watcher_settings() {
             return self.file_watchers_settings_scene_ready(scene);
         }
@@ -161,6 +180,41 @@ impl Foundation {
 }
 
 impl Foundation {
+    fn arrange_npm_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.configure_scene_npm_sources();
+        self.sync_npm_hints(cx);
+        if !self.npm_inlays_ready() || scene == FrameworksScene::NpmHintsInlay {
+            return;
+        }
+        let Some(byte) = self.documents.active().and_then(|doc| {
+            doc.buffer
+                .as_ref()?
+                .to_string()
+                .find("^18.2.0")
+                .map(|byte| byte + 2)
+        }) else {
+            return;
+        };
+        match scene {
+            FrameworksScene::NpmHintsHover if self.hover_documentation.requested.is_none() => {
+                self.select_at(byte, false, false, cx);
+                self.show_hover(cx);
+            }
+            FrameworksScene::NpmUpgradeIntention if self.intentions.is_none() => {
+                self.focus_editor(window, cx);
+                self.select_at(byte, false, false, cx);
+                self.open_intentions(window, cx);
+            }
+            _ => {}
+        }
+        self.hold_scene_caret(cx);
+    }
+
     fn arrange_file_watchers_status_scene(
         &mut self,
         scene: FrameworksScene,

@@ -109,7 +109,31 @@ impl Foundation {
         Some(self.import_alias_settings(a, cx))
     }
 
-    fn npm_settings_section(&self, _a: &ThemeAdapter, _cx: &Context<Self>) -> Option<AnyElement> {
-        None
+    fn npm_settings_section(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {
+        let check = if self.settings.npm_check_registry {
+            Check::On
+        } else {
+            Check::Off
+        };
+        Some(div().flex().flex_col().gap(length(a.scales.space.step_1))
+            .child(page_heading("npm", a))
+            .child(div().id("npm-check-registry").debug_selector(|| "npm-check-registry".into())
+                .flex().items_center().gap(length(a.scales.space.step_1)).cursor_pointer()
+                .child(checkbox("npm.checkRegistry", check, true, a))
+                .child("Check the npm registry for newer versions")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let enabled = !this.settings.npm_check_registry;
+                    if let Err((title, detail)) = this.write_setting(
+                        |source| crate::state::settings_write::edit_npm_registry(source, enabled),
+                        SettingWrite::NpmRegistry,
+                        cx,
+                    ) {
+                        this.replace_dialog(Some(Dialog::notice(title.into(), detail)));
+                        cx.notify();
+                    }
+                })))
+            .child(div().text_color(color(a.theme.color.text_muted))
+                .child("Contacts the configured npm registry with dependency names. Paused in Power Save Mode."))
+            .into_any_element())
     }
 }

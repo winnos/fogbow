@@ -3090,6 +3090,8 @@ class FrameworksTests(unittest.TestCase):
             'watchers_save_to_start_ms': None, 'watchers_console_stream_frame_p95': None,
             'alias_table_build_ms': None, 'alias_completion_enumerate_ms': None,
             'alias_reverse_usages_ms': None,
+            'npm_hints_cacache_cold_ms': None, 'npm_hints_warm_recompute_ms': None,
+            'npm_hints_keystroke_p95': None,
         })
 
     def test_frameworks_requires_all_submitted_phases(self):
@@ -3102,6 +3104,7 @@ class FrameworksTests(unittest.TestCase):
             'watchers_save_ms': 27, 'watchers_frames': list(range(1, 301)),
             'alias_table_ms': 3, 'alias_enumerate_ms': 4,
             'alias_reverse_ms': 5,
+            'npm_cold_ms': 15, 'npm_warm_ms': 2, 'npm_keys': list(range(1, 101)),
         }}
         values = perf.frameworks_readings(record)
         self.assertEqual(values, {
@@ -3111,6 +3114,8 @@ class FrameworksTests(unittest.TestCase):
             'watchers_save_to_start_ms': 27, 'watchers_console_stream_frame_p95': 285,
             'alias_table_build_ms': 3, 'alias_completion_enumerate_ms': 4,
             'alias_reverse_usages_ms': 5,
+            'npm_hints_cacache_cold_ms': 15, 'npm_hints_warm_recompute_ms': 2,
+            'npm_hints_keystroke_p95': 95,
         })
         rows, missed = perf.compare({}, values)
         self.assertIn('sfc_vue_keystroke_template_p95 | informational | 195.000 ms | informational', rows)
@@ -3137,6 +3142,14 @@ class FrameworksTests(unittest.TestCase):
         record['frameworks']['alias_enumerate_ms'] = 4
         del record['frameworks']['alias_reverse_ms']
         with self.assertRaisesRegex(RuntimeError, 'alias_reverse_usages_ms'):
+            perf.frameworks_readings(record)
+        record['frameworks']['alias_reverse_ms'] = 5
+        record['frameworks']['npm_keys'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'npm_hints_keystroke_p95.*100'):
+            perf.frameworks_readings(record)
+        record['frameworks']['npm_keys'].append(100)
+        del record['frameworks']['npm_warm_ms']
+        with self.assertRaisesRegex(RuntimeError, 'npm_hints_warm_recompute_ms'):
             perf.frameworks_readings(record)
 
 

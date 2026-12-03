@@ -1857,3 +1857,6 @@ The workload generates a 20,000-line Vue component in a temporary project. A rec
 | `alias_table_build_ms` | Cold discovery and static parsing of the generated Vite config. |
 | `alias_completion_enumerate_ms` | Filter the entries of a generated 5,000-file alias target by a typed prefix. |
 | `alias_reverse_usages_ms` | Find and confirm 100 alias imports in a generated 5,000-file project. |
+| `npm_hints_cacache_cold_ms` | Cold lookup of 100 metadata entries in a generated npm cache with one 5 MiB packument. |
+| `npm_hints_warm_recompute_ms` | Recompute the same 100 declarations after a buffer edit using the parsed cache summaries. |
+| `npm_hints_keystroke_p95` | Nearest-rank p95 of 100 submitted keystrokes in the generated manifest with version pills visible. |

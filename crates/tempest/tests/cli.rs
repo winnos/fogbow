@@ -128,6 +128,9 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-settings-frameworks-manual-alias\n",
         "fw-alias-find-usages\n",
         "fw-alias-project-errors-unsupported\n",
+        "fw-npm-hints-inlay\n",
+        "fw-npm-hints-hover\n",
+        "fw-npm-upgrade-intention\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

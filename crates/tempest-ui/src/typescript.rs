@@ -22,6 +22,7 @@ pub(crate) enum SettingWrite {
     StylelintEnabled,
     Emmet,
     FrameworkLanguageServer,
+    NpmRegistry,
 }
 
 impl Foundation {
@@ -128,6 +129,8 @@ impl Foundation {
                             "Finish saving the settings tab before changing Emmet.",
                         SettingWrite::FrameworkLanguageServer =>
                             "Finish saving the settings tab before changing a framework language server.",
+                        SettingWrite::NpmRegistry =>
+                            "Finish saving the settings tab before changing npm registry checks.",
                     }.into(),
                 ));
             }
@@ -189,6 +192,10 @@ impl Foundation {
                     SettingWrite::FrameworkLanguageServer => {
                         self.apply_settings(read_settings(&directory), cx);
                         "Toggle the framework language server again to use the current settings."
+                    }
+                    SettingWrite::NpmRegistry => {
+                        self.apply_settings(read_settings(&directory), cx);
+                        "Toggle npm registry checks again to use the current settings."
                     }
                 }
                 .to_owned();

@@ -10,8 +10,7 @@ only if it equals the version recorded for that tag in cached metadata.
 The match is unknown (`satisfies: None`) when the tag version is unavailable.
 An `npm:` alias looks up its target in the registry and checks installation
 under the declared dependency key. Non-registry specs such as workspace,
-file and Git dependencies are handled locally. The editor UI is a later
-milestone. [Public exports](../crates/tempest-npm/src/lib.rs)
+file and Git dependencies are handled locally. [Public exports](../crates/tempest-npm/src/lib.rs)
 
 ## Network policy
 
@@ -113,3 +112,20 @@ Reports expire after seven days or when the lockfile changes. Candidate
 selection uses stable cached upgrades outside the recorded ranges for a
 dependency flagged by that report. The candidate is omitted when the
 report, usable version data or recorded ranges are absent.
+
+## In the editor
+
+In a project's `package.json`, a version pill shows the cached latest version
+when it exceeds the highest version allowed by the declaration. Hover over the
+dependency name or version for the declared range, installed and cached
+versions, and the metadata source and age. A cache miss is shown in the hover.
+
+Open **Show Context Actions** at the version to update a simple caret, tilde or
+exact declaration. The fix updates the current buffer in one undo step and
+keeps the operator and any `npm:` alias target. Compound ranges, wildcards,
+tags, non-registry specs and private registries have no upgrade fix.
+
+**Frameworks → npm → Check the npm registry for newer versions** enables
+background refresh of version metadata. It defaults to off. Power Save Mode
+pauses background lookups and requests while leaving existing pills visible.
+An explicit hover can still read the local caches.

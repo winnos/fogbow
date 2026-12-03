@@ -252,6 +252,7 @@ impl Foundation {
             session.send(Command::Save(key.clone()));
         }
         self.file_watchers_saved(id);
+        self.refresh_npm_hints(id, cx);
     }
     /// Stop accepting sync work before the quit path awaits graceful shutdown.
     pub fn take_language_server_for_shutdown(&mut self) -> Option<Session> {

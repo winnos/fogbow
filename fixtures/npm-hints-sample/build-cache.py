@@ -11,16 +11,16 @@ REGISTRY = "https://registry.npmjs.org/"
 FETCHED_AT_MS = 1796256000000
 
 
-def digest_path(directory, digest):
-    path = CACHE / directory / digest[:2] / digest[2:4] / digest[4:]
+def digest_path(cache, directory, digest):
+    path = cache / directory / digest[:2] / digest[2:4] / digest[4:]
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def write_packument(packument, spelling):
+def write_packument(packument, spelling, cache=CACHE):
     body = json.dumps(packument, separators=(",", ":")).encode()
     digest = hashlib.sha512(body).digest()
-    digest_path("content-v2/sha512", digest.hex()).write_bytes(body)
+    digest_path(cache, "content-v2/sha512", digest.hex()).write_bytes(body)
     key = f"make-fetch-happen:request-cache:{REGISTRY}{spelling}"
     entry = json.dumps({
         "key": key,
@@ -28,7 +28,7 @@ def write_packument(packument, spelling):
         "time": FETCHED_AT_MS,
         "size": len(body),
     }, separators=(",", ":")).encode()
-    bucket = digest_path("index-v5", hashlib.sha256(key.encode()).hexdigest())
+    bucket = digest_path(cache, "index-v5", hashlib.sha256(key.encode()).hexdigest())
     bucket.write_bytes(b"\n" + hashlib.sha1(entry).hexdigest().encode() + b"\t" + entry)
 
 

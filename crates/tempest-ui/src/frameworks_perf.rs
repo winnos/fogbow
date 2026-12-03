@@ -91,10 +91,13 @@ pub fn finish_sfc_perf(
     template: Vec<f64>,
     watchers_save_ms: f64,
     watchers_frames: Vec<f64>,
+    npm: NpmWorkload,
+    npm_keys: Vec<f64>,
 ) {
     let scroll = measurement::record(|record| record.scroll_samples.clone()).unwrap();
     assert!(scroll.len() >= 300 && script.len() >= 100 && template.len() >= 100);
     assert!(watchers_frames.len() >= 300);
+    assert!(npm_keys.len() >= 100);
     eprintln!(
         "tempest-perf-frameworks-json {}",
         serde_json::json!({
@@ -110,8 +113,86 @@ pub fn finish_sfc_perf(
             "alias_table_ms": workload.aliases.table,
             "alias_enumerate_ms": workload.aliases.enumerate,
             "alias_reverse_ms": workload.aliases.reverse,
+            "npm_cold_ms": npm.cold_ms,
+            "npm_warm_ms": npm.warm_ms,
+            "npm_keys": npm_keys,
         })
     );
+}
+
+pub struct NpmWorkload {
+    pub position: usize,
+    cold_ms: f64,
+    warm_ms: f64,
+}
+
+impl Foundation {
+    pub fn open_perf_npm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<NpmWorkload, String> {
+        let root = self
+            .canonical_file_operation_root
+            .clone()
+            .ok_or("missing frameworks perf root")?;
+        let cache = root.join("npm-workload");
+        let manifest = cache.join("package.json");
+        let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+        let sources = crate::npm_hints::Sources::isolated(cache.join(".tempest-cache"), cache);
+        let lookup = crate::npm_hints::Lookup::default();
+        let trust = tempest_project::TrustStore::load(root.join(".perf-npm-trust"));
+        let read = |source| {
+            lookup.read(
+                &sources,
+                None,
+                tempest_npm::HintRequest {
+                    project_root: &root,
+                    manifest: &manifest,
+                },
+                &trust,
+                source,
+            )
+        };
+        let started = Instant::now();
+        let cold = read(&text);
+        let cold_ms = started.elapsed().as_secs_f64() * 1_000.;
+        assert_eq!(
+            cold.iter()
+                .filter(|hint| hint.source == Some(tempest_npm::Source::NpmCache))
+                .count(),
+            100
+        );
+        let edited = text.replace("Keystroke sample", "Edited sample");
+        let started = Instant::now();
+        let warm = read(&edited);
+        let warm_ms = started.elapsed().as_secs_f64() * 1_000.;
+        assert_eq!(warm.len(), 100);
+        let position = text
+            .find("Keystroke sample")
+            .ok_or("missing npm typing anchor")?
+            + 3;
+        self.set_npm_sources(sources);
+        self.open_document(manifest, cx);
+        self.focus_editor(window, cx);
+        Ok(NpmWorkload {
+            position,
+            cold_ms,
+            warm_ms,
+        })
+    }
+
+    pub fn perf_npm_version(&self) -> Option<u64> {
+        self.documents
+            .active()
+            .filter(|doc| doc.path.ends_with("npm-workload/package.json"))
+            .filter(|doc| doc.buffer.is_some())
+            .map(|doc| doc.version)
+    }
+
+    pub fn perf_npm_ready(&self) -> bool {
+        self.perf_npm_version().is_some() && self.npm_inlays_ready()
+    }
 }
 
 struct AliasReadings {

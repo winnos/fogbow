@@ -5585,12 +5585,36 @@ fn run_frameworks<'a>(
         let script = sfc_typing(view, cx, workload.script_position).await;
         let template = sfc_typing(view, cx, workload.template_position).await;
         let (watchers_save_ms, watchers_frames) = measure_file_watchers(view, cx).await;
+        let npm = cx
+            .update(|window, cx| {
+                view.update(cx, |view, cx| view.open_perf_npm(window, cx))
+                    .unwrap_or_else(|error| fail(&error))
+            })
+            .expect("npm performance window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(8),
+            Foundation::perf_npm_ready,
+            "the npm manifest and version pills",
+        )
+        .await;
+        let npm_keys = frameworks_typing(
+            view,
+            cx,
+            npm.position,
+            Foundation::perf_npm_version,
+            Foundation::perf_npm_ready,
+        )
+        .await;
         tempest_ui::frameworks_perf::finish_sfc_perf(
             workload,
             script,
             template,
             watchers_save_ms,
             watchers_frames,
+            npm,
+            npm_keys,
         );
         cx.update(|_, cx| cx.quit())
             .expect("frameworks perf shutdown");
@@ -5602,13 +5626,30 @@ async fn sfc_typing(
     cx: &mut gpui::AsyncWindowContext,
     position: usize,
 ) -> Vec<f64> {
+    frameworks_typing(
+        view,
+        cx,
+        position,
+        Foundation::perf_sfc_version,
+        Foundation::perf_sfc_ready,
+    )
+    .await
+}
+
+async fn frameworks_typing(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    position: usize,
+    version: fn(&Foundation) -> Option<u64>,
+    ready: fn(&Foundation) -> bool,
+) -> Vec<f64> {
     cx.update(|_, cx| view.update(cx, |view, cx| view.select_at(position, false, false, cx)))
         .expect("frameworks typing position");
     language_wait(
         view,
         cx,
         Instant::now() + Duration::from_secs(5),
-        Foundation::perf_sfc_ready,
+        ready,
         "a highlighted viewport at the typing position",
     )
     .await;
@@ -5617,7 +5658,7 @@ async fn sfc_typing(
         let (started, prior_version, prior_keys) = cx
             .update(|window, cx| {
                 require_foreground(window);
-                let prior_version = view.read(cx).perf_sfc_version().unwrap();
+                let prior_version = version(view.read(cx)).unwrap();
                 let prior_keys =
                     measurement::record(|record| record.keystroke_samples.len()).unwrap();
                 let stroke = if index % 2 == 0 { "x" } else { "backspace" };
@@ -5631,13 +5672,12 @@ async fn sfc_typing(
             cx,
             started + Duration::from_secs(2),
             |view| {
-                view.perf_sfc_version()
-                    .is_some_and(|version| version > prior_version)
-                    && view.perf_sfc_ready()
+                version(view).is_some_and(|version| version > prior_version)
+                    && ready(view)
                     && measurement::record(|record| record.keystroke_samples.len() > prior_keys)
                         .unwrap_or(false)
             },
-            "a submitted keystroke and adopted Vue syntax",
+            "a submitted frameworks keystroke",
         )
         .await;
         samples.push(started.elapsed().as_secs_f64() * 1_000.);

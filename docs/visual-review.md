@@ -2025,3 +2025,9 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-alias-find-usages` | Squall Light | Find Usages shows the Button import reached through `@/components/Button`. | pending-manager |
 | `fw-alias-project-errors-unsupported` | Squall Dark | Project Errors names the unsupported regex alias in one header line. | pending-manager |
 | `fw-alias-project-errors-unsupported` | Squall Light | Project Errors names the unsupported regex alias in one header line. | pending-manager |
+| `fw-npm-hints-inlay` | Squall Dark | Outdated declarations show version pills. Up-to-date dependencies have no pill. | pending-manager |
+| `fw-npm-hints-inlay` | Squall Light | Outdated declarations show version pills. Up-to-date dependencies have no pill. | pending-manager |
+| `fw-npm-hints-hover` | Squall Dark | The hover shows the declared, installed, latest and compatible versions, plus the cache source and age. | pending-manager |
+| `fw-npm-hints-hover` | Squall Light | The hover shows the declared, installed, latest and compatible versions, plus the cache source and age. | pending-manager |
+| `fw-npm-upgrade-intention` | Squall Dark | The caret popup offers Update to 19.1.0 (latest). | pending-manager |
+| `fw-npm-upgrade-intention` | Squall Light | The caret popup offers Update to 19.1.0 (latest). | pending-manager |

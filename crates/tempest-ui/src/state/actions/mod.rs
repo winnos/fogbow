@@ -210,6 +210,7 @@ pub struct ActionContext {
     pub stylelint_active: bool,
     pub emmet_document: bool,
     pub file_watchers_status: bool,
+    pub npm_manifest: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -843,6 +844,9 @@ fn safe_delete(c: &ActionContext) -> bool {
 }
 
 fn show_context_actions(c: &ActionContext) -> bool {
+    if c.npm_manifest && text_plain(c) && c.document_writable {
+        return true;
+    }
     code_action(c) || text_plain(c) && c.document_writable && c.stylelint_active
 }
 

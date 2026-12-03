@@ -267,6 +267,7 @@ pub struct Foundation {
     pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
+    pub(crate) npm_hints: crate::npm_hints::Host,
 }
 
 impl Foundation {
@@ -514,6 +515,7 @@ impl Foundation {
             watcher_settings_scroll: Default::default(),
             angular_targets: Vec::new(),
             css_definitions: None,
+            npm_hints: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -716,6 +718,7 @@ impl Foundation {
                     self.lsp_tsdk_restart_pending = true;
                     self.restart_for_pending_tsdk(cx);
                 }
+                self.sync_npm_policy();
             }
             Err(error) => self.settings_error = Some(error),
         }
@@ -1961,6 +1964,7 @@ impl Foundation {
         context.local_definition |= self.alias_definition_available();
         context.can_web_complete |=
             !context.symbol_rename_active && self.alias_completion_available();
+        self.npm_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {

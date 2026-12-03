@@ -188,6 +188,7 @@ impl Foundation {
             if !on {
                 self.sync_language_server(cx);
             }
+            self.sync_npm_policy();
             cx.notify();
         }
     }

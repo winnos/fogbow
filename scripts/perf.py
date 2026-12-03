@@ -663,6 +663,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
         if scenario == 'perf-frameworks':
             fixture = Path(runtime, 'frameworks-project')
             fixture.mkdir()
+            prepare_npm_perf_fixture(fixture)
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                     'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
@@ -910,6 +911,8 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'watchers_save_to_start_ms', 'watchers_console_stream_frame_p95',
     'alias_table_build_ms', 'alias_completion_enumerate_ms',
     'alias_reverse_usages_ms',
+    'npm_hints_cacache_cold_ms', 'npm_hints_warm_recompute_ms',
+    'npm_hints_keystroke_p95',
 ))
 
 
@@ -928,6 +931,7 @@ def frameworks_readings(record):
         ('sfc_vue_keystroke_p95', 'script_keys', 100),
         ('sfc_vue_keystroke_template_p95', 'template_keys', 100),
         ('watchers_console_stream_frame_p95', 'watchers_frames', 300),
+        ('npm_hints_keystroke_p95', 'npm_keys', 100),
     ):
         samples = workload.get(phase)
         if (not isinstance(samples, list) or len(samples) < minimum
@@ -946,12 +950,34 @@ def frameworks_readings(record):
         ('alias_table_build_ms', 'alias_table_ms'),
         ('alias_completion_enumerate_ms', 'alias_enumerate_ms'),
         ('alias_reverse_usages_ms', 'alias_reverse_ms'),
+        ('npm_hints_cacache_cold_ms', 'npm_cold_ms'),
+        ('npm_hints_warm_recompute_ms', 'npm_warm_ms'),
     ):
         value = workload.get(field)
         if not search_timing(value):
-            raise RuntimeError(f'{name} requires a timed alias workload')
+            raise RuntimeError(f'{name} requires a timed workload')
         readings[name] = value
     return readings
+
+
+def prepare_npm_perf_fixture(fixture):
+    import runpy
+
+    write_packument = runpy.run_path(
+        str(ROOT / 'fixtures/npm-hints-sample/build-cache.py'))['write_packument']
+    project = fixture / 'npm-workload'
+    project.mkdir()
+    names = [f'perf-pkg{index:03}' for index in range(100)]
+    manifest = {'name': 'frameworks-npm-perf',
+                'description': 'Keystroke sample',
+                'dependencies': dict.fromkeys(names, '^1.0.0')}
+    (project / 'package.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    for index, name in enumerate(names):
+        record = {'name': name, 'dist-tags': {'latest': '2.0.0'},
+                  'versions': {'1.0.0': {}, '2.0.0': {}}}
+        if index == 0:
+            record['versions']['2.0.0']['description'] = 'a' * (5 * 1024 * 1024)
+        write_packument(record, name, project / '_cacache')
 
 
 def fold_readings(record):
