@@ -1520,8 +1520,25 @@ fn selecting_a_project_and_headed_reaches_the_request(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn rerun_failed_passes_each_failing_project(cx: &mut TestAppContext) {
-    let (fixture, file, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+fn rerun_failed_only_runs_each_test_in_its_failing_projects(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = playwright_panel(
+        cx,
+        true,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = --list ]; then
+        printf '%s{"event":"root","path":"%s"}\n' "$TEMPEST_TEST_MARKER" "$PWD"
+        exit 0
+    fi
+done
+for arg do
+    case "$arg" in
+        --project=*) printf '%s\n' "$arg" >> rerun-jobs ;;
+        --test-list=*) /bin/cat "${arg#*=}" >> rerun-jobs ;;
+    esac
+done
+"#,
+    );
     view.update(&mut visual, |view, cx| {
         view.set_power_save(true, cx);
         view.run_tests(Scope::All, cx).unwrap();
@@ -1530,19 +1547,16 @@ fn rerun_failed_passes_each_failing_project(cx: &mut TestAppContext) {
                 "name": file,
                 "status": "failed",
                 "assertionResults": [
-                    {"ancestorTitles":[], "title":"login", "status":"passed", "project":"chromium"},
-                    {"ancestorTitles":[], "title":"login", "status":"failed", "project":"webkit"},
-                    {"ancestorTitles":[], "title":"login", "status":"failed", "project":"firefox"}
+                    {"ancestorTitles":[], "title":"Alpha", "status":"failed", "project":"chromium"},
+                    {"ancestorTitles":[], "title":"Alpha", "status":"passed", "project":"firefox"},
+                    {"ancestorTitles":[], "title":"Beta", "status":"passed", "project":"chromium"},
+                    {"ancestorTitles":[], "title":"Beta", "status":"failed", "project":"firefox"}
                 ]
             }]})
             .to_string()
             .as_bytes(),
         )
         .unwrap();
-        assert_eq!(
-            view.tests.state.last.as_ref().unwrap().package_dir,
-            fixture.project
-        );
         let epoch = view.tests.state.current_epoch();
         view.update_test_run(
             epoch,
@@ -1553,14 +1567,14 @@ fn rerun_failed_passes_each_failing_project(cx: &mut TestAppContext) {
             }),
             cx,
         );
+        view.tests.spawn_worker = true;
         view.rerun_tests(true, cx);
-        let request = view.tests.requests.last().unwrap();
-        assert_eq!(
-            request.scope,
-            Scope::Failed(vec![(file, vec!["login".into()])])
-        );
-        assert_eq!(request.options.projects, ["firefox", "webkit"]);
     });
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    assert_eq!(
+        fs::read_to_string(fixture.project.join("rerun-jobs")).unwrap(),
+        "--project=chromium\nauth.spec.js › Alpha\n--project=firefox\nauth.spec.js › Beta\n"
+    );
 }
 
 #[gpui::test]

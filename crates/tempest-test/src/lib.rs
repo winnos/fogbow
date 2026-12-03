@@ -12,6 +12,7 @@ mod reporter;
 mod run;
 mod tree;
 
+pub use command::PlaywrightFailureGroup;
 pub use command::{
     DEBUG_TEST_TIMEOUT_MS, RunnerOptions, Scope, arguments, debug_command, name_filter,
 };

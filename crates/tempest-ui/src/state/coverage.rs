@@ -179,7 +179,7 @@ impl CoverageState {
                 relative_label(&result.root, file),
                 names.join(" › ")
             ),
-            Scope::Failed(_) => "Selected tests".into(),
+            Scope::Failed(_) | Scope::PlaywrightFailed(_) => "Selected tests".into(),
         };
         self.runner = Some(runner);
         self.incomplete = result.incomplete;

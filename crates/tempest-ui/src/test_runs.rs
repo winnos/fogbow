@@ -776,22 +776,27 @@ impl Foundation {
         };
         request.coverage |= coverage;
         if failed {
-            let tests: Vec<_> = self
-                .tests
-                .state
-                .failed_for_last(kind)
-                .map(|(file, names)| (file.to_owned(), names.to_vec()))
-                .collect();
-            if tests.is_empty() {
-                return;
-            }
-            request.scope = Scope::Failed(tests);
-            if kind == RunnerKind::Playwright {
-                let projects = self.tests.state.failing_projects();
-                if !projects.is_empty() {
-                    request.options.projects = projects;
+            request.scope = if kind == RunnerKind::Playwright {
+                let groups = self
+                    .tests
+                    .state
+                    .playwright_failure_groups(&request.options.projects);
+                if groups.is_empty() {
+                    return;
                 }
-            }
+                Scope::PlaywrightFailed(groups)
+            } else {
+                let tests: Vec<_> = self
+                    .tests
+                    .state
+                    .failed_for_last(kind)
+                    .map(|(file, names)| (file.to_owned(), names.to_vec()))
+                    .collect();
+                if tests.is_empty() {
+                    return;
+                }
+                Scope::Failed(tests)
+            };
         }
         let _ = self.start_test_run(kind, request, cx);
     }
@@ -1465,7 +1470,7 @@ fn debug_test_target(
     let chains = match TestRuns::debug_scope_for(&file, chain, line, nodes, runner.kind) {
         Scope::Test { names, .. } => vec![names],
         Scope::Failed(tests) => tests.into_iter().map(|(_, names)| names).collect(),
-        Scope::File(_) | Scope::All => Vec::new(),
+        Scope::File(_) | Scope::All | Scope::PlaywrightFailed(_) => Vec::new(),
     };
     let options = options(&runner.package_dir, runner.kind);
     let (entry, args) = debug_command(&root, &runner, &file, &chains, &options)

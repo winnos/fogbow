@@ -57,7 +57,7 @@ pub fn debug_command(
         RunnerKind::Mocha => args.extend(["--timeout".into(), "0".into()]),
         RunnerKind::Playwright => {
             args.extend(["--workers=1".into(), "--timeout=0".into()]);
-            args.extend(playwright_options(options));
+            args.extend(playwright_options(options.headed, &options.projects));
         }
         RunnerKind::Karma | RunnerKind::Cypress => return None,
     }
@@ -84,6 +84,13 @@ pub enum Scope {
     File(PathBuf),
     Test { file: PathBuf, names: Vec<String> },
     Failed(Vec<(PathBuf, Vec<String>)>),
+    PlaywrightFailed(Vec<PlaywrightFailureGroup>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaywrightFailureGroup {
+    pub projects: Vec<String>,
+    pub tests: Vec<(PathBuf, Vec<String>)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,6 +139,7 @@ fn name_patterns(chains: &[Vec<String>], joiner: &str) -> Vec<String> {
 pub(crate) struct Invocation {
     pub(crate) file: Option<PathBuf>,
     pub(crate) names: Vec<Vec<String>>,
+    pub(crate) projects: Option<Vec<String>>,
 }
 
 pub(crate) fn invocations(scope: &Scope) -> Vec<Invocation> {
@@ -139,42 +147,55 @@ pub(crate) fn invocations(scope: &Scope) -> Vec<Invocation> {
         Scope::All => vec![Invocation {
             file: None,
             names: Vec::new(),
+            projects: None,
         }],
         Scope::File(file) => vec![Invocation {
             file: Some(file.clone()),
             names: Vec::new(),
+            projects: None,
         }],
         Scope::Test { file, names } => vec![Invocation {
             file: Some(file.clone()),
             names: vec![names.clone()],
+            projects: None,
         }],
-        Scope::Failed(tests) => {
-            let mut order = Vec::new();
-            let mut by_file = HashMap::<_, Vec<_>>::new();
-            for (file, names) in tests {
-                by_file
-                    .entry(file)
-                    .or_insert_with(|| {
-                        order.push(file);
-                        Vec::new()
-                    })
-                    .push(names.clone());
-            }
-            order
-                .into_iter()
-                .map(|file| {
-                    let mut names = by_file.remove(file).expect("file was grouped");
-                    if names.iter().any(Vec::is_empty) {
-                        names.clear();
-                    }
-                    Invocation {
-                        file: Some(file.clone()),
-                        names,
-                    }
-                })
-                .collect()
-        }
+        Scope::Failed(tests) => failed_invocations(tests, None),
+        Scope::PlaywrightFailed(groups) => groups
+            .iter()
+            .flat_map(|group| failed_invocations(&group.tests, Some(group.projects.clone())))
+            .collect(),
     }
+}
+
+fn failed_invocations(
+    tests: &[(PathBuf, Vec<String>)],
+    projects: Option<Vec<String>>,
+) -> Vec<Invocation> {
+    let mut order = Vec::new();
+    let mut by_file = HashMap::<_, Vec<_>>::new();
+    for (file, names) in tests {
+        by_file
+            .entry(file)
+            .or_insert_with(|| {
+                order.push(file);
+                Vec::new()
+            })
+            .push(names.clone());
+    }
+    order
+        .into_iter()
+        .map(|file| {
+            let mut names = by_file.remove(file).expect("file was grouped");
+            if names.iter().any(Vec::is_empty) {
+                names.clear();
+            }
+            Invocation {
+                file: Some(file.clone()),
+                names,
+                projects: projects.clone(),
+            }
+        })
+        .collect()
 }
 
 /// Construct argument lists for sequential runner invocations without using a shell.
@@ -218,7 +239,8 @@ impl Invocation {
         options: &RunnerOptions,
     ) -> Vec<OsString> {
         if kind == RunnerKind::Playwright {
-            let mut args = playwright_arguments(reporter, options);
+            let projects = self.projects.as_deref().unwrap_or(&options.projects);
+            let mut args = playwright_arguments(reporter, options.headed, projects);
             if let Some(list) = test_list {
                 args.push(path_option("--test-list=", list));
             } else if let Some(file) = self
@@ -318,12 +340,16 @@ impl Invocation {
             return None;
         }
 
-        if self.names.is_empty()
-            || self.names.iter().flatten().any(|name| {
-                name.is_empty() || name.trim() != name || name.contains(['›', '\n', '\r'])
-            })
-        {
+        if self.names.is_empty() {
             return Some(format!("{relative}\n"));
+        }
+        if self
+            .names
+            .iter()
+            .flatten()
+            .any(|name| name.is_empty() || name.trim() != name || name.contains(['›', '\n', '\r']))
+        {
+            return self.projects.is_none().then(|| format!("{relative}\n"));
         }
 
         let mut list = String::new();
@@ -348,20 +374,23 @@ fn karma_arguments(reporter: &Path) -> Vec<OsString> {
     ]
 }
 
-pub(crate) fn playwright_arguments(reporter: &Path, options: &RunnerOptions) -> Vec<OsString> {
+pub(crate) fn playwright_arguments(
+    reporter: &Path,
+    headed: bool,
+    projects: &[String],
+) -> Vec<OsString> {
     let mut args = vec!["test".into(), path_option("--reporter=", reporter)];
-    args.extend(playwright_options(options));
+    args.extend(playwright_options(headed, projects));
     args
 }
 
-fn playwright_options(options: &RunnerOptions) -> Vec<OsString> {
+fn playwright_options(headed: bool, projects: &[String]) -> Vec<OsString> {
     let mut args = Vec::new();
-    if options.headed {
+    if headed {
         args.push("--headed".into());
     }
     args.extend(
-        options
-            .projects
+        projects
             .iter()
             .map(|project| format!("--project={project}").into()),
     );

@@ -65,6 +65,7 @@ pub enum TestError {
     CoverageUnavailable(RunnerKind),
     NodeNotFound,
     PlaywrightListFailed(Option<i32>),
+    PlaywrightFailedSelectionUnavailable,
     Io(io::Error),
     Process(ProcessError),
 }
@@ -94,6 +95,9 @@ impl fmt::Display for TestError {
                 write!(f, "Playwright --list exited with code {code}")
             }
             Self::PlaywrightListFailed(None) => f.write_str("Playwright --list was terminated"),
+            Self::PlaywrightFailedSelectionUnavailable => {
+                f.write_str("Playwright could not select the failed tests in their projects")
+            }
             Self::Io(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
         }
@@ -325,7 +329,11 @@ fn run_inner(
         }
         paths.to_remote(&root).map_err(InterpreterError::Path)?;
     }
-    if matches!(&request.scope, Scope::Failed(tests) if tests.is_empty()) {
+    if match &request.scope {
+        Scope::Failed(tests) => tests.is_empty(),
+        Scope::PlaywrightFailed(groups) => groups.iter().all(|group| group.tests.is_empty()),
+        _ => false,
+    } {
         return Err(TestError::EmptyFailedSelection.into());
     }
     let runner = match request.runner {
@@ -335,6 +343,10 @@ fn run_inner(
     }
     .map_err(TestError::from)?
     .ok_or(TestError::NoRunner)?;
+    if matches!(&request.scope, Scope::PlaywrightFailed(_)) && runner.kind != RunnerKind::Playwright
+    {
+        return Err(TestError::PlaywrightFailedSelectionUnavailable.into());
+    }
     if paths.is_some() && request.runner.is_none() {
         require_remote_runner(runner.kind)?;
     }
@@ -413,7 +425,10 @@ fn run_inner(
     let mut preflight = runner.kind == RunnerKind::Playwright && !matches!(scope, Scope::All);
     let mut aggregate = Some(Report {
         files: Vec::new(),
-        partial: matches!(scope, Scope::Test { .. } | Scope::Failed(_)),
+        partial: matches!(
+            scope,
+            Scope::Test { .. } | Scope::Failed(_) | Scope::PlaywrightFailed(_)
+        ),
         all_files: matches!(scope, Scope::All),
     });
     let mut spec = Spec {
@@ -457,7 +472,7 @@ fn run_inner(
             &mut spec,
             &reporter,
             &job.output.with_file_name("preflight.json"),
-            &job.options,
+            &request.options,
         );
     } else {
         prepare_invocation(
@@ -863,7 +878,7 @@ fn prepare_playwright_preflight(
     output: &Path,
     options: &RunnerOptions,
 ) {
-    spec.args = playwright_arguments(reporter, options);
+    spec.args = playwright_arguments(reporter, options.headed, &options.projects);
     spec.args.push("--list".into());
     set_report_path(spec, output);
 }
@@ -894,6 +909,7 @@ fn planned_invocations(
                     Invocation {
                         file: None,
                         names: Vec::new(),
+                        projects: None,
                     },
                     Some(mode),
                 )
@@ -926,6 +942,7 @@ fn prepare_invocation(
         let invocation = Invocation {
             file: job.invocation.file.as_deref().map(map).transpose()?,
             names: job.invocation.names.clone(),
+            projects: None,
         };
         let output = map(&job.output)?;
         spec.args = invocation.arguments(kind, &map(reporter)?, &output, None, None, &job.options);
@@ -947,6 +964,9 @@ fn prepare_invocation(
     } else {
         None
     };
+    if list.is_none() && job.invocation.projects.is_some() && !job.invocation.names.is_empty() {
+        return Err(TestError::PlaywrightFailedSelectionUnavailable.into());
+    }
     if let Some(directory) = &job.coverage {
         fs::create_dir(directory).map_err(TestError::Io)?;
     }
@@ -1083,6 +1103,13 @@ fn scoped_paths(
         Scope::Failed(tests) => {
             for (file, _) in tests {
                 resolve(file)?;
+            }
+        }
+        Scope::PlaywrightFailed(groups) => {
+            for group in groups {
+                for (file, _) in &mut group.tests {
+                    resolve(file)?;
+                }
             }
         }
     }
@@ -1377,6 +1404,7 @@ mod tests {
                 &Invocation {
                     file: Some(file.clone()),
                     names: vec![vec![title.into()]],
+                    projects: None,
                 },
                 RunnerKind::Playwright,
                 (temp.path(), temp.path()),

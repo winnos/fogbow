@@ -6,8 +6,8 @@ use std::{
 };
 
 use tempest_test::{
-    Attachment, Failure, NodeKind, RunnerKind, RunnerOptions, Scope, StackLine, Status, TestEvent,
-    TestNode, TestTree, TreeNode,
+    Attachment, Failure, NodeKind, PlaywrightFailureGroup, RunnerKind, RunnerOptions, Scope,
+    StackLine, Status, TestEvent, TestNode, TestTree, TreeNode,
 };
 
 use super::{
@@ -449,14 +449,30 @@ impl TestRuns {
             })
     }
 
-    pub(crate) fn failing_projects(&self) -> Vec<String> {
-        let mut projects = BTreeSet::new();
+    pub(crate) fn playwright_failure_groups(
+        &self,
+        fallback: &[String],
+    ) -> Vec<PlaywrightFailureGroup> {
+        let mut groups = BTreeMap::<Vec<String>, Vec<_>>::new();
         for (path, names) in self.failed_for_last(RunnerKind::Playwright) {
+            let mut projects = BTreeSet::new();
             if let Some(file) = self.tree.file(path) {
                 collect_failing_projects(&file.children, names, &mut projects);
             }
+            let projects = if projects.is_empty() {
+                fallback.to_vec()
+            } else {
+                projects.into_iter().collect()
+            };
+            groups
+                .entry(projects)
+                .or_default()
+                .push((path.to_owned(), names.to_vec()));
         }
-        projects.into_iter().collect()
+        groups
+            .into_iter()
+            .map(|(projects, tests)| PlaywrightFailureGroup { projects, tests })
+            .collect()
     }
 
     pub(crate) fn apply_from_runner(&mut self, epoch: u64, event: &TestEvent, runner: RunnerKind) {
