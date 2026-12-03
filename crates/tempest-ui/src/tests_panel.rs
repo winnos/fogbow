@@ -160,6 +160,38 @@ impl Panel {
     }
 }
 
+fn test_stack_label(
+    frame: &StackLine,
+    canonical_root: Option<&Path>,
+    opened_root: Option<&Path>,
+) -> String {
+    let location = frame.location.as_ref();
+    let relative = location.and_then(|location| {
+        let path = [opened_root, canonical_root]
+            .into_iter()
+            .flatten()
+            .find_map(|root| location.file.strip_prefix(root).ok())?;
+        Some((location, path))
+    });
+    if let Some((location, path)) = relative {
+        let mut target = format!("{}:{}", path.display(), location.line);
+        if let Some(column) = location.column {
+            target.push_str(&format!(":{column}"));
+        }
+        match frame
+            .text
+            .strip_suffix(')')
+            .and_then(|text| text.rsplit_once(" ("))
+        {
+            Some((name, _)) => format!("{name} ({target})"),
+            None if frame.text.starts_with("at async ") => format!("at async {target}"),
+            None => format!("at {target}"),
+        }
+    } else {
+        frame.text.clone()
+    }
+}
+
 impl Foundation {
     pub(crate) fn sync_tests_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.tests_panel.open_on_render)
@@ -611,26 +643,7 @@ impl Foundation {
         let c = &a.theme.color;
         let root = self.canonical_file_operation_root.as_deref();
         let location = frame.location.as_ref();
-        let relative = root
-            .zip(location)
-            .and_then(|(root, location)| Some((location, location.file.strip_prefix(root).ok()?)));
-        let label = if let Some((location, path)) = relative {
-            let mut target = format!("{}:{}", path.display(), location.line);
-            if let Some(column) = location.column {
-                target.push_str(&format!(":{column}"));
-            }
-            match frame
-                .text
-                .strip_suffix(')')
-                .and_then(|text| text.rsplit_once(" ("))
-            {
-                Some((name, _)) => format!("{name} ({target})"),
-                None if frame.text.starts_with("at async ") => format!("at async {target}"),
-                None => format!("at {target}"),
-            }
-        } else {
-            frame.text.clone()
-        };
+        let label = test_stack_label(frame, root, self.project_root.as_deref());
         let link = location
             .filter(|_| root.is_some_and(|root| project_frame(root, frame)))
             .cloned();
@@ -1065,4 +1078,35 @@ pub(crate) fn attachment_media_url(path: &Path) -> Option<String> {
         }
     }
     Some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Location, Path, StackLine, test_stack_label};
+
+    #[test]
+    fn a_library_stack_frame_is_relative_to_the_symlinked_project_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let canonical_root = temp.path().join("project");
+        std::fs::create_dir(&canonical_root).unwrap();
+        let canonical_root = canonical_root.canonicalize().unwrap();
+        let opened_root = canonical_root.with_file_name("alias");
+        std::os::unix::fs::symlink(&canonical_root, &opened_root).unwrap();
+        let relative = Path::new("node_modules/mocha/runner.js");
+        let file = opened_root.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let frame = StackLine {
+            text: format!("at runner ({}:1:2)", file.display()),
+            location: Some(Location {
+                file,
+                line: 1,
+                column: Some(2),
+            }),
+        };
+        assert_eq!(
+            test_stack_label(&frame, Some(&canonical_root), Some(&opened_root)),
+            "at runner (node_modules/mocha/runner.js:1:2)"
+        );
+    }
 }
