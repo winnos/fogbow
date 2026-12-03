@@ -314,6 +314,7 @@ pub struct List {
     pub prepared: Arc<Vec<PreparedCandidate>>,
     pub view: Vec<Row>,
     pub widest: Option<u32>,
+    pub(crate) longest_label: Option<u32>,
     pub selected: usize,
     pub query: String,
     pub query_revision: u64,
@@ -372,6 +373,7 @@ impl List {
             prepared,
             view: Vec::new(),
             widest: None,
+            longest_label: None,
             selected: 0,
             query: String::new(),
             query_revision: 0,
@@ -430,25 +432,37 @@ impl List {
             })
             .unwrap_or(0);
         self.view = ranked.rows;
-        self.widest = self.measure_widest_row();
+        (self.widest, self.longest_label) = self.measure_width_candidates();
         true
     }
-    pub(crate) fn measure_widest_row(&self) -> Option<u32> {
-        self.view
-            .iter()
-            .max_by_key(|row| {
-                #[cfg(test)]
-                WIDEST_SCANS.with(|count| count.set(count.get() + 1));
-                let item = &self.payload[row.item as usize];
-                item.label.chars().count()
-                    + item.label_detail.as_ref().map_or(0, |v| v.chars().count())
-                    + item
-                        .detail
-                        .as_ref()
-                        .or(item.label_description.as_ref())
-                        .map_or(0, |v| v.chars().count())
-            })
-            .map(|row| row.item)
+    fn measure_width_candidates(&self) -> (Option<u32>, Option<u32>) {
+        let mut widest = None;
+        let mut longest_label = None;
+        let mut widest_chars = 0;
+        let mut longest_label_chars = 0;
+        for row in &self.view {
+            #[cfg(test)]
+            WIDEST_SCANS.with(|count| count.set(count.get() + 1));
+            let item = &self.payload[row.item as usize];
+            let label_chars = item.label.chars().count()
+                + item.label_detail.as_ref().map_or(0, |v| v.chars().count());
+            let row_chars = label_chars
+                + item
+                    .detail
+                    .as_ref()
+                    .or(item.label_description.as_ref())
+                    .map_or(0, |v| v.chars().count());
+            // Keep the last row on ties, as max_by_key did for widest.
+            if row_chars >= widest_chars {
+                widest = Some(row.item);
+                widest_chars = row_chars;
+            }
+            if label_chars >= longest_label_chars {
+                longest_label = Some(row.item);
+                longest_label_chars = label_chars;
+            }
+        }
+        (widest, longest_label)
     }
 
     /// Adopt the two replies at their shared document version. The prefix is

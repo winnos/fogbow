@@ -1784,34 +1784,21 @@ impl Foundation {
         let (mut anchor, area) = self.caret_anchor_rect(list.word_start, window, cx)?;
         let s = &a.scales;
         let c = &a.theme.color;
-        let hang = s.metric.menu_inset
-            + s.metric.completion_kind_icon
-            + s.space.step_1_5
-            + a.theme.shadow.popover.ring.width;
+        let ring = a.theme.shadow.popover.ring.width;
+        let hang = s.metric.menu_inset + s.metric.completion_kind_icon + s.space.step_1_5 + ring;
         anchor.x -= hang;
         let count = list.view.len();
         let rows = count.max(1).min(s.metric.completion_max_rows as usize);
-        // The candidate is cached when the ranked view is adopted.
+        // The width candidates are cached when the ranked view is adopted.
         let widest = list.widest.map(|item| &list.payload[item as usize]);
         let width = widest
             .map_or(s.metric.completion_width_min, |p| {
-                let label = format!(
-                    "{}{}",
-                    p.label,
-                    p.label_detail.as_deref().unwrap_or_default()
-                );
-                let detail = p
-                    .detail
-                    .as_ref()
-                    .or(p.label_description.as_ref())
-                    .cloned()
-                    .unwrap_or_default();
-                let measure = |text: String| {
+                let measure = |text: &str| {
                     f32::from(
                         window
                             .text_system()
                             .shape_line(
-                                text.clone().into(),
+                                text.into(),
                                 length(s.typography.code_sm.size),
                                 &[TextRun {
                                     len: text.len(),
@@ -1823,16 +1810,29 @@ impl Foundation {
                             )
                             .width,
                     )
+                    .ceil()
                 };
-                hang + measure(label)
-                    + if detail.is_empty() {
-                        0.
-                    } else {
-                        s.metric.completion_detail_gap
-                            + measure(detail).min(s.metric.completion_width_max / 2.)
-                    }
+                let detail_cap = s.metric.completion_width_max / 2.;
+                let detail_width = p
+                    .detail
+                    .as_deref()
+                    .or(p.label_description.as_deref())
+                    .filter(|text| !text.is_empty())
+                    .map(measure);
+                let label = if detail_width.is_some_and(|width| width > detail_cap) {
+                    list.longest_label
+                        .map_or(p, |item| &list.payload[item as usize])
+                } else {
+                    p
+                };
+                hang + measure(&label.label)
+                    + label.label_detail.as_deref().map_or(0., measure)
+                    + detail_width.map_or(0., |width| {
+                        s.metric.completion_detail_gap + width.min(detail_cap)
+                    })
                     + s.metric.menu_inset
                     + s.metric.scrollbar_width
+                    + ring
             })
             .clamp(s.metric.completion_width_min, s.metric.completion_width_max);
         let list_body = div()
@@ -1898,7 +1898,7 @@ impl Foundation {
             .max_h_full()
             .overflow_hidden()
             .bg(color(c.surface_raised))
-            .border(length(a.theme.shadow.popover.ring.width))
+            .border(length(ring))
             .border_color(color(a.theme.shadow.popover.ring.color))
             .rounded(length(s.radius.md))
             .shadow(crate::theme_adapter::shadow(a.theme.shadow.popover))

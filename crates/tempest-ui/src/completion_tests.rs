@@ -1717,6 +1717,43 @@ fn the_detail_is_at_most_half_the_widest_list(cx: &mut TestAppContext) {
     );
     h.shutdown();
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_long_label_is_not_cut_when_a_shorter_row_has_the_widest_detail() {
+    let mut cx = crate::coverage_window_tests::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    h.items(serde_json::json!([
+        {"label":".instanceof","detail":"d".repeat(27)},
+        {"label":"x","detail":"d".repeat(60)}
+    ]));
+    h.open();
+    crate::completion::ROW_LAYOUTS.with_borrow_mut(Vec::clear);
+    h.frame();
+    assert!(
+        f32::from(h.popup_bounds().size.width)
+            < ThemeAdapter::new(Appearance::Dark)
+                .scales
+                .metric
+                .completion_width_max
+    );
+    let list = h.list().unwrap();
+    let row = list
+        .view
+        .iter()
+        .position(|row| list.payload[row.item as usize].label == ".instanceof")
+        .unwrap();
+    crate::completion::ROW_LAYOUTS.with_borrow(|layouts| {
+        let (_, layout) = layouts
+            .iter()
+            .rev()
+            .find(|(index, _)| *index == row)
+            .unwrap();
+        assert_eq!(layout.text(), ".instanceof");
+    });
+    h.shutdown();
+}
+
 #[gpui::test]
 fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppContext) {
     let mut h = Harness::with_resolve(cx, "", true, false);
