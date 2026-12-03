@@ -4087,6 +4087,46 @@ pub const SCENES: &[Scene] = &[
             ),
         ],
     },
+    Scene {
+        name: "fw-svelte-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteCompletion),
+        ],
+    },
+    Scene {
+        name: "fw-svelte-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteDiagnostics),
+        ],
+    },
+    Scene {
+        name: "fw-sveltekit-route-markers",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteKitRouteMarkers),
+        ],
+    },
+    Scene {
+        name: "fw-svelte-server-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::SvelteServerLive),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

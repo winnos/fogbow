@@ -110,6 +110,10 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-vue-hover\n",
         "fw-angular-template-completion\n",
         "fw-angular-inline-template-diagnostics\n",
+        "fw-svelte-completion\n",
+        "fw-svelte-diagnostics\n",
+        "fw-sveltekit-route-markers\n",
+        "fw-svelte-server-live\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

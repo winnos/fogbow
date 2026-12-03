@@ -41,6 +41,7 @@ pub enum TreeScene {
     ReactSource(&'static str),
     Web(&'static str),
     Frameworks(&'static str),
+    SvelteKitRoutes,
 }
 #[derive(Default)]
 struct RowText {
@@ -97,6 +98,8 @@ pub struct ProjectTree {
     pub(crate) watcher_probe: Option<Arc<std::sync::atomic::AtomicUsize>>,
     #[cfg(test)]
     pub(crate) watcher_ready: bool,
+    pub(crate) sveltekit_manifest_dirty: bool,
+    pub(crate) sveltekit_manifest_task: Option<Task<()>>,
 }
 impl EventEmitter<OpenFileRequest> for ProjectTree {}
 impl EventEmitter<ContextMenuRequest> for ProjectTree {}
@@ -154,6 +157,8 @@ impl ProjectTree {
             watcher_probe: None,
             #[cfg(test)]
             watcher_ready: false,
+            sveltekit_manifest_dirty: false,
+            sveltekit_manifest_task: None,
         };
         if let Some(request) = tree.state.request_root() {
             tree.load(request, true, cx);
@@ -173,6 +178,7 @@ impl ProjectTree {
             let started = requested.map_or(0., |_| crate::measurement::now());
             let mut phases = None;
             let mut needs_prune = false;
+            let mut root_manifest_listed = false;
             let result = if measured && crate::measurement::enabled() {
                 tempest_project::list_dir_profiled(path).map(|(entries, profile)| {
                     phases = Some((profile.0, profile.1, profile.2));
@@ -181,6 +187,12 @@ impl ProjectTree {
             } else {
                 tempest_project::list_dir(path)
             }
+            .inspect(|entries| {
+                root_manifest_listed = relative.as_os_str().is_empty()
+                    && entries
+                        .iter()
+                        .any(|entry| entry.name == "package.json" && !entry.is_dir);
+            })
             .map(Arc::new)
             .map(|entries| match &matcher {
                 Some(matcher) if entries.len() <= PARALLEL_FILTER_THRESHOLD => {
@@ -195,11 +207,24 @@ impl ProjectTree {
             })
             .map_err(|e| e.to_string());
             let finished = requested.map_or(0., |_| crate::measurement::now());
-            (result, needs_prune, started, finished, phases)
+            (
+                result,
+                needs_prune,
+                started,
+                finished,
+                phases,
+                root_manifest_listed,
+            )
         });
         cx.spawn(async move |this, cx| {
-            let (result, needs_prune, background_started, background_finished, phases_ms) =
-                task.await;
+            let (
+                result,
+                needs_prune,
+                background_started,
+                background_finished,
+                phases_ms,
+                root_manifest_listed,
+            ) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let first_root = request.key.is_empty() && !this.state.root_loaded();
                 let to_prune = result.as_ref().ok().filter(|_| needs_prune).cloned();
@@ -226,6 +251,10 @@ impl ProjectTree {
                         }
                         if first_root && this.state.root_loaded() {
                             this.start_watcher(cx);
+                            if root_manifest_listed {
+                                this.sveltekit_manifest_dirty = true;
+                                cx.emit(crate::sveltekit_routes::ManifestListed);
+                            }
                         }
                         if let Some(entries) = to_prune {
                             this.prune(request.path.clone(), entries, cx);
@@ -738,6 +767,12 @@ impl ProjectTree {
             .set_offset(point(length(0.), length(-offset)));
         cx.notify();
     }
+    pub(crate) fn set_sveltekit_routes(&mut self, declared: bool, cx: &mut Context<Self>) {
+        if self.state.set_sveltekit(declared) {
+            self.advance_scene(cx);
+            cx.notify();
+        }
+    }
     pub fn scene_ready(&self) -> bool {
         self.scene_ready
     }
@@ -839,6 +874,31 @@ impl ProjectTree {
                 };
                 self.state.select(key);
                 self.scene_ready = true;
+            }
+            Some(TreeScene::SvelteKitRoutes) => {
+                for path in [
+                    "src",
+                    "src/routes",
+                    "src/routes/(marketing)",
+                    "src/routes/(marketing)/about",
+                    "src/routes/blog",
+                    "src/routes/blog/[slug]",
+                ] {
+                    if !self.expand_path(path, cx) {
+                        return;
+                    }
+                }
+                let path = self.root.join("src/routes/blog/[slug]/+page.svelte");
+                if let Some(index) = self
+                    .state
+                    .key_for_path(&path)
+                    .and_then(|key| self.state.index_for_key(&key))
+                    && let Some(row) = self.state.row(index)
+                    && row.route.is_some()
+                {
+                    self.state.select(row.key);
+                    self.scene_ready = true;
+                }
             }
         }
     }
@@ -996,7 +1056,13 @@ impl ProjectTree {
                                     .flex_shrink_0()
                                     .text_color(color(tint)),
                             )
-                            .child(self.label(row.key, row.entry.name.to_string_lossy(), a)),
+                            .child(self.label(row.key, row.entry.name.to_string_lossy(), a))
+                            .children(row.route.map(|route| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(color(c.text_muted))
+                                    .child(SharedString::from(route))
+                            })),
                     ),
             )
             .into_any_element();

@@ -952,3 +952,19 @@ Problems.
 The Angular server runs a second TypeScript program and increases memory use
 in large workspaces. Angular rename, form checks and template intentions are
 deferred.
+
+### Svelte
+
+In a trusted Svelte project, install `svelte-language-server` to get completion,
+hover, diagnostics, and Go to Definition in `.svelte` documents. Diagnose
+errors in the editor or the Problems tool window. Svelte refactors, formatting,
+usages, and debugging are deferred.
+
+### SvelteKit route labels
+
+The Project tree marks route files beneath `src/routes/` if the root
+`package.json` declares `@sveltejs/kit`. A root route is `/`. Group folders such
+as `(marketing)` drop out of the label, and parameters such as `[slug]` stay in
+it. The labels cover `+page.svelte`, `+layout.svelte`, and `+error.svelte` as well
+as the JavaScript and TypeScript forms of `+page`, `+page.server`, `+layout`,
+`+layout.server`, and `+server`. Tempest uses the standard routes directory.

@@ -10,6 +10,10 @@ pub enum FrameworksScene {
     VueHover,
     AngularTemplateCompletion,
     AngularInlineTemplateDiagnostics,
+    SvelteCompletion,
+    SvelteDiagnostics,
+    SvelteKitRouteMarkers,
+    SvelteServerLive,
 }
 
 impl FrameworksScene {
@@ -23,6 +27,10 @@ impl FrameworksScene {
             Self::VueCompletion | Self::VueDiagnostics | Self::VueHover => "src/App.vue",
             Self::AngularTemplateCompletion => "src/app/hero.component.html",
             Self::AngularInlineTemplateDiagnostics => "src/app/app.component.ts",
+            Self::SvelteCompletion | Self::SvelteDiagnostics | Self::SvelteServerLive => {
+                "src/lib/Counter.svelte"
+            }
+            Self::SvelteKitRouteMarkers => "src/routes/blog/[slug]/+page.svelte",
         }
     }
 }

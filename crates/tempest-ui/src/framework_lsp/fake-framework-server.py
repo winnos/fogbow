@@ -147,6 +147,8 @@ while header := sys.stdin.buffer.readline():
         send(id=request_id, result=dict(params, detail=f"Resolved by {personality}"))
     elif method == "textDocument/hover":
         send(id=request_id, result={"contents": {"kind": "markdown", "value": f"**{personality} hover**"}})
+    elif method == "textDocument/definition" and Path("no-framework-definitions").exists():
+        send(id=request_id, result=None)
     elif method == "textDocument/definition":
         target = Path(unquote(urlsplit(params["textDocument"]["uri"]).path)).with_name("server-target.ts")
         if personality == "ngserver" and uri.endswith(".ts"):

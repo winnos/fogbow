@@ -1993,3 +1993,9 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-angular-template-completion` | Squall Light | Angular completions lead the HTML rows in the external template. | pending-manager |
 | `fw-angular-inline-template-diagnostics` | Squall Dark | The inline template squiggle matches the Angular diagnostic in Problems. | pending-manager |
 | `fw-angular-inline-template-diagnostics` | Squall Light | The inline template squiggle matches the Angular diagnostic in Problems. | pending-manager |
+| `fw-svelte-completion` | Squall Dark | The component shows a Svelte completion list. | pending-manager |
+| `fw-svelte-completion` | Squall Light | The component shows a Svelte completion list. | pending-manager |
+| `fw-svelte-diagnostics` | Squall Dark | The underline and Problems row identify the same Svelte diagnostic. | pending-manager |
+| `fw-svelte-diagnostics` | Squall Light | The underline and Problems row identify the same Svelte diagnostic. | pending-manager |
+| `fw-sveltekit-route-markers` | Squall Dark | Routes in the Project tree show muted project route labels, including /about and /blog/[slug]. | pending-manager |
+| `fw-sveltekit-route-markers` | Squall Light | Routes in the Project tree show muted project route labels, including /about and /blog/[slug]. | pending-manager |

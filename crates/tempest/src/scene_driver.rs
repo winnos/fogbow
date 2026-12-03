@@ -45,7 +45,7 @@ pub fn start(
         view.update(cx, |view, _| view.prepare_web_scene_driver());
     }
     let frameworks_scene = frameworks_kind(scene);
-    if frameworks_scene.is_some() {
+    if frameworks_scene.is_some() && scene.name != "fw-svelte-server-live" {
         view.update(cx, |view, _| view.prepare_frameworks_scene_driver());
     }
     profiler::set_trace_enabled(true);
@@ -373,6 +373,10 @@ pub fn start(
                     }
                     if web_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(scene.name.ends_with("-live"), cx);
+                        return false;
+                    }
+                    if scene.name == "fw-svelte-server-live" && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
                         return false;
                     }
                     if frameworks_scene.is_some() && view.trust_dialog_visible() {
@@ -1120,6 +1124,13 @@ fn arrange(
             Step::RefactorGen(_) => {}
             Step::Web(kind) => view.arrange_tree(tempest_ui::tree::TreeScene::Web(kind.file()), cx),
             Step::Frameworks(kind) => {
+                if matches!(
+                    kind,
+                    tempest_ui::state::frameworks_scenes::FrameworksScene::SvelteKitRouteMarkers
+                ) {
+                    view.arrange_tree(tempest_ui::tree::TreeScene::SvelteKitRoutes, cx);
+                    continue;
+                }
                 view.arrange_tree(tempest_ui::tree::TreeScene::Frameworks(kind.file()), cx);
             }
         }
@@ -3505,6 +3516,9 @@ mod tests {
             ("fw-vue-hover", "vue-sample"),
             ("fw-angular-template-completion", "angular-sample"),
             ("fw-angular-inline-template-diagnostics", "angular-sample"),
+            ("fw-svelte-completion", "svelte-sample"),
+            ("fw-svelte-diagnostics", "svelte-sample"),
+            ("fw-sveltekit-route-markers", "svelte-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let (owner, mut visual) = analysis_test_window(root, cx);

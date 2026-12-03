@@ -34,6 +34,7 @@ impl Foundation {
             self.arrange_framework_server_scene(scene, window, cx);
             self.arrange_vue_feature_scene(scene, window, cx);
             self.arrange_angular_scene(scene, window, cx);
+            self.arrange_svelte_scene(scene, window, cx);
         }
     }
 
@@ -81,6 +82,17 @@ impl Foundation {
                                 .any(|entry| entry.message.contains("missingTitle"))
                         })
                 }
+                FrameworksScene::SvelteCompletion => self.json_completion_ready("count", false),
+                FrameworksScene::SvelteDiagnostics => {
+                    self.problems_window_showing()
+                        && self.documents.active().is_some_and(|doc| {
+                            doc.diagnostics
+                                .entries
+                                .iter()
+                                .any(|entry| entry.message.contains("missingCount"))
+                        })
+                }
+                FrameworksScene::SvelteServerLive => self.web_lsp_settled(),
                 _ => true,
             }
     }
@@ -319,5 +331,85 @@ impl Foundation {
             }
             _ => {}
         }
+    }
+}
+
+impl Foundation {
+    fn arrange_svelte_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use tempest_lsp::{
+            diagnostics::{Batch, Diagnostic},
+            lifecycle::{Encoding, ServerId},
+            sync::{Range, key_to_uri},
+        };
+        if !matches!(
+            scene,
+            FrameworksScene::SvelteCompletion | FrameworksScene::SvelteDiagnostics
+        ) {
+            return;
+        }
+        let doc = self.documents.active().unwrap();
+        let source = doc.buffer.as_ref().unwrap().to_string();
+        match scene {
+            FrameworksScene::SvelteCompletion
+                if doc.completion.showing.is_none() && doc.completion.requesting.is_none() =>
+            {
+                let byte = source.find("let count").unwrap() + "let ".len();
+                self.focus_editor(window, cx);
+                self.select_at(byte, false, false, cx);
+                let version = self.documents.active().unwrap().version;
+                self.seed_web_completion(
+                    crate::web_completion::scene_answer(version, &["count", "labels", "$state"], 6),
+                    byte,
+                    cx,
+                );
+            }
+            FrameworksScene::SvelteDiagnostics if !self.problems_window_showing() => {
+                let byte = source.find("Count {count}").unwrap() + "Count {".len();
+                self.select_at(byte, false, false, cx);
+                self.select_at(byte + "count".len(), true, false, cx);
+                self.edit(
+                    tempest_text::EditCommand::Insert("missingCount"),
+                    tempest_text::EditKind::Isolated,
+                    cx,
+                );
+                let doc = self.documents.active().unwrap();
+                let key = doc.key().unwrap().clone();
+                let buffer = doc.buffer.as_ref().unwrap().snapshot();
+                let version = doc.version;
+                let encoding = Encoding::Utf16;
+                self.receive_diagnostics(
+                    key.clone(),
+                    Batch {
+                        server: ServerId(1),
+                        uri: key_to_uri(&key).unwrap(),
+                        version: None,
+                        diagnostics: vec![Diagnostic {
+                            range: Range {
+                                start: encoding.position(&buffer, byte),
+                                end: encoding.position(&buffer, byte + "missingCount".len()),
+                            },
+                            severity: Some(1),
+                            code: Some(2304.into()),
+                            source: Some("svelte".into()),
+                            message: "Cannot find name 'missingCount'.".into(),
+                            tags: Vec::new(),
+                            data: None,
+                        }],
+                    },
+                    version,
+                    buffer,
+                    encoding,
+                );
+                self.toggle_tool_window(crate::state::dock::ToolWindowId::Problems, window, cx);
+                self.sync_problems_window();
+            }
+            _ => return,
+        }
+        self.hold_scene_caret(cx);
     }
 }

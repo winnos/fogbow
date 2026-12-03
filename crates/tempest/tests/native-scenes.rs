@@ -927,6 +927,7 @@ fn frameworks_scene_roots_outlive_the_ready_line() {
     for name in scenes::names()
         .into_iter()
         .filter(|name| name.starts_with("fw-"))
+        .filter(|name| *name != "fw-svelte-server-live")
     {
         let plan = scenes::find(name).unwrap();
         let file = plan
@@ -967,4 +968,72 @@ fn frameworks_scene_roots_outlive_the_ready_line() {
         );
         assert!(scene.wait_for_exit().success(), "{name} failed to quit");
     }
+}
+
+#[test]
+fn signal_quit_reaps_the_framework_language_server_process_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("svelte-project");
+    let bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(root.join("src/lib")).unwrap();
+    fs::write(
+        root.join("src/lib/Counter.svelte"),
+        "<h1>Counter</h1>\n<!-- FAKE_ERROR -->\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"svelte":"5"}}"#,
+    )
+    .unwrap();
+    let server = bin.join("svelteserver");
+    fs::write(
+        &server,
+        include_bytes!("../../tempest-ui/src/framework_lsp/fake-framework-server.py"),
+    )
+    .unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    let node = bin.join("node");
+    fs::write(&node, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut scene = Scene::start_fixture("fw-svelte-server-live", &root);
+    scene.wait_ready();
+    scene.record_groups();
+    let pid = scene
+        .groups
+        .iter()
+        .copied()
+        .find(|pid| {
+            let process = Command::new("/bin/ps")
+                .args(["-p", &pid.to_string(), "-o", "command="])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&process.stdout).contains("/node_modules/.bin/svelteserver")
+        })
+        .expect("the live scene must own a Svelte server process group");
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    assert_eq!(unsafe { libc::killpg(pid, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let status = scene.wait_for_exit();
+    assert!(status.success(), "{status}\n{}", scene.log());
+    assert!(
+        !group_exists(pid),
+        "Svelte server group {pid} survived SIGTERM"
+    );
 }

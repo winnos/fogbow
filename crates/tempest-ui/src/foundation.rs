@@ -908,6 +908,7 @@ impl Foundation {
         self.attach_history_events(&project, cx);
         self.attach_tailwind_watcher(&project, cx);
         self.attach_angular_detection(&project, cx);
+        self.attach_sveltekit_routes(&project, cx);
         self.reset_git_project();
         cx.subscribe(
             &project,
@@ -2029,6 +2030,7 @@ impl Render for Foundation {
         // The restart task notifies the view after the old process exits. A
         // newer session may already have reached its final state by then.
         self.restart_for_pending_tsdk(cx);
+        self.sync_sveltekit_routes(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_symbol_rename(cx);

@@ -150,6 +150,7 @@ impl Branch {
             depth: prefix.len() - 1,
             expanded: child.is_some_and(|child| child.open),
             pending: child.is_some_and(|child| child.pending.is_some()),
+            route: None,
         })
     }
     fn branch_mut(&mut self, key: &[usize]) -> Option<&mut Branch> {
@@ -183,12 +184,14 @@ pub struct TreeRow<'a> {
     pub depth: usize,
     pub expanded: bool,
     pub pending: bool,
+    pub route: Option<Arc<str>>,
 }
 pub struct TreeState {
     root_path: PathBuf,
     root: Branch,
     selected: Option<NodeKey>,
     listing_generation: u64,
+    sveltekit: bool,
 }
 impl TreeState {
     pub fn new(root: PathBuf) -> Self {
@@ -200,6 +203,7 @@ impl TreeState {
             },
             selected: None,
             listing_generation: 0,
+            sveltekit: false,
         }
     }
     pub fn request_root(&mut self) -> Option<ListingRequest> {
@@ -220,7 +224,22 @@ impl TreeState {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    pub(crate) fn set_sveltekit(&mut self, declared: bool) -> bool {
+        std::mem::replace(&mut self.sveltekit, declared) != declared
+    }
     pub fn row(&self, index: usize) -> Option<TreeRow<'_>> {
+        if self.sveltekit {
+            let mut row = self.root.at(index, &mut vec![])?;
+            if !row.entry.is_dir {
+                row.route = row
+                    .entry
+                    .path
+                    .strip_prefix(&self.root_path)
+                    .ok()
+                    .and_then(super::sveltekit::route_label);
+            }
+            return Some(row);
+        }
         self.root.at(index, &mut vec![])
     }
     pub fn selected(&self) -> Option<&[usize]> {
