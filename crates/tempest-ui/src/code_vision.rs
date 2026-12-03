@@ -29,6 +29,7 @@ pub(crate) struct Host {
     disabled_for_driver: bool,
     connection: Option<(u64, u64)>,
     generation: u64,
+    edit_generation: u64,
     documents: HashMap<DocumentId, Lenses>,
     versions: HashMap<DocumentId, (u64, bool)>,
     viewports: BTreeMap<GroupId, Viewport>,
@@ -72,6 +73,7 @@ impl Lenses {
 struct Viewport {
     document: DocumentId,
     stamp: Stamp,
+    edit_generation: u64,
     ready: bool,
     rows: Range<usize>,
     lines: Vec<usize>,
@@ -234,6 +236,9 @@ impl Foundation {
         if edited || discarded {
             self.code_vision.invalidate();
         }
+        if edited {
+            self.code_vision.edit_generation = self.code_vision.generation;
+        }
         if connection.is_none() {
             return;
         }
@@ -335,6 +340,7 @@ impl Foundation {
                 version: lenses.version,
                 generation: self.code_vision.generation,
             },
+            edit_generation: self.code_vision.edit_generation,
             ready: lenses.version == lenses.outline_version
                 && self.lsp_attached.get(&document) == Some(&lenses.key)
                 && self.composition().is_none(),
@@ -377,7 +383,8 @@ impl Foundation {
                     continue;
                 }
                 if old.document == new.document {
-                    edited |= old.stamp.version != new.stamp.version;
+                    edited |= old.stamp.version != new.stamp.version
+                        || old.edit_generation != new.edit_generation;
                     scrolled |= old.rows != new.rows;
                 }
             }

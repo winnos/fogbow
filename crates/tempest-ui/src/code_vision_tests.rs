@@ -1025,3 +1025,57 @@ fn code_vision_drops_unfocused_outline_requests_in_power_save(cx: &mut TestAppCo
     h.until(|h| h.read(|view| view.code_vision_label(first, 0).is_some()));
     h.shutdown();
 }
+
+#[gpui::test]
+fn code_vision_debounces_edits_in_a_plain_text_split(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true);
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    let first = h.read(|view| view.documents.active.unwrap());
+    let notes = h.fixture.root.join("notes.txt");
+    fs::write(&notes, "notes").unwrap();
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.split_editor_group(Axis::Horizontal, window, cx);
+            view.open_document(notes, cx);
+        });
+    });
+    h.until(|h| {
+        h.read(|view| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.path.ends_with("notes.txt") && doc.buffer.is_some())
+                && !view.code_vision.pending()
+        })
+    });
+    let edits = |h: &mut Harness| {
+        h.owner.update(&mut h.visual, |view, cx| {
+            view.edit(EditCommand::Insert("x"), EditKind::Isolated, cx);
+        });
+        h.draw();
+    };
+    let baseline = h.requests().len();
+    edits(&mut h);
+    h.advance(500);
+    edits(&mut h);
+    h.advance(999);
+    // The server logs requests in order. Wait for a later notification to
+    // observe any count request the editor sent before the edit delay elapsed.
+    h.owner.update(&mut h.visual, |view, _| {
+        let key = view.documents.get(first).unwrap().key().unwrap().clone();
+        view.lsp_session.as_ref().unwrap().send(Command::Save(key));
+    });
+    h.until(|h| {
+        h.fixture
+            .messages()
+            .iter()
+            .any(|message| message["method"] == "textDocument/didSave")
+    });
+    assert_eq!(
+        h.requests().len(),
+        baseline,
+        "count requests bypassed the edit delay"
+    );
+    h.advance(1);
+    h.until(|h| h.requests().len() > baseline);
+    h.shutdown();
+}
