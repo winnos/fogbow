@@ -1999,3 +1999,5 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-svelte-diagnostics` | Squall Light | The underline and Problems row identify the same Svelte diagnostic. | pending-manager |
 | `fw-sveltekit-route-markers` | Squall Dark | Routes in the Project tree show muted project route labels, including /about and /blog/[slug]. | pending-manager |
 | `fw-sveltekit-route-markers` | Squall Light | Routes in the Project tree show muted project route labels, including /about and /blog/[slug]. | pending-manager |
+| `fw-vue-structure` | Squall Dark | Structure shows the template, script setup and scoped SCSS roots with their children. | pending-manager |
+| `fw-vue-structure` | Squall Light | Structure shows the template, script setup and scoped SCSS roots with their children. | pending-manager |

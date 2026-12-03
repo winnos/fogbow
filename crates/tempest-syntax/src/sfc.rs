@@ -83,6 +83,7 @@ pub struct Blocks {
     delimiters: Vec<Span>,
     #[cfg(feature = "test-support")]
     full_parses: usize,
+    flavour: Flavour,
 }
 
 impl Blocks {
@@ -128,6 +129,7 @@ impl Blocks {
         }
         let (map, delimiters) = scan(html, buffer, flavour);
         self.map = map.into();
+        self.flavour = flavour;
         self.delimiters = delimiters;
         self.parse_blocks(buffer, previous);
     }
@@ -233,6 +235,7 @@ pub fn split(html: &Tree, buffer: &Buffer, flavour: Flavour) -> Blocks {
         delimiters,
         #[cfg(feature = "test-support")]
         full_parses: 0,
+        flavour,
     };
     blocks.parse_blocks(buffer, HashMap::new());
     blocks
@@ -748,4 +751,122 @@ fn expression_spans(text: &str, start: usize, end: usize, flavour: Flavour, span
         range: end - width..end,
         token: Token::Embedded,
     });
+}
+
+/// Build Structure rows in document coordinates using the scanner's block map.
+pub fn outline(
+    blocks: &Blocks,
+    html: &Tree,
+    buffer: &Buffer,
+) -> (Vec<crate::web_symbols::Symbol>, bool) {
+    use crate::{
+        TreeSnapshot, top_level,
+        web_symbols::{self, LIMIT, Symbol},
+    };
+    let source = buffer.to_string();
+    let mut rows = Vec::new();
+    for block in blocks.map.iter() {
+        if block.kind == Kind::Markup && source[block.content.clone()].trim().is_empty() {
+            continue;
+        }
+        if rows.len() == LIMIT {
+            return (rows, true);
+        }
+        let selection = if block.tag.is_empty() {
+            block.tag.clone()
+        } else {
+            let start = block.tag.start + 1;
+            start..start + block.name.len()
+        };
+        rows.push(Symbol {
+            name: outline_label(block, blocks.flavour),
+            kind: web_symbols::Kind::Element,
+            range: block.tag.start..block.content.end.max(block.tag.end),
+            selection,
+            depth: 0,
+        });
+        let remaining = LIMIT - rows.len();
+        let Some(language) = block.language else {
+            continue;
+        };
+        let subtree = blocks
+            .parsed
+            .get(&(block.content.start, block.content.end, language));
+        let (mut children, truncated) =
+            match block.kind {
+                Kind::Template | Kind::Markup => web_symbols::outline_tree(
+                    subtree.map_or_else(|| html.root_node(), |subtree| subtree.tree.root_node()),
+                    &source,
+                    true,
+                    &block.content,
+                    remaining,
+                ),
+                Kind::Style => {
+                    let Some(subtree) = subtree else { continue };
+                    web_symbols::outline_tree(
+                        subtree.tree.root_node(),
+                        &source,
+                        false,
+                        &block.content,
+                        remaining,
+                    )
+                }
+                Kind::Script => {
+                    let Some(subtree) = subtree else { continue };
+                    let tree = TreeSnapshot(subtree.tree.clone(), Arc::default(), None);
+                    let declarations = top_level::scan(&tree, buffer).declarations;
+                    let truncated = declarations.len() > remaining;
+                    rows.extend(declarations.into_iter().take(remaining).map(|declaration| {
+                        Symbol {
+                            name: declaration.name,
+                            kind: web_symbols::Kind::Variable,
+                            range: declaration.range,
+                            selection: declaration.name_range,
+                            depth: 1,
+                        }
+                    }));
+                    if truncated {
+                        return (rows, true);
+                    }
+                    continue;
+                }
+                Kind::Custom => continue,
+            };
+        for child in &mut children {
+            child.depth = child.depth.saturating_add(1);
+        }
+        rows.append(&mut children);
+        if truncated {
+            return (rows, true);
+        }
+    }
+    (rows, false)
+}
+
+fn outline_label(block: &Block, flavour: Flavour) -> String {
+    use std::fmt::Write;
+    if block.kind == Kind::Markup {
+        return "markup".into();
+    }
+    let mut name = block.name.clone();
+    if block.attributes.setup {
+        name.push_str(" setup");
+    }
+    if block.attributes.scoped {
+        name.push_str(" scoped");
+    }
+    if block.attributes.module.is_some() || block.attributes.context.as_deref() == Some("module") {
+        name.push_str(" module");
+    }
+    let language = match block.kind {
+        Kind::Script if flavour == Flavour::Vue => {
+            block.attributes.lang.as_deref().or(block.language)
+        }
+        Kind::Style => block.attributes.lang.as_deref(),
+        _ => None,
+    };
+    if let Some(language) = language {
+        write!(name, " ({language})").unwrap();
+    }
+    name
 }

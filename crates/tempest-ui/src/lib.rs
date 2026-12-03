@@ -585,5 +585,6 @@ mod framework_lsp;
 
 mod angular;
 mod framework_definition;
+mod sfc_outline;
 mod sveltekit_routes;
 mod vue_bridge;

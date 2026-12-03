@@ -20,6 +20,7 @@ pub struct SfcWorkload {
     pub cold_ms: f64,
     pub script_position: usize,
     pub template_position: usize,
+    pub structure_ms: f64,
 }
 
 impl Foundation {
@@ -51,12 +52,20 @@ impl Foundation {
         let blocks = split(html.tree(), &buffer, Flavour::Vue);
         let cold_ms = started.elapsed().as_secs_f64() * 1_000.;
         assert_eq!(blocks.map().len(), 3);
+        let started = Instant::now();
+        let outline = crate::sfc_outline::build(std::path::Path::new(FILE), &source);
+        let structure_ms = started.elapsed().as_secs_f64() * 1_000.;
+        assert_eq!(
+            outline.nodes.iter().filter(|node| node.depth == 0).count(),
+            3
+        );
         self.open_document(path, cx);
         self.focus_editor(window, cx);
         Ok(SfcWorkload {
             cold_ms,
             script_position: TEMPLATE.len() + SCRIPT.len() - 1,
             template_position: TEMPLATE.find("Sample").unwrap(),
+            structure_ms,
         })
     }
 
@@ -85,6 +94,7 @@ pub fn finish_sfc_perf(workload: SfcWorkload, script: Vec<f64>, template: Vec<f6
             "scroll": scroll,
             "script_keys": script,
             "template_keys": template,
+            "structure_ms": workload.structure_ms,
         })
     );
 }

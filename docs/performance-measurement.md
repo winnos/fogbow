@@ -1851,3 +1851,4 @@ The workload generates a 20,000-line Vue component in a temporary project. A rec
 | `sfc_vue_scroll_frame_p95` | Submitted editor frames while scrolling the generated component. |
 | `sfc_vue_keystroke_p95` | Edit and syntax adoption time while typing inside the TypeScript block. |
 | `sfc_vue_keystroke_template_p95` | Edit and syntax adoption time while typing above the script, shifting the script and style trees. |
+| `vue_structure_build_ms` | Time to build the Structure outline for the generated 20,000-line Vue component. |

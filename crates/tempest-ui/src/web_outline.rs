@@ -40,6 +40,9 @@ impl WebOutlines {
 }
 
 fn supported(doc: &Document) -> bool {
+    if crate::sfc_outline::supports(&doc.path) {
+        return doc.mode.language_features_enabled() && doc.valid_utf8;
+    }
     doc.mode.language_features_enabled() && doc.valid_utf8 && web_symbols::supports(&doc.path)
 }
 
@@ -146,7 +149,14 @@ impl Foundation {
 }
 
 pub(crate) fn build_web_outline(path: &std::path::Path, source: &str) -> OutlineData {
+    if crate::sfc_outline::supports(path) {
+        return crate::sfc_outline::build(path, source);
+    }
     let (symbols, truncated) = web_symbols::outline(path, source);
+    outline_data(symbols, truncated)
+}
+
+pub(crate) fn outline_data(symbols: Vec<web_symbols::Symbol>, truncated: bool) -> OutlineData {
     OutlineData::new(
         symbols
             .into_iter()

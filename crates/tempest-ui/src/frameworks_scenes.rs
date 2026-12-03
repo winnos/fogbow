@@ -35,6 +35,14 @@ impl Foundation {
             self.arrange_vue_feature_scene(scene, window, cx);
             self.arrange_angular_scene(scene, window, cx);
             self.arrange_svelte_scene(scene, window, cx);
+            if scene == FrameworksScene::VueStructure
+                && !self
+                    .dock
+                    .showing(crate::state::dock::ToolWindowId::Structure)
+            {
+                self.toggle_tool_window(crate::state::dock::ToolWindowId::Structure, window, cx);
+                self.hold_scene_caret(cx);
+            }
         }
     }
 
@@ -93,6 +101,7 @@ impl Foundation {
                         })
                 }
                 FrameworksScene::SvelteServerLive => self.web_lsp_settled(),
+                FrameworksScene::VueStructure => self.structure_presentation_ready(),
                 _ => true,
             }
     }

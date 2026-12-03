@@ -34,9 +34,21 @@ pub fn outline(path: &Path, source: &str) -> (Vec<Symbol>, bool) {
         return (Vec::new(), false);
     };
     let html = crate::language_for_path(path).is_some_and(|lang| lang.id == "html");
+    outline_tree(tree.root_node(), source, html, &(0..source.len()), LIMIT)
+}
+
+pub(crate) fn outline_tree(
+    root: Node<'_>,
+    source: &str,
+    html: bool,
+    within: &Range<usize>,
+    limit: usize,
+) -> (Vec<Symbol>, bool) {
     let mut symbols = Vec::new();
     let mut ancestors = Vec::new();
-    for node in preorder(tree.root_node()) {
+    for node in preorder(root)
+        .filter(|node| within.start <= node.start_byte() && node.end_byte() <= within.end)
+    {
         let row = if html {
             element(node, source)
         } else {
@@ -45,7 +57,7 @@ pub fn outline(path: &Path, source: &str) -> (Vec<Symbol>, bool) {
         let Some((name, kind, selection)) = row else {
             continue;
         };
-        if symbols.len() == LIMIT {
+        if symbols.len() == limit {
             return (symbols, true);
         }
         while ancestors

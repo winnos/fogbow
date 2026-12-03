@@ -906,6 +906,7 @@ WEB_INFORMATIONAL_ROWS = {
 FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'sfc_split_parse_ms', 'sfc_vue_scroll_frame_p95',
     'sfc_vue_keystroke_p95', 'sfc_vue_keystroke_template_p95',
+    'vue_structure_build_ms',
 ))
 
 
@@ -929,6 +930,10 @@ def frameworks_readings(record):
                 or not all(map(search_timing, samples))):
             raise RuntimeError(f'{name} requires at least {minimum} valid samples')
         readings[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    structure_ms = workload.get('structure_ms')
+    if not search_timing(structure_ms):
+        raise RuntimeError('vue_structure_build_ms requires a timed Structure build')
+    readings['vue_structure_build_ms'] = structure_ms
     return readings
 
 

@@ -3519,6 +3519,7 @@ mod tests {
             ("fw-svelte-completion", "svelte-sample"),
             ("fw-svelte-diagnostics", "svelte-sample"),
             ("fw-sveltekit-route-markers", "svelte-sample"),
+            ("fw-vue-structure", "vue-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let (owner, mut visual) = analysis_test_window(root, cx);

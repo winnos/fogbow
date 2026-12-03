@@ -968,3 +968,10 @@ as `(marketing)` drop out of the label, and parameters such as `[slug]` stay in
 it. The labels cover `+page.svelte`, `+layout.svelte`, and `+error.svelte` as well
 as the JavaScript and TypeScript forms of `+page`, `+page.server`, `+layout`,
 `+layout.server`, and `+server`. Tempest uses the standard routes directory.
+
+### Structure for Vue and Svelte files
+
+Structure and the breadcrumbs use the component's template or markup,
+script, and style blocks. Expand a block to see HTML elements, script
+declarations, or stylesheet rules. The outline is available in untrusted
+folders, and Power Save pauses refreshes after edits.

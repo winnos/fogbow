@@ -14,6 +14,7 @@ pub enum FrameworksScene {
     SvelteDiagnostics,
     SvelteKitRouteMarkers,
     SvelteServerLive,
+    VueStructure,
 }
 
 impl FrameworksScene {
@@ -31,6 +32,7 @@ impl FrameworksScene {
                 "src/lib/Counter.svelte"
             }
             Self::SvelteKitRouteMarkers => "src/routes/blog/[slug]/+page.svelte",
+            Self::VueStructure => "src/App.vue",
         }
     }
 }
