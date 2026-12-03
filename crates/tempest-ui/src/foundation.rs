@@ -216,6 +216,7 @@ pub struct Foundation {
     pub(crate) debug: crate::debug::Host,
     pub(crate) tests: crate::test_runs::Host,
     pub(crate) tests_panel: crate::tests_panel::Panel,
+    pub(crate) coverage_window: crate::coverage_window::Panel,
     pub(crate) test_subject_notice: Option<(u64, Task<()>)>,
     pub(crate) welcome: Option<crate::welcome::Welcome>,
     pub(crate) workspace_history: crate::state::refactor::WorkspaceHistory,
@@ -461,6 +462,7 @@ impl Foundation {
             debug: crate::debug::Host::new(cx),
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
+            coverage_window: Default::default(),
             test_subject_notice: None,
             welcome: None,
             workspace_history: Default::default(),
@@ -2739,6 +2741,11 @@ impl Render for Foundation {
                     }))
                 },
             )
+            .when(ActionId::Coverage.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Coverage, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Coverage, window, cx);
+                }))
+            })
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -3035,6 +3042,7 @@ impl Render for Foundation {
                     || this.problems_window_key(event, window, cx)
                     || this.structure_window_key(event, window, cx)
                     || this.call_hierarchy_key(event, window, cx)
+                    || this.coverage_window_key(event, window, cx)
                     || this.dock_key(event, window, cx)
                 {
                     cx.stop_propagation();

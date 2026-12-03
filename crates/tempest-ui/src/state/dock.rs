@@ -20,6 +20,7 @@ pub enum ToolWindowId {
     Structure,
     CallHierarchy,
     Git,
+    Coverage,
 }
 
 pub struct ToolWindowSpec {
@@ -128,6 +129,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Git",
         target: "dock-tab-git",
         empty: "No Git repository",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Coverage,
+        action: ActionId::Coverage,
+        title: "Coverage",
+        target: "dock-tab-coverage",
+        empty: "Run tests with coverage to see results",
     },
 ];
 
@@ -238,6 +246,7 @@ const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
     (ToolWindowId::Project, Side::Left),
     (ToolWindowId::NpmScripts, Side::Right),
     (ToolWindowId::Structure, Side::Left),
+    (ToolWindowId::Coverage, Side::Right),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -700,7 +709,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 14);
+        assert_eq!(TOOL_WINDOWS.len(), 15);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {
@@ -847,5 +856,10 @@ mod tests {
         restored.restore(saved.unwrap(), |_| true);
         assert_eq!(restored.layout(|_| true), layout);
         assert!(restored.showing(ToolWindowId::Git));
+    }
+    #[test]
+    fn the_coverage_window_defaults_to_right() {
+        let docks = Docks::new(248., 304.);
+        assert_eq!(docks.side_of(ToolWindowId::Coverage), Side::Right);
     }
 }

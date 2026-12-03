@@ -680,6 +680,7 @@ fn cancelling_the_only_tab_hides_its_side(cx: &mut TestAppContext) {
     let (_temp, mut work) = fixture(cx);
     work.update(|view, window, cx| {
         view.move_tool_window(ToolWindowId::NpmScripts, Side::Left, window, cx);
+        view.move_tool_window(ToolWindowId::Coverage, Side::Left, window, cx);
     });
     open_rename_preview(&mut work);
     work.update(|view, window, cx| {

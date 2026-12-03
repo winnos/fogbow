@@ -578,3 +578,7 @@ mod inline_values_tests;
 
 #[cfg(test)]
 mod coverage_gutter_tests;
+
+mod coverage_window;
+#[cfg(test)]
+mod coverage_window_tests;

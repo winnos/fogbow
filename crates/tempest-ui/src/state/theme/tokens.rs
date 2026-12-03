@@ -470,6 +470,8 @@ tokens!(Metric {
     color_picker_thumb: f32 => "color-picker.thumb",
     color_picker_thumb_ring: f32 => "color-picker.thumb-ring",
     coverage_lane_width: f32 => "coverage.lane-width",
+    coverage_lines_column_width: f32 => "coverage.lines-column-width",
+    coverage_branches_column_width: f32 => "coverage.branches-column-width",
 });
 
 tokens!(UiFont {

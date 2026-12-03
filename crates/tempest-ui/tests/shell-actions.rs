@@ -62,6 +62,7 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
                         | ActionId::CodeStyleSettings
                         | ActionId::PostfixTemplateSettings
                         | ActionId::WebLanguageSettings
+                        | ActionId::Coverage
                 ),
                 "{:?}",
                 spec.id
