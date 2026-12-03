@@ -281,3 +281,70 @@ fn project_switch_cancels_a_running_check(cx: &mut TestAppContext) {
     });
     assert!(!fixture.sources.cache_dir.join("advisories").exists());
 }
+
+#[gpui::test]
+fn the_action_uses_the_cached_root_listing_and_rechecks_on_confirmation(cx: &mut TestAppContext) {
+    let (fixture, mut work) = project(cx, true, FINDINGS);
+    work.open(&fixture.root.join("audit-report.json"));
+    work.until("root listing did not load", |work| {
+        work.read(|view, cx| view.project.as_ref().unwrap().read(cx).state.root_loaded())
+    });
+    assert!(action_enabled(&work));
+
+    let manifest = fixture.root.join("package.json");
+    let moved = fixture.temp.path().join("package.json");
+    // Keep the project listing stable while the filesystem target changes.
+    let enabled = work.update(|view, _, _| {
+        fs::rename(&manifest, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &manifest).unwrap();
+        view.action_context().can_check_dependency_vulnerabilities
+    });
+    assert!(
+        enabled,
+        "the cached root listing should still enable the action"
+    );
+    work.visual.dispatch_action(CheckDependencyVulnerabilities);
+    work.settle();
+    assert!(cx.pending_prompt().is_none());
+    assert!(!fixture.root.join("audit-called").exists());
+}
+
+#[gpui::test]
+fn retargeting_an_audited_alias_clears_its_candidate(cx: &mut TestAppContext) {
+    let (fixture, mut work) = project(cx, true, FINDINGS);
+    let audited = MANIFEST.replace("npm:react@^18", "npm:lodash@~4.17.20");
+    fs::write(fixture.root.join("package.json"), &audited).unwrap();
+    let lockfile = fixture.root.join("package-lock.json");
+    let lock = fs::read_to_string(&lockfile)
+        .unwrap()
+        .replace("npm:react@^18", "npm:lodash@~4.17.20")
+        .replace(
+            r#""node_modules/react-compat": { "name": "react", "version": "18.2.0" }"#,
+            r#""node_modules/react-compat": { "name": "lodash", "version": "4.17.20" }"#,
+        );
+    fs::write(lockfile, lock).unwrap();
+    fs::write(
+        fixture.root.join("audit-report.json"),
+        include_str!("../../../fixtures/npm-hints-sample/audit-report.json")
+            .replace("react", "react-compat")
+            .replace("<18.3.1 || >=19.0.0", "<4.17.21"),
+    )
+    .unwrap();
+    run(&mut work, cx);
+    wait_for_summary(&mut work, "Dependency check complete");
+
+    let before = fixture.hints(&audited);
+    let alias = before
+        .iter()
+        .find(|hint| hint.name == "react-compat")
+        .unwrap();
+    assert_eq!(alias.safe.as_deref(), Some("5.0.0"));
+    let after = fixture.hints(MANIFEST);
+    let alias = after
+        .iter()
+        .find(|hint| hint.name == "react-compat")
+        .unwrap();
+    assert_eq!(alias.latest.as_deref(), Some("19.1.0"));
+    assert_eq!(alias.safe, None, "the audit covered lodash");
+    assert_eq!(alias.advisory_checked_at, None);
+}

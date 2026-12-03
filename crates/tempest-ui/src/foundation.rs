@@ -261,12 +261,12 @@ pub struct Foundation {
     pub(crate) refactor_gen: crate::refactor_gen::State,
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
+    pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
     pub(crate) alias_cache: crate::state::aliases::AliasCache,
     pub(crate) alias_settings_scroll: gpui::ScrollHandle,
     pub(crate) file_watchers: crate::file_watchers::FileWatchers,
     pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
-    pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
     pub(crate) npm_hints: crate::npm_hints::Host,
 }
 
@@ -509,12 +509,12 @@ impl Foundation {
             refactor_gen: crate::refactor_gen::State::default(),
             color_picker: None,
             web_lsp: Default::default(),
+            css_definitions: None,
             alias_cache: Default::default(),
             alias_settings_scroll: Default::default(),
             file_watchers: Default::default(),
             watcher_settings_scroll: Default::default(),
             angular_targets: Vec::new(),
-            css_definitions: None,
             npm_hints: Default::default(),
         };
         let weak = cx.weak_entity();

@@ -242,7 +242,6 @@ pub mod tailwind_unknown;
 
 pub(crate) mod stylelint;
 
-pub mod frameworks_scenes;
 pub(crate) mod html_tags;
 pub(crate) mod sfc_syntax;
 
@@ -253,3 +252,5 @@ pub(crate) mod npm_hints;
 pub(crate) mod settings_watchers;
 pub(crate) mod sveltekit;
 pub(crate) mod vue_bridge;
+
+pub mod frameworks_scenes;

@@ -175,6 +175,9 @@ impl Package {
         {
             return Err(FetchError::InvalidPackument);
         }
+        transport
+            .check_enabled()
+            .map_err(|error| FetchError::Transport(redact_error(error, npmrc)))?;
         cache
             .write(&self.registry, &self.name, &entry)
             .map_err(FetchError::Cache)

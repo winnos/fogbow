@@ -6,7 +6,10 @@ use std::{
 };
 
 use futures::channel::oneshot;
-use gpui::{Context, Div, PromptButton, PromptLevel, Stateful, Window, prelude::*};
+use gpui::{
+    App, Context, Div, EntityId, PromptButton, PromptLevel, Stateful, Subscription, Window,
+    prelude::*,
+};
 use tempest_audit::{AuditRequest, Relation, audit_cancellable};
 use tempest_npm::{
     Lockfile,
@@ -85,35 +88,74 @@ impl Request {
         if cancelled.load(Ordering::Acquire) {
             return Err("Dependency check was cancelled.".into());
         }
+        let cached = Report::new(
+            SystemTime::now(),
+            advisories,
+            report.findings.iter().map(|finding| {
+                let dependency = &finding.dependency;
+                (dependency.name.as_str(), dependency.declared.as_str())
+            }),
+        );
         Store::new(&self.cache_dir)
-            .save(
-                &self.manifest,
-                &lockfile,
-                &Report {
-                    checked_at: SystemTime::now(),
-                    advisories,
-                },
-            )
+            .save(&self.manifest, &lockfile, &cached)
             .map_err(|error| format!("Could not save dependency check results. {error}"))?;
         Ok(report.findings.len())
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ManifestAvailability {
+    listing: Option<(EntityId, Subscription)>,
+    root_listed: bool,
+}
+
 impl Foundation {
-    fn dependency_audit_manifest(&self) -> Option<PathBuf> {
-        let root = self.canonical_file_operation_root.as_deref()?;
-        let manifest = self
-            .documents
+    pub(crate) fn sync_dependency_audit_availability(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.project.as_ref() else {
+            self.npm_hints.audit_manifest = ManifestAvailability::default();
+            return;
+        };
+        if self
+            .npm_hints
+            .audit_manifest
+            .listing
+            .as_ref()
+            .is_some_and(|(current, _)| *current == project.entity_id())
+        {
+            return;
+        }
+        let listing = cx.observe(project, |this, project, cx| {
+            if this.project.as_ref() == Some(&project) {
+                let listed = this.root_dependency_manifest_listed(cx);
+                if this.npm_hints.audit_manifest.root_listed != listed {
+                    this.npm_hints.audit_manifest.root_listed = listed;
+                    cx.notify();
+                }
+            }
+        });
+        self.npm_hints.audit_manifest = ManifestAvailability {
+            listing: Some((project.entity_id(), listing)),
+            root_listed: self.root_dependency_manifest_listed(cx),
+        };
+    }
+
+    fn root_dependency_manifest_listed(&self, cx: &App) -> bool {
+        let (Some(project), Some(root)) = (&self.project, &self.project_root) else {
+            return false;
+        };
+        let tree = &project.read(cx).state;
+        tree.key_for_path(&root.join("package.json"))
+            .and_then(|key| tree.row_for_key(&key))
+            .is_some_and(|entry| !entry.is_dir)
+    }
+
+    fn active_dependency_manifest(&self, root: &Path) -> Option<&Path> {
+        self.documents
             .active()
             .filter(|doc| !doc.is_diff())
             .and_then(|doc| doc.key())
             .map(|key| key.path())
             .filter(|path| path.starts_with(root) && path.ends_with("package.json"))
-            .map_or_else(|| root.join("package.json"), Path::to_owned);
-        manifest
-            .canonicalize()
-            .is_ok_and(|path| path.starts_with(root) && path.is_file())
-            .then_some(manifest)
     }
 
     pub(crate) fn can_check_dependency_vulnerabilities(&self) -> bool {
@@ -121,21 +163,35 @@ impl Foundation {
             && self.project_switch_idle()
             && !self.code_quality.is_shutting_down()
             && !self.code_quality.dependency_audit_pending
-            && self.dependency_audit_manifest().is_some()
+            && self
+                .canonical_file_operation_root
+                .as_deref()
+                .is_some_and(|root| {
+                    self.active_dependency_manifest(root).is_some()
+                        || self.npm_hints.audit_manifest.root_listed
+                })
     }
 
     fn confirm_dependency_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_check_dependency_vulnerabilities() {
             return;
         }
-        let (Some(root), Some(manifest), Some(trust), Some(sources)) = (
+        let (Some(root), Some(trust), Some(sources)) = (
             self.canonical_file_operation_root.clone(),
-            self.dependency_audit_manifest(),
             self.folder_trust.as_ref(),
             self.npm_sources(),
         ) else {
             return;
         };
+        let manifest = self
+            .active_dependency_manifest(&root)
+            .map_or_else(|| root.join("package.json"), Path::to_owned);
+        if !manifest
+            .canonicalize()
+            .is_ok_and(|path| path.starts_with(&root) && path.is_file())
+        {
+            return;
+        }
         let detail = format!(
             "Tempest runs the project's package manager for {}. It contacts the configured registry and may send dependency names and versions.",
             manifest.strip_prefix(&root).unwrap_or(&manifest).display()

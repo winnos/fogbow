@@ -60,8 +60,12 @@ def scene_project(scene, directory):
         )
         for prefixes, fixture in fixtures:
             if scene.startswith(prefixes):
-                return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
-                                       symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+                project = shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
+                                          symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+                if scene == 'fw-svelte-server-live':
+                    modules = ROOT / 'fixtures/frameworks-live/svelte/node_modules'
+                    (project / 'node_modules').symlink_to(modules, target_is_directory=True)
+                return project
         raise ValueError(f'unknown framework scene fixture: {scene}')
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)

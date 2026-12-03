@@ -21,5 +21,3 @@ for contract in 'vue vue-language-server @vue/language-server' \
     printf '%s ' "$2"
     node -p 'require(process.argv[1]).version' "./$1/node_modules/$3/package.json"
 done
-
-npm view @vue/language-server version

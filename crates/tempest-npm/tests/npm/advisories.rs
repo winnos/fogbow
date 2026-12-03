@@ -42,10 +42,11 @@ fn prereleases_are_not_candidates() {
 const LOCK: &str = r#"{"lockfileVersion":3,"packages":{}}"#;
 
 fn report() -> Report {
-    Report {
-        checked_at: SystemTime::UNIX_EPOCH + Duration::from_secs(10),
-        advisories: vec![advisory()],
-    }
+    Report::new(
+        SystemTime::UNIX_EPOCH + Duration::from_secs(10),
+        vec![advisory()],
+        [("pkg", "^1")],
+    )
 }
 
 #[test]

@@ -15,11 +15,11 @@ pub(crate) fn inlays(hints: &[Hint], buffer: &Buffer) -> Vec<InlayHint> {
     hints
         .iter()
         .filter_map(|hint| {
-            let latest = outdated(hint)?;
+            let upgrade = outdated(hint).or_else(|| advisory_upgrade(hint))?;
             let byte = (hint.declared_range.end + 1).min(buffer.len_bytes());
             Some(InlayHint {
                 byte,
-                label: format!("→ {latest}"),
+                label: format!("→ {upgrade}"),
                 kind: Kind::Other,
                 padding_left: true,
                 padding_right: false,
@@ -35,6 +35,10 @@ fn outdated(hint: &Hint) -> Option<&str> {
         .as_deref()
         .or_else(|| matches!(hint.spec, SpecKind::Range).then_some(hint.declared.as_str()))?;
     (Version::parse(latest).ok()? > Version::parse(compatible).ok()?).then_some(latest)
+}
+
+fn advisory_upgrade(hint: &Hint) -> Option<&str> {
+    hint.safe.as_deref().filter(|_| hint.installed_vulnerable)
 }
 
 pub(crate) fn dependency_at(hints: &[Hint], byte: usize) -> Option<&Hint> {
@@ -126,15 +130,14 @@ pub(crate) fn fixes(hints: &[Hint], byte: usize) -> Vec<Fix> {
     else {
         return Vec::new();
     };
-    let Some(latest) = outdated(hint) else {
-        return Vec::new();
-    };
-    let Some(primary) = upgrade(hint, latest, format!("Update to {latest} (latest)")) else {
-        return Vec::new();
-    };
-    let mut fixes = vec![primary];
+    let latest = outdated(hint);
+    let mut fixes: Vec<_> = latest
+        .and_then(|latest| upgrade(hint, latest, format!("Update to {latest} (latest)")))
+        .into_iter()
+        .collect();
     if let Some((candidate, date)) = advisory_candidate(hint)
-        && candidate != latest
+        && (latest.is_some() || advisory_upgrade(hint).is_some())
+        && Some(candidate) != latest
         && let Some(fix) = upgrade(
             hint,
             candidate,

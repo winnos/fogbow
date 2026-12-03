@@ -3076,6 +3076,40 @@ class WebTests(unittest.TestCase):
 
 
 class FrameworksTests(unittest.TestCase):
+    def test_live_svelte_scene_uses_the_prepared_local_launcher(self):
+        import subprocess
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        with patch.dict(sys.modules, {'perf': perf}):
+            import shots
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = root / 'fixtures'
+            sample = fixtures / 'svelte-sample/src/lib'
+            sample.mkdir(parents=True)
+            (sample / 'Counter.svelte').write_text('<p>Counter</p>')
+            modules = fixtures / 'frameworks-live/svelte/node_modules'
+            server = modules / 'svelte-language-server/bin/server.js'
+            server.parent.mkdir(parents=True)
+            server.write_text('#!/bin/sh\nprintf "ready\\n"\n')
+            server.chmod(0o755)
+            bin_dir = modules / '.bin'
+            bin_dir.mkdir()
+            (bin_dir / 'svelteserver').symlink_to('../svelte-language-server/bin/server.js')
+            clean_env = {'PATH': '/usr/bin:/bin'}
+
+            with patch.object(shots, 'ROOT', root):
+                live = shots.scene_project('fw-svelte-server-live', root / 'live')
+                static = shots.scene_project('fw-svelte-highlight', root / 'static')
+
+            self.assertEqual((live / 'src/lib/Counter.svelte').read_text(), '<p>Counter</p>')
+            launcher = live / 'node_modules/.bin/svelteserver'
+            self.assertEqual(launcher.resolve(), server.resolve())
+            self.assertEqual(subprocess.check_output([launcher], env=clean_env, text=True), 'ready\n')
+            self.assertFalse((static / 'node_modules').exists())
+
     def test_frameworks_scenario_is_opt_in(self):
         import sys
         from unittest.mock import patch

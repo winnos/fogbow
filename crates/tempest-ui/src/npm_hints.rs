@@ -95,10 +95,15 @@ struct EnabledTransport {
 
 impl Transport for EnabledTransport {
     fn get(&self, request: &Request) -> Result<Response, TransportError> {
+        self.check_enabled()?;
+        self.inner.get(request)
+    }
+
+    fn check_enabled(&self) -> Result<(), TransportError> {
         if !self.enabled.load(Ordering::Acquire) {
             return Err(TransportError::Io("Registry checks are paused".into()));
         }
-        self.inner.get(request)
+        Ok(())
     }
 }
 
@@ -156,6 +161,7 @@ impl Lookup {
 
 #[derive(Default)]
 pub(crate) struct Host {
+    pub(crate) audit_manifest: crate::dependency_audit::ManifestAvailability,
     sources: Option<Sources>,
     offline: Lookup,
     online: Option<Online>,
@@ -250,13 +256,18 @@ impl Foundation {
         self.npm_hints.online = None;
     }
 
-    pub(crate) fn sync_npm_policy(&mut self) {
+    pub(crate) fn sync_npm_policy(&mut self) -> bool {
         let paused = !self.analysis_allows_project(Passive::NpmHints);
         let online = self.settings.npm_check_registry
             && !paused
             && !self.npm_hints.seeded
             && !self.project_switch_waiting
-            && !self.quit_started;
+            && !self.quit_started
+            && self
+                .documents
+                .tabs
+                .iter()
+                .any(|doc| self.npm_document_path(doc).is_some());
         if paused != self.npm_hints.paused || (!online && self.npm_hints.online.is_some()) {
             self.npm_hints.documents.clear();
         }
@@ -264,15 +275,17 @@ impl Foundation {
         if !online {
             self.npm_hints.online = None;
         }
+        online
     }
 
     pub(crate) fn sync_npm_hints(&mut self, cx: &mut Context<Self>) {
+        self.sync_dependency_audit_availability(cx);
         if self.npm_hints.root != self.canonical_file_operation_root {
             self.npm_hints.root = self.canonical_file_operation_root.clone();
             self.npm_hints.online = None;
             self.npm_hints.documents.clear();
         }
-        self.sync_npm_policy();
+        let online = self.sync_npm_policy();
         if self.npm_hints.paused
             || self.project_switch_waiting
             || self.quit_started
@@ -280,15 +293,7 @@ impl Foundation {
         {
             return;
         }
-        if self.settings.npm_check_registry
-            && !self.npm_hints.seeded
-            && self.npm_hints.online.is_none()
-            && self
-                .documents
-                .tabs
-                .iter()
-                .any(|doc| self.npm_document_path(doc).is_some())
-        {
+        if online && self.npm_hints.online.is_none() {
             let lookup = Lookup::default();
             let read = lookup.clone();
             let updates = cx.spawn(async move |this, cx| {
@@ -474,15 +479,13 @@ impl Foundation {
                     "../../../fixtures/npm-hints-sample/cached-advisories.json"
                 ))
                 .expect("parsed audit fixture");
+                let manifest = root.join("package.json");
+                let Ok(report) = Report::from_manifest(&manifest, SystemTime::now(), advisories)
+                else {
+                    return;
+                };
                 if Store::new(&sources.cache_dir)
-                    .save(
-                        &root.join("package.json"),
-                        &lockfile,
-                        &Report {
-                            checked_at: SystemTime::now(),
-                            advisories,
-                        },
-                    )
+                    .save(&manifest, &lockfile, &report)
                     .is_err()
                 {
                     return;
@@ -496,5 +499,120 @@ impl Foundation {
         self.documents
             .active()
             .is_some_and(|doc| !doc.npm_inlays.snapshot().is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    use gpui::TestAppContext;
+    use tempest_npm::Freshness;
+
+    use crate::npm_hints_tests::Fixture;
+
+    #[gpui::test]
+    fn closing_the_last_manifest_stops_the_registry_poller(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fixture = Fixture::new();
+        let mut work = fixture.workbench(cx);
+        work.update(|view, _, cx| {
+            view.settings.npm_check_registry = true;
+            view.sync_npm_hints(cx);
+            let id = view.documents.active.unwrap();
+            let online = view.npm_hints.online.as_ref().unwrap();
+            let enabled = Arc::clone(&online.enabled);
+            view.close_document(id, cx);
+            view.sync_npm_hints(cx);
+            assert!(view.documents.get(id).is_none());
+            assert!(view.npm_hints.online.is_none());
+            assert!(!enabled.load(Ordering::Acquire));
+        });
+    }
+
+    struct HeldResponse {
+        entered: Sender<()>,
+        resume: Mutex<Receiver<()>>,
+    }
+
+    impl Transport for HeldResponse {
+        fn get(&self, _: &Request) -> Result<Response, TransportError> {
+            self.entered.send(()).unwrap();
+            self.resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| TransportError::Timeout)?;
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: include_bytes!("../../../fixtures/npm-hints-sample/packuments/react.json")
+                    .to_vec(),
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn dropping_online_while_a_request_is_in_flight_keeps_the_cache_unchanged(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        for power_save in [true, false] {
+            let fixture = Fixture::new();
+            let mut work = fixture.workbench(cx);
+            let (entered, wait_for_entry) = mpsc::channel();
+            let (resume, wait_for_resume) = mpsc::channel();
+            let sources = fixture
+                .sources
+                .clone()
+                .with_transport(Arc::new(HeldResponse {
+                    entered,
+                    resume: Mutex::new(wait_for_resume),
+                }));
+            let (lookup, enabled) = work.update(|view, _, cx| {
+                view.set_npm_sources(sources.clone());
+                view.settings.npm_check_registry = true;
+                view.sync_npm_hints(cx);
+                let online = view.npm_hints.online.as_ref().unwrap();
+                (online.lookup.clone(), Arc::clone(&online.enabled))
+            });
+            let read = |lookup: &Lookup, enabled| {
+                lookup.read(
+                    &sources,
+                    enabled,
+                    HintRequest {
+                        project_root: &fixture.root,
+                        manifest: &fixture.root.join("package.json"),
+                    },
+                    &TrustStore::load(fixture.temp.path().join("trust")),
+                    r#"{"dependencies":{"react":"^18.2.0"}}"#,
+                )
+            };
+            read(&lookup, Some(enabled.clone()));
+            wait_for_entry.recv_timeout(Duration::from_secs(5)).unwrap();
+            work.update(|view, _, cx| {
+                if power_save {
+                    view.set_power_save(true, cx);
+                } else {
+                    view.settings.npm_check_registry = false;
+                    view.sync_npm_policy();
+                }
+                assert!(view.npm_hints.online.is_none());
+            });
+            assert!(!enabled.load(Ordering::Acquire));
+            resume.send(()).unwrap();
+            work.until("the held request did not finish", |_| {
+                lookup.received_update()
+            });
+
+            let offline = read(&Lookup::default(), None);
+            assert_ne!(
+                offline[0].source,
+                Some(tempest_npm::Source::TempestCache),
+                "a request published after online stopped (Power Save: {power_save})"
+            );
+            assert!(matches!(offline[0].freshness, Freshness::Offline { .. }));
+        }
     }
 }

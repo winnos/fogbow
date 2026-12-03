@@ -73,6 +73,7 @@ pub struct Hint {
     pub private_registry: bool,
     pub upgrade_fix_allowed: bool,
     pub safe: Option<String>,
+    pub installed_vulnerable: bool,
     pub source: Option<Source>,
     pub fetched_at: Option<SystemTime>,
     pub advisory_checked_at: Option<SystemTime>,
@@ -204,6 +205,7 @@ impl NpmHints {
             private_registry: false,
             upgrade_fix_allowed: false,
             safe: None,
+            installed_vulnerable: false,
             source: None,
             fetched_at: None,
             advisory_checked_at: None,
@@ -272,16 +274,19 @@ impl NpmHints {
         }
         if !hint.private_registry
             && let Some(report) = local.and_then(|local| local.report.as_ref())
+            && report.covers(&hint.name, package)
             && let Some(entry) = versions
         {
-            // The stored report is keyed by the declared dependency, including aliases.
             let advisories = report
                 .advisories
                 .iter()
                 .filter(|advisory| advisory.package == dependency.name)
                 .collect::<Vec<_>>();
             let current = match &hint.installed {
-                Installed::Version { version, .. } => Some(version.as_str()),
+                Installed::Version { version, .. } => {
+                    hint.installed_vulnerable = advisories::affects(version, &advisories);
+                    Some(version.as_str())
+                }
                 Installed::NotInstalled => hint.compatible.as_deref(),
             };
             hint.safe = current.and_then(|current| {

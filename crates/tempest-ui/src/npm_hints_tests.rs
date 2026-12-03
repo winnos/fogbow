@@ -263,15 +263,10 @@ fn store_advisory_fixture(fixture: &Fixture, checked_at: SystemTime) {
         "../../../fixtures/npm-hints-sample/cached-advisories.json"
     ))
     .unwrap();
+    let manifest = fixture.root.join("package.json");
+    let report = Report::from_manifest(&manifest, checked_at, advisories).unwrap();
     Store::new(&fixture.sources.cache_dir)
-        .save(
-            &fixture.root.join("package.json"),
-            &lockfile,
-            &Report {
-                checked_at,
-                advisories,
-            },
-        )
+        .save(&manifest, &lockfile, &report)
         .unwrap();
 }
 
@@ -484,4 +479,26 @@ fn a_nested_workspace_package_json_gets_hints(cx: &mut TestAppContext) {
         view.npm_document_path(view.documents.active().unwrap())
             .is_some()
     }));
+}
+
+#[test]
+fn a_vulnerable_locked_version_gets_an_upgrade_within_the_declared_range() {
+    let fixture = Fixture::new();
+    store_advisory_fixture(&fixture, SystemTime::now());
+    let mut hints = fixture.hints(MANIFEST);
+    let react = hints.iter_mut().find(|hint| hint.name == "react").unwrap();
+    assert_eq!(react.safe.as_deref(), Some("18.3.1"));
+    assert_eq!(react.safe, react.compatible);
+    react.latest.clone_from(&react.compatible);
+    let anchor = react.declared_range.end + 1;
+    let fixes = fixes_at(&hints, "react");
+    let inlays = npm_hints::inlays(&hints, &Buffer::new(MANIFEST));
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].label.contains(npm_hints::LAST_CHECK));
+    assert_eq!(fixes[0].change.text(), "^18.3.1");
+    assert!(
+        inlays
+            .iter()
+            .any(|inlay| inlay.byte == anchor && inlay.label == "→ 18.3.1")
+    );
 }

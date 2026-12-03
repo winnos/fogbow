@@ -1,6 +1,7 @@
 //! Local, lockfile-scoped findings from the last explicit npm audit.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempest_project::atomic;
 
-use crate::{Lockfile, cacache::read_bounded};
+use crate::{HintError, Lockfile, cacache::read_bounded, manifest, spec::Spec};
 
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -27,6 +28,59 @@ pub struct Advisory {
 pub struct Report {
     pub checked_at: SystemTime,
     pub advisories: Vec<Advisory>,
+    #[serde(default)]
+    packages: BTreeMap<String, String>,
+}
+
+impl Report {
+    pub fn new<'a>(
+        checked_at: SystemTime,
+        advisories: Vec<Advisory>,
+        declarations: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Self {
+        let packages = declarations
+            .into_iter()
+            .filter_map(|(name, declared)| {
+                let spec = Spec::parse(declared);
+                spec.selector()?;
+                Some((name.to_owned(), spec.package_name(name).to_owned()))
+            })
+            .collect();
+        Self {
+            checked_at,
+            advisories,
+            packages,
+        }
+    }
+
+    pub fn from_manifest(
+        path: &Path,
+        checked_at: SystemTime,
+        advisories: Vec<Advisory>,
+    ) -> Result<Self, HintError> {
+        let declarations = manifest::dependencies(path)?;
+        Ok(Self::new(
+            checked_at,
+            advisories,
+            declarations
+                .iter()
+                .map(|dependency| (dependency.name.as_str(), dependency.declared.as_str())),
+        ))
+    }
+
+    pub(crate) fn covers(&self, name: &str, package: &str) -> bool {
+        self.packages
+            .get(name)
+            .is_some_and(|target| target == package)
+    }
+}
+
+pub(crate) fn affects(version: &str, advisories: &[&Advisory]) -> bool {
+    Version::parse(version).is_ok_and(|version| {
+        advisories.iter().any(|advisory| {
+            Range::parse(&advisory.vulnerable_range).is_ok_and(|range| range.satisfies(&version))
+        })
+    })
 }
 
 #[derive(Deserialize, Serialize)]
