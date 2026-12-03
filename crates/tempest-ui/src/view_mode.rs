@@ -55,18 +55,12 @@ impl Foundation {
         }
     }
 
-    pub(crate) fn transfer_view_mode_window(
-        &mut self,
-        native_fullscreen: NativeFullscreen,
-        outgoing_mode: ViewMode,
-    ) {
-        let incoming_fullscreen = self.native_fullscreen.requested();
-        let outgoing_fullscreen =
-            native_fullscreen.requested() || outgoing_mode.needs_full_screen();
+    pub(crate) fn transfer_view_mode_window(&mut self, mut native_fullscreen: NativeFullscreen) {
+        if self.has_saved_dock_layout() {
+            native_fullscreen.target = Some(self.native_fullscreen.requested());
+        }
+        native_fullscreen.menu_dirty = true;
         self.native_fullscreen = native_fullscreen;
-        self.native_fullscreen.menu_dirty = true;
-        self.native_fullscreen.target =
-            (incoming_fullscreen || outgoing_fullscreen).then_some(incoming_fullscreen);
     }
 
     pub(crate) fn set_view_mode(
@@ -211,4 +205,36 @@ pub(crate) fn register(
                 this.toggle_view_mode(ViewMode::Presentation, window, cx)
             }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bookmarks_tests::Workbench;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn project_switch_finishes_a_queued_full_screen_exit(cx: &mut TestAppContext) {
+        let mut work = Workbench::new(cx);
+        work.update(|view, window, cx| {
+            view.mark_dock_layout_dirty(cx);
+            view.flush_dock_layout();
+            view.load_dock_layout(cx);
+            assert!(view.has_saved_dock_layout());
+            assert!(!window.is_fullscreen());
+
+            // Entry was sent to AppKit, then an exit was queued before its acknowledgement.
+            let outgoing = NativeFullscreen {
+                pending: Some(true),
+                target: Some(false),
+                ..NativeFullscreen::default()
+            };
+            view.transfer_view_mode_window(outgoing);
+            view.sync_view_mode(window, cx);
+            assert!(!window.is_fullscreen());
+            window.toggle_fullscreen();
+            view.sync_view_mode(window, cx);
+            assert!(!window.is_fullscreen(), "queued exit was lost after entry");
+        });
+    }
 }

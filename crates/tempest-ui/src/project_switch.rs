@@ -343,7 +343,7 @@ impl Foundation {
         let outgoing = cx.weak_entity();
         let environment = self.terminal_environment.clone();
         let replace = move |window: &mut Window, cx: &mut App| {
-            let Ok((dock_layout, pending_opened_folder, native_fullscreen, outgoing_mode)) =
+            let Ok((dock_layout, pending_opened_folder, native_fullscreen)) =
                 outgoing.update(cx, |view, _| {
                     view.flush_dock_layout();
                     view.flush_analysis();
@@ -351,7 +351,6 @@ impl Foundation {
                         (!view.is_projectless_workbench()).then(|| view.dock_layout()),
                         view.pending_opened_folder.take(),
                         std::mem::take(&mut view.native_fullscreen),
-                        view.view_mode.mode(),
                     )
                 })
             else {
@@ -389,7 +388,7 @@ impl Foundation {
                 }
                 view.terminal_environment = environment;
                 view.pending_opened_folder = pending_opened_folder;
-                view.transfer_view_mode_window(native_fullscreen, outgoing_mode);
+                view.transfer_view_mode_window(native_fullscreen);
             });
             window.replace_root(cx, |window, cx| Root::new(view, window, cx));
             window.set_window_title(&title);

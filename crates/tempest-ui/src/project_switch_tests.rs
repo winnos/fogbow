@@ -119,6 +119,42 @@ impl Workbench {
 }
 
 #[gpui::test]
+fn switching_without_a_saved_layout_keeps_plain_full_screen(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    tempest_project::TrustStore::load(&workbench.directory)
+        .trust(&workbench.new)
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(workbench.window.into(), cx);
+    let mut full_screen = || visual.update(|window, _| window.is_fullscreen());
+    cx.dispatch_action(workbench.window.into(), actions::ToggleFullScreen);
+    workbench.draw(cx);
+    assert!(full_screen());
+
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.draw(cx);
+    workbench.assert_project(&workbench.new, cx);
+    let in_new_project = full_screen();
+
+    if !in_new_project {
+        cx.dispatch_action(workbench.window.into(), actions::ToggleFullScreen);
+        workbench.draw(cx);
+        assert!(full_screen());
+    }
+    cx.dispatch_action(workbench.window.into(), actions::CloseProject);
+    cx.run_until_parked();
+    workbench.draw(cx);
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        assert!(view.welcome.is_some());
+    });
+    assert_eq!(
+        [in_new_project, full_screen()],
+        [true, true],
+        "plain Full Screen should carry into a new project and Welcome"
+    );
+}
+
+#[gpui::test]
 fn switching_replaces_the_root_and_drops_the_old_foundation(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx);
     let path = workbench.old.join("old.txt");
