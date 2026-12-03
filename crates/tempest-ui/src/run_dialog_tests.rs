@@ -848,3 +848,12 @@ fn run_dialog_scene_detects_the_workspace_manager_for_a_member(cx: &mut TestAppC
         assert_eq!(menu.state.levels[0].rows[0].title(), "site · pnpm");
     });
 }
+
+#[test]
+fn the_browser_attach_port_placeholder_uses_the_adapter_default() {
+    let dialog = include_str!("run_dialog.rs");
+    let placeholder = dialog.split_once("Field::Port,\n").unwrap().1;
+    let placeholder = placeholder.lines().nth(1).unwrap().trim();
+    assert_eq!(placeholder, "&BROWSER_ATTACH_PORT_PLACEHOLDER,");
+    assert!(dialog.contains("|| tempest_dap::DEFAULT_BROWSER_ATTACH_PORT.to_string()"));
+}

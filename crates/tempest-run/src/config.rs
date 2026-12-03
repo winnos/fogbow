@@ -48,7 +48,7 @@ pub enum Browser {
     Edge,
 }
 
-pub const DEFAULT_DEBUG_PORT: u16 = 9222;
+pub use tempest_dap::DEFAULT_BROWSER_ATTACH_PORT as DEFAULT_DEBUG_PORT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DebugRequest {

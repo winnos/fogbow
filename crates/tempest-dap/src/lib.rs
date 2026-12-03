@@ -39,4 +39,7 @@ mod browser;
 #[cfg(unix)]
 pub use browser::{BrowserKind, candidates as browser_candidates, discover};
 #[cfg(unix)]
-pub use launch::{BrowserConfig, BrowserRequest, BrowserTarget, DEFAULT_BROWSER_ATTACH_PORT};
+pub use launch::{BrowserConfig, BrowserRequest, BrowserTarget};
+
+/// The default Chromium remote debugging port used for browser attach.
+pub const DEFAULT_BROWSER_ATTACH_PORT: u16 = 9222;

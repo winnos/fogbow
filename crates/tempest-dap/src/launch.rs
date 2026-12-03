@@ -16,7 +16,6 @@ use tempest_process::{Event, Running, Spec, find_executable_in, spawn};
 use tempest_project::TrustStore;
 
 pub const DEFAULT_ATTACH_PORT: u16 = 9229;
-pub const DEFAULT_BROWSER_ATTACH_PORT: u16 = 9222;
 const MAX_SOCKET_PATH_BYTES: usize = 103;
 const LISTENING: &[u8] = b"Debug server listening at ";
 
@@ -759,7 +758,7 @@ mod tests {
             project.path(),
             BrowserKind::Edge,
             BrowserRequest::Attach {
-                port: DEFAULT_BROWSER_ATTACH_PORT,
+                port: crate::DEFAULT_BROWSER_ATTACH_PORT,
                 url: Some("http://localhost:5173".into()),
             },
         );
@@ -782,7 +781,7 @@ mod tests {
             project.path(),
             BrowserKind::Chrome,
             BrowserRequest::Attach {
-                port: DEFAULT_BROWSER_ATTACH_PORT,
+                port: crate::DEFAULT_BROWSER_ATTACH_PORT,
                 url: None,
             },
         );

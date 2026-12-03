@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::LazyLock,
 };
 
 use gpui::{prelude::*, *};
@@ -28,6 +29,9 @@ use crate::{
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
+
+static BROWSER_ATTACH_PORT_PLACEHOLDER: LazyLock<String> =
+    LazyLock::new(|| tempest_dap::DEFAULT_BROWSER_ATTACH_PORT.to_string());
 
 pub(crate) const FIX_RUN_CONFIG: &str = "Fix .tempest/run.json and reopen Run Configurations.";
 
@@ -714,7 +718,7 @@ impl Foundation {
                                     row.child(column(self.run_dialog_field(
                                         Field::Port,
                                         "Port",
-                                        "9222",
+                                        &BROWSER_ATTACH_PORT_PLACEHOLDER,
                                         invalid,
                                         a,
                                         cx,
