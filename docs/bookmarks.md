@@ -131,8 +131,9 @@ group. Press Delete to remove the selected bookmark, or F2 or ⇧F6 to edit
 its description. Escape returns focus to the editor.
 
 Select a file in the Project tree and press F3 or choose **Toggle Bookmark**
-from its context menu to add or remove a whole-file bookmark. Line bookmarks
-without a description show the trimmed source line.
+from its context menu to add or remove a whole-file bookmark. Press ⌥F3 on a
+selected file to pick a mnemonic for it. Line bookmarks without a description
+show the trimmed source line.
 
 A bookmark whose file was moved to Trash stays in the list and shows
 **file not found**. Trying to jump to it shows a status message. Restore the

@@ -372,3 +372,76 @@ fn bookmark_gutter_uses_the_tracked_row_and_clicking_it_leaves_the_caret_alone(
     work.keys("f3");
     assert_eq!(work.read(gutter_width), original_width);
 }
+
+#[gpui::test]
+fn bookmark_review_todo_navigation_reanchors_and_tracks_new_edits(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let path = work.root.join("todo.ts");
+    let text = "// first\n// marked\n// TODO later\n";
+    fs::write(&path, text).unwrap();
+    work.open(&path);
+    work.caret(1);
+    work.keys("alt-f3 3");
+    let id = work.id();
+    work.update(|view, _, cx| view.close_document(id, cx));
+    fs::write(&path, format!("outside\n{text}")).unwrap();
+
+    work.update(|_, window, cx| window.dispatch_action(Box::new(crate::actions::TodoWindow), cx));
+    work.keys("down down enter");
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.matches_file_path(&path.canonicalize().unwrap()));
+    });
+    assert_eq!(work.rows(&path), [Target::Line(2)]);
+    work.read(|view, app| {
+        let lanes = view.gutter_lanes(view.documents.active(), 5, 8., app.global::<ThemeAdapter>());
+        assert!(!lanes.bookmark.is_empty());
+    });
+    work.caret(0);
+    work.keys("enter");
+    let id = work.id();
+    work.update(|view, _, cx| view.save_document(id, cx));
+    assert_eq!(work.disk_store().in_file(&path)[0].target, Target::Line(3));
+}
+
+#[gpui::test]
+fn bookmark_review_git_reload_reanchors_before_clean_close(cx: &mut TestAppContext) {
+    use crate::{git::GitSession, git_test_support::Fixture};
+    use std::{fs::FileTimes, time::SystemTime};
+
+    cx.executor().allow_parking();
+    let mut work = Workbench::new(cx);
+    let fixture = Fixture::new();
+    fixture.commit_file("notes.txt", SOURCE);
+    fixture.git(&["switch", "-c", "prepend"]);
+    let updated = format!("outside\n{SOURCE}");
+    fixture.commit_file("notes.txt", &updated);
+    fixture.git(&["switch", "main"]);
+    let path = fixture.root.join("notes.txt");
+    fs::File::open(&path)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
+        .unwrap();
+
+    let git_dir = tempest_git::discover(&fixture.root).unwrap().git_dir;
+    let session = GitSession::start(fixture.open(), &git_dir, &fixture.support, false).unwrap();
+    work.update(|view, _, cx| {
+        view.open_project(fixture.root.clone(), cx);
+        view.install_git_session(session, cx);
+    });
+    work.read(|view, _| view.git.session.as_ref().unwrap().drain());
+    work.open(&path);
+    work.caret(1);
+    work.keys("alt-f3 3");
+    fixture.git(&["switch", "prepend"]);
+    work.update(|view, _, cx| view.refresh_vcs_documents(cx));
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), updated);
+    });
+    assert_eq!(work.rows(&path), [Target::Line(2)]);
+    let id = work.id();
+    work.update(|view, _, cx| view.close_document(id, cx));
+    let disk = BookmarkStore::open(&work.config, &fixture.root).unwrap();
+    assert_eq!(disk.in_file(&path)[0].target, Target::Line(2));
+}

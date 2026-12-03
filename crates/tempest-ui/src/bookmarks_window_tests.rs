@@ -239,3 +239,43 @@ fn bookmarks_window_description_tab_is_consumed_during_the_mark(cx: &mut TestApp
     work.read(|view, _| assert_eq!(view.input_composition().unwrap().text, MARK));
     assert!(work.disk_store().bookmarks()[0].description.is_empty());
 }
+
+#[gpui::test]
+fn bookmark_review_deleting_last_line_mark_restores_wrapped_editor_geometry(
+    cx: &mut TestAppContext,
+) {
+    let mut work = Workbench::new(cx);
+    let path = work.root.join("wrapped.txt");
+    fs::write(&path, format!("{}\nmarked\n", "wrap me ".repeat(100))).unwrap();
+    work.open(&path);
+    work.update(|view, _, cx| {
+        view.settings.soft_wrap = true;
+        cx.notify();
+    });
+    work.keys("cmd-2 escape");
+    let geometry = |work: &mut Workbench| {
+        let mut geometry = None;
+        work.update(|view, window, cx| {
+            let editor = view.input.bounds.unwrap().1;
+            let left = view
+                .bounds_for_range(0..0, editor, window, cx)
+                .unwrap()
+                .left();
+            let doc = view.documents.active().unwrap();
+            let viewport = doc.viewport.borrow();
+            let width = viewport.wrap.as_ref().unwrap().key().width;
+            geometry = Some((left, width));
+        });
+        geometry.unwrap()
+    };
+    let original = geometry(&mut work);
+    work.caret(1);
+    work.keys("f3");
+    let marked = geometry(&mut work);
+    assert!(marked.0 > original.0);
+    assert!(marked.1 < original.1);
+
+    work.keys("cmd-2 down delete escape");
+    assert!(work.disk_store().bookmarks().is_empty());
+    assert_eq!(geometry(&mut work), original);
+}

@@ -1,18 +1,20 @@
 use std::time::Duration;
 
 use gpui::{prelude::*, *};
-use tempest_bookmarks::{Bookmark, BookmarkId, Target};
+use tempest_bookmarks::{Bookmark, BookmarkId, Mnemonic, Target};
 use tempest_project::{DocumentKey, OpenError};
 
 use crate::{
     actions,
+    bookmarks::file_bookmark_enabled,
     document_view::{ConfiguredOpen, read_document},
     foundation::Foundation,
-    owned_popup::Owned,
+    owned_popup::{BookmarkMnemonicTarget, Owned},
     popup::Session,
     state::{
         actions::{ActionContext, ActionId},
         bookmark_picker::{COLUMNS, Grid, KEYS, location, mnemonic},
+        focus::FocusRegion,
         navigation::Location,
         popup::{Effect, Item, Popup},
     },
@@ -34,7 +36,8 @@ pub(crate) fn register(
     el.when(
         ActionId::ToggleBookmarkWithMnemonic
             .spec()
-            .enabled(context, true),
+            .enabled(context, true)
+            || file_bookmark_enabled(context),
         |el| {
             el.on_action(cx.listener(
                 |this, _: &actions::ToggleBookmarkWithMnemonic, window, cx| {
@@ -97,30 +100,52 @@ impl Foundation {
     }
 
     pub(crate) fn open_bookmark_mnemonic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.bookmark_target() else {
+        let file = self.file_bookmark_target(cx);
+        let document = self.bookmark_target();
+        if file.is_none() && document.is_none() {
             return;
-        };
+        }
         self.commit_composition();
-        self.flush_document_syntax(id, cx);
+        if file.is_none()
+            && let Some(id) = document
+        {
+            self.flush_document_syntax(id, cx);
+        }
         self.sync_bookmarks(cx);
-        let doc = self.documents.get(id).unwrap();
-        let row = doc
-            .buffer
-            .as_ref()
-            .unwrap()
-            .byte_to_line(doc.selections.selections[0].head);
+        let (path, slot, target) = if let Some(path) = file {
+            (
+                path.clone(),
+                Target::File,
+                BookmarkMnemonicTarget::File(path),
+            )
+        } else {
+            let document = document.unwrap();
+            let doc = self.documents.get(document).unwrap();
+            let row = doc
+                .buffer
+                .as_ref()
+                .unwrap()
+                .byte_to_line(doc.selections.selections[0].head);
+            (
+                doc.path.clone(),
+                Target::Line(row),
+                BookmarkMnemonicTarget::Line {
+                    document,
+                    version: doc.version,
+                    row,
+                },
+            )
+        };
         let store = self.bookmarks.as_ref().unwrap();
         let current = store
-            .in_file(&doc.path)
+            .in_file(&path)
             .into_iter()
-            .find(|bookmark| bookmark.target == Target::Line(row))
+            .find(|bookmark| bookmark.target == slot)
             .and_then(|bookmark| bookmark.mnemonic);
         let grid = Grid::new(store.bookmarks(), current);
         self.open_bookmark_popup(
             Owned::BookmarkMnemonic {
-                document: id,
-                version: doc.version,
-                row,
+                target,
                 grid: Box::new(grid),
             },
             Popup::list_only(Vec::new(), 1),
@@ -164,7 +189,7 @@ impl Foundation {
         if let Some(picked) = mnemonic(key) {
             self.accept_bookmark_mnemonic(picked.get(), window, cx);
         } else if key == "escape" {
-            self.close_popup(window, cx);
+            self.close_bookmark_popup(window, cx);
         } else if let Some((_, Owned::BookmarkMnemonic { grid, .. })) = &mut self.diff.owned_popup {
             if key == "enter" {
                 let picked = char::from(KEYS[grid.selected]);
@@ -184,25 +209,42 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Owned::BookmarkMnemonic {
-            document,
-            version,
-            row,
-            ..
-        }) = self.owned_popup()
-        else {
+        let Some(Owned::BookmarkMnemonic { target, .. }) = self.owned_popup() else {
             return;
         };
-        let (id, version, row) = (*document, *version, *row);
+        let target = target.clone();
+        self.close_bookmark_popup(window, cx);
+        let mnemonic = Mnemonic::new(picked);
+        match target {
+            BookmarkMnemonicTarget::File(path) => self.update_file_bookmark(&path, mnemonic, cx),
+            BookmarkMnemonicTarget::Line {
+                document,
+                version,
+                row,
+            } if self.bookmark_target() == Some(document)
+                && self
+                    .documents
+                    .get(document)
+                    .is_some_and(|doc| doc.version == version) =>
+            {
+                self.sync_bookmarks(cx);
+                self.update_line_bookmark(document, row, mnemonic, cx);
+            }
+            BookmarkMnemonicTarget::Line { .. } => {}
+        }
+    }
+
+    fn close_bookmark_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tree_focused = matches!(
+            self.owned_popup(),
+            Some(Owned::BookmarkMnemonic {
+                target: BookmarkMnemonicTarget::File(_),
+                ..
+            })
+        );
         self.close_popup(window, cx);
-        if self.bookmark_target() == Some(id)
-            && self
-                .documents
-                .get(id)
-                .is_some_and(|doc| doc.version == version)
-        {
-            self.sync_bookmarks(cx);
-            self.update_line_bookmark(id, row, tempest_bookmarks::Mnemonic::new(picked), cx);
+        if tree_focused {
+            self.focus_region(FocusRegion::Tree, window, cx);
         }
     }
 
@@ -353,13 +395,9 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let origin = Location::active(&self.documents);
-        let needs_reconcile = opened.is_some();
         let Some(id) = self.activate_configured_navigation(&key, opened) else {
             return;
         };
-        if needs_reconcile {
-            self.reconcile_document_bookmarks(id);
-        }
         let row = self
             .bookmark_by_id(bookmark)
             .map_or(0, |bookmark| match bookmark.target {
@@ -610,14 +648,14 @@ impl Foundation {
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| {
                     cx.stop_propagation();
-                    view.close_popup(window, cx);
+                    view.close_bookmark_popup(window, cx);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|view, _, window, cx| {
                     cx.stop_propagation();
-                    view.close_popup(window, cx);
+                    view.close_bookmark_popup(window, cx);
                 }),
             )
             .child(panel)

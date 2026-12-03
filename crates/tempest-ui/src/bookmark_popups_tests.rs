@@ -82,6 +82,37 @@ fn bookmark_control_digit_opens_a_closed_file_and_back_returns_to_origin(cx: &mu
 }
 
 #[gpui::test]
+fn bookmark_review_project_file_mnemonic_creates_and_jumps(cx: &mut TestAppContext) {
+    use crate::state::dock::ToolWindowId;
+
+    let mut work = Workbench::new(cx);
+    let path = work.path.clone();
+    let id = work.id();
+    work.update(|view, _, cx| view.close_document(id, cx));
+    work.update(|view, window, cx| {
+        view.show_tool_window(ToolWindowId::Project, window, cx);
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.state.select(tree.state.key_for_path(&path).unwrap());
+            cx.notify();
+        });
+    });
+    assert!(work.read(|view, _| view.documents.active().is_none()));
+    work.keys("alt-f3");
+    assert!(work.visual.debug_bounds("bookmark-mnemonic-7").is_some());
+    work.keys("7");
+    let store = work.disk_store();
+    let mark = store.by_mnemonic(Mnemonic::new('7').unwrap()).unwrap();
+    assert_eq!(mark.target, Target::File);
+    assert_eq!(mark.path, Path::new("notes.txt"));
+
+    let other = work.root.join("other.txt");
+    fs::write(&other, "other\n").unwrap();
+    work.open(&other);
+    work.keys("ctrl-7");
+    assert_location(&work, &path, 0);
+}
+
+#[gpui::test]
 fn bookmark_list_supports_letter_jumps_and_arrow_selection(cx: &mut TestAppContext) {
     let mut work = Workbench::new(cx);
     work.caret(1);

@@ -31,9 +31,7 @@ pub(crate) enum Owned {
     ChangeSignature,
     ExtractComponent,
     BookmarkMnemonic {
-        document: DocumentId,
-        version: u64,
-        row: usize,
+        target: BookmarkMnemonicTarget,
         grid: Box<crate::state::bookmark_picker::Grid>,
     },
     ShowBookmarks(Vec<tempest_bookmarks::Bookmark>),
@@ -41,6 +39,16 @@ pub(crate) enum Owned {
     NavigationBar,
     ScratchLanguage,
     QuickSwitch(crate::state::quick_switch::Level),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BookmarkMnemonicTarget {
+    File(std::path::PathBuf),
+    Line {
+        document: DocumentId,
+        version: u64,
+        row: usize,
+    },
 }
 
 impl Foundation {

@@ -24,21 +24,24 @@ pub(crate) fn register(
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
     el.when(
-        ActionId::ToggleBookmark.spec().enabled(context, true)
-            || (context.bookmark_file_target
-                && !context.dialog_open
-                && !context.popup_open
-                && !context.text_field_target),
+        ActionId::ToggleBookmark.spec().enabled(context, true) || file_bookmark_enabled(context),
         |el| {
             el.on_action(cx.listener(|this, _: &actions::ToggleBookmark, _, cx| {
                 if let Some(path) = this.file_bookmark_target(cx) {
-                    this.toggle_file_bookmark(&path, cx);
+                    this.update_file_bookmark(&path, None, cx);
                 } else {
                     this.toggle_line_bookmark(cx);
                 }
             }))
         },
     )
+}
+
+pub(crate) fn file_bookmark_enabled(context: &ActionContext) -> bool {
+    context.bookmark_file_target
+        && !context.dialog_open
+        && !context.popup_open
+        && !context.text_field_target
 }
 
 impl Foundation {
@@ -71,7 +74,14 @@ impl Foundation {
         self.selected_tree_file(cx)
     }
 
-    fn toggle_file_bookmark(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn update_file_bookmark(
+        &mut self,
+        path: &Path,
+        mnemonic: Option<Mnemonic>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::bookmark_picker::{Choice, choice};
+
         if self.menu_target.is_some() {
             self.clear_menu(cx);
         }
@@ -82,16 +92,17 @@ impl Foundation {
             .in_file(path)
             .into_iter()
             .find(|mark| mark.target == Target::File);
-        let result = match existing {
-            Some(mark) => store.remove(mark.id),
-            None => store
+        let result = match choice(existing, mnemonic) {
+            Choice::Remove => store.remove(existing.unwrap().id),
+            Choice::Reassign => store.set_mnemonic(existing.unwrap().id, mnemonic, true),
+            Choice::Add => store
                 .add(NewBookmark {
                     path,
                     target: Target::File,
                     text: None,
-                    mnemonic: None,
+                    mnemonic,
                     description: "",
-                    replace: false,
+                    replace: mnemonic.is_some(),
                 })
                 .map(drop),
         };

@@ -467,8 +467,15 @@ impl Foundation {
         match opened {
             Some((opened, config)) => {
                 let opened_key = opened.disk.key().clone();
+                let already_open = self.documents.tabs.iter().any(|doc| {
+                    doc.buffer.is_some()
+                        && (doc.matches_file_path(key.path()) || doc.key() == Some(&opened_key))
+                });
                 let id = self.documents.activate_navigation(key, Some(opened));
                 self.documents.configure_open(&opened_key, config);
+                if !already_open && let Some(id) = id {
+                    self.reconcile_document_bookmarks(id);
+                }
                 id
             }
             None => self.documents.activate_navigation(key, None),

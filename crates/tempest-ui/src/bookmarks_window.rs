@@ -13,6 +13,7 @@ use crate::{
     foundation::Foundation,
     owned_popup::Owned,
     state::{
+        bookmarks,
         bookmarks_window::{Model, Row, detail, target_label},
         dialog::Dialog,
         dock::ToolWindowId,
@@ -208,10 +209,26 @@ impl Foundation {
     }
 
     fn remove_window_bookmark(&mut self, id: BookmarkId, cx: &mut Context<Self>) {
+        let removed_line_path = self
+            .bookmark_by_id(id)
+            .filter(|mark| matches!(mark.target, Target::Line(_)))
+            .map(|mark| mark.path.clone());
         let Some(store) = self.bookmarks.as_mut() else {
             return;
         };
         let result = store.remove(id);
+        if result.is_ok()
+            && let Some(relative) = removed_line_path
+            && bookmarks::lines(store, &relative).next().is_none()
+            && let Some(root) = &self.canonical_file_operation_root
+        {
+            let path = root.join(relative);
+            for doc in &mut self.documents.tabs {
+                if doc.matches_file_path(&path) {
+                    doc.bookmark_edits = None;
+                }
+            }
+        }
         self.finish_bookmarks_window_edit(result, cx);
     }
 
