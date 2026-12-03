@@ -584,6 +584,9 @@ mod frameworks_settings_page;
 mod framework_lsp;
 
 mod angular;
+mod angular_run;
+#[cfg(test)]
+mod angular_run_tests;
 mod file_watchers;
 #[cfg(test)]
 mod file_watchers_tests;

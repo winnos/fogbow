@@ -2003,3 +2003,5 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-vue-structure` | Squall Light | Structure shows the template, script setup and scoped SCSS roots with their children. | pending-manager |
 | `fw-watchers-run-console` | Squall Dark | Compile SCSS shows a relative input path, tool output and the exit line. | pending-manager |
 | `fw-watchers-run-console` | Squall Light | Compile SCSS shows a relative input path, tool output and the exit line. | pending-manager |
+| `fw-angular-run-configs` | Squall Dark | The Run selector lists build, serve and test for app and build for ui-lib. | pending-manager |
+| `fw-angular-run-configs` | Squall Light | The Run selector lists build, serve and test for app and build for ui-lib. | pending-manager |

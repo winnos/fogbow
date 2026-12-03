@@ -3525,6 +3525,7 @@ mod tests {
             ("fw-sveltekit-route-markers", "svelte-sample"),
             ("fw-vue-structure", "vue-sample"),
             ("fw-watchers-run-console", "watchers-sample"),
+            ("fw-angular-run-configs", "angular-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let (owner, mut visual) = analysis_test_window(root, cx);

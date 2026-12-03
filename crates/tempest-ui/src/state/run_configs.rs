@@ -115,6 +115,7 @@ pub enum Invalid {
     Script,
     Command,
     WorkingDirectory,
+    AngularCli,
 }
 
 impl Invalid {
@@ -126,6 +127,7 @@ impl Invalid {
             Self::Script => "Select a script from this package",
             Self::Command => "Command line is required",
             Self::WorkingDirectory => "Enter a working directory inside the project",
+            Self::AngularCli => "Angular CLI is not installed. Run `npm i -D @angular/cli`",
         }
     }
 }

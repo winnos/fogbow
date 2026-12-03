@@ -4157,6 +4157,16 @@ pub const SCENES: &[Scene] = &[
             Step::Frameworks(super::frameworks_scenes::FrameworksScene::WatchersLive),
         ],
     },
+    Scene {
+        name: "fw-angular-run-configs",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Frameworks(super::frameworks_scenes::FrameworksScene::AngularRunConfigs),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

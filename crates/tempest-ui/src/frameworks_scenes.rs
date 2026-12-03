@@ -41,6 +41,9 @@ impl Foundation {
             self.arrange_framework_server_scene(scene, window, cx);
             self.arrange_vue_feature_scene(scene, window, cx);
             self.arrange_angular_scene(scene, window, cx);
+            if scene == FrameworksScene::AngularRunConfigs {
+                self.arrange_angular_run_scene(cx);
+            }
             self.arrange_svelte_scene(scene, window, cx);
             if scene == FrameworksScene::VueStructure
                 && !self
@@ -65,6 +68,7 @@ impl Foundation {
                 scene,
                 FrameworksScene::AngularTemplateCompletion
                     | FrameworksScene::AngularInlineTemplateDiagnostics
+                    | FrameworksScene::AngularRunConfigs
             ) || self
                 .documents
                 .active()
@@ -115,6 +119,9 @@ impl Foundation {
                 }
                 FrameworksScene::SvelteServerLive => self.web_lsp_settled(),
                 FrameworksScene::VueStructure => self.structure_presentation_ready(),
+                FrameworksScene::AngularRunConfigs => {
+                    self.run_selector_scene && self.run_menu_target
+                }
                 _ => true,
             }
     }

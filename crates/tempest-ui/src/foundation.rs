@@ -262,6 +262,7 @@ pub struct Foundation {
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
     pub(crate) file_watchers: crate::file_watchers::FileWatchers,
+    pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) css_definitions: Option<std::sync::Arc<crate::state::css_definitions::Index>>,
 }
 
@@ -505,6 +506,7 @@ impl Foundation {
             color_picker: None,
             web_lsp: Default::default(),
             file_watchers: Default::default(),
+            angular_targets: Vec::new(),
             css_definitions: None,
         };
         let weak = cx.weak_entity();

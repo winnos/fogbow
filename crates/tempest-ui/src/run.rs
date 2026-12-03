@@ -161,6 +161,9 @@ impl Foundation {
                 matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
                     .then_some(Invalid::WorkingDirectory)
             })
+            .or_else(|| {
+                tempest_run::angular_cli_missing(&entry.target).then_some(Invalid::AngularCli)
+            })
     }
 
     pub(crate) fn recheck_run_selection(&mut self) {

@@ -117,6 +117,7 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-vue-structure\n",
         "fw-watchers-run-console\n",
         "fw-watchers-live\n",
+        "fw-angular-run-configs\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

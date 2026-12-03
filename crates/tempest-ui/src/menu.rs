@@ -603,6 +603,7 @@ impl Foundation {
                 )
             })
             .collect();
+        self.append_angular_run_rows(&mut rows);
         let mut edit = Row::action(ActionId::EditConfigurations, &context, true);
         if self.watcher_console_focused() {
             edit.enabled = false;
@@ -637,6 +638,10 @@ impl Foundation {
             self.run_configs.selected = Some(Selection::Saved(index));
         } else if index - saved_len < self.run_configs.temporary.len() {
             self.run_configs.selected = Some(Selection::Temporary(index - saved_len));
+        } else if let Some(entry) =
+            self.angular_run_choice(index - saved_len - self.run_configs.temporary.len())
+        {
+            self.run_configs.record_temporary(&entry.name, entry.target);
         }
         self.recheck_run_selection();
         self.clear_menu(cx);
@@ -1073,12 +1078,17 @@ impl Foundation {
                     this.menu_effect(effect, window, cx);
                 }
             }));
-        } else if let Some(reason) = row.disabled_reason {
+        }
+        if let Some(reason) = row
+            .disabled_reason
+            .filter(|_| !row.enabled || (self.run_menu_target && row.configuration.is_some()))
+        {
             let id = format!("menu-{depth}-{index}");
             el = self
                 .tooltips
                 .anchor(&id, Content::Text(reason.to_owned()), el, a);
-        } else if let Some(id) = id
+        } else if !row.enabled
+            && let Some(id) = id
             && !id.spec().is_built()
         {
             el = self
