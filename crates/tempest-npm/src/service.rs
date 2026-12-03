@@ -274,13 +274,11 @@ impl NpmHints {
             && let Some(report) = local.and_then(|local| local.report.as_ref())
             && let Some(entry) = versions
         {
-            // Audit findings for npm aliases are reported under the installed key, or the target.
+            // The stored report is keyed by the declared dependency, including aliases.
             let advisories = report
                 .advisories
                 .iter()
-                .filter(|advisory| {
-                    advisory.package == package || advisory.package == dependency.name
-                })
+                .filter(|advisory| advisory.package == dependency.name)
                 .collect::<Vec<_>>();
             let current = match &hint.installed {
                 Installed::Version { version, .. } => Some(version.as_str()),
@@ -394,9 +392,8 @@ impl NpmHints {
             trust,
         ));
         let lockfile = Lockfile::find(&root, dir);
-        let report = lockfile.as_ref().and_then(|lockfile| {
-            Store::new(self.cache.directory()).load(&path, lockfile, self.cache.now())
-        });
+        let report =
+            Store::new(self.cache.directory()).load_for_project(&root, &path, self.cache.now());
         let local = LocalSources {
             npm_cache: npmrc.cache_directory(self.env.as_ref()),
             lockfile,

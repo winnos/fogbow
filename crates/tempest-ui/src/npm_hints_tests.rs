@@ -10,6 +10,10 @@ use std::{
 
 use gpui::TestAppContext;
 use tempest_npm::{Hint, HintRequest, Request, Response, Transport, TransportError};
+use tempest_npm::{
+    Lockfile,
+    advisories::{Report, Store},
+};
 use tempest_project::TrustStore;
 use tempest_text::Buffer;
 
@@ -58,7 +62,7 @@ impl Fixture {
         }
     }
 
-    fn hints(&self, text: &str) -> Vec<Hint> {
+    pub(crate) fn hints(&self, text: &str) -> Vec<Hint> {
         self.read(&Lookup::default(), &self.sources, text, None)
     }
 
@@ -251,6 +255,85 @@ fn no_fix_for_a_private_registry() {
             .iter()
             .any(|line| line.starts_with("Private registry"))
     );
+}
+
+fn store_advisory_fixture(fixture: &Fixture, checked_at: SystemTime) {
+    let lockfile = Lockfile::for_audit(&fixture.root, &fixture.root).unwrap();
+    let advisories = serde_json::from_str(include_str!(
+        "../../../fixtures/npm-hints-sample/cached-advisories.json"
+    ))
+    .unwrap();
+    Store::new(&fixture.sources.cache_dir)
+        .save(
+            &fixture.root.join("package.json"),
+            &lockfile,
+            &Report {
+                checked_at,
+                advisories,
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_second_fix_appears_only_when_it_differs_from_latest() {
+    let fixture = Fixture::new();
+    store_advisory_fixture(&fixture, SystemTime::now());
+    let hints = fixture.hints(MANIFEST);
+
+    let fixes = fixes_at(&hints, "react");
+    assert_eq!(fixes.len(), 2);
+    assert_eq!(fixes[0].label, "Update to 19.1.0 (latest)");
+    assert!(
+        fixes[1]
+            .label
+            .starts_with("Update to 18.3.1 · no advisories in the last check (")
+    );
+    assert_eq!(fixes[1].change.text(), "^18.3.1");
+
+    let identical = a_hint(&hints, "is-number");
+    assert_eq!(identical.safe.as_deref(), identical.latest.as_deref());
+    assert_eq!(fixes_at(&hints, "is-number").len(), 1);
+}
+
+fn assert_no_candidate(hints: &[Hint], name: &str) {
+    assert!(
+        hover_lines(a_hint(hints, name))
+            .iter()
+            .all(|line| !line.contains(npm_hints::LAST_CHECK))
+    );
+    assert_eq!(fixes_at(hints, name).len(), 1);
+}
+
+#[test]
+fn an_unflagged_dependency_gets_no_candidate_line() {
+    let fixture = Fixture::new();
+    store_advisory_fixture(&fixture, SystemTime::now());
+    let hints = fixture.hints(MANIFEST);
+    assert_no_candidate(&hints, "lodash");
+    assert_no_candidate(&hints, "react-compat");
+}
+
+#[test]
+fn a_report_older_than_seven_days_is_omitted() {
+    let fixture = Fixture::new();
+    store_advisory_fixture(
+        &fixture,
+        SystemTime::now() - Duration::from_secs(7 * 86400 + 1),
+    );
+    assert_no_candidate(&fixture.hints(MANIFEST), "react");
+}
+
+#[test]
+fn a_changed_lockfile_drops_the_candidate() {
+    let fixture = Fixture::new();
+    store_advisory_fixture(&fixture, SystemTime::now());
+    assert_eq!(fixes_at(&fixture.hints(MANIFEST), "react").len(), 2);
+
+    let lockfile = fixture.root.join("package-lock.json");
+    let before = fs::read_to_string(&lockfile).unwrap();
+    fs::write(lockfile, format!("{before}\n")).unwrap();
+    assert_no_candidate(&fixture.hints(MANIFEST), "react");
 }
 
 #[gpui::test]

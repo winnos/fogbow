@@ -7159,6 +7159,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "tempest-project",
+ "tempest-run",
  "tempfile",
  "ureq",
 ]
@@ -7371,6 +7372,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shlex",
+ "tempest-audit",
  "tempest-dap",
  "tempest-diff",
  "tempest-emmet",

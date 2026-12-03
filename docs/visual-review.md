@@ -2031,3 +2031,7 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-npm-hints-hover` | Squall Light | The hover shows the declared, installed, latest and compatible versions, plus the cache source and age. | pending-manager |
 | `fw-npm-upgrade-intention` | Squall Dark | The caret popup offers Update to 19.1.0 (latest). | pending-manager |
 | `fw-npm-upgrade-intention` | Squall Light | The caret popup offers Update to 19.1.0 (latest). | pending-manager |
+| `fw-npm-safe-candidate-hover` | Squall Dark | The hover shows candidate 18.3.1 with “no advisories in the last check” and the check date. | pending-manager |
+| `fw-npm-safe-candidate-hover` | Squall Light | The hover shows candidate 18.3.1 with “no advisories in the last check” and the check date. | pending-manager |
+| `fw-npm-safe-candidate-fix` | Squall Dark | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
+| `fw-npm-safe-candidate-fix` | Squall Light | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |

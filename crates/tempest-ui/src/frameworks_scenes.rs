@@ -85,6 +85,21 @@ impl Foundation {
                         .intentions
                         .as_ref()
                         .is_some_and(|popup| popup.list.selected().is_some()),
+                    FrameworksScene::NpmCandidateHover => self.npm_candidate_hover_ready(),
+                    FrameworksScene::NpmCandidateFix => {
+                        self.intentions.as_ref().is_some_and(|popup| {
+                            popup.list.rows.iter().any(|row| {
+                                let crate::state::intentions::Row::Action(index) = row else {
+                                    return false;
+                                };
+                                popup
+                                    .list
+                                    .entry(*index)
+                                    .title
+                                    .contains(crate::state::npm_hints::LAST_CHECK)
+                            })
+                        })
+                    }
                     _ => true,
                 };
         }
@@ -180,13 +195,28 @@ impl Foundation {
 }
 
 impl Foundation {
+    pub(crate) fn npm_candidate_hover_ready(&self) -> bool {
+        use crate::state::markdown::{Block, Inline};
+
+        self.hover_documentation.documentation.as_ref().is_some_and(|doc| {
+            doc.model.blocks.iter().any(|block| {
+                matches!(block, Block::Paragraph(spans) if spans.iter().any(|span| {
+                    matches!(span, Inline::Text(text) if text.contains(crate::state::npm_hints::LAST_CHECK))
+                }))
+            })
+        })
+    }
+
     fn arrange_npm_scene(
         &mut self,
         scene: FrameworksScene,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.configure_scene_npm_sources();
+        self.configure_scene_npm_sources(matches!(
+            scene,
+            FrameworksScene::NpmCandidateHover | FrameworksScene::NpmCandidateFix
+        ));
         self.sync_npm_hints(cx);
         if !self.npm_inlays_ready() || scene == FrameworksScene::NpmHintsInlay {
             return;
@@ -201,11 +231,15 @@ impl Foundation {
             return;
         };
         match scene {
-            FrameworksScene::NpmHintsHover if self.hover_documentation.requested.is_none() => {
+            FrameworksScene::NpmHintsHover | FrameworksScene::NpmCandidateHover
+                if self.hover_documentation.requested.is_none() =>
+            {
                 self.select_at(byte, false, false, cx);
                 self.show_hover(cx);
             }
-            FrameworksScene::NpmUpgradeIntention if self.intentions.is_none() => {
+            FrameworksScene::NpmUpgradeIntention | FrameworksScene::NpmCandidateFix
+                if self.intentions.is_none() =>
+            {
                 self.focus_editor(window, cx);
                 self.select_at(byte, false, false, cx);
                 self.open_intentions(window, cx);

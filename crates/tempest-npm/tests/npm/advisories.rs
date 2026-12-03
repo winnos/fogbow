@@ -88,3 +88,32 @@ fn the_store_round_trips() {
         None
     );
 }
+
+#[test]
+fn an_audit_fingerprints_the_selected_package_managers_lockfile() {
+    for (manager, name) in [
+        ("yarn@4.0.0", "yarn.lock"),
+        ("pnpm@10.0.0", "pnpm-lock.yaml"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.manifest("package-lock.json", LOCK);
+        fixture.manifest(name, "fixture lockfile");
+        let manifest = fixture.manifest(
+            "package.json",
+            &format!(r#"{{"packageManager":"{manager}","dependencies":{{"pkg":"^1"}}}}"#),
+        );
+        let store = Store::new(&fixture.options.cache_dir);
+        let before = Lockfile::for_audit(&fixture.root, &fixture.root).unwrap();
+        let report = report();
+        store.save(&manifest, &before, &report).unwrap();
+        fixture.manifest("package-lock.json", &format!("{LOCK}\n"));
+        let same = Lockfile::for_audit(&fixture.root, &fixture.root).unwrap();
+        assert_eq!(
+            store.load(&manifest, &same, report.checked_at),
+            Some(report.clone())
+        );
+        fixture.manifest(name, "new lockfile");
+        let changed = Lockfile::for_audit(&fixture.root, &fixture.root).unwrap();
+        assert_eq!(store.load(&manifest, &changed, report.checked_at), None);
+    }
+}

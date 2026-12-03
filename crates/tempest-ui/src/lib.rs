@@ -610,3 +610,7 @@ mod aliases_tests;
 mod npm_hints;
 #[cfg(test)]
 mod npm_hints_tests;
+
+mod dependency_audit;
+#[cfg(test)]
+mod dependency_audit_tests;

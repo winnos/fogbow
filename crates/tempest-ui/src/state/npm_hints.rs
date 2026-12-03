@@ -72,6 +72,9 @@ pub(crate) fn hover(hint: &Hint, now: SystemTime) -> HoverAnswer {
     if hint.private_registry {
         lines.push("Private registry. Automatic version fixes are unavailable.".into());
     }
+    if let Some((candidate, date)) = advisory_candidate(hint) {
+        lines.push(format!("Candidate {candidate} · {LAST_CHECK} ({date})"));
+    }
     HoverAnswer {
         contents: lines
             .into_iter()
@@ -82,6 +85,21 @@ pub(crate) fn hover(hint: &Hint, now: SystemTime) -> HoverAnswer {
             .collect(),
         range: None,
     }
+}
+
+pub(crate) const LAST_CHECK: &str = "no advisories in the last check";
+
+fn advisory_candidate(hint: &Hint) -> Option<(&str, String)> {
+    let version = hint.safe.as_deref()?;
+    let checked_at = hint.advisory_checked_at?;
+    let seconds = i64::try_from(
+        checked_at
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+    .ok()?;
+    Some((version, super::git_log::date_label(seconds)))
 }
 
 fn age_text(age: Duration) -> String {
@@ -102,15 +120,30 @@ pub(crate) struct Fix {
 }
 
 pub(crate) fn fixes(hints: &[Hint], byte: usize) -> Vec<Fix> {
-    hints
+    let Some(hint) = hints
         .iter()
         .find(|hint| hint.declared_range.start <= byte && byte <= hint.declared_range.end)
-        .and_then(|hint| {
-            let latest = outdated(hint)?;
-            upgrade(hint, latest, format!("Update to {latest} (latest)"))
-        })
-        .into_iter()
-        .collect()
+    else {
+        return Vec::new();
+    };
+    let Some(latest) = outdated(hint) else {
+        return Vec::new();
+    };
+    let Some(primary) = upgrade(hint, latest, format!("Update to {latest} (latest)")) else {
+        return Vec::new();
+    };
+    let mut fixes = vec![primary];
+    if let Some((candidate, date)) = advisory_candidate(hint)
+        && candidate != latest
+        && let Some(fix) = upgrade(
+            hint,
+            candidate,
+            format!("Update to {candidate} · {LAST_CHECK} ({date})"),
+        )
+    {
+        fixes.push(fix);
+    }
+    fixes
 }
 
 fn upgrade(hint: &Hint, version: &str, label: String) -> Option<Fix> {

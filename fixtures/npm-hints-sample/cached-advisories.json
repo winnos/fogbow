@@ -1,0 +1,4 @@
+[
+  {"package":"react","vulnerable_range":"<18.3.1 || >=19.0.0","id":"900001","severity":"high"},
+  {"package":"is-number","vulnerable_range":"<7.0.0","id":"900002","severity":"low"}
+]

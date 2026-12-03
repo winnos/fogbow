@@ -16,6 +16,7 @@ ureq = { version = "=3.5.1", default-features = false, features = ["rustls-no-pr
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "=0.8.5"
 nodejs-semver = "=7.0.0"
+tempest-run = { path = "../tempest-run" }
 
 [dev-dependencies]
 tempfile.workspace = true

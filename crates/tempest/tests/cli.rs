@@ -131,6 +131,8 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-npm-hints-inlay\n",
         "fw-npm-hints-hover\n",
         "fw-npm-upgrade-intention\n",
+        "fw-npm-safe-candidate-hover\n",
+        "fw-npm-safe-candidate-fix\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

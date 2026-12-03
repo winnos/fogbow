@@ -3543,6 +3543,8 @@ mod tests {
             ("fw-npm-hints-inlay", "npm-hints-sample"),
             ("fw-npm-hints-hover", "npm-hints-sample"),
             ("fw-npm-upgrade-intention", "npm-hints-sample"),
+            ("fw-npm-safe-candidate-hover", "npm-hints-sample"),
+            ("fw-npm-safe-candidate-fix", "npm-hints-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let scene = tempest_ui::state::scenes::find(name).unwrap();

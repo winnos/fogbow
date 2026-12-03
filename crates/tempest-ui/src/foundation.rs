@@ -1965,6 +1965,7 @@ impl Foundation {
         context.can_web_complete |=
             !context.symbol_rename_active && self.alias_completion_available();
         self.npm_action_context(&mut context);
+        context.can_check_dependency_vulnerabilities = self.can_check_dependency_vulnerabilities();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2252,6 +2253,7 @@ impl Render for Foundation {
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
             .map(|el| crate::file_watchers_status::register(el, &context, cx))
             .map(|el| crate::refactor_gen::register(el, &context, cx))
+            .map(|el| crate::dependency_audit::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

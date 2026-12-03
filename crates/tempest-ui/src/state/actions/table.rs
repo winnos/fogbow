@@ -312,6 +312,7 @@ macro_rules! action_table {
             FrameworksSettings, "FrameworksSettings", "Frameworks Settings…", None, None, 6, Some(always), true;
             FileWatchersSettings, "FileWatchersSettings", "File Watchers…", None, None, 6, Some(always), true;
             FileWatchersStatusMenu, "FileWatchersStatusMenu", "File Watchers Status", None, None, 6, Some(file_watchers_status), false;
+            CheckDependencyVulnerabilities, "CheckDependencyVulnerabilities", "Check Dependencies for Vulnerabilities", None, None, 6, Some(check_dependency_vulnerabilities), true;
         }
     };
 }

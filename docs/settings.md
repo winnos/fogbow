@@ -560,6 +560,7 @@ expanded when recent projects are available.
 | `FrameworksSettings` | Frameworks Settings… | Unbound | Built |
 | `FileWatchersSettings` | File Watchers… | Unbound | Built |
 | `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
+| `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
 
 <!-- /actions -->
 

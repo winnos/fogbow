@@ -218,7 +218,7 @@ impl Foundation {
             .then_some(path)
     }
 
-    fn npm_sources(&self) -> Option<Sources> {
+    pub(crate) fn npm_sources(&self) -> Option<Sources> {
         self.npm_hints.sources.clone().or_else(Sources::user)
     }
 
@@ -457,11 +457,38 @@ impl Foundation {
         )
     }
 
-    pub(crate) fn configure_scene_npm_sources(&mut self) {
+    pub(crate) fn configure_scene_npm_sources(&mut self, with_advisories: bool) {
         if self.npm_hints.sources.is_none()
             && let Some(root) = self.canonical_file_operation_root.clone()
         {
-            self.set_npm_sources(Sources::isolated(root.join(".tempest-npm-cache"), root));
+            let sources = Sources::isolated(root.join(".tempest-npm-cache"), root.clone());
+            if with_advisories {
+                use tempest_npm::{
+                    Lockfile,
+                    advisories::{Report, Store},
+                };
+                let Some(lockfile) = Lockfile::for_audit(&root, &root) else {
+                    return;
+                };
+                let advisories = serde_json::from_str(include_str!(
+                    "../../../fixtures/npm-hints-sample/cached-advisories.json"
+                ))
+                .expect("parsed audit fixture");
+                if Store::new(&sources.cache_dir)
+                    .save(
+                        &root.join("package.json"),
+                        &lockfile,
+                        &Report {
+                            checked_at: SystemTime::now(),
+                            advisories,
+                        },
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            self.set_npm_sources(sources);
         }
     }
 

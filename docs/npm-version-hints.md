@@ -129,3 +129,20 @@ tags, non-registry specs and private registries have no upgrade fix.
 background refresh of version metadata. It defaults to off. Power Save Mode
 pauses background lookups and requests while leaving existing pills visible.
 An explicit hover can still read the local caches.
+
+## Candidates from a dependency check
+
+In a trusted folder, choose **Check Dependencies for Vulnerabilities** from
+the Command Palette. The confirmation explains that the project's package
+manager contacts the configured registry. Choose **Run** to check the open
+`package.json` or the project root. The action works in Power Save Mode.
+
+Tempest caches direct advisories from the last successful check. For flagged
+dependencies, the hover can show the highest cached stable upgrade outside
+the reported advisory ranges, with the qualifier “no advisories in the last
+check” and the check date. If the candidate differs from the latest version
+and the declaration supports a fix, the context menu offers both versions.
+Candidates disappear after seven days or when the lockfile changes.
+
+The check reports advisories for the audited dependency tree. It can miss
+advisories that affect a version outside that tree. [Dependency audit](dependency-audit.md)

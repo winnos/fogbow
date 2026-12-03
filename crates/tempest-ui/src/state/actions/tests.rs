@@ -1444,6 +1444,7 @@ fn enabled_rule_table() {
             StylelintFixAll,
             ExpandEmmetAbbreviation,
             FileWatchersStatusMenu,
+            CheckDependencyVulnerabilities,
         ]))
         .copied()
         .collect()
@@ -1839,6 +1840,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         FrameworksSettings,
         FileWatchersSettings,
         FileWatchersStatusMenu,
+        CheckDependencyVulnerabilities,
     ]
     .into_iter()
     .collect();
@@ -2461,6 +2463,18 @@ fn file_watchers_status_requires_an_issue_and_stays_out_of_the_palette() {
     assert!(spec.is_built() && !spec.palette_listable && spec.shortcut.is_none());
     assert!(!spec.enabled(&context, true));
     context.file_watchers_status = true;
+    assert!(spec.enabled(&context, true));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
+}
+
+#[test]
+fn dependency_check_is_an_unbound_palette_action() {
+    let spec = ActionId::CheckDependencyVulnerabilities.spec();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    let mut context = ActionContext::default();
+    assert!(!spec.enabled(&context, true));
+    context.can_check_dependency_vulnerabilities = true;
     assert!(spec.enabled(&context, true));
     context.dialog_open = true;
     assert!(!spec.enabled(&context, true));

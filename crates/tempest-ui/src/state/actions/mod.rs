@@ -211,6 +211,7 @@ pub struct ActionContext {
     pub emmet_document: bool,
     pub file_watchers_status: bool,
     pub npm_manifest: bool,
+    pub can_check_dependency_vulnerabilities: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -860,4 +861,8 @@ fn expand_emmet(c: &ActionContext) -> bool {
 
 fn file_watchers_status(c: &ActionContext) -> bool {
     c.file_watchers_status && !c.dialog_open && !c.popup_open
+}
+
+fn check_dependency_vulnerabilities(c: &ActionContext) -> bool {
+    c.can_check_dependency_vulnerabilities && !c.dialog_open
 }

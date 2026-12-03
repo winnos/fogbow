@@ -55,10 +55,26 @@ impl Store {
     }
 
     pub fn load(&self, manifest: &Path, lockfile: &Lockfile, now: SystemTime) -> Option<Report> {
+        let stored = self.read_fresh(manifest, now)?;
+        (stored.lockfile_hash == lockfile.hash).then_some(stored.report)
+    }
+
+    pub(crate) fn load_for_project(
+        &self,
+        root: &Path,
+        manifest: &Path,
+        now: SystemTime,
+    ) -> Option<Report> {
+        let stored = self.read_fresh(manifest, now)?;
+        let lockfile = Lockfile::for_audit(root, manifest.parent()?)?;
+        (stored.lockfile_hash == lockfile.hash).then_some(stored.report)
+    }
+
+    fn read_fresh(&self, manifest: &Path, now: SystemTime) -> Option<StoredReport> {
         let path = self.path(manifest).ok()?;
         let stored: StoredReport = serde_json::from_slice(&read_bounded(&path)?).ok()?;
         let age = now.duration_since(stored.report.checked_at).ok()?;
-        (stored.lockfile_hash == lockfile.hash && age <= MAX_AGE).then_some(stored.report)
+        (age <= MAX_AGE).then_some(stored)
     }
 
     fn path(&self, manifest: &Path) -> io::Result<PathBuf> {
