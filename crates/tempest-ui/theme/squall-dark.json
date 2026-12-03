@@ -151,7 +151,10 @@
     "color-picker.dark": "#000000"
     ,
     "debug.inline-value": "#9AA6BA",
-    "debug.inline-value-changed": "#F2D04B"
+    "debug.inline-value-changed": "#F2D04B",
+    "coverage.covered": "#58B376",
+    "coverage.partial": "#D9AC57",
+    "coverage.uncovered": "#E67D88"
   },
   "syntax": {
     "keyword": {

@@ -575,3 +575,6 @@ mod emmet_tests;
 
 #[cfg(test)]
 mod inline_values_tests;
+
+#[cfg(test)]
+mod coverage_gutter_tests;
