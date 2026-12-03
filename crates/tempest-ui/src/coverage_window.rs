@@ -68,6 +68,14 @@ fn folder_rows(folder: &FolderEntry, coverage: &CoverageState) -> Vec<Node<Row>>
 }
 
 impl Panel {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn row_index_by_name(&self, name: &str) -> Option<usize> {
+        let tree = self.tree.borrow();
+        tree.rows()
+            .iter()
+            .position(|row| tree.get(&row.key).is_some_and(|value| value.name == name))
+    }
+
     pub(crate) fn sync(&self, coverage: &CoverageState) {
         if self.epoch.get() == Some(coverage.epoch) {
             return;
@@ -254,6 +262,7 @@ impl Foundation {
                     )
                     .child(
                         div()
+                            .debug_selector(move || format!("coverage-name-text-{index}"))
                             .min_w(length(s.space.step_0))
                             .truncate()
                             .child(single_line(&value.name)),
@@ -361,15 +370,9 @@ fn metric_column(selector: &'static str, text: impl Into<SharedString>, width: f
 }
 
 pub(crate) fn line_text(totals: Totals) -> String {
-    totals.line_percent().map_or_else(
-        || "—".into(),
-        |percent| {
-            format!(
-                "{percent:.0}% ({}/{})",
-                totals.lines_covered, totals.lines_total
-            )
-        },
-    )
+    totals
+        .line_percent()
+        .map_or_else(|| "—".into(), |percent| format!("{percent:.0}%"))
 }
 
 fn branch_text(totals: Totals) -> String {

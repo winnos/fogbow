@@ -25,6 +25,44 @@ pub(crate) fn observe_rows(count: usize) {
     ROWS.set(ROWS.get() + count);
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn native_text_context() -> TestAppContext {
+    // The default test text system gives every glyph a fixed width.
+    TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn ui_text_width(
+    text: &'static str,
+    window: &gpui::Window,
+    a: &ThemeAdapter,
+) -> gpui::Pixels {
+    use crate::theme_adapter::{color, length};
+    use gpui::TextRun;
+
+    let style = &a.scales.typography.ui_md;
+    window
+        .text_system()
+        .shape_line(
+            text.into(),
+            length(style.size),
+            &[TextRun {
+                len: text.len(),
+                font: a.font(false, style, false),
+                color: color(a.theme.color.text_primary),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        )
+        .width
+}
+
 fn setup(cx: &mut TestAppContext) -> (Entity<Foundation>, VisualTestContext) {
     cx.update(|app| {
         gpui_component::init(app);
@@ -116,10 +154,7 @@ fn rows_are_folders_first_with_weighted_percentages(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("coverage-toggle-0").is_some());
     owner.read_with(&visual, |view, _| {
         let coverage = &view.tests.state.coverage;
-        assert_eq!(
-            line_text(coverage.folders.folders["src"].totals),
-            "25% (1/4)"
-        );
+        assert_eq!(line_text(coverage.folders.folders["src"].totals), "25%");
     });
     assert!(visual.debug_bounds("coverage-row-2").is_none());
 }
@@ -229,11 +264,13 @@ fn close_clears_coverage_and_hides_the_gutter_lane(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn both_percentage_columns_fit_at_the_default_width_and_the_name_truncates(
-    cx: &mut TestAppContext,
-) {
-    let (owner, mut visual) = setup(cx);
+#[test]
+fn the_name_column_gets_the_remaining_width_at_the_default_dock_width() {
+    #[cfg(target_os = "macos")]
+    let mut cx = native_text_context();
+    #[cfg(not(target_os = "macos"))]
+    let mut cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
+    let (owner, mut visual) = setup(&mut cx);
     publish(
         &owner,
         &mut visual,
@@ -256,6 +293,12 @@ fn both_percentage_columns_fit_at_the_default_width_and_the_name_truncates(
     );
     assert!(panel.left() < name.left() && name.right() < lines.left());
     assert!(lines.right() < branches.left() && branches.right() < panel.right());
+    assert!(
+        name.size.width > lines.size.width + branches.size.width,
+        "Name is {} wide, Lines and Branches total {}",
+        name.size.width,
+        lines.size.width + branches.size.width
+    );
     owner.read_with(&visual, |_, cx| {
         let metric = &cx.global::<ThemeAdapter>().scales.metric;
         assert_eq!(
@@ -265,6 +308,15 @@ fn both_percentage_columns_fit_at_the_default_width_and_the_name_truncates(
         assert_eq!(
             f32::from(branches.size.width),
             metric.coverage_branches_column_width
+        );
+    });
+    #[cfg(target_os = "macos")]
+    visual.update(|window, cx| {
+        use crate::theme_adapter::length;
+
+        let a = cx.global::<ThemeAdapter>();
+        assert!(
+            ui_text_width("100%", window, a) <= length(a.scales.metric.coverage_lines_column_width)
         );
     });
 }

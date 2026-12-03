@@ -722,6 +722,35 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_coverage_window_scene_shows_every_name_in_full() {
+        use crate::coverage_window_tests::{native_text_context, ui_text_width};
+
+        let mut cx = native_text_context();
+        let (_fixture, owner, mut visual) = arrange(&mut cx, CoverageWindow, Appearance::Dark);
+        let mut clipped = Vec::new();
+        for name in ["src", "refactor-gen", "pricing.ts", "session", "util.js"] {
+            let index = owner
+                .read_with(&visual, |view, _| {
+                    view.coverage_window.row_index_by_name(name)
+                })
+                .unwrap_or_else(|| panic!("coverage row missing for {name}"));
+            let bounds = visual
+                .debug_bounds(format!("coverage-name-text-{index}").leak())
+                .unwrap_or_else(|| panic!("coverage text bounds missing for {name}"));
+            let needed = visual
+                .update(|window, cx| ui_text_width(name, window, cx.global::<ThemeAdapter>()));
+            if bounds.size.width < needed {
+                clipped.push((name, bounds.size.width, needed));
+            }
+        }
+        assert!(
+            clipped.is_empty(),
+            "coverage names are clipped: {clipped:?}"
+        );
+    }
+
     #[gpui::test]
     fn no_test_debug_scene_leaves_a_run_or_worker_alive(cx: &mut TestAppContext) {
         for kind in TestDebugScene::ALL {
