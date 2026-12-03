@@ -1090,3 +1090,86 @@ fn clicking_the_visible_fallback_tab_persists_its_id_on_quit(cx: &mut TestAppCon
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     assert_eq!(saved["docks"]["right"]["active"], "npm-scripts");
 }
+
+#[gpui::test]
+fn bookmarks_default_to_the_bottom_stripe_and_open_with_cmd_2(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    let bookmark = v.debug_bounds("stripe-bookmarks").unwrap().center();
+    let bottom = v.debug_bounds("stripe-bottom-group").unwrap();
+    assert!(
+        bottom.contains(&bookmark),
+        "Bookmarks must be in the lower stripe"
+    );
+    assert!(v.debug_bounds("dock-tab-bookmarks").is_none());
+    v.simulate_keystrokes("cmd-2");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.side_of(ToolWindowId::Bookmarks), Side::Bottom);
+        assert!(view.dock.showing(ToolWindowId::Bookmarks));
+        assert!(view.dock.showing(ToolWindowId::Project));
+    });
+}
+
+#[gpui::test]
+fn crowded_dock_tabs_keep_the_active_label_and_show_inactive_tooltips(cx: &mut TestAppContext) {
+    use crate::state::tooltip::Content;
+
+    let (owner, mut v) = shell(cx);
+    let (width, height) = (1200., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.move_tool_window(ToolWindowId::NpmScripts, Side::Left, window, cx);
+            view.move_tool_window(ToolWindowId::Find, Side::Left, window, cx);
+            view.show_tool_window(ToolWindowId::NpmScripts, window, cx);
+        });
+    });
+    v.run_until_parked();
+    drag_side_splitter("dock-resize-left", 380., &mut v);
+    let active = v.debug_bounds("dock-tab-npm-scripts").unwrap().size.width;
+    let inactive = v.debug_bounds("dock-tab-find").unwrap().size.width;
+
+    drag_side_splitter("dock-resize-left", -width / 2., &mut v);
+    let narrow_active = v.debug_bounds("dock-tab-npm-scripts").unwrap();
+    assert_eq!(narrow_active.size.width, active, "active label lost width");
+    assert!(narrow_active.right() <= v.debug_bounds("dock-hide-left").unwrap().left());
+    drag_side_splitter("dock-resize-left", 86., &mut v);
+    let compact = v.debug_bounds("dock-tab-find").unwrap().size.width;
+    assert!(
+        compact < inactive,
+        "inactive label did not collapse to its icon"
+    );
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.tooltips.content_for("dock-tab-find"),
+            Some(Content::Text("Find".into()))
+        );
+    });
+    click("dock-tab-find", &mut v);
+    assert_eq!(
+        v.debug_bounds("dock-tab-find").unwrap().size.width,
+        inactive
+    );
+}
+
+#[gpui::test]
+fn saved_bookmarks_stay_in_their_stored_stripe_group(cx: &mut TestAppContext) {
+    init(cx);
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let file = saved_dock_file(support.path(), project.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (moved, side) in [
+        (r#"{}"#, Side::Left),
+        (r#"{"bookmarks":"left"}"#, Side::Left),
+        (r#"{"bookmarks":"right"}"#, Side::Right),
+        (r#"{"bookmarks":"bottom"}"#, Side::Bottom),
+    ] {
+        std::fs::write(&file, format!(r#"{{"version":1,"moved":{moved}}}"#)).unwrap();
+        let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
+        v.simulate_keystrokes("cmd-2");
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.dock.side_of(ToolWindowId::Bookmarks), side);
+            assert!(view.dock.showing(ToolWindowId::Bookmarks));
+        });
+    }
+}

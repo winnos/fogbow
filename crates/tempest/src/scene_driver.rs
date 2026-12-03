@@ -3751,7 +3751,10 @@ mod tests {
                         .is_some()
                 );
             }
-            assert!(visual.debug_bounds("project-region").is_none());
+            let dock = visual.debug_bounds("dock").unwrap();
+            let tab = visual.debug_bounds("dock-tab-bookmarks").unwrap();
+            assert!(dock.contains(&tab.center()));
+            assert!(visual.debug_bounds("project-region").is_some());
             visual.update(|window, _| window.remove_window());
         }
     }

@@ -263,7 +263,6 @@ const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
     (ToolWindowId::NpmScripts, Side::Right),
     (ToolWindowId::Structure, Side::Left),
     (ToolWindowId::Coverage, Side::Right),
-    (ToolWindowId::Bookmarks, Side::Left),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -855,8 +854,6 @@ mod tests {
         let mut focus = FocusState::default();
         docks.move_to(ToolWindowId::Project, Side::Right, &mut focus, |_| true);
         docks.move_to(ToolWindowId::Structure, Side::Right, &mut focus, |_| true);
-        assert!(docks.showing(ToolWindowId::Bookmarks));
-        docks.move_to(ToolWindowId::Bookmarks, Side::Right, &mut focus, |_| true);
         assert!(!docks.visible_on(Side::Left));
         assert_eq!(docks.active_on(Side::Left), None);
     }

@@ -26,7 +26,7 @@ fn bookmarks_window_opens_a_line_and_deletes_the_selected_bookmark(cx: &mut Test
     assert!(work.visual.debug_bounds("dock-tab-bookmarks").is_some());
     assert!(work.visual.debug_bounds("stripe-bookmarks").is_some());
     work.read(|view, _| {
-        assert_eq!(view.dock.side_of(ToolWindowId::Bookmarks), Side::Left);
+        assert_eq!(view.dock.side_of(ToolWindowId::Bookmarks), Side::Bottom);
         assert!(view.tool_window_focused(ToolWindowId::Bookmarks));
     });
     work.keys("left");

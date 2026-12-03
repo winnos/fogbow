@@ -58,7 +58,11 @@ impl TooltipHost {
         let id = id.to_owned();
         element.relative().child(
             canvas(
-                move |bounds, _, _| {
+                move |bounds, window, _| {
+                    let bounds = bounds.intersect(&window.content_mask().bounds);
+                    if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+                        return;
+                    }
                     anchors.borrow_mut().insert(
                         id.clone(),
                         Target {

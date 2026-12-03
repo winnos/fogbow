@@ -113,7 +113,7 @@ pub const BUTTONS: &[Button] = &[
         action: ActionId::Bookmarks,
         icon: "icons/bookmark.svg",
         target: "stripe-bookmarks",
-        group: Group::Top,
+        group: Group::Bottom,
     },
     Button {
         action: ActionId::TodoWindow,

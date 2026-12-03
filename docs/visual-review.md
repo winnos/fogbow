@@ -2174,3 +2174,17 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `quick-switch-view-mode` | Squall Light | View Mode lists all four numbered modes. | pending-manager |
 | `quick-switch-keymap` | Squall Dark | Keymap shows the checked macOS default and the edit action. | pending-manager |
 | `quick-switch-keymap` | Squall Light | Keymap shows the checked macOS default and the edit action. | pending-manager |
+
+### Dock tabs and Bookmarks placement
+
+Use fresh layouts for these checks in both Squall themes. The Bookmarks window scenes now show
+their content in the bottom dock. Bookmarks belongs to the lower group of the left stripe.
+
+| Scenes | What to check |
+|---|---|
+| `main`, `code-vision`, `docks-three-sides` | Bookmarks is below Project and Structure in the lower stripe group. Each visible dock shows the active tab title in full. |
+| `bookmarks-window`, `bookmarks-window-empty` | Bookmarks is active in the bottom dock with its full title. The populated scene shows file groups and mnemonic badges. The empty scene shows the empty message. |
+| `bookmarks-description-telex` | The description overlay shows the underlined mark over the bottom dock. |
+
+Narrow a dock until its tab titles no longer fit. The active tab keeps its full title. Hover over
+an inactive icon to see its title.

@@ -3,7 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        dock::{Docks, DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId},
+        dock::{Docks, DocksLayout, Limits, Side, TOOL_WINDOWS, ToolWindowId, ToolWindowSpec},
         dock_layout::LayoutWriter,
         focus::FocusRegion,
         stripe::{self, BUTTONS, Entry},
@@ -743,72 +743,134 @@ impl Foundation {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.finish_dock_resize(cx)),
             );
-        let tabs = TOOL_WINDOWS
+        let dock_width = self.tool_window_width(active, window.viewport_size().width, a);
+        let padding = length(s.metric.dock_tab_padding_x);
+        let maximize_width = length(s.metric.icon_sm + 2. * s.space.step_2 + s.space.step_1);
+        let mut tab_budget = dock_width - padding - length(s.metric.toolbar_button_width);
+        tab_budget -= if side == Side::Bottom {
+            maximize_width
+        } else {
+            length(s.border.hairline)
+        };
+        let label_style = &s.typography.ui_md;
+        let tab_font = a.font(false, label_style, false);
+        let text_system = window.text_system();
+        let tabs: Vec<_> = TOOL_WINDOWS
             .iter()
             .filter(|spec| self.dock.side_of(spec.id) == side && available(spec.id))
             .map(|spec| {
-                let id = spec.id;
-                let selected = id == active;
-                let tint = color(if selected {
-                    c.text_primary
+                let icon = BUTTONS
+                    .iter()
+                    .find(|button| button.action == spec.action)
+                    .map(|button| button.icon)
+                    .or((spec.id == ToolWindowId::Coverage).then_some("icons/shield-check.svg"));
+                let icon_width = if icon.is_some() {
+                    length(s.metric.icon_sm)
                 } else {
-                    c.text_secondary
-                });
-                div()
-                    .id(spec.target)
-                    .debug_selector(move || spec.target.to_string())
-                    .relative()
-                    .flex()
-                    .h_full()
-                    .items_center()
-                    .gap(length(s.space.step_1_5))
-                    .px(length(s.metric.dock_tab_padding_x))
-                    .text_color(tint)
-                    .when(side != Side::Bottom, |el| {
-                        el.min_w(length(s.space.step_0)).overflow_hidden()
-                    })
-                    .when(selected, |el| {
-                        el.bg(color(c.fill_active)).child(
-                            div()
-                                .absolute()
-                                .bottom(length(s.space.step_0))
-                                .w_full()
-                                .left(length(s.space.step_0))
-                                .h(length(s.border.indicator))
-                                .bg(color(c.accent_fg)),
-                        )
-                    })
-                    .when(!selected, |el| {
-                        el.hover(|style| style.bg(color(c.fill_hover)))
-                    })
-                    .cursor_pointer()
-                    .children(
-                        BUTTONS
-                            .iter()
-                            .find(|button| button.action == spec.action)
-                            .map(|button| {
-                                svg()
-                                    .path(button.icon)
-                                    .size(length(s.metric.icon_sm))
-                                    .text_color(tint)
-                            }),
-                    )
-                    .child(if side == Side::Bottom {
-                        spec.title.into_any_element()
+                    Pixels::ZERO
+                };
+                let label = text_system.shape_line(
+                    spec.title.into(),
+                    length(label_style.size),
+                    &[TextRun {
+                        len: spec.title.len(),
+                        font: tab_font.clone(),
+                        color: color(c.text_primary),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                let icon_only = 2. * padding + icon_width;
+                let labeled = icon_only
+                    + label.width.ceil()
+                    + if icon.is_some() {
+                        length(s.space.step_1_5)
                     } else {
-                        div()
-                            .min_w(length(s.space.step_0))
-                            .truncate()
-                            .child(spec.title)
-                            .into_any_element()
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_tool_window(id, window, cx);
-                        if id == ToolWindowId::Terminal {
-                            this.ensure_shell_session(window, cx);
-                        }
-                    }))
+                        Pixels::ZERO
+                    };
+                (spec, icon, labeled, icon_only)
+            })
+            .collect();
+        let full_width: Pixels = tabs.iter().map(|tab| tab.2).sum();
+        let compact = full_width > tab_budget;
+        let compact_width: Pixels = tabs
+            .iter()
+            .map(|(spec, _, labeled, icon_only)| {
+                if spec.id == active {
+                    *labeled
+                } else {
+                    *icon_only
+                }
+            })
+            .sum();
+        let scroll_inactive = compact && compact_width > tab_budget;
+        let render_tab = |spec: &ToolWindowSpec, icon: Option<&'static str>| {
+            let id = spec.id;
+            let selected = id == active;
+            let tint = color(if selected {
+                c.text_primary
+            } else {
+                c.text_secondary
             });
+            let tab = div()
+                .id(spec.target)
+                .debug_selector(move || spec.target.to_string())
+                .relative()
+                .flex()
+                .h_full()
+                .items_center()
+                .gap(length(s.space.step_1_5))
+                .px(length(s.metric.dock_tab_padding_x))
+                .text_color(tint)
+                .flex_shrink_0()
+                .when(selected, |el| {
+                    el.bg(color(c.fill_active)).child(
+                        div()
+                            .absolute()
+                            .bottom(length(s.space.step_0))
+                            .w_full()
+                            .left(length(s.space.step_0))
+                            .h(length(s.border.indicator))
+                            .bg(color(c.accent_fg)),
+                    )
+                })
+                .when(!selected, |el| {
+                    el.hover(|style| style.bg(color(c.fill_hover)))
+                })
+                .cursor_pointer()
+                .children(icon.map(|icon| {
+                    svg()
+                        .path(icon)
+                        .size(length(s.metric.icon_sm))
+                        .flex_shrink_0()
+                        .text_color(tint)
+                }))
+                .when(!compact || selected, |tab| tab.child(spec.title))
+                .whitespace_nowrap()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_tool_window(id, window, cx);
+                    if id == ToolWindowId::Terminal {
+                        this.ensure_shell_session(window, cx);
+                    }
+                }));
+            if compact && !selected {
+                self.tooltips
+                    .anchor(spec.target, Content::Text(spec.title.into()), tab, a)
+            } else {
+                tab
+            }
+        };
+        // Pin the active tab if the icon-only tabs still need to scroll.
+        let pinned = tabs
+            .iter()
+            .find(|(spec, _, _, _)| scroll_inactive && spec.id == active)
+            .map(|(spec, icon, _, _)| render_tab(spec, *icon));
+        let tabs = tabs
+            .iter()
+            .filter(|(spec, _, _, _)| !scroll_inactive || spec.id != active)
+            .map(|(spec, icon, _, _)| render_tab(spec, *icon));
         let hide = div()
             .id(hide_id)
             .group("dock-hide")
@@ -818,7 +880,7 @@ impl Foundation {
             .justify_center()
             .w(length(s.metric.toolbar_button_width))
             .h(length(s.metric.toolbar_button_height))
-            .when(side != Side::Bottom, |el| el.flex_shrink_0())
+            .flex_shrink_0()
             .rounded(length(s.radius.sm))
             .hover(|style| style.bg(color(c.fill_hover)))
             .cursor_pointer()
@@ -843,10 +905,18 @@ impl Foundation {
                     .flex()
                     .flex_1()
                     .h_full()
-                    .when(side != Side::Bottom, |el| {
-                        el.min_w(length(s.space.step_0)).overflow_hidden()
-                    })
-                    .children(tabs),
+                    .min_w(length(s.space.step_0))
+                    .children(pinned)
+                    .child(
+                        div()
+                            .id("dock-tab-scroll")
+                            .flex()
+                            .flex_1()
+                            .h_full()
+                            .min_w(length(s.space.step_0))
+                            .when(scroll_inactive, |el| el.overflow_x_scroll())
+                            .children(tabs),
+                    ),
             )
             .when(side == Side::Bottom, |el| {
                 let id = "dock-maximize";
@@ -866,7 +936,10 @@ impl Foundation {
                         this.toggle_maximized_dock(window, cx);
                     }),
                 );
-                el.child(self.tooltips.anchor(id, tooltip, button, a))
+                el.child(
+                    self.tooltips
+                        .anchor(id, tooltip, button.w(maximize_width), a),
+                )
             })
             .child(self.tooltips.anchor(
                 hide_id,
@@ -886,7 +959,7 @@ impl Foundation {
                 })
                 .when(side != Side::Bottom, |el| {
                     el.relative()
-                        .w(self.tool_window_width(active, window.viewport_size().width, a))
+                        .w(dock_width)
                         .when(side == Side::Left, |el| {
                             el.border_r(length(s.border.hairline))
                         })
