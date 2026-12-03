@@ -105,3 +105,19 @@ The file must exist inside the project. Names containing `webpack` use the
 webpack parser, and other names use the Vite parser. TypeScript paths
 continue to apply. A missing file or invalid setting appears in the section
 status. Apply Automatic to restore discovery.
+
+## Find Usages
+
+Find Usages adds named imports and re-exports whose aliases resolve to the
+selected declaration's file. Tempest searches for possible spellings, then
+checks each import with the configuration nearest that importer. Results
+join the TypeScript references in the existing Find window. The explicit
+search works in Power Save Mode.
+
+## Project Errors
+
+The read-only TypeScript check adds existing in-project targets from
+statically parsed Vite and webpack aliases. Each existing TypeScript
+`paths` key takes precedence. The Project Errors header lists unsupported
+aliases on one line, including regex aliases, computed targets and package
+replacements without a local file or directory target.

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     fmt,
     path::{Component, Path, PathBuf},
@@ -62,6 +62,28 @@ pub fn check_typescript_project(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Vec<TscDiagnostic>, TscError> {
+    run_check(
+        root,
+        tsconfig,
+        tsdk,
+        trusted,
+        path_env,
+        timeout,
+        cancelled,
+        &BTreeMap::new(),
+    )
+}
+
+fn run_check(
+    root: &Path,
+    tsconfig: &Path,
+    tsdk: Option<&Path>,
+    trusted: bool,
+    path_env: &OsStr,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+    paths: &BTreeMap<String, Vec<PathBuf>>,
+) -> Result<Vec<TscDiagnostic>, TscError> {
     if !trusted {
         return Err(TscError::Untrusted);
     }
@@ -71,17 +93,24 @@ pub fn check_typescript_project(
     let compiler = typescript_compiler(&cwd, tsconfig, tsdk)?;
     let node = tempest_process::find_executable_in(OsStr::new("node"), path_env, &cwd)
         .ok_or(TscError::MissingNode)?;
+    let mut args = vec![
+        "-e".into(),
+        READ_ONLY_TSC.into(),
+        "--".into(),
+        compiler.into_os_string(),
+        tsconfig.as_os_str().to_owned(),
+    ];
+    if !paths.is_empty() {
+        args.push(
+            serde_json::to_string(paths)
+                .map_err(|error| TscError::Failed(error.to_string()))?
+                .into(),
+        );
+    }
     let output = collect_cancellable(
         &Spec {
             program: node,
-            args: [
-                "-e".into(),
-                READ_ONLY_TSC.into(),
-                "--".into(),
-                compiler.into_os_string(),
-                tsconfig.as_os_str().to_owned(),
-            ]
-            .into(),
+            args,
             cwd: cwd.clone(),
             env: vec![("PATH".into(), path_env.to_owned())],
             env_remove: vec![],
@@ -223,4 +252,20 @@ pub fn typescript_compiler(
             .find(|path| path.is_file())
     };
     compiler.ok_or(TscError::MissingCompiler)
+}
+
+/// Run the read-only TypeScript check with absolute fallback alias targets.
+pub fn check_typescript_project_with_paths(
+    root: &Path,
+    tsconfig: &Path,
+    tsdk: Option<&Path>,
+    trusted: bool,
+    path_env: &OsStr,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+    paths: &BTreeMap<String, Vec<PathBuf>>,
+) -> Result<Vec<TscDiagnostic>, TscError> {
+    run_check(
+        root, tsconfig, tsdk, trusted, path_env, timeout, cancelled, paths,
+    )
 }

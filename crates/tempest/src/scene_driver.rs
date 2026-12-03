@@ -3538,6 +3538,8 @@ mod tests {
             ("fw-watchers-paused", "watchers-sample"),
             ("fw-alias-import-completion", "alias-sample"),
             ("fw-settings-frameworks-manual-alias", "alias-sample"),
+            ("fw-alias-find-usages", "alias-sample"),
+            ("fw-alias-project-errors-unsupported", "alias-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
             let scene = tempest_ui::state::scenes::find(name).unwrap();
@@ -3594,6 +3596,9 @@ mod tests {
             });
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
+                if name == "fw-alias-find-usages" {
+                    visual.executor().advance_clock(Duration::from_millis(32));
+                }
                 visual.run_until_parked();
                 visual.update(|window, cx| {
                     window.refresh();

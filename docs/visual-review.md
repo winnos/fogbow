@@ -2021,3 +2021,7 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-alias-import-completion` | Squall Light | Import completion shows `@/components/` for `@/comp`. | pending-manager |
 | `fw-settings-frameworks-manual-alias` | Squall Dark | The Manual path field shows marked text. | pending-manager |
 | `fw-settings-frameworks-manual-alias` | Squall Light | The Manual path field shows marked text. | pending-manager |
+| `fw-alias-find-usages` | Squall Dark | Find Usages shows the Button import reached through `@/components/Button`. | pending-manager |
+| `fw-alias-find-usages` | Squall Light | Find Usages shows the Button import reached through `@/components/Button`. | pending-manager |
+| `fw-alias-project-errors-unsupported` | Squall Dark | Project Errors names the unsupported regex alias in one header line. | pending-manager |
+| `fw-alias-project-errors-unsupported` | Squall Light | Project Errors names the unsupported regex alias in one header line. | pending-manager |

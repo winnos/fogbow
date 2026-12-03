@@ -26,6 +26,8 @@ pub enum FrameworksScene {
     WatchersPaused,
     AliasImportCompletion,
     SettingsManualAlias,
+    AliasFindUsages,
+    AliasProjectErrors,
 }
 
 impl FrameworksScene {
@@ -52,6 +54,8 @@ impl FrameworksScene {
             Self::SettingsFrameworks | Self::AliasImportCompletion | Self::SettingsManualAlias => {
                 "src/main.ts"
             }
+            Self::AliasFindUsages => "src/components/Button.ts",
+            Self::AliasProjectErrors => "src/main.ts",
         }
     }
 
@@ -76,7 +80,11 @@ impl FrameworksScene {
     pub fn alias_scene(self) -> bool {
         matches!(
             self,
-            Self::SettingsFrameworks | Self::AliasImportCompletion | Self::SettingsManualAlias
+            Self::SettingsFrameworks
+                | Self::AliasImportCompletion
+                | Self::SettingsManualAlias
+                | Self::AliasFindUsages
+                | Self::AliasProjectErrors
         )
     }
 }

@@ -562,6 +562,7 @@ pub(crate) struct StaticAlias {
 pub(crate) struct BundlerAliases {
     pub config: PathBuf,
     pub rules: Vec<StaticAlias>,
+    pub unsupported_names: Vec<String>,
 }
 
 impl BundlerAliases {
@@ -625,8 +626,36 @@ pub(crate) fn read_aliases(
         directory: config.parent().unwrap_or(root),
         root: tree.root_node(),
     };
+    let first_unsupported = unsupported.len();
+    let rules = syntax.aliases(webpack, unsupported).unwrap_or_default();
+    let unsupported_names = unsupported[first_unsupported..]
+        .iter()
+        .map(|entry| {
+            if let Some(key) = &entry.key {
+                return key.clone();
+            }
+            let expression = syntax
+                .root
+                .named_descendant_for_byte_range(entry.range.start, entry.range.end);
+            if let Some(regex) = expression
+                .and_then(|node| syntax.property(node, "find"))
+                .and_then(|node| field_expression(node, "value"))
+                .filter(|value| value.kind() == "regex")
+            {
+                return syntax.text(regex).to_owned();
+            }
+            let line = source[..entry.range.start]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count()
+                + 1;
+            let name = config.strip_prefix(root).unwrap_or(config);
+            format!("{}:{line}", name.display())
+        })
+        .collect();
     Ok(BundlerAliases {
         config: config.to_owned(),
-        rules: syntax.aliases(webpack, unsupported).unwrap_or_default(),
+        rules,
+        unsupported_names,
     })
 }

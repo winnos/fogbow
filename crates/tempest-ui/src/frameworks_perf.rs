@@ -109,6 +109,7 @@ pub fn finish_sfc_perf(
             "watchers_frames": watchers_frames,
             "alias_table_ms": workload.aliases.table,
             "alias_enumerate_ms": workload.aliases.enumerate,
+            "alias_reverse_ms": workload.aliases.reverse,
         })
     );
 }
@@ -116,18 +117,26 @@ pub fn finish_sfc_perf(
 struct AliasReadings {
     table: f64,
     enumerate: f64,
+    reverse: f64,
 }
 
 fn measure_aliases(project: &std::path::Path) -> Result<AliasReadings, Box<dyn std::error::Error>> {
     use std::fs;
-    use tempest_project::TrustStore;
+    use tempest_project::{DocumentKey, TrustStore};
     use tempest_resolve::{enumerate, load_table};
 
     let root = project.join("alias-workload");
     let source = root.join("src");
     fs::create_dir_all(&source)?;
+    let declaration = source.join("selected.ts");
+    fs::write(&declaration, "export const selected = 1;\n")?;
     for index in 0..5_000 {
-        fs::write(source.join(format!("source{index:04}.ts")), "export {};\n")?;
+        let contents = if index < 100 {
+            "import { selected } from '@/selected';\n"
+        } else {
+            "export {};\n"
+        };
+        fs::write(source.join(format!("source{index:04}.ts")), contents)?;
     }
     fs::write(
         root.join("vite.config.ts"),
@@ -142,9 +151,32 @@ fn measure_aliases(project: &std::path::Path) -> Result<AliasReadings, Box<dyn s
     let rows = enumerate(&table, &source, "@/source49");
     let enumerate = started.elapsed().as_secs_f64() * 1_000.;
     assert_eq!(rows.len(), 100);
+    let project = crate::aliases::AliasProject {
+        root: root.canonicalize()?,
+        trust_directory: trust.directory().to_owned(),
+        cache: Default::default(),
+    };
+    let origin = DocumentKey::new(declaration)?;
+    let query = crate::state::find_usages::UsageQuery {
+        origin,
+        symbol: "selected".into(),
+        byte: "export const sel".len(),
+        scope: crate::state::find_usages::Scope::Project,
+    };
+    let started = Instant::now();
+    let (targets, capped) = project.usage_targets(
+        &query,
+        &Default::default(),
+        tempest_lsp::lifecycle::Encoding::Utf16,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    let reverse = started.elapsed().as_secs_f64() * 1_000.;
+    assert_eq!(targets.len(), 100);
+    assert!(!capped);
     Ok(AliasReadings {
         table: build_ms,
         enumerate,
+        reverse,
     })
 }
 

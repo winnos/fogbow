@@ -200,3 +200,46 @@ mod tests {
         }
     }
 }
+
+/// Find the exported-name tokens of static imports and re-exports.
+pub fn named_import_sites(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    exported: &str,
+) -> Vec<(String, Range<usize>)> {
+    let root = tree.0.root_node();
+    let mut sites = Vec::new();
+    for statement in root.named_children(&mut root.walk()) {
+        if !matches!(statement.kind(), "import_statement" | "export_statement") {
+            continue;
+        }
+        let Some(specifier) = statement
+            .child_by_field_name("source")
+            .and_then(|source| literal(source, buffer))
+        else {
+            continue;
+        };
+        let Some(clause) = statement
+            .named_children(&mut statement.walk())
+            .find_map(|node| match node.kind() {
+                "export_clause" => Some(node),
+                "import_clause" => node
+                    .named_children(&mut node.walk())
+                    .find(|child| child.kind() == "named_imports"),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        for item in clause.named_children(&mut clause.walk()) {
+            if let Some(name) = item.child_by_field_name("name")
+                && buffer
+                    .slice(name.byte_range())
+                    .is_ok_and(|text| text.to_string() == exported)
+            {
+                sites.push((specifier.clone(), name.byte_range()));
+            }
+        }
+    }
+    sites
+}

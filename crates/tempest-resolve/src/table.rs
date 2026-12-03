@@ -259,3 +259,144 @@ fn file_label(name: &str, target_suffix: &str) -> Option<String> {
         _ => None,
     }
 }
+
+#[derive(Default)]
+pub struct PathsOverlay {
+    pub paths: std::collections::BTreeMap<String, Vec<PathBuf>>,
+    pub unsupported: BTreeSet<String>,
+}
+
+/// Produce search terms for a target. Confirm each candidate with the importing
+/// file's table, since nearer configs can override the same spelling.
+pub fn reverse_terms(table: &AliasTable, target: &Path) -> (BTreeSet<String>, bool) {
+    let mut terms = BTreeSet::new();
+    let mut catch_all = false;
+    let Ok(target) = target.canonicalize() else {
+        return (terms, catch_all);
+    };
+    let spellings = target_spellings(&target);
+    for rule in &table.rules {
+        if rule.exact {
+            if crate::probe::probe(&rule.target).as_deref() == Some(&target) {
+                terms.insert(rule.key.clone());
+            }
+        } else if matches!(rule.via, Via::BundlerAlias { .. }) {
+            if crate::probe::probe(&rule.target).as_deref() == Some(&target) {
+                terms.insert(rule.key.clone());
+            }
+            if let Ok(directory) = rule.target.canonicalize()
+                && directory.is_dir()
+            {
+                for spelling in &spellings {
+                    if let Some(suffix) = spelling
+                        .strip_prefix(&directory)
+                        .ok()
+                        .and_then(Path::to_str)
+                        && !suffix.is_empty()
+                    {
+                        terms.insert(format!("{}/{suffix}", rule.key.trim_end_matches('/')));
+                    }
+                }
+            }
+        } else if let Some((prefix, suffix)) = rule.key.split_once('*') {
+            if suffix.contains('*') {
+                continue;
+            }
+            let mapping = rule.target.to_string_lossy();
+            if let Some((before, after)) = mapping.split_once('*') {
+                let (parent, leaf) = before.rsplit_once('/').unwrap_or(("", before));
+                let Ok(parent) = Path::new(parent).canonicalize() else {
+                    continue;
+                };
+                for spelling in &spellings {
+                    if let Some(capture) = spelling
+                        .strip_prefix(&parent)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .and_then(|path| path.strip_prefix(leaf)?.strip_suffix(after))
+                    {
+                        let term = format!("{prefix}{capture}{suffix}");
+                        if !term.is_empty() {
+                            terms.insert(term);
+                        }
+                    }
+                }
+            } else if crate::probe::probe(&rule.target).as_deref() == Some(&target) {
+                if let Some(literal) = [prefix, suffix].into_iter().find(|part| !part.is_empty()) {
+                    terms.insert(literal.to_owned());
+                } else {
+                    catch_all = true;
+                }
+            }
+        }
+    }
+    (terms, catch_all)
+}
+
+fn target_spellings(target: &Path) -> Vec<PathBuf> {
+    let mut spellings = vec![target.to_owned()];
+    let Some(name) = target.file_name().and_then(|name| name.to_str()) else {
+        return spellings;
+    };
+    if let Some((stem, extension)) = name.rsplit_once('.') {
+        if matches!(
+            extension,
+            "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs" | "json"
+        ) {
+            let stem = stem.strip_suffix(".d").unwrap_or(stem);
+            spellings.push(target.with_file_name(stem));
+            let runtime = match extension {
+                "ts" => Some("js"),
+                "tsx" => Some("jsx"),
+                "mts" => Some("mjs"),
+                "cts" => Some("cjs"),
+                _ => None,
+            };
+            if let Some(runtime) = runtime {
+                spellings.push(target.with_file_name(format!("{stem}.{runtime}")));
+            }
+            if stem == "index"
+                && let Some(directory) = target.parent()
+            {
+                spellings.push(directory.to_owned());
+            }
+        }
+    }
+    spellings
+}
+
+/// TypeScript receives absolute targets, independent of its baseUrl.
+pub fn paths_overlay(table: &AliasTable) -> PathsOverlay {
+    let mut overlay = PathsOverlay::default();
+    for bundler in &table.bundlers {
+        overlay
+            .unsupported
+            .extend(bundler.unsupported_names.iter().cloned());
+        for rule in &bundler.rules {
+            let Some(target) = &rule.target else { continue };
+            let Some(target) = target
+                .canonicalize()
+                .ok()
+                .or_else(|| crate::probe::probe(target))
+                .filter(|target| {
+                    target.starts_with(&table.root) && (target.is_dir() || target.is_file())
+                })
+            else {
+                overlay.unsupported.insert(rule.key.clone());
+                continue;
+            };
+            overlay
+                .paths
+                .entry(rule.key.clone())
+                .or_insert_with(|| vec![target.clone()]);
+            if !rule.exact {
+                let pattern = format!("{}/*", rule.key.trim_end_matches('/'));
+                overlay
+                    .paths
+                    .entry(pattern)
+                    .or_insert_with(|| vec![target.join("*")]);
+            }
+        }
+    }
+    overlay
+}

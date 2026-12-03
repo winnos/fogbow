@@ -909,6 +909,7 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'vue_structure_build_ms',
     'watchers_save_to_start_ms', 'watchers_console_stream_frame_p95',
     'alias_table_build_ms', 'alias_completion_enumerate_ms',
+    'alias_reverse_usages_ms',
 ))
 
 
@@ -944,6 +945,7 @@ def frameworks_readings(record):
     for name, field in (
         ('alias_table_build_ms', 'alias_table_ms'),
         ('alias_completion_enumerate_ms', 'alias_enumerate_ms'),
+        ('alias_reverse_usages_ms', 'alias_reverse_ms'),
     ):
         value = workload.get(field)
         if not search_timing(value):

@@ -126,6 +126,8 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-watchers-paused\n",
         "fw-alias-import-completion\n",
         "fw-settings-frameworks-manual-alias\n",
+        "fw-alias-find-usages\n",
+        "fw-alias-project-errors-unsupported\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

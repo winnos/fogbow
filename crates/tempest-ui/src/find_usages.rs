@@ -253,17 +253,29 @@ impl Foundation {
         });
         let stale = stale_message(cx);
         let symbol = query.symbol.clone();
+        let alias_lookup = self
+            .alias_project()
+            .map(|project| (project, query.clone(), connection.encoding));
         let task = cx.background_executor().spawn(async move {
             match incoming.await {
                 Ok(Ok(Answer::References {
-                    targets,
+                    mut targets,
                     capped,
                     answered,
-                })) => Ok(ClassifiedUsages {
-                    files: classify(targets, &symbol, &open, &root, &cancelled),
-                    capped,
-                    timing: Some((started, answered)),
-                }),
+                })) => {
+                    let mut alias_capped = false;
+                    if let Some((project, query, encoding)) = alias_lookup {
+                        let (aliases, limited) =
+                            project.usage_targets(&query, &open, encoding, &cancelled);
+                        targets.extend(aliases);
+                        alias_capped = limited;
+                    }
+                    Ok(ClassifiedUsages {
+                        files: classify(targets, &symbol, &open, &root, &cancelled),
+                        capped: capped || alias_capped,
+                        timing: Some((started, answered)),
+                    })
+                }
                 Ok(Ok(Answer::Stale)) => Err(stale),
                 Ok(Err(Error::Unsupported)) => Err(UNSUPPORTED.into()),
                 Ok(Err(Error::Remote(error))) if error.code == -32601 => Err(UNSUPPORTED.into()),

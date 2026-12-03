@@ -37,3 +37,4 @@ mod table;
 
 pub use manual::{ManualConfig, manual_config, manual_selection, write_manual_config};
 pub use table::{AliasRule, AliasTable, ConfigInput, enumerate, load_table};
+pub use table::{PathsOverlay, paths_overlay, reverse_terms};

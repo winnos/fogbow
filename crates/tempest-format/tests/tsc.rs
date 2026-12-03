@@ -550,3 +550,137 @@ exit 2
         );
     }
 }
+
+#[cfg(unix)]
+mod alias_overlay {
+    use super::*;
+    use std::collections::BTreeMap;
+    use tempest_format::check_typescript_project_with_paths;
+
+    fn project(paths: &str) -> tempfile::TempDir {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let compiler = root.join("node_modules/typescript");
+        fs::create_dir_all(compiler.join("bin")).unwrap();
+        fs::create_dir_all(compiler.join("lib")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("legacy")).unwrap();
+        fs::write(root.join("src/Button.ts"), "export const Button = 1;").unwrap();
+        fs::write(root.join("legacy/Button.ts"), "export const Button = 2;").unwrap();
+        fs::write(root.join("main.ts"), "import { Button } from '@/Button';").unwrap();
+        fs::write(
+            root.join("tsconfig.json"),
+            format!(r#"{{"compilerOptions":{paths}}}"#),
+        )
+        .unwrap();
+        fs::write(compiler.join("bin/tsc"), "").unwrap();
+        fs::write(
+            compiler.join("lib/typescript.js"),
+            r#"
+const fs = require('node:fs');
+const path = require('node:path');
+module.exports = {
+  sys: { realpath: fs.realpathSync, write: text => process.stdout.write(text),
+         getCurrentDirectory: process.cwd },
+  getParsedCommandLineOfConfigFile(file) {
+    const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { fileNames: ['main.ts'], options: config.compilerOptions, errors: [] };
+  },
+  createCompilerHost() { return {}; },
+  createProgram({ options }) { return options; },
+  getPreEmitDiagnostics(options) {
+    const source = fs.readFileSync('main.ts', 'utf8');
+    const specifier = source.split("'")[1];
+    const capture = specifier.slice(2);
+    const target = options.paths?.['@/*']?.[0]?.replace('*', capture);
+    fs.writeFileSync('received', JSON.stringify({ argc: process.argv.length, target }));
+    if (target && fs.existsSync(path.resolve(target + '.ts'))) return [];
+    return ["main.ts(1,25): error TS2307: Cannot find module " + specifier + "\n"];
+  },
+  sortAndDeduplicateDiagnostics(rows) { return rows; },
+  formatDiagnostics(rows) { return rows.join(''); },
+};
+"#,
+        )
+        .unwrap();
+        project
+    }
+
+    fn check(project: &Path, paths: bool) -> Vec<TscDiagnostic> {
+        let overlay = if paths {
+            BTreeMap::from([("@/*".into(), vec![project.join("src/*")])])
+        } else {
+            BTreeMap::new()
+        };
+        check_typescript_project_with_paths(
+            project,
+            Path::new("tsconfig.json"),
+            None,
+            true,
+            &env::var_os("PATH").unwrap(),
+            Duration::from_secs(15),
+            &AtomicBool::new(false),
+            &overlay,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_overlay_resolves_an_alias_import_that_tsconfig_does_not_know() {
+        let project = project("{}");
+        assert_eq!(check(project.path(), false)[0].code, "TS2307");
+        assert!(check(project.path(), true).is_empty());
+    }
+
+    #[test]
+    fn tsconfig_paths_win_over_the_overlay() {
+        let project = project(r#"{"paths":{"@/*":["legacy/*"]}}"#);
+        assert!(check(project.path(), true).is_empty());
+        let received: serde_json::Value =
+            serde_json::from_slice(&fs::read(project.path().join("received")).unwrap()).unwrap();
+        assert_eq!(received["target"], "legacy/Button");
+    }
+
+    #[test]
+    fn no_overlay_argument_changes_nothing() {
+        let project = project(r#"{"paths":{"@/*":["legacy/*"]}}"#);
+        assert!(check(project.path(), false).is_empty());
+        let received: serde_json::Value =
+            serde_json::from_slice(&fs::read(project.path().join("received")).unwrap()).unwrap();
+        assert_eq!(received["argc"], 3);
+        assert_eq!(received["target"], "legacy/Button");
+    }
+
+    #[test]
+    fn the_pinned_compiler_accepts_absolute_paths_with_a_base_url() {
+        let project = isolated_compiler();
+        let root = project.path().canonicalize().unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::create_dir(root.join("legacy")).unwrap();
+        fs::write(
+            root.join("tsconfig.json"),
+            r#"{"compilerOptions":{"baseUrl":"./legacy","module":"ESNext","moduleResolution":"Bundler"},
+            "files":["main.ts"]}"#,
+        ).unwrap();
+        fs::write(
+            root.join("main.ts"),
+            "import { value } from '@/value';\nexport { value };",
+        )
+        .unwrap();
+        fs::write(root.join("src/value.ts"), "export const value = 1;").unwrap();
+        assert!(check_fixture(&root).iter().any(|row| row.code == "TS2307"));
+        let overlay = BTreeMap::from([("@/*".into(), vec![root.join("src/*")])]);
+        let rows = check_typescript_project_with_paths(
+            &root,
+            Path::new("tsconfig.json"),
+            None,
+            true,
+            &env::var_os("PATH").unwrap(),
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+            &overlay,
+        )
+        .unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+}

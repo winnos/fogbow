@@ -18,6 +18,7 @@ use crate::{
         aliases::AliasCache,
         completion::List,
         documents::Document,
+        find_usages::UsageQuery,
         lsp::{
             Additional, Command, DefinitionTarget, ItemAnswer, ItemPayload, ItemRanges, MainEdit,
         },
@@ -584,4 +585,227 @@ fn relative_error(root: &Path, error: &tempest_resolve::ResolveError) -> String 
     error
         .to_string()
         .replace(&format!("{}/", root.display()), "")
+}
+
+impl AliasProject {
+    /// Resolve the query's exported declaration, then supplement server references
+    /// with syntactically verified imports from this project.
+    pub(crate) fn usage_targets(
+        &self,
+        query: &UsageQuery,
+        open: &std::collections::HashMap<DocumentKey, tempest_text::Buffer>,
+        encoding: Encoding,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> (Vec<crate::state::lsp::UsageTarget>, bool) {
+        use std::{
+            collections::BTreeSet,
+            sync::{Mutex, atomic::Ordering},
+        };
+        use tempest_project::{SearchRequest, search_project_with_overlay};
+        use tempest_resolve::reverse_terms;
+        use tempest_text::SearchOptions;
+
+        let stop = || cancelled.load(Ordering::Relaxed);
+        let trust = TrustStore::load(&self.trust_directory);
+        if stop() || !query.origin.path().starts_with(&self.root) || !trust.is_trusted(&self.root) {
+            return (Vec::new(), false);
+        }
+        let Some(origin) = self.usage_declaration(query, open) else {
+            return (Vec::new(), false);
+        };
+
+        let mut directories = BTreeSet::from([self.root.clone()]);
+        let scanned = tempest_project::visit_project_files(&self.root, &[], stop, |file| {
+            if let Some(name) = file.file_name().and_then(|name| name.to_str())
+                && (name.starts_with("vite.config.")
+                    || name.starts_with("webpack.config.")
+                    || matches!(name, "tsconfig.json" | "jsconfig.json"))
+                && let Some(parent) = file.parent()
+            {
+                directories.insert(self.root.join(parent));
+            }
+        });
+        if scanned.is_err() || stop() {
+            return (Vec::new(), false);
+        }
+        let mut terms = BTreeSet::new();
+        let mut catch_all = false;
+        for directory in directories.into_iter().take_while(|_| !stop()) {
+            if let Some(table) = self.table(&directory) {
+                let (found, catch) = reverse_terms(&table, origin.path());
+                terms.extend(found);
+                catch_all |= catch;
+            }
+        }
+        let mut patterns = terms
+            .into_iter()
+            .map(|term| regex::escape(&term))
+            .collect::<Vec<_>>();
+        if catch_all {
+            patterns.push(r"\b(?:import|export)\b".to_owned());
+        }
+        if patterns.is_empty() || stop() {
+            return (Vec::new(), false);
+        }
+        let request = SearchRequest {
+            root: self.root.clone(),
+            pattern: patterns.join("|"),
+            options: SearchOptions {
+                case_sensitive: true,
+                whole_word: false,
+                regex: true,
+            },
+            include: ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+                .map(|extension| format!("*.{extension}"))
+                .into(),
+            exclude: Vec::new(),
+            include_node_modules: false,
+            replace_with: None,
+        };
+        let hits = Mutex::new(BTreeSet::new());
+        let summary = search_project_with_overlay(
+            &request,
+            &|path| {
+                open.get(&DocumentKey::new(self.root.join(path)).ok()?)
+                    .map(tempest_text::Buffer::snapshot)
+            },
+            cancelled,
+            &|found| {
+                hits.lock().unwrap().insert(found.path);
+            },
+        );
+        let Ok(summary) = summary else {
+            return (Vec::new(), false);
+        };
+        let mut targets = Vec::new();
+        for relative in hits
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .take_while(|_| !stop())
+        {
+            let Ok(importer) = DocumentKey::new(self.root.join(relative)) else {
+                continue;
+            };
+            if importer == origin || !importer.path().starts_with(&self.root) {
+                continue;
+            }
+            let Some(buffer) = alias_source(&importer, open) else {
+                continue;
+            };
+            let Some(tree) = crate::state::move_symbol::parse(importer.path(), &buffer) else {
+                continue;
+            };
+            let Some(directory) = importer.path().parent() else {
+                continue;
+            };
+            let Some(table) = self.table(directory) else {
+                continue;
+            };
+            for (specifier, range) in module_refs::named_import_sites(&tree, &buffer, &query.symbol)
+            {
+                if table.resolve(&specifier).is_some_and(|resolved| {
+                    resolved.path == origin.path()
+                        && matches!(
+                            resolved.via,
+                            Via::TsconfigPaths { .. } | Via::BundlerAlias { .. }
+                        )
+                }) {
+                    targets.push(crate::state::lsp::UsageTarget {
+                        key: importer.clone(),
+                        range: tempest_lsp::sync::Range {
+                            start: encoding.position(&buffer, range.start),
+                            end: encoding.position(&buffer, range.end),
+                        },
+                        encoding,
+                    });
+                }
+            }
+        }
+        (targets, summary.capped)
+    }
+
+    fn usage_declaration(
+        &self,
+        query: &UsageQuery,
+        open: &std::collections::HashMap<DocumentKey, tempest_text::Buffer>,
+    ) -> Option<DocumentKey> {
+        use tempest_syntax::scope::{free_identifiers, free_type_identifiers};
+
+        let source = alias_source(&query.origin, open)?;
+        let tree = crate::state::move_symbol::parse(query.origin.path(), &source)?;
+        if let Some((name, specifier)) = module_refs::named_import_at(&tree, &source, query.byte) {
+            if name != query.symbol {
+                return None;
+            }
+            let importer = query.origin.path();
+            let path = if bare(&specifier) {
+                self.table(importer.parent()?)?.resolve(&specifier)?.path
+            } else {
+                tempest_resolve::probe_relative(importer, &specifier)?
+            };
+            if !path.starts_with(&self.root) {
+                return None;
+            }
+            let key = DocumentKey::new(path).ok()?;
+            let target = alias_source(&key, open)?;
+            let syntax = crate::state::move_symbol::parse(key.path(), &target)?;
+            module_refs::named_export_at(&syntax, &target, &name)?;
+            return Some(key);
+        }
+
+        let declaration = module_refs::named_export_at(&tree, &source, &query.symbol)?;
+        let start = crate::state::completion::word_start(&source, query.byte)?;
+        let range = start..start + query.symbol.len();
+        (start == declaration
+            || free_identifiers(&tree, &source, range.clone())
+                .into_iter()
+                .chain(free_type_identifiers(&tree, &source, range))
+                .any(|usage| {
+                    usage
+                        .declaration
+                        .is_some_and(|binding| binding.start == declaration)
+                }))
+        .then(|| query.origin.clone())
+    }
+}
+
+fn alias_source(
+    key: &DocumentKey,
+    open: &std::collections::HashMap<DocumentKey, tempest_text::Buffer>,
+) -> Option<tempest_text::Buffer> {
+    if let Some(buffer) = open.get(key) {
+        return Some(buffer.snapshot());
+    }
+    let bytes = tempest_project::read_bounded(key.path(), 16 * 1024 * 1024).ok()?;
+    Some(tempest_text::Buffer::new(std::str::from_utf8(&bytes).ok()?))
+}
+
+type CompilerPaths = std::collections::BTreeMap<String, Vec<PathBuf>>;
+
+pub(crate) fn project_alias_overlay(
+    project: Option<AliasProject>,
+    tsconfig: &Path,
+) -> (CompilerPaths, Option<String>) {
+    let Some(project) = project else {
+        return (CompilerPaths::new(), None);
+    };
+    let directory = project
+        .root
+        .join(tsconfig.parent().unwrap_or(Path::new("")));
+    let Some(table) = project.table(&directory) else {
+        return (CompilerPaths::new(), None);
+    };
+    let overlay = tempest_resolve::paths_overlay(&table);
+    let count = overlay.unsupported.len();
+    let message = (count != 0).then(|| {
+        let noun = if count == 1 { "alias" } else { "aliases" };
+        let names = overlay
+            .unsupported
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{count} {noun} could not be read statically ({names})")
+    });
+    (overlay.paths, message)
 }

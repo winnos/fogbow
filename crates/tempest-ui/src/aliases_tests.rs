@@ -408,3 +408,231 @@ fn applying_a_bad_path_shows_the_error_and_writes_nothing(cx: &mut TestAppContex
     }));
     assert!(!project.work.root.join(".tempest/resolve.json").exists());
 }
+
+mod usages_and_errors {
+    use super::*;
+    use crate::state::{
+        find_results::Status,
+        find_usages::{Scope, UsageQuery, classify},
+    };
+    use gpui::VisualTestContext;
+    use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+    use tempest_lsp::lifecycle::Encoding;
+    use tempest_project::DocumentKey;
+
+    fn from_button(project: &Project) -> Vec<crate::state::lsp::UsageTarget> {
+        let alias = project.work.read(|view, _| view.alias_project().unwrap());
+        alias
+            .usage_targets(
+                &UsageQuery {
+                    origin: DocumentKey::new(alias.root.join(BUTTON)).unwrap(),
+                    symbol: "Button".into(),
+                    byte: "export function But".len(),
+                    scope: Scope::Project,
+                },
+                &HashMap::new(),
+                Encoding::Utf16,
+                &AtomicBool::new(false),
+            )
+            .0
+    }
+
+    #[gpui::test]
+    fn usages_include_import_sites_reached_through_a_bundler_alias(cx: &mut TestAppContext) {
+        let work = ServerWorkbench::new(cx, true, &["typescript-language-server"]);
+        let root = &work.fixture.root;
+        copy_fixture(root);
+        fs::write(root.join("alias-references.json"), "[]").unwrap();
+        let id = work.open(BUTTON, cx);
+        wait(cx, |cx| {
+            work.owner.read_with(cx, |view, _| {
+                view.active_syntax_ready()
+                    && view.action_context().can_references
+                    && view.lsp_attached.contains_key(&id)
+            })
+        });
+        select(&work, "export function But", cx);
+        let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+        visual.update(|window, cx| {
+            work.owner.update(cx, |view, cx| {
+                view.set_power_save(true, cx);
+                view.find_usages(window, cx);
+            });
+        });
+        wait(cx, |cx| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(32));
+            work.owner.read_with(cx, |view, _| {
+                view.find_window.window.active().is_some_and(|tab| {
+                    matches!(&tab.run.status, Status::Done(_) | Status::Failed(_))
+                })
+            })
+        });
+        work.owner.read_with(cx, |view, _| {
+            let tab = view.find_window.window.active().unwrap();
+            match &tab.run.status {
+                Status::Done(summary) => assert_eq!(summary.matches, 1),
+                Status::Failed(message) => panic!("{message}"),
+                _ => unreachable!(),
+            }
+        });
+        assert!(
+            traffic(&work, "typescript-language-server")
+                .iter()
+                .any(|message| message["method"] == "textDocument/references")
+        );
+        cx.quit();
+    }
+
+    #[gpui::test]
+    fn a_text_hit_that_resolves_elsewhere_is_dropped(cx: &mut TestAppContext) {
+        let project = Project::new(cx, true, false);
+        let nested = project.work.root.join("src/nested");
+        fs::create_dir_all(nested.join("shadow/components")).unwrap();
+        fs::write(
+            nested.join("main.ts"),
+            "import { Button } from '@/components/Button';",
+        )
+        .unwrap();
+        fs::write(
+            nested.join("shadow/components/Button.ts"),
+            "export const Button = 2;",
+        )
+        .unwrap();
+        fs::write(
+            nested.join("vite.config.ts"),
+            "export default { resolve: { alias: { '@': './shadow' } } };",
+        )
+        .unwrap();
+        let rows = from_button(&project);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key.path(), project.work.root.join(MAIN));
+    }
+
+    #[gpui::test]
+    fn a_shadowing_local_declaration_does_not_collect_alias_usages(cx: &mut TestAppContext) {
+        let project = Project::new(cx, true, false);
+        let alias = project.work.read(|view, _| view.alias_project().unwrap());
+        let origin = DocumentKey::new(alias.root.join(BUTTON)).unwrap();
+        let source = "export const Button = 1;\nfunction f() { const Button = 2; return Button; }";
+        let overlay = HashMap::from([(origin.clone(), Buffer::new(source))]);
+        let query = UsageQuery {
+            origin,
+            symbol: "Button".into(),
+            byte: source.rfind("Button").unwrap() + 1,
+            scope: Scope::Project,
+        };
+        assert!(
+            alias
+                .usage_targets(&query, &overlay, Encoding::Utf16, &AtomicBool::new(false))
+                .0
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn alias_rows_are_not_duplicated_with_server_rows(cx: &mut TestAppContext) {
+        let project = Project::new(cx, true, false);
+        let rows = from_button(&project);
+        assert_eq!(rows.len(), 1);
+        let server = crate::state::lsp::UsageTarget {
+            key: DocumentKey::new(project.work.root.join(MAIN)).unwrap(),
+            range: tempest_lsp::sync::Range {
+                start: tempest_lsp::sync::Position {
+                    line: 0,
+                    character: 9,
+                },
+                end: tempest_lsp::sync::Position {
+                    line: 0,
+                    character: 15,
+                },
+            },
+            encoding: Encoding::Utf16,
+        };
+        let combined = classify(
+            [vec![server], rows].concat(),
+            "Button",
+            &HashMap::new(),
+            &project.work.root,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(combined[0].usages.len(), 1);
+        assert_eq!(
+            combined[0].usages[0].kind,
+            Some(tempest_syntax::UsageKind::Import)
+        );
+    }
+
+    #[gpui::test]
+    fn usages_rows_are_relative_under_a_symlinked_root(cx: &mut TestAppContext) {
+        let project = Project::new(cx, true, true);
+        let rows = from_button(&project);
+        let files = classify(
+            rows,
+            "Button",
+            &HashMap::new(),
+            &project.work.root,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(files.len(), 1);
+        assert_eq!(&*files[0].label, MAIN);
+        assert!(files[0].usages[0].preview.contains("@/components/Button"));
+    }
+
+    #[gpui::test]
+    fn project_errors_pass_the_overlay(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let mut project = Project::new(cx, true, false);
+        let root = &project.work.root;
+        let compiler = root.join("node_modules/typescript/bin");
+        fs::create_dir_all(&compiler).unwrap();
+        fs::write(compiler.join("tsc"), "").unwrap();
+        let node = root.join("node");
+        fs::write(&node, "#!/bin/sh\nprintf '%s' \"$6\" > seen-overlay\n").unwrap();
+        fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
+        let root = root.clone();
+        project.work.update(|view, _, cx| {
+            view.set_power_save(true, cx);
+            view.lsp_environment.path = root.clone().into_os_string();
+            view.settings.project_errors = true;
+            view.refresh_project_errors(cx);
+        });
+        project
+            .work
+            .until("Project Errors did not publish its alias report", |work| {
+                work.read(|view, _| view.code_quality.project.alias_notice.is_some())
+            });
+        let overlay: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("seen-overlay")).unwrap()).unwrap();
+        assert_eq!(overlay["@/*"][0], root.join("src/*").to_str().unwrap());
+        assert!(overlay.get("#lib/*").is_none());
+    }
+
+    #[gpui::test]
+    fn the_header_names_unsupported_aliases(cx: &mut TestAppContext) {
+        let mut project = Project::new(cx, true, true);
+        project.work.update(|view, _, _| {
+            let (_, notice) = crate::aliases::project_alias_overlay(
+                view.alias_project(),
+                Path::new("tsconfig.json"),
+            );
+            view.code_quality.project.alias_notice = notice;
+            let header = view.project_alias_header().unwrap();
+            assert_eq!(header.matches("could not be read statically").count(), 1);
+            assert!(header.contains("/^virtual:/"), "{header}");
+        });
+    }
+
+    #[gpui::test]
+    fn an_untrusted_folder_adds_no_alias_rows(cx: &mut TestAppContext) {
+        let project = Project::new(cx, false, false);
+        project.work.read(|view, _| {
+            assert!(view.alias_project().is_none());
+            let (paths, notice) = crate::aliases::project_alias_overlay(
+                view.alias_project(),
+                Path::new("tsconfig.json"),
+            );
+            assert!(paths.is_empty() && notice.is_none());
+        });
+    }
+}

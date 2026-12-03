@@ -109,6 +109,11 @@ impl Foundation {
                 FrameworksScene::SettingsManualAlias => self
                     .text_target()
                     .is_some_and(|input| input.composition().is_some()),
+                FrameworksScene::AliasFindUsages => self.find_window.window.active().is_some_and(|session| {
+                    matches!(&session.run.status, crate::state::find_results::Status::Done(summary) if summary.matches > 0)
+                }),
+                FrameworksScene::AliasProjectErrors => self.problems_window_showing()
+                    && self.code_quality.project.alias_notice.is_some(),
                 FrameworksScene::VueCompletion => self.json_completion_ready("HelloCard", false),
                 FrameworksScene::VueDiagnostics => {
                     self.problems_window_showing()
@@ -752,8 +757,71 @@ impl Foundation {
                 self.select_at(caret + "@/comp".len(), false, false, cx);
                 self.trigger_completion(cx);
             }
+            FrameworksScene::AliasFindUsages => {
+                if self.find_window.window.active().is_none() {
+                    self.arrange_alias_usages(window, cx);
+                }
+            }
+            FrameworksScene::AliasProjectErrors => {
+                if self.code_quality.project.alias_notice.is_none() {
+                    self.arrange_alias_project_errors(window, cx);
+                }
+            }
             _ => {}
         }
         self.hold_scene_caret(cx);
+    }
+}
+
+impl Foundation {
+    fn arrange_alias_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::state::find_usages::{Scope, UsageQuery};
+        use tempest_lsp::lifecycle::Encoding;
+
+        let Some(project) = self.alias_project() else {
+            return;
+        };
+        let Some(document) = self.documents.active() else {
+            return;
+        };
+        let Some(origin) = document.key().cloned() else {
+            return;
+        };
+        let symbol = "Button";
+        let Some(byte) = document
+            .buffer
+            .as_ref()
+            .and_then(|buffer| buffer.to_string().find(symbol))
+        else {
+            return;
+        };
+        self.select_at(byte, false, false, cx);
+        let query = UsageQuery {
+            origin,
+            symbol: symbol.into(),
+            byte,
+            scope: Scope::AllPlaces,
+        };
+        let (targets, _) = project.usage_targets(
+            &query,
+            &Default::default(),
+            Encoding::Utf16,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        self.arrange_usages_answer(query, &project.root, targets, window, cx);
+    }
+
+    fn arrange_alias_project_errors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::state::{dock::ToolWindowId, problems_window::Tab, project_problems::Status};
+
+        self.sync_project_errors(cx);
+        let (_, notice) = crate::aliases::project_alias_overlay(
+            self.alias_project(),
+            std::path::Path::new("tsconfig.json"),
+        );
+        self.code_quality.project.alias_notice = notice;
+        self.code_quality.project.problems.status = Status::Done;
+        self.problems_window.model.tab = Tab::Project;
+        self.show_tool_window(ToolWindowId::Problems, window, cx);
     }
 }

@@ -3,6 +3,7 @@
 const path = require("node:path");
 const [compiler, project] = process.argv.slice(1);
 const ts = require(path.join(compiler, "../../lib/typescript.js"));
+const overlay = process.argv[3] === undefined ? undefined : JSON.parse(process.argv[3]);
 
 const visited = new Set();
 const diagnostics = [];
@@ -18,6 +19,13 @@ function check(config) {
   const parsed = ts.getParsedCommandLineOfConfigFile(absolute, { noEmit: true }, configHost);
   if (!parsed) return;
   const { fileNames, options, projectReferences, errors } = parsed;
+  if (overlay) {
+    const paths = Object.assign(Object.create(null), options.paths);
+    for (const [key, targets] of Object.entries(overlay)) {
+      if (!Object.hasOwn(paths, key)) paths[key] = targets;
+    }
+    options.paths = paths;
+  }
   for (const reference of projectReferences ?? []) {
     check(ts.resolveProjectReferencePath(reference));
   }

@@ -85,6 +85,8 @@ while header := sys.stdin.buffer.readline():
         }
         if personality == "typescript-language-server":
             capabilities["executeCommandProvider"] = {"commands": ["typescript.tsserverRequest"]}
+        if Path("alias-references.json").is_file():
+            capabilities["referencesProvider"] = True
         send(id=request_id, result={"capabilities": capabilities,
                                     "serverInfo": {"name": personality}})
     elif method == "initialized" and personality == "svelteserver":
@@ -147,6 +149,8 @@ while header := sys.stdin.buffer.readline():
         send(id=request_id, result=dict(params, detail=f"Resolved by {personality}"))
     elif method == "textDocument/hover":
         send(id=request_id, result={"contents": {"kind": "markdown", "value": f"**{personality} hover**"}})
+    elif method == "textDocument/references" and Path("alias-references.json").is_file():
+        send(id=request_id, result=json.loads(Path("alias-references.json").read_text()))
     elif method == "textDocument/definition" and Path("no-framework-definitions").exists():
         send(id=request_id, result=None)
     elif method == "textDocument/definition":

@@ -54,6 +54,11 @@ The check covers the root config and its project references. TypeScript reads
 referenced source directly, so this check needs no build outputs and writes no
 JavaScript, declarations, or incremental metadata.
 
+The read-only TypeScript check can receive static bundler aliases as a JSON
+argument. It merges absolute project targets into the parsed compiler
+options where `paths` has no equivalent key. The resulting options stay in
+the compiler process. [Import alias resolution](alias-resolution.md)
+
 ## ESLint worker
 
 `EslintWorker` lints unsaved text using a trusted project's local ESLint package

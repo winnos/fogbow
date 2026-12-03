@@ -81,3 +81,6 @@ mod enumerate;
 mod manual;
 #[path = "resolve/table.rs"]
 mod table;
+
+#[path = "resolve/reverse.rs"]
+mod reverse;

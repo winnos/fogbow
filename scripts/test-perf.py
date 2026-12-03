@@ -3089,6 +3089,7 @@ class FrameworksTests(unittest.TestCase):
             'vue_structure_build_ms': None,
             'watchers_save_to_start_ms': None, 'watchers_console_stream_frame_p95': None,
             'alias_table_build_ms': None, 'alias_completion_enumerate_ms': None,
+            'alias_reverse_usages_ms': None,
         })
 
     def test_frameworks_requires_all_submitted_phases(self):
@@ -3100,6 +3101,7 @@ class FrameworksTests(unittest.TestCase):
             'structure_ms': 25,
             'watchers_save_ms': 27, 'watchers_frames': list(range(1, 301)),
             'alias_table_ms': 3, 'alias_enumerate_ms': 4,
+            'alias_reverse_ms': 5,
         }}
         values = perf.frameworks_readings(record)
         self.assertEqual(values, {
@@ -3108,6 +3110,7 @@ class FrameworksTests(unittest.TestCase):
             'vue_structure_build_ms': 25,
             'watchers_save_to_start_ms': 27, 'watchers_console_stream_frame_p95': 285,
             'alias_table_build_ms': 3, 'alias_completion_enumerate_ms': 4,
+            'alias_reverse_usages_ms': 5,
         })
         rows, missed = perf.compare({}, values)
         self.assertIn('sfc_vue_keystroke_template_p95 | informational | 195.000 ms | informational', rows)
@@ -3130,6 +3133,10 @@ class FrameworksTests(unittest.TestCase):
         record['frameworks']['watchers_save_ms'] = 27
         del record['frameworks']['alias_enumerate_ms']
         with self.assertRaisesRegex(RuntimeError, 'alias_completion_enumerate_ms'):
+            perf.frameworks_readings(record)
+        record['frameworks']['alias_enumerate_ms'] = 4
+        del record['frameworks']['alias_reverse_ms']
+        with self.assertRaisesRegex(RuntimeError, 'alias_reverse_usages_ms'):
             perf.frameworks_readings(record)
 
 
