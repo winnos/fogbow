@@ -744,3 +744,126 @@ fn completion_offers_a_webpack_exact_key(cx: &mut TestAppContext) {
         list.payload.iter().any(|row| row.label == "Utils") && !list.view.is_empty()
     });
 }
+
+#[gpui::test]
+fn clicking_a_renamed_alias_usage_selects_the_local_binding(cx: &mut TestAppContext) {
+    use crate::state::{find_results::UsageValidity, find_usages::PopupRow};
+    use gpui::{Modifiers, VisualTestContext};
+
+    let (work, call) = renamed_alias_workbench(cx);
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner
+            .update(cx, |view, cx| view.open_usages_popup(window, cx));
+    });
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.popup
+                .as_ref()
+                .and_then(|popup| popup.usages.as_ref())
+                .is_some_and(|usages| !usages.rows.is_empty())
+        })
+    });
+    let (row, validity) = work.owner.read_with(cx, |view, _| {
+        let popup = view.popup.as_ref().unwrap().usages.as_ref().unwrap();
+        assert_eq!(popup.model.query.symbol, "Button");
+        popup
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(row, location)| {
+                let PopupRow::Usage { file, occurrence } = *location else {
+                    return None;
+                };
+                let file = &popup.model.files[file];
+                let usage = &file.usages[occurrence];
+                (file.path.ends_with(MAIN) && usage.range == (call..call + 1))
+                    .then_some((row, usage.usage_validity))
+            })
+            .expect("expected a result for the aliased call")
+    });
+    assert_eq!(row, 1);
+    let at = visual.debug_bounds("usages-popup-row-1").unwrap().center();
+    visual.simulate_click(at, Modifiers::default());
+    assert!(validity == UsageValidity::Current, "the call row is stale");
+    assert_renamed_alias_jump(&work, call, cx);
+}
+
+#[gpui::test]
+fn the_find_window_navigates_a_renamed_alias_usage(cx: &mut TestAppContext) {
+    use crate::state::find_results::{Row, Status, UsageValidity};
+    use gpui::VisualTestContext;
+
+    let (work, call) = renamed_alias_workbench(cx);
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.set_power_save(true, cx);
+            view.find_usages(window, cx);
+        });
+    });
+    wait(cx, |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        work.owner.read_with(cx, |view, _| {
+            view.find_window
+                .window
+                .active()
+                .is_some_and(|tab| matches!(&tab.run.status, Status::Done(_) | Status::Failed(_)))
+        })
+    });
+    let (index, validity) = work.owner.read_with(cx, |view, _| {
+        let tab = view.find_window.window.active().unwrap();
+        if let Status::Failed(message) = &tab.run.status {
+            panic!("{message}");
+        }
+        (0..tab.tree.len())
+            .find_map(|index| {
+                let Row::Occurrence(file, usage) = tab.tree.row(index)? else {
+                    return None;
+                };
+                (file.path.ends_with(MAIN) && usage.range == (call..call + 1))
+                    .then_some((index, usage.usage_validity))
+            })
+            .expect("expected a Find result for the aliased call")
+    });
+    visual.update(|_, cx| {
+        work.owner
+            .update(cx, |view, cx| view.select_find_row(index, cx));
+    });
+    visual.simulate_keystrokes("enter");
+    assert!(validity == UsageValidity::Current, "the call row is stale");
+    assert_renamed_alias_jump(&work, call, cx);
+}
+
+fn renamed_alias_workbench(cx: &mut TestAppContext) -> (ServerWorkbench, usize) {
+    let work = ServerWorkbench::new(cx, true, &["typescript-language-server"]);
+    let root = &work.fixture.root;
+    copy_fixture(root);
+    fs::write(root.join("alias-references.json"), "[]").unwrap();
+    let source = "import { Button as B } from '@/components/Button';\nB();\n";
+    let call = source.find("\nB()").unwrap() + 1;
+    let importer = root.join(MAIN);
+    fs::write(&importer, source).unwrap();
+    let id = work.open(BUTTON, cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.active_syntax_ready()
+                && view.action_context().can_references
+                && view.lsp_attached.contains_key(&id)
+        })
+    });
+    select(&work, "export function But", cx);
+    (work, call)
+}
+
+fn assert_renamed_alias_jump(work: &ServerWorkbench, call: usize, cx: &mut TestAppContext) {
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.documents.active().is_some_and(|doc| {
+                doc.path.ends_with(MAIN) && doc.selections.selections[0].range() == (call..call + 1)
+            })
+        })
+    });
+    cx.quit();
+}

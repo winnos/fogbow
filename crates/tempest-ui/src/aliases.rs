@@ -18,7 +18,7 @@ use crate::{
         aliases::AliasCache,
         completion::List,
         documents::Document,
-        find_usages::UsageQuery,
+        find_usages::{AliasUsageSpellings, UsageQuery},
         lsp::{
             Additional, Command, DefinitionTarget, ItemAnswer, ItemPayload, ItemRanges, MainEdit,
         },
@@ -597,6 +597,17 @@ impl AliasProject {
         encoding: Encoding,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> (Vec<crate::state::lsp::UsageTarget>, bool) {
+        self.usage_targets_with_spellings(query, open, encoding, cancelled, None)
+    }
+
+    pub(crate) fn usage_targets_with_spellings(
+        &self,
+        query: &UsageQuery,
+        open: &std::collections::HashMap<DocumentKey, tempest_text::Buffer>,
+        encoding: Encoding,
+        cancelled: &std::sync::atomic::AtomicBool,
+        mut spellings: Option<&mut AliasUsageSpellings>,
+    ) -> (Vec<crate::state::lsp::UsageTarget>, bool) {
         use std::{
             collections::BTreeSet,
             sync::{Mutex, atomic::Ordering},
@@ -711,14 +722,24 @@ impl AliasProject {
                         )
                 }) {
                     targets.extend(ranges.into_iter().map(|range| {
-                        crate::state::lsp::UsageTarget {
+                        let target = crate::state::lsp::UsageTarget {
                             key: importer.clone(),
                             range: tempest_lsp::sync::Range {
                                 start: encoding.position(&buffer, range.start),
                                 end: encoding.position(&buffer, range.end),
                             },
                             encoding,
+                        };
+                        if let Some(spellings) = spellings.as_deref_mut()
+                            && let Ok(text) = buffer.slice(range)
+                            && !text.chunks().flat_map(str::bytes).eq(query.symbol.bytes())
+                        {
+                            spellings
+                                .entry(importer.path().to_owned())
+                                .or_default()
+                                .insert(target.range, Arc::from(text.to_string()));
                         }
+                        target
                     }));
                 }
             }

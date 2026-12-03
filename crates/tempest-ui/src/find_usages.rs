@@ -8,7 +8,10 @@ use crate::{
         completion::{identifier_grapheme, word_start},
         documents::{DocumentId, Documents},
         find_results::{FileNode, GroupKind, Source, Summary},
-        find_usages::{Scope, UsageFile, UsageQuery, classify, groups},
+        find_usages::{
+            AliasUsageSpellings, Scope, UsageFile, UsageQuery, classify, classify_with_spellings,
+            groups,
+        },
         lsp::{Answer, Command, Query},
     },
 };
@@ -264,14 +267,22 @@ impl Foundation {
                     answered,
                 })) => {
                     let mut alias_capped = false;
+                    let mut spellings = AliasUsageSpellings::new();
                     if let Some((project, query, encoding)) = alias_lookup {
-                        let (aliases, limited) =
-                            project.usage_targets(&query, &open, encoding, &cancelled);
+                        let (aliases, limited) = project.usage_targets_with_spellings(
+                            &query,
+                            &open,
+                            encoding,
+                            &cancelled,
+                            Some(&mut spellings),
+                        );
                         targets.extend(aliases);
                         alias_capped = limited;
                     }
                     Ok(ClassifiedUsages {
-                        files: classify(targets, &symbol, &open, &root, &cancelled),
+                        files: classify_with_spellings(
+                            targets, &symbol, &open, &root, &cancelled, &spellings,
+                        ),
                         capped: capped || alias_capped,
                         timing: Some((started, answered)),
                     })

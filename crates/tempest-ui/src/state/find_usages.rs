@@ -65,6 +65,20 @@ pub fn classify(
     root: &Path,
     cancelled: &AtomicBool,
 ) -> Vec<UsageFile> {
+    classify_with_spellings(targets, symbol, open, root, cancelled, &HashMap::new())
+}
+
+pub(crate) type AliasUsageSpellings =
+    HashMap<std::path::PathBuf, HashMap<tempest_lsp::sync::Range, Arc<str>>>;
+
+pub(crate) fn classify_with_spellings(
+    targets: Vec<UsageTarget>,
+    symbol: &str,
+    open: &HashMap<DocumentKey, Buffer>,
+    root: &Path,
+    cancelled: &AtomicBool,
+    spellings: &AliasUsageSpellings,
+) -> Vec<UsageFile> {
     let mut files = BTreeMap::new();
     for target in targets {
         files
@@ -86,6 +100,9 @@ pub fn classify(
             let buffer = open.get(&targets[0].key).map(Buffer::snapshot).or_else(|| {
                 let bytes = read_bounded(&path, MAX_FILE_BYTES).ok()?;
                 Some(Buffer::new(std::str::from_utf8(&bytes).ok()?))
+            });
+            let alias_rows = spellings.get(&path).and_then(|expected| {
+                Some((expected, buffer.as_ref()?.snapshot(), targets[0].encoding))
             });
             let usages = if let Some(buffer) = buffer {
                 classify_file(&path, &buffer, &targets, symbol)
@@ -121,6 +138,28 @@ pub fn classify(
                     })
                     .collect()
             };
+            let mut usages = usages;
+            if let Some((expected, buffer, encoding)) = alias_rows {
+                let (positions, spellings): (Vec<_>, Vec<_>) = expected
+                    .iter()
+                    .map(|(&range, spelling)| (range, spelling))
+                    .unzip();
+                let by_range = byte_ranges(&buffer, encoding, &positions)
+                    .into_iter()
+                    .zip(spellings)
+                    .collect::<HashMap<_, _>>();
+                for usage in &mut usages {
+                    if let Some(&spelling) = by_range.get(&usage.range) {
+                        usage.usage_validity =
+                            if usage_matches(&buffer, usage.range.clone(), spelling) {
+                                UsageValidity::Current
+                            } else {
+                                UsageValidity::Stale
+                            };
+                        usage.matched = spelling.clone();
+                    }
+                }
+            }
             UsageFile {
                 path: Arc::from(path),
                 label,
@@ -478,4 +517,12 @@ pub(crate) fn popup_rows(session: &PopupSession) -> Vec<PopupRow> {
         rows.push(PopupRow::More(remaining));
     }
     rows
+}
+
+pub(crate) fn usage_expected_spelling(usage: &Occurrence, query: Arc<str>) -> Arc<str> {
+    if usage.usage_validity == UsageValidity::Current && usage.matched.len() == usage.range.len() {
+        usage.matched.clone()
+    } else {
+        query
+    }
 }
