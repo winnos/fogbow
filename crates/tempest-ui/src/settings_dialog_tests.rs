@@ -2,14 +2,47 @@ use crate::{
     actions,
     refactor_test_support::{Workbench, with_server},
     state::{dialog::Choice, settings, settings_dialog::Page},
+    theme_adapter::{ThemeAdapter, length},
 };
-use gpui::TestAppContext;
+use gpui::{TestAppContext, size};
 
 fn open(work: &mut Workbench) {
     work.visual
         .dispatch_action(actions::TypeScriptServerSettings);
     work.settle();
     assert!(work.bounds("settings-dialog").is_some());
+}
+
+#[gpui::test]
+fn code_style_fits_at_desktop_size_and_the_dialog_resizes_with_the_window(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = style_workbench(root.path(), false, cx);
+    let file = work.write("file.ts", "export {};\n");
+    work.open(&file);
+    work.visual
+        .simulate_resize(size(length(1440.), length(900.)));
+    open_code_style(&mut work);
+
+    let dialog = work.bounds("settings-dialog").unwrap();
+    assert!((f32::from(dialog.size.width) - 1036.8).abs() < 1.);
+    let pane = work.bounds("settings-page-content").unwrap();
+    let content = work.bounds("settings-code-style-page").unwrap();
+    assert_eq!(content.top(), pane.top());
+    assert!(
+        content.bottom() <= pane.bottom(),
+        "{content:?} exceeds {pane:?}"
+    );
+
+    work.visual
+        .simulate_resize(size(length(640.), length(400.)));
+    work.settle();
+    let dialog = work.bounds("settings-dialog").unwrap();
+    let viewport = work.visual.update(|window, _| window.viewport_size());
+    assert!(dialog.left() >= length(16.) && dialog.right() <= viewport.width - length(16.));
+    assert!(dialog.top() >= length(16.) && dialog.bottom() <= viewport.height - length(16.));
+    let pane = work.bounds("settings-page-content").unwrap();
+    let content = work.bounds("settings-code-style-page").unwrap();
+    assert!(content.bottom() > pane.bottom());
 }
 
 #[gpui::test]
@@ -594,10 +627,12 @@ fn trailing_commas_are_marked_as_not_applied_by_typescript(cx: &mut TestAppConte
     assert_eq!(row.value, "All");
     assert_eq!(row.source, "Tempest settings");
     assert_eq!(row.note, Some("Not applied by the TypeScript formatter"));
-    assert!(
-        work.bounds("Not applied by the TypeScript formatter")
-            .is_some()
-    );
+    let label = work.bounds("Trailing commas").unwrap();
+    let note = work
+        .bounds("Not applied by the TypeScript formatter")
+        .unwrap();
+    let indent = work.read(|_, cx| cx.global::<ThemeAdapter>().scales.metric.tree_indent);
+    assert_eq!(note.left(), label.left() + length(indent));
 }
 
 #[gpui::test]
@@ -723,11 +758,219 @@ fn version_control_precedes_the_postfix_templates_group(cx: &mut TestAppContext)
     assert!(typescript.bottom() <= version_control.top());
     let completion = work.bounds("settings-completion-group").unwrap();
     assert!(version_control.bottom() <= completion.top());
-    work.click("settings-version-control-group");
-    assert!(work.bounds("settings-version-control").is_none());
-    assert!(work.bounds("settings-typescript-server").is_some());
-    work.click("settings-version-control-group");
-    assert!(work.bounds("settings-version-control").is_some());
+}
+
+#[gpui::test]
+fn settings_sidebar_ends_with_debugger_todo_and_code_vision(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+    let editor = work.bounds("settings-code-style").unwrap();
+    let typescript = work.bounds("settings-typescript-server").unwrap();
+    let web = work.bounds("settings-web-languages").unwrap();
+    let version_control = work.bounds("settings-version-control").unwrap();
+    let debugger = work.bounds("settings-debugger").unwrap();
+    let todo = work.bounds("settings-todo").unwrap();
+    let code_vision = work.bounds("settings-code-vision").unwrap();
+    assert!(editor.bottom() <= typescript.top());
+    assert_eq!(typescript.bottom(), web.top());
+    assert!(web.bottom() <= version_control.top());
+    let postfix = work.bounds("settings-postfix-templates").unwrap();
+    assert!(version_control.bottom() <= postfix.top());
+    assert_eq!(postfix.bottom(), debugger.top());
+    assert_eq!(debugger.bottom(), todo.top());
+    assert_eq!(todo.bottom(), code_vision.top());
+    work.click("settings-todo");
+    assert!(work.bounds("settings-todo-page").is_some());
+}
+
+fn open_todo_settings(work: &mut Workbench) {
+    open(work);
+    work.click("settings-todo");
+}
+
+#[gpui::test]
+fn todo_patterns_add_toggle_and_remove_rescan_the_open_window(cx: &mut TestAppContext) {
+    use crate::state::dock::ToolWindowId;
+    use std::{fs, time::Duration};
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("notes.ts"),
+        "// TODO base\n// NOTE upper\n// note lower\n",
+    )
+    .unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = configure_memory(&mut work, directory.path());
+    work.update(|view, window, cx| view.show_tool_window(ToolWindowId::Todo, window, cx));
+
+    fn assert_comments(work: &mut Workbench, expected: &[&str]) {
+        work.until("TODO pattern rescan did not settle", |work| {
+            work.read(|view, _| view.todo_window.settled())
+        });
+        work.read(|view, _| {
+            let comments = view
+                .todo_window
+                .snapshot
+                .values()
+                .flatten()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(comments, expected);
+        });
+        assert!(work.bounds("todo-list").is_some());
+    }
+
+    assert_comments(&mut work, &["TODO base"]);
+    open_todo_settings(&mut work);
+    work.click("settings-todo-field");
+    work.visual.simulate_input(r"\bNOTE\b");
+    work.settle();
+    work.click("settings-todo-add");
+    assert!(work.bounds("settings-todo-case-0").is_some());
+    let on_disk = || {
+        crate::foundation::read_settings(directory.path())
+            .unwrap()
+            .todo_patterns
+    };
+    assert_eq!(
+        on_disk(),
+        [settings::TodoPattern {
+            pattern: r"\bNOTE\b".into(),
+            case_sensitive: false
+        }]
+    );
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(300));
+    assert_comments(&mut work, &["TODO base", "NOTE upper", "note lower"]);
+
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    work.click("settings-todo-case-0");
+    assert!(on_disk()[0].case_sensitive);
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(300));
+    work.settle();
+    work.read(|view, _| {
+        assert!(view.todo_window.pending.rescan);
+        assert!(view.todo_window.task.is_none());
+        assert_eq!(view.todo_window.snapshot.values().flatten().count(), 3);
+    });
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    assert_comments(&mut work, &["TODO base", "NOTE upper"]);
+
+    work.click("settings-todo-remove-0");
+    assert!(on_disk().is_empty());
+    assert!(work.bounds("settings-todo-case-0").is_none());
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .contains("// TypeScript heap limit")
+    );
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(300));
+    assert_comments(&mut work, &["TODO base"]);
+}
+
+#[gpui::test]
+fn invalid_todo_pattern_shows_an_error_and_writes_nothing(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = configure_memory(&mut work, directory.path());
+    open_todo_settings(&mut work);
+    work.visual.simulate_input("[");
+    work.keys("enter");
+    assert!(work.bounds("settings-todo-error").is_some());
+    work.read(|view, _| {
+        let dialog = view.settings_dialog.as_ref().unwrap();
+        assert!(
+            dialog
+                .todo_error
+                .as_ref()
+                .unwrap()
+                .contains("unclosed character class")
+        );
+        assert_eq!(dialog.todo_input.text(), "[");
+        assert!(view.settings.todo_patterns.is_empty());
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), SOURCE);
+}
+
+#[gpui::test]
+fn marked_text_renders_in_the_todo_pattern_field(cx: &mut TestAppContext) {
+    use crate::theme_adapter::color;
+    use gpui::EntityInputHandler;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open_todo_settings(&mut work);
+    work.mark("tiếng");
+    let field = work.bounds("settings-todo-field").unwrap();
+    work.read(|view, _| {
+        let input = view.text_target().unwrap();
+        assert_eq!(input.text(), "tiếng");
+        assert_eq!(input.buffer.serialize(), "");
+        assert!(field.contains(&view.input.line_bounds.unwrap().center()));
+    });
+    work.update(|view, window, cx| {
+        assert_eq!(view.marked_text_range(window, cx), Some(0..5));
+    });
+    work.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let theme = cx.global::<ThemeAdapter>();
+        let scale = window.scale_factor();
+        let ink = color(theme.theme.color.text_primary);
+        let hairline = length(theme.scales.border.hairline);
+        let hairline = gpui::Bounds::new(field.origin, size(hairline, hairline))
+            .scale(scale)
+            .size
+            .height;
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.background == ink.into()
+                && quad.bounds.size.height == hairline
+                && quad.bounds.size.width > hairline
+                && field.scale(scale).contains(&quad.bounds.center())
+        }));
+    });
+}
+
+fn todo_pattern_composition_key(cx: &mut TestAppContext, key: &str, expected: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let path = configure_memory(&mut work, directory.path());
+    open_todo_settings(&mut work);
+    work.mark("tiếng");
+    work.click("settings-todo-add");
+    assert!(work.read(|view, _| view.input_composition().is_some()));
+    work.keys(key);
+    work.read(|view, _| {
+        assert_eq!(view.settings_dialog.as_ref().unwrap().page, Page::Todo);
+        let input = view.text_target().unwrap();
+        assert!(input.composition().is_none());
+        assert_eq!(input.buffer.serialize(), expected);
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), SOURCE);
+}
+
+#[gpui::test]
+fn todo_pattern_enter_commits_composition_without_adding(cx: &mut TestAppContext) {
+    todo_pattern_composition_key(cx, "enter", "tiếng");
+}
+
+#[gpui::test]
+fn todo_pattern_escape_clears_composition_without_closing(cx: &mut TestAppContext) {
+    todo_pattern_composition_key(cx, "escape", "");
+}
+
+#[gpui::test]
+fn todo_pattern_tab_consumes_composition_and_keeps_the_field(cx: &mut TestAppContext) {
+    todo_pattern_composition_key(cx, "tab", "tiếng");
 }
 
 #[gpui::test]
@@ -810,11 +1053,10 @@ fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
     let code_style = work.bounds("settings-code-style").unwrap();
     assert_eq!(editor.bottom(), code_style.top());
     assert_eq!(code_style.bottom(), group.top());
-    let version_control = work.bounds("settings-version-control-group").unwrap();
+    let version_control = work.bounds("settings-version-control").unwrap();
     assert_eq!(web.bottom(), version_control.top());
-    let version_control_page = work.bounds("settings-version-control").unwrap();
     let completion = work.bounds("settings-completion-group").unwrap();
-    assert_eq!(version_control_page.bottom(), completion.top());
+    assert_eq!(version_control.bottom(), completion.top());
     let postfix = work.bounds("settings-postfix-templates").unwrap();
     assert_eq!(completion.bottom(), postfix.top());
     work.click("settings-languages-group");
@@ -832,4 +1074,72 @@ fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
         );
         assert!(view.text_target().is_none());
     });
+}
+
+mod formatter_note_typography {
+    use super::*;
+
+    #[gpui::test]
+    fn the_formatter_note_uses_the_extra_small_ui_type(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let mut work = style_workbench(root.path(), true, cx);
+        work.update(|view, _, cx| {
+            let loaded = settings::load(
+                &view.settings,
+                Some(r#"{"codeStyle.trailingCommas":"all"}"#),
+            );
+            view.apply_settings(loaded, cx);
+        });
+        let file = work.write("file.ts", "export {};\n");
+        work.open(&file);
+        open_code_style(&mut work);
+        let label = work.bounds("Trailing commas").unwrap();
+        let note = work
+            .bounds("Not applied by the TypeScript formatter")
+            .unwrap();
+        let (xs, sm) = work.read(|_, cx| {
+            let typography = &cx.global::<ThemeAdapter>().scales.typography;
+            (typography.ui_xs.line, typography.ui_sm.line)
+        });
+        assert!(xs < sm);
+        assert_eq!(note.size.height, length(xs));
+        assert!(note.size.height < label.size.height);
+    }
+}
+
+#[gpui::test]
+fn settings_same_name_single_page_groups_are_selectable_leaves(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    open(&mut work);
+
+    for (group, row, page) in [
+        (
+            "settings-version-control-group",
+            "settings-version-control",
+            Page::VersionControl,
+        ),
+        (
+            "settings-debugger-group",
+            "settings-debugger",
+            Page::Debugger,
+        ),
+        ("settings-todo-group", "settings-todo", Page::Todo),
+        (
+            "settings-code-vision-group",
+            "settings-code-vision",
+            Page::CodeVision,
+        ),
+    ] {
+        assert!(work.bounds(group).is_none(), "{group} duplicated its page");
+        work.click(row);
+        work.read(|view, _| assert_eq!(view.settings_dialog.as_ref().unwrap().page, page));
+    }
+
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-typescript-server").is_none());
+    assert!(work.bounds("settings-web-languages").is_none());
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-typescript-server").is_some());
+    assert!(work.bounds("settings-web-languages").is_some());
 }

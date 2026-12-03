@@ -705,6 +705,13 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
         fixture = self.root / 'fixtures/ts-sample'
         fixture.mkdir(parents=True)
         (fixture / 'a.ts').touch()
+        nav_workbench = fixture / 'src/nav-workbench'
+        nav_workbench.mkdir(parents=True)
+        (nav_workbench / 'bookmarks.ts').touch()
+        for name in ('web-sample', 'tailwind-v4'):
+            web = self.root / 'fixtures' / name
+            (web / 'node_modules').mkdir(parents=True)
+            (web / 'index.html').touch()
         eslint = self.root / 'fixtures/eslint-flat'
         eslint.mkdir()
         (eslint / 'flat.js').touch()
@@ -714,6 +721,9 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
             'shell': 1440, 'header-narrow': 640, 'header-overflow-menu': 640,
             'welcome': 1440, 'welcome-search': 1440, 'welcome-empty': 1440,
             'quality-worker-live': 1440, 'quality-prettier-live': 1440,
+            'web-css-highlight': 1440, 'web-stylelint-live': 1440,
+            'web-tailwind-completion': 1440, 'settings-debugger': 1440,
+            'bookmarks-gutter': 1440,
         }
         scene = None
         appearance = None
@@ -756,6 +766,14 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                     self.assertEqual((project / 'prettier.ts').read_text(), 'let a=1;\n')
                     self.assertTrue((project / 'node_modules/.bin/node').stat().st_mode & 0o111)
                     self.assertTrue((project / 'node_modules/.bin/prettier').stat().st_mode & 0o111)
+                elif scene.startswith('web-'):
+                    self.assertEqual(project.name, 'tailwind-v4' if scene.startswith('web-tailwind-')
+                                     else 'web-sample')
+                    self.assertTrue((project / 'index.html').is_file())
+                    self.assertEqual((project / 'node_modules').is_dir(), scene.endswith('-live'))
+                elif scene == 'bookmarks-gutter':
+                    self.assertEqual(project.name, 'ts-sample')
+                    self.assertTrue((project / 'src/nav-workbench/bookmarks.ts').is_file())
                 elif project is not None:
                     self.assertEqual(project.name, 'ts-sample')
                     self.assertTrue((project / 'a.ts').is_file())
@@ -769,7 +787,9 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
                 self.patch.object(shots.subprocess, 'run', side_effect=capture), \
                 self.patch.object(shots.shutil, 'copytree', wraps=shots.shutil.copytree) as copytree:
             shots.main()
-        self.assertEqual(copytree.call_count, 8)
+        fixture_copies = [call for call in copytree.call_args_list
+                          if Path(call.args[0]).parent == self.root / 'fixtures']
+        self.assertEqual(len(fixture_copies), 18)
         for scene, width in expected_widths.items():
             for appearance in ['dark', 'light']:
                 path = self.root / f'target/shots/selected/{scene}-{appearance}.capture.json'
@@ -1898,6 +1918,169 @@ class ProblemsTreeTests(unittest.TestCase):
             'problems_tree_scroll_frame_p95 | informational | 285.000 ms | informational',
             'problems_tree_update_ms | informational | 42.000 ms | informational',
         ])
+
+
+class TodoTreeTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'todo_tree': {'complete': True, 'hit_count': 20_000, 'scroll_frames': 300,
+                              'first_scan_ms': 42, 'open_to_frame_ms': 65,
+                              'scroll_frame_p95': 4.125, 'rss_delta_mb': 12.5}}
+
+    def test_requires_the_complete_workload_and_finite_readings(self):
+        with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+            perf.todo_tree_readings({})
+        for field, value, message in [
+                ('complete', False, 'completed workload record'),
+                ('hit_count', 19_999, 'exactly 20000 hits'),
+                ('hit_count', 20_000.0, 'exactly 20000 hits'),
+                ('scroll_frames', 299, 'at least 300 submitted pages'),
+                ('first_scan_ms', -1, 'invalid first_scan_ms'),
+                ('open_to_frame_ms', None, 'invalid open_to_frame_ms'),
+                ('open_to_frame_ms', 41, 'before the scan finished'),
+                ('scroll_frame_p95', True, 'invalid scroll_frame_p95'),
+                ('scroll_frame_p95', float('nan'), 'invalid scroll_frame_p95'),
+                ('rss_delta_mb', float('inf'), 'invalid rss_delta_mb')]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['todo_tree'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.todo_tree_readings(record)
+        record = self.record()
+        record['todo_tree']['rss_delta_mb'] = -1
+        self.assertEqual(perf.todo_tree_readings(record)['todo_tree_rss_delta_mb'], -1)
+
+    def test_reports_non_gating_rows(self):
+        limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        values = perf.todo_tree_readings(self.record())
+        self.assertTrue(limits.keys().isdisjoint(values))
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed)
+        self.assertEqual([row for row in rows if row.startswith('todo_tree_')], [
+            'todo_tree_first_scan_ms | informational | 42.000 ms | informational',
+            'todo_tree_open_to_frame_ms | informational | 65.000 ms | informational',
+            'todo_tree_scroll_frame_p95 | informational | 4.125 ms | informational',
+            'todo_tree_rss_delta_mb | informational | 12.500 MB | informational',
+            'todo_tree_hit_count | informational | 20000 hits | informational',
+        ])
+        rows, _ = perf.compare({}, perf.todo_tree_readings(None))
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all(row.endswith('NOT MEASURED') for row in rows))
+
+    def test_todo_and_coverage_opt_in_without_a_typescript_fixture(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
+            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+
+            def record(scenario, project, *_args, **_options):
+                if scenario == 'perf-coverage':
+                    self.assertEqual(project.name, 'test-debug')
+                    self.assertTrue((project / 'README.md').is_file())
+                    return TestDebugWorkloadTests.coverage_record()
+                self.assertEqual(scenario, 'perf-todo-tree')
+                self.assertIsNone(project)
+                return self.record()
+
+            argv = ['perf.sh', 'coverage-todo', 'perf-coverage', 'perf-todo-tree']
+            with patch.object(sys, 'argv', argv), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display), \
+                 patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
+                 patch.object(perf, 'run', side_effect=record) as launch:
+                options = perf.arguments()
+                table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
+            self.assertEqual([call.args[0] for call in launch.call_args_list], argv[2:])
+            self.assertFalse(missed)
+            coverage = table.index('coverage_apply_p95 | informational | 18.000 ms')
+            todo = table.index('todo_tree_hit_count | informational | 20000 hits')
+            self.assertLess(coverage, todo)
+            self.assertNotIn('perf-todo-tree', perf.SCENARIOS)
+
+
+class CodeVisionTests(unittest.TestCase):
+    @staticmethod
+    def record():
+        return {'code_vision': {'complete': True, 'lens_rows': 800, 'requests_per_screen': 9,
+                                'scroll_frames': 300, 'scroll_frames_off': 300,
+                                'scroll_frame_p95': 4.5, 'scroll_frame_p95_off': 3}}
+
+    def test_requires_both_complete_scroll_phases_and_scheduler_reading(self):
+        with self.assertRaisesRegex(RuntimeError, 'completed workload record'):
+            perf.code_vision_readings({})
+        for field, value in [('complete', False), ('lens_rows', 799), ('requests_per_screen', 0),
+                             ('requests_per_screen', 801), ('scroll_frames', 299),
+                             ('scroll_frames_off', 299), ('scroll_frame_p95', float('nan')),
+                             ('scroll_frame_p95_off', True)]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['code_vision'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'perf-code-vision'):
+                    perf.code_vision_readings(record)
+
+    def test_opt_in_run_reports_all_four_rows_without_a_typescript_fixture(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
+            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            with patch.object(sys, 'argv', ['perf.sh', 'vision', 'perf-code-vision']), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display), \
+                 patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
+                 patch.object(perf, 'run', return_value=self.record()) as launch:
+                options = perf.arguments()
+                table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[:2], ('perf-code-vision', None))
+            self.assertFalse(missed)
+            self.assertNotIn('perf-code-vision', perf.SCENARIOS)
+            for row in [
+                    'code_vision_scroll_frame_p95 | informational | 4.500 ms',
+                    'code_vision_scroll_frame_p95_off | informational | 3.000 ms',
+                    'code_vision_requests_per_screen | informational | 9 requests/screen',
+                    'code_vision_lens_rows | informational | 800 rows']:
+                self.assertIn(row, table)
+        rows, _ = perf.compare({}, perf.code_vision_readings(None))
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(row.endswith('NOT MEASURED') for row in rows))
+
+
+class NavigationDropdownTests(unittest.TestCase):
+    def test_opt_in_run_reports_the_large_folder_open_time(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
+            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            record = {'navigation_dropdown': {'open_to_frame_ms': 4.25}}
+            with patch.object(sys, 'argv', ['perf.sh', 'navigation', 'perf-navigation-dropdown']), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display), \
+                 patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
+                 patch.object(perf, 'run', return_value=record) as launch:
+                options = perf.arguments()
+                table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[:2], ('perf-navigation-dropdown', None))
+            self.assertFalse(missed)
+            self.assertNotIn('perf-navigation-dropdown', perf.SCENARIOS)
+            self.assertIn('navigation_dropdown_open_to_frame_ms | informational | 4.250 ms', table)
+
+    def test_rejects_missing_and_invalid_frame_readings(self):
+        for reading in [None, -1, True, float('nan')]:
+            with self.subTest(reading=reading), self.assertRaisesRegex(RuntimeError, 'perf-navigation-dropdown'):
+                perf.navigation_dropdown_readings({'navigation_dropdown': {'open_to_frame_ms': reading}})
 
 
 class JsonValidateTests(unittest.TestCase):
@@ -3073,6 +3256,75 @@ class WebTests(unittest.TestCase):
         frames[-1].update(ms=float('nan'), edits=1)
         with self.assertRaisesRegex(RuntimeError, 'valid drag timings'):
             perf.web_readings(record)
+
+
+class TestDebugWorkloadTests(unittest.TestCase):
+    @staticmethod
+    def inline_record():
+        return {'inline_values': {
+            'complete': True, 'variable_count': 200,
+            'step_ms': list(reversed(range(100))), 'scroll_ms': list(range(300)),
+        }}
+
+    @staticmethod
+    def coverage_record():
+        return {'coverage': {
+            'complete': True, 'file_count': 20_000, 'folder_count': 1_000,
+            'apply_ms': list(range(20)), 'tree_scroll_ms': list(range(300)),
+            'gutter_scroll_ms': list(reversed(range(300))),
+        }}
+
+    def test_inline_values_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'inline-values', 'perf-inline-values']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-inline-values'])
+        self.assertNotIn('perf-inline-values', perf.SCENARIOS)
+
+    def test_inline_values_readings_take_the_p95(self):
+        self.assertEqual(perf.inline_values_readings(self.inline_record()), {
+            'inline_values_step_p95': 94, 'inline_values_scroll_frame_p95': 284,
+        })
+
+    def test_inline_values_rejects_an_incomplete_record(self):
+        for field, value in [('complete', False), ('variable_count', 199),
+                             ('step_ms', [1] * 99), ('scroll_ms', [1] * 299)]:
+            with self.subTest(field=field):
+                record = self.inline_record()
+                record['inline_values'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.inline_values_readings(record)
+
+    def test_coverage_is_an_explicit_scenario(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, 'argv', ['perf.py', 'coverage', 'perf-coverage']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-coverage'])
+        self.assertNotIn('perf-coverage', perf.SCENARIOS)
+
+    def test_coverage_readings_take_the_p95(self):
+        values = perf.coverage_readings(self.coverage_record())
+        self.assertEqual(values, {
+            'coverage_apply_p95': 18, 'coverage_tree_scroll_frame_p95': 284,
+            'coverage_gutter_scroll_frame_p95': 284,
+        })
+        rows, missed = perf.compare({}, values | {'inline_values_scroll_frame_p95': 11})
+        self.assertFalse(missed)
+        self.assertIn('coverage_apply_p95 | informational | 18.000 ms | informational; above report threshold 16 ms', rows)
+        self.assertIn('inline_values_scroll_frame_p95 | informational | 11.000 ms | informational; above report threshold 10 ms', rows)
+
+    def test_coverage_rejects_too_few_files_or_samples(self):
+        for field, value in [('file_count', 19_999), ('folder_count', 999),
+                             ('apply_ms', [1] * 19), ('tree_scroll_ms', [1] * 299),
+                             ('gutter_scroll_ms', [1] * 299), ('complete', 1),
+                             ('apply_ms', [1] * 19 + [float('nan')])]:
+            with self.subTest(field=field):
+                record = self.coverage_record()
+                record['coverage'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.coverage_readings(record)
 
 
 class FrameworksTests(unittest.TestCase):

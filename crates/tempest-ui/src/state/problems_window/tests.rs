@@ -32,6 +32,7 @@ static EMPTY_PROJECT: std::sync::OnceLock<ProjectProblems> = std::sync::OnceLock
 fn inputs<'a>(documents: &'a [DocumentInput<'a>]) -> Inputs<'a> {
     Inputs {
         canonical_root: Some(Path::new("/project")),
+        scratches_root: None,
         active: Some(1),
         documents,
         project: EMPTY_PROJECT.get_or_init(ProjectProblems::default),
@@ -275,6 +276,19 @@ fn live_diagnostics_hide_tsc_rows_for_an_open_file() {
 }
 
 #[test]
+fn scratch_diagnostics_use_the_scratch_label() {
+    let live = [diagnostic(1, Severity::Warning)];
+    let docs = [document(1, "/support/scratches/scratch.ts", &live)];
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        scratches_root: Some(Path::new("/support/scratches")),
+        ..inputs(&docs)
+    });
+    assert_eq!(labels(&model), ["Scratches/scratch.ts"]);
+    assert_eq!(positions(&model), [(1, 1)]);
+}
+
+#[test]
 fn explicit_compile_deduplicates_only_matching_codes_and_utf16_positions() {
     let path = Path::new("/project/a.ts");
     let mut project = ProjectProblems {
@@ -448,6 +462,7 @@ fn an_empty_project_has_no_rows_and_zero_counts_on_both_tabs() {
             };
             assert!(model.rebuild(&Inputs {
                 canonical_root: root,
+                scratches_root: None,
                 active: None,
                 documents: &[],
                 project: &project,

@@ -38,6 +38,8 @@ tempest-json = { path = "../tempest-json" }
 globset = "=0.4.21"
 tempest-resolve = { path = "../tempest-resolve" }
 tempest-emmet = { path = "../tempest-emmet" }
+tempest-bookmarks = { path = "../tempest-bookmarks" }
+tempest-todo = { path = "../tempest-todo" }
 tempest-frameworks = { path = "../tempest-frameworks" }
 tempest-watchers = { path = "../tempest-watchers" }
 tempest-npm = { path = "../tempest-npm" }

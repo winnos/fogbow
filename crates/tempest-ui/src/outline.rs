@@ -47,6 +47,7 @@ struct Entry {
     attempted: Option<u64>,
     quiet: Option<Task<()>>,
     request: Option<Task<()>>,
+    code_vision_request: bool,
     shifts: Vec<Shift>,
     disk_mtime: Option<SystemTime>,
     saved_version: Option<u64>,
@@ -89,8 +90,31 @@ impl Host {
 }
 
 impl Foundation {
+    fn outline_ui_wanted(&self) -> bool {
+        self.dock.showing(ToolWindowId::Structure)
+            || self.breadcrumbs_visible()
+            || self.navigation_bar_needs_outline()
+    }
+
     pub(crate) fn outline_wanted(&self) -> bool {
-        self.dock.showing(ToolWindowId::Structure) || self.breadcrumbs_visible()
+        self.outline_ui_wanted()
+            || self
+                .documents
+                .active()
+                .is_some_and(|doc| self.code_vision_needs_outline(doc))
+    }
+
+    pub(crate) fn cancel_code_vision_outline_requests(&mut self) {
+        let ui_document = self.documents.active.filter(|_| self.outline_ui_wanted());
+        for entry in self.outline.entries.values_mut() {
+            if entry.code_vision_request
+                && Some(entry.document) != ui_document
+                && entry.request.take().is_some()
+            {
+                entry.attempted = None;
+                entry.shifts.clear();
+            }
+        }
     }
 
     fn outline_generation(&self) -> Option<Generation> {
@@ -121,19 +145,44 @@ impl Foundation {
         let active = self.documents.active;
         let (previous_document, was_wanted) =
             std::mem::replace(&mut self.outline.last_sync, (active, wanted));
-        if !wanted {
-            return;
-        }
-        if self.sync_web_outline(cx) {
-            return;
-        }
+        let web = wanted && self.sync_web_outline(cx);
         let Some(generation) = generation else {
             return;
         };
+        if wanted
+            && !web
+            && let Some(document) = active
+        {
+            self.sync_document_outline(
+                document,
+                generation,
+                active != previous_document || !was_wanted,
+                cx,
+            );
+        }
+        for document in self.code_vision_visible_documents() {
+            if Some(document) != active
+                && self
+                    .documents
+                    .get(document)
+                    .is_some_and(|doc| self.code_vision_needs_outline(doc))
+            {
+                self.sync_document_outline(document, generation, false, cx);
+            }
+        }
+    }
+
+    fn sync_document_outline(
+        &mut self,
+        document: DocumentId,
+        generation: Generation,
+        retry: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.lsp_session.as_ref() else {
             return;
         };
-        let Some(doc) = self.documents.active() else {
+        let Some(doc) = self.documents.get(document) else {
             return;
         };
         if self.outline.measurement_owns(doc.id) {
@@ -141,7 +190,7 @@ impl Foundation {
         }
         let document = doc.id;
         let version = doc.version;
-        if (active != previous_document || !was_wanted)
+        if retry
             && let Some(entry) = doc.key().and_then(|key| self.outline.entries.get_mut(key))
             && entry.request.is_none()
             && entry.attempted == Some(version)
@@ -171,6 +220,7 @@ impl Foundation {
         }
 
         let outline_on_edit = self.analysis_allows(Passive::OutlineOnEdit, doc);
+        let outline_ui = self.documents.active == Some(document) && self.outline_ui_wanted();
         let has_outline = self.outline.cache.get(document).is_some();
         let disk_mtime = doc.file.as_ref().map(FileState::known_mtime);
         let entry = self
@@ -183,10 +233,14 @@ impl Foundation {
                 attempted: None,
                 quiet: None,
                 request: None,
+                code_vision_request: false,
                 shifts: Vec::new(),
                 disk_mtime,
                 saved_version: (!doc.dirty).then_some(version),
             });
+        if outline_ui {
+            entry.code_vision_request = false;
+        }
         // Undo can make the buffer clean without saving a new outline version.
         if disk_mtime.is_some() && entry.disk_mtime != disk_mtime {
             entry.disk_mtime = disk_mtime;
@@ -229,6 +283,7 @@ impl Foundation {
             reply,
         });
         entry.attempted = Some(version);
+        entry.code_vision_request = !outline_ui;
         let key = key.clone();
         entry.request = Some(cx.spawn(async move |this, cx| {
             let data = match incoming.await {

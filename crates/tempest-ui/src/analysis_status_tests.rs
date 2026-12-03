@@ -4,9 +4,25 @@ use crate::{
     state::{actions::ActionId, analysis::Level, theme::Appearance, tooltip::Content},
     theme_adapter::{ThemeAdapter, color},
 };
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
-use std::{fs, time::Duration};
+use gpui::{Entity, Hsla, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use std::{cell::RefCell, fs, time::Duration};
 use tempfile::TempDir;
+
+type MenuInk = Vec<(usize, bool, Hsla)>;
+
+thread_local! {
+    static MENU_INK: RefCell<Option<MenuInk>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn observe_menu_ink(depth: usize, row: usize, check: bool, ink: Hsla) {
+    if depth == 0 {
+        MENU_INK.with_borrow_mut(|painted| {
+            if let Some(painted) = painted {
+                painted.push((row, check, ink));
+            }
+        });
+    }
+}
 
 struct Shell {
     project: TempDir,
@@ -71,14 +87,23 @@ impl Shell {
             .read_with(&self.visual, |view, _| view.power_save())
     }
 
-    fn menu_rows(&self) -> Vec<(Option<ActionId>, Option<&'static str>)> {
+    fn menu_rows(&self) -> Vec<(Option<ActionId>, bool)> {
         self.view.read_with(&self.visual, |view, _| {
             view.menu.as_ref().unwrap().state.levels[0]
                 .rows
                 .iter()
-                .map(|row| (row.action, row.annotation))
+                .map(|row| (row.action, row.checked))
                 .collect()
         })
+    }
+
+    fn paint_menu_ink(&mut self) -> MenuInk {
+        MENU_INK.replace(Some(Vec::new()));
+        self.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        MENU_INK.take().unwrap()
     }
 }
 
@@ -139,14 +164,38 @@ fn the_popup_marks_the_current_level_and_sets_another(cx: &mut TestAppContext) {
     assert_eq!(
         shell.menu_rows(),
         [
-            (Some(ActionId::HighlightAllProblems), Some("✓")),
-            (Some(ActionId::HighlightSyntaxOnly), None),
-            (Some(ActionId::HighlightNone), None),
-            (None, None),
-            (Some(ActionId::TogglePowerSave), None),
+            (Some(ActionId::HighlightAllProblems), true),
+            (Some(ActionId::HighlightSyntaxOnly), false),
+            (Some(ActionId::HighlightNone), false),
+            (None, false),
+            (Some(ActionId::TogglePowerSave), false),
         ]
     );
-    assert!(shell.visual.debug_bounds("menu-annotation-0-0").is_some());
+    assert!(shell.visual.debug_bounds("menu-check-0-0").is_some());
+    assert!(
+        shell
+            .visual
+            .debug_bounds("menu-annotation-icon-0-0")
+            .is_none()
+    );
+    assert!(shell.visual.debug_bounds("menu-check-0-1").is_none());
+    assert!(
+        shell
+            .visual
+            .debug_bounds("menu-annotation-icon-0-1")
+            .is_none()
+    );
+    let painted = shell.paint_menu_ink();
+    let ink = |row| {
+        painted
+            .iter()
+            .filter_map(|&(index, check, ink)| (index == row).then_some((check, ink)))
+            .collect::<Vec<_>>()
+    };
+    let theme = ThemeAdapter::new(Appearance::Dark).theme.color;
+    let primary = color(theme.text_primary);
+    assert_eq!(ink(0), [(false, primary), (true, color(theme.accent_fg))]);
+    assert_eq!(ink(1), [(false, primary)]);
     shell.click("menu-row-0-1");
     assert_eq!(
         shell
@@ -161,7 +210,7 @@ fn the_popup_marks_the_current_level_and_sets_another(cx: &mut TestAppContext) {
             .is_some()
     );
     shell.click("highlighting-level");
-    assert_eq!(shell.menu_rows()[1].1, Some("✓"));
+    assert!(shell.menu_rows()[1].1);
     shell.click("highlighting-level");
     shell
         .visual
@@ -218,7 +267,14 @@ fn the_popup_toggles_power_save(cx: &mut TestAppContext) {
     shell.click("highlighting-level");
     assert_eq!(
         shell.menu_rows()[4],
-        (Some(ActionId::TogglePowerSave), Some("✓"))
+        (Some(ActionId::TogglePowerSave), true)
+    );
+    assert!(shell.visual.debug_bounds("menu-check-0-4").is_some());
+    assert!(
+        shell
+            .visual
+            .debug_bounds("menu-annotation-icon-0-4")
+            .is_none()
     );
     shell.click("menu-row-0-4");
     assert!(!shell.power_save());

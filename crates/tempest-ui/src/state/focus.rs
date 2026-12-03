@@ -6,6 +6,7 @@ pub enum FocusRegion {
     Query,
     Find,
     Dock,
+    NavigationBar,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -37,6 +38,7 @@ mod tests {
             FocusRegion::Query,
             FocusRegion::Find,
             FocusRegion::Dock,
+            FocusRegion::NavigationBar,
             FocusRegion::Tree,
         ] {
             state.set(region);
@@ -48,6 +50,7 @@ mod tests {
                     FocusRegion::Query,
                     FocusRegion::Find,
                     FocusRegion::Dock,
+                    FocusRegion::NavigationBar,
                 ]
                 .into_iter()
                 .filter(|r| state.owns(*r))

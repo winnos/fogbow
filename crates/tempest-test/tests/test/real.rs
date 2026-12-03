@@ -15,8 +15,8 @@ use tempest_process::{Limits, Spec, Termination, collect, find_executable_in};
 use tempest_project::TrustStore;
 use tempest_test::{
     Coverage, LineState, Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent,
-    TestNode, TestRequest, TestRun, TestTree, TreeNode, detect, list_tests, list_tests_for,
-    parse_istanbul, parse_lcov, run,
+    TestNode, TestRequest, TestRun, TestTree, TreeNode, debug_command, detect, list_tests,
+    list_tests_for, parse_istanbul, parse_lcov, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -114,6 +114,7 @@ impl Prepared {
                 scope,
                 runner: None,
                 coverage,
+                options: Default::default(),
                 invocation_events: false,
                 path_env: &self.path,
             },
@@ -735,6 +736,7 @@ fn karma_run(fixture: &Prepared, package: &Path, scope: Scope, mode: KarmaRun) -
             scope,
             runner: None,
             coverage: mode == KarmaRun::Coverage,
+            options: Default::default(),
             invocation_events: false,
             path_env: &fixture.path,
         },
@@ -917,6 +919,7 @@ fn cypress_run(
             scope,
             runner: Some(RunnerKind::Cypress),
             coverage: false,
+            options: Default::default(),
             invocation_events: false,
             path_env: &fixture.path,
         },
@@ -1934,6 +1937,7 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
             scope: Scope::All,
             runner: None,
             coverage: false,
+            options: Default::default(),
             invocation_events: false,
             path_env: &fixture.path,
         },
@@ -2033,6 +2037,7 @@ fn mocha_parallel_hooks_report_the_test_or_file_they_failed() {
                     scope: Scope::All,
                     runner: None,
                     coverage: false,
+                    options: Default::default(),
                     invocation_events: false,
                     path_env: &fixture.path,
                 },
@@ -2527,6 +2532,7 @@ fn jest_coverage_sums_hits_from_separate_failed_file_invocations() {
                 runner: None,
                 scope: Scope::All,
                 coverage: false,
+                options: Default::default(),
                 invocation_events: false,
                 path_env: &fixture.path,
             };
@@ -2602,6 +2608,7 @@ fn playwright_scoped_runs_resolve_files_under_a_nested_test_dir_with_shared_titl
                     runner: None,
                     scope,
                     coverage: false,
+                    options: Default::default(),
                     invocation_events: false,
                     path_env: &fixture.path,
                 };
@@ -2650,6 +2657,7 @@ fn playwright_scoped_runs_resolve_files_under_a_nested_test_dir_with_shared_titl
                     runner: None,
                     scope: Scope::Failed(failed),
                     coverage: false,
+                    options: Default::default(),
                     invocation_events: false,
                     path_env: &fixture.path,
                 },
@@ -2690,6 +2698,72 @@ fn playwright_scratch(fixture: &Prepared, config: &str) -> Prepared {
 }
 
 const PLAYWRIGHT_SCRATCH_CONFIG: &str = "export default { testDir: './tests', workers: 1 };";
+
+#[test]
+fn playwright_debug_arguments_list_exactly_the_selected_test() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_debug_arguments_list_exactly_the_selected_test",
+        |fixture, _| {
+            let specs = tempfile::Builder::new()
+                .prefix("debug-list-")
+                .tempdir_in(fixture.root.join("tests"))
+                .unwrap();
+            let file = specs.path().join("auth [draft].spec.ts");
+            fs::write(
+                &file,
+                "
+            import { test } from '@playwright/test';
+            test.describe('auth', () => {
+                test('login', { tag: '@smoke' }, () => {});
+                test('login fails', () => {});
+            });
+        ",
+            )
+            .unwrap();
+            let runner = detect(&fixture.root, &fixture.root).unwrap().unwrap();
+            let (entry, mut args) = debug_command(
+                &fixture.root,
+                &runner,
+                &file,
+                None,
+                &[names(&["auth", "login"])],
+                &tempest_test::RunnerOptions::default(),
+            )
+            .unwrap();
+            args.insert(0, entry.into_os_string());
+            args.push("--list".into());
+            let output = collect(
+                &Spec {
+                    program: find_executable_in(OsStr::new("node"), &fixture.path, &fixture.root)
+                        .unwrap(),
+                    args,
+                    cwd: fixture.root.clone(),
+                    env: vec![("PATH".into(), fixture.path.clone())],
+                    env_remove: Vec::new(),
+                },
+                b"",
+                TIMEOUT,
+                Limits {
+                    stdout: 1024 * 1024,
+                    stderr: 1024 * 1024,
+                },
+                Termination::Immediate,
+            )
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.code,
+                Some(0),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(stdout.contains("Total: 1 test in 1 file"), "{stdout}");
+            assert!(stdout.contains("auth › login"), "{stdout}");
+            assert!(!stdout.contains("login fails"), "{stdout}");
+        },
+    );
+}
 
 #[test]
 fn playwright_reports_expected_failures_and_unexpected_passes() {
@@ -2806,6 +2880,7 @@ fn playwright_preflight_timeout_runs_the_whole_file_with_exact_filtering() {
                     },
                     runner: None,
                     coverage: false,
+                    options: Default::default(),
                     invocation_events: false,
                     path_env: &fixture.path,
                 },

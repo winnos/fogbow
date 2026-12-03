@@ -5,8 +5,15 @@ or a zero-based line. Each can carry a description. Mnemonics use `0`–`9` and
 `A`–`Z`, with lowercase letters normalized to uppercase. A duplicate target
 or a mnemonic already held by another bookmark returns `Conflict` unless the
 caller sets `replace`. Reassigning a mnemonic keeps the former bookmark and
-clears its mnemonic. The editor UI is a later milestone.
+clears its mnemonic.
 [Public exports](../crates/tempest-bookmarks/src/lib.rs)
+
+## In the editor
+
+Press F3 or choose **Toggle Bookmark** from the editor context menu to add or remove
+a bookmark on the caret's line. Bookmarks follow edits and stay attached when you
+rename or move a project file or folder. Moving a file to Trash keeps its bookmarks
+so the marks are available when you restore the file.
 
 ## Per-user storage
 
@@ -108,3 +115,26 @@ prefers more matching neighbours, then the closest row, then the earlier row.
 If the line hash is missing, the bookmark keeps its stored position, clamped
 to the last line, and is marked `Approximate`.
 [Anchor matching](../crates/tempest-bookmarks/src/anchor.rs)
+
+## In the editor
+
+Line bookmarks appear in the gutter just after the fold chevrons. Hover over a
+bookmark with a description to read it. Press F3 or choose **Toggle Bookmark**
+from the editor context menu to add or remove the bookmark on the caret line.
+
+## Bookmarks tool window
+
+Press ⌘2 or choose **View → Tool Windows → Bookmarks**. The left dock groups
+bookmarks by project-relative path. Use ↑ and ↓ to select a row, and ← and →
+to collapse or expand a group. Press Enter to open a bookmark or toggle a file
+group. Press Delete to remove the selected bookmark, or F2 or ⇧F6 to edit
+its description. Escape returns focus to the editor.
+
+Select a file in the Project tree and press F3 or choose **Toggle Bookmark**
+from its context menu to add or remove a whole-file bookmark. Press ⌥F3 on a
+selected file to pick a mnemonic for it. Line bookmarks without a description
+show the trimmed source line.
+
+A bookmark whose file was moved to Trash stays in the list and shows
+**file not found**. Trying to jump to it shows a status message. Restore the
+file to use the bookmark again, or select the bookmark and press Delete.

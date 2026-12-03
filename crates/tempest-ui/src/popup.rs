@@ -1,6 +1,7 @@
 //! Centre pickers share the platform text-input target and the Squall list shell.
 use crate::{
     foundation::Foundation,
+    owned_popup::Owned,
     state::{
         actions::ActionId,
         focus::FocusRegion,
@@ -13,7 +14,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use std::{
     cell::Cell,
     collections::HashSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -100,13 +101,7 @@ impl Foundation {
         let items = paths
             .iter()
             .map(|path| Item {
-                text: self
-                    .project_root
-                    .as_ref()
-                    .and_then(|root| path.strip_prefix(root).ok())
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .into_owned(),
+                text: self.picker_path_label(path),
                 enabled: true,
             })
             .collect();
@@ -351,19 +346,10 @@ impl Foundation {
                 std::cmp::Reverse(doc.last_activation),
             )
         });
-        let root = self
-            .project_root
-            .as_deref()
-            .unwrap_or(std::path::Path::new(""));
         let items = documents
             .iter()
             .map(|doc| Item {
-                text: doc.tab_label(
-                    &doc.path
-                        .strip_prefix(root)
-                        .unwrap_or(&doc.path)
-                        .to_string_lossy(),
-                ),
+                text: doc.tab_label(&self.picker_path_label(&doc.path)),
                 enabled: true,
             })
             .collect();
@@ -422,9 +408,8 @@ impl Foundation {
             self.close_popup(window, cx);
         }
         let root = self.project_root.clone().unwrap_or_default();
-        let paths = self.recent_file_paths(&root);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
-        let index = Arc::new(Files::new(root.clone(), paths, max));
+        let index = self.recent_files_index(root.clone(), max);
         self.begin_popup(true, window, cx);
         self.popup = Some(Session {
             state: index.initial.clone(),
@@ -451,17 +436,44 @@ impl Foundation {
         });
         cx.notify();
     }
-    pub(crate) fn recent_file_paths(&self, root: &std::path::Path) -> Vec<PathBuf> {
-        self.documents
+
+    fn picker_path_label(&self, path: &Path) -> String {
+        self.scratch_label(path).unwrap_or_else(|| {
+            self.project_root
+                .as_deref()
+                .and_then(|root| path.strip_prefix(root).ok())
+                .or_else(|| {
+                    path.strip_prefix(self.canonical_file_operation_root.as_deref()?)
+                        .ok()
+                })
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+
+    pub(crate) fn recent_files_index(&self, root: PathBuf, max: usize) -> Arc<Files> {
+        let paths = self
+            .documents
             .recent
             .keys()
             .map(|key| {
-                key.path()
-                    .strip_prefix(root)
-                    .unwrap_or(key.path())
-                    .to_owned()
+                let path = key.path();
+                if self
+                    .scratches_root
+                    .as_deref()
+                    .and_then(|root| crate::state::scratch::relative(root, path))
+                    .is_some()
+                {
+                    path.to_owned()
+                } else {
+                    path.strip_prefix(&root).unwrap_or(path).to_owned()
+                }
             })
-            .collect()
+            .collect();
+        Arc::new(Files::with_labels(root, paths, max, |path| {
+            self.picker_path_label(path)
+        }))
     }
     pub(crate) fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup.is_some() {
@@ -888,6 +900,15 @@ impl Foundation {
         {
             return false;
         }
+        self.picker_key(key, window, cx)
+    }
+
+    pub(crate) fn picker_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !matches!(
             key,
             "up" | "down" | "pageup" | "pagedown" | "enter" | "escape" | "tab"
@@ -928,6 +949,9 @@ impl Foundation {
             }
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
+                if matches!(self.owned_popup(), Some(Owned::ScratchLanguage)) {
+                    return self.choose_scratch_language(index, window, cx);
+                }
                 if self.move_symbol().is_some() {
                     return self.accept_move_symbol_row(index, window, cx);
                 }
@@ -1015,7 +1039,10 @@ impl Foundation {
         let path = popup
             .files
             .as_ref()
-            .map(|files| files.root.join(&item.text))
+            .and_then(|files| {
+                let index = files.shown_index.as_ref()?;
+                Some(files.root.join(&index.paths[matched.index]))
+            })
             .or_else(|| tab.map(|doc| doc.path.clone()))
             .or_else(|| popup.test_subject_paths.get(matched.index).cloned());
         let shortcut = popup.actions.get(matched.index).and_then(|id| {
@@ -1161,6 +1188,17 @@ impl Foundation {
         if self.move_symbol().is_some() {
             return self.render_move_symbol(popup, a, window, cx);
         }
+        self.render_picker_popup(a, window, cx)
+    }
+
+    pub(crate) fn render_picker_popup(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let popup = self.popup.as_ref()?;
+        let scratch = matches!(self.owned_popup(), Some(Owned::ScratchLanguage));
         let s = &a.scales;
         let c = &a.theme.color;
         let input_only = popup.state.mode == Mode::InputOnly;
@@ -1174,7 +1212,7 @@ impl Foundation {
             s.metric.vcs_popup_width.min(size.width.into())
         } else if input_only {
             s.metric.go_to_line_width
-        } else if !popup.test_subject_paths.is_empty() || sibling_anchor.is_some() {
+        } else if scratch || !popup.test_subject_paths.is_empty() || sibling_anchor.is_some() {
             s.metric.picker_width.min(size.width.into())
         } else if list_only && popup.typescript.is_none() {
             s.metric.switcher_width
@@ -1252,7 +1290,14 @@ impl Foundation {
         };
         let panel = div()
             .id("picker-panel")
-            .debug_selector(|| "picker-panel".into())
+            .debug_selector(move || {
+                if scratch {
+                    "scratch-language-picker"
+                } else {
+                    "picker-panel"
+                }
+                .into()
+            })
             .absolute()
             .left(left)
             .top(top)
@@ -1303,7 +1348,12 @@ impl Foundation {
                             }
                         }),
                     )
-                    .child(self.line_input_element(cx))
+                    .child(if scratch {
+                        self.owned_popup_query("Choose scratch language", false, cx)
+                            .into_any_element()
+                    } else {
+                        self.line_input_element(cx).into_any_element()
+                    })
             }))
             .children(everywhere.map(|session| self.search_everywhere_tabs(session, a, cx)))
             .children(everywhere.and_then(|session| self.perf_search_everywhere_paint(session)))

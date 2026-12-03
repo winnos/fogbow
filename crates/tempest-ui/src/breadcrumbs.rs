@@ -52,8 +52,13 @@ pub(crate) struct Breadcrumbs {
 
 impl Foundation {
     pub(crate) fn breadcrumbs_visible(&self) -> bool {
-        self.settings.breadcrumbs_enabled
-            && !self.dock.maximized()
+        !self.view_mode.hides_chrome()
+            && self.settings.breadcrumbs_enabled
+            && self.symbol_crumbs_available()
+    }
+
+    pub(crate) fn symbol_crumbs_available(&self) -> bool {
+        !self.dock.maximized()
             && self.documents.active().is_some_and(|doc| {
                 doc.view.is_none()
                     && doc.buffer.is_some()
@@ -69,7 +74,7 @@ impl Foundation {
         let Some((doc, outline)) = self
             .documents
             .active()
-            .filter(|_| self.breadcrumbs_visible())
+            .filter(|_| self.breadcrumbs_visible() || self.navigation_bar_needs_outline())
             .and_then(|doc| self.active_outline().1.map(|outline| (doc, outline)))
         else {
             self.breadcrumbs.path = None;
@@ -295,6 +300,21 @@ impl Foundation {
         if let Some(byte) = byte {
             self.navigate_outline_byte(byte, true, window, cx);
         }
+    }
+
+    pub(crate) fn breadcrumb_symbol_nodes(
+        &self,
+        outline: &crate::state::outline::Outline,
+    ) -> &[u32] {
+        self.breadcrumbs
+            .path
+            .as_ref()
+            .filter(|path| {
+                self.documents.active == Some(path.snapshot.document)
+                    && outline.version == path.snapshot.version
+                    && outline.generation == path.snapshot.generation
+            })
+            .map_or(&[], |path| &path.nodes)
     }
 
     pub(crate) fn breadcrumbs(

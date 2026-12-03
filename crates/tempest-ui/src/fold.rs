@@ -231,6 +231,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let active = self.documents.active == Some(document);
+        let line = self.editor_theme(cx).scales.typography.code_md.line;
         let Some(doc) = self.documents.get_mut(document) else {
             return;
         };
@@ -245,7 +246,6 @@ impl Foundation {
             doc.folds.clear();
         }
         if active {
-            let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
             let head = doc.selections.selections[0].head;
             let map = doc.folds.map();
             let after = map.to_display(buffer.byte_to_line(head));

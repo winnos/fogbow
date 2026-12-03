@@ -608,8 +608,13 @@ impl Foundation {
         let row_height = s.typography.code_md.line;
         let row_top = (scroll_y / row_height) as usize;
         let map = self.visible_display_map(None)?;
-        let middle_top = map.to_buffer(row_top).min(middle.line_count() - 1);
-        let remainder = scroll_y - row_top as f32 * row_height;
+        let (middle_top, anchor_row) = match map.text_line(row_top) {
+            Some(line) => (line, row_top),
+            // Align the sides with the declaration text below the lens.
+            None => (map.to_buffer(row_top), row_top + 1),
+        };
+        let middle_top = middle_top.min(middle.line_count() - 1);
+        let remainder = scroll_y - anchor_row as f32 * row_height;
         let visible_rows =
             (f32::from(window.viewport_size().height) / row_height).ceil() as usize + 1;
         let active_chunk = merge.chunk_at(doc.selections.selections[0].head);

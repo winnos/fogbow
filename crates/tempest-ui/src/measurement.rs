@@ -175,6 +175,7 @@ struct Session {
     state: Mutex<Measurement>,
     detailed: bool,
     large_untracked: bool,
+    test_debug: Mutex<TestDebugMeasurements>,
 }
 static SESSION: OnceLock<Option<Session>> = OnceLock::new();
 static SNIPPET_MEASUREMENT: OnceLock<bool> = OnceLock::new();
@@ -231,6 +232,7 @@ pub fn init(_entry: Instant) {
                 state: Mutex::new(measurement),
                 detailed: std::env::var("TEMPEST_PROFILE").as_deref() == Ok("1"),
                 large_untracked,
+                test_debug: Mutex::default(),
             }
         })
     });
@@ -342,6 +344,7 @@ pub fn collect(cx: &mut App) {
             }
             gpui::profiler::FrameEvent::Present(frame) if frame.window_id == journal.window_id => {
                 if let Some(draw) = journal.drawn.take() {
+                    test_debug_submitted(at(draw.draw_start), at(frame.present_end));
                     record(|m| {
                         if m.first_frame.is_none()
                             || frame.present_end.duration_since(draw.draw_start)
@@ -482,7 +485,17 @@ pub fn report() {
             "tempest-measure listings {}",
             serde_json::to_string(&m.listings).unwrap()
         );
-        eprintln!("tempest-measure-json {}", serde_json::to_string(m).unwrap());
+        with_session(|session| {
+            let test_debug = session.test_debug.lock().unwrap();
+            let report = MeasurementReport {
+                measurement: m,
+                test_debug: &test_debug,
+            };
+            eprintln!(
+                "tempest-measure-json {}",
+                serde_json::to_string(&report).unwrap()
+            );
+        });
     });
 }
 
@@ -1140,6 +1153,8 @@ impl crate::foundation::Foundation {
         let epoch = state.begin(LastRun {
             package_dir: root,
             scope: Scope::All,
+            options: Default::default(),
+            coverage: false,
         });
         let file_count = state.tree.files.len();
         let test_count = state
@@ -1203,6 +1218,7 @@ impl crate::foundation::Foundation {
                         line: None,
                         duration_ms: Some((batch + index) as u64),
                         failures: Vec::new(),
+                        projects: Vec::new(),
                     },
                 }
             };
@@ -1246,6 +1262,7 @@ pub(crate) mod tests {
                     state: Mutex::default(),
                     detailed: true,
                     large_untracked: false,
+                    test_debug: Mutex::default(),
                 })
             });
             Self
@@ -4018,6 +4035,608 @@ impl crate::foundation::Foundation {
                     record(|m| {
                         if let Some(run) = &mut m.git_log {
                             run.painted(rows, y, at);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
+#[derive(Default, serde::Serialize)]
+struct TestDebugMeasurements {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inline_values: Option<InlineValuesReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coverage: Option<CoverageReadings>,
+    #[serde(skip)]
+    pending: Option<(TestDebugSample, f64, f64)>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct InlineValuesReadings {
+    complete: bool,
+    variable_count: usize,
+    step_ms: Vec<f64>,
+    scroll_ms: Vec<f64>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct CoverageReadings {
+    complete: bool,
+    file_count: usize,
+    folder_count: usize,
+    apply_ms: Vec<f64>,
+    tree_scroll_ms: Vec<f64>,
+    gutter_scroll_ms: Vec<f64>,
+}
+
+#[derive(Clone, Copy)]
+pub enum TestDebugSample {
+    InlineStep,
+    InlineScroll,
+    CoverageApply,
+    CoverageTreeScroll,
+    CoverageGutterScroll,
+}
+
+impl TestDebugSample {
+    pub fn count(self) -> usize {
+        match self {
+            Self::InlineStep => 100,
+            Self::CoverageApply => 20,
+            _ => 300,
+        }
+    }
+
+    fn samples(self, data: &mut TestDebugMeasurements) -> Option<&mut Vec<f64>> {
+        match self {
+            Self::InlineStep => Some(&mut data.inline_values.as_mut()?.step_ms),
+            Self::InlineScroll => Some(&mut data.inline_values.as_mut()?.scroll_ms),
+            Self::CoverageApply => Some(&mut data.coverage.as_mut()?.apply_ms),
+            Self::CoverageTreeScroll => Some(&mut data.coverage.as_mut()?.tree_scroll_ms),
+            Self::CoverageGutterScroll => Some(&mut data.coverage.as_mut()?.gutter_scroll_ms),
+        }
+    }
+
+    pub fn recorded(self) -> usize {
+        with_test_debug_measurements(|data| self.samples(data).map_or(0, |samples| samples.len()))
+            .unwrap_or(0)
+    }
+
+    fn request(self, started: f64) {
+        let ready = now();
+        with_test_debug_measurements(|data| data.pending = Some((self, started, ready)));
+    }
+}
+
+fn with_test_debug_measurements<R>(f: impl FnOnce(&mut TestDebugMeasurements) -> R) -> Option<R> {
+    with_session(|session| f(&mut session.test_debug.lock().unwrap()))
+}
+
+fn test_debug_submitted(draw_started: f64, submitted: f64) {
+    with_test_debug_measurements(|data| {
+        let Some((sample, started, ready)) = data.pending else {
+            return;
+        };
+        if draw_started < ready || submitted < draw_started {
+            return;
+        }
+        data.pending = None;
+        if let Some(samples) = sample.samples(data) {
+            let from = match sample {
+                TestDebugSample::InlineStep | TestDebugSample::CoverageApply => started,
+                _ => draw_started,
+            };
+            samples.push(submitted - from);
+        }
+    });
+}
+
+#[derive(serde::Serialize)]
+struct MeasurementReport<'a> {
+    #[serde(flatten)]
+    measurement: &'a Measurement,
+    #[serde(flatten)]
+    test_debug: &'a TestDebugMeasurements,
+}
+
+const PERF_INLINE_VARIABLES: usize = 200;
+const PERF_INLINE_LINES: u32 = 400;
+const PERF_COVERAGE_FOLDERS: usize = 1_000;
+const PERF_COVERAGE_FILES: usize = 20_000;
+
+pub fn perf_test_debug_source(inline: bool) -> String {
+    use std::fmt::Write as _;
+
+    if !inline {
+        return "consume(123);\n".repeat(PERF_COVERAGE_FILES);
+    }
+    let mut source = String::from("function calculate() {\n");
+    for index in 0..PERF_INLINE_VARIABLES {
+        writeln!(source, "  let value{index} = {index};").unwrap();
+    }
+    for index in 0..PERF_INLINE_LINES as usize - PERF_INLINE_VARIABLES - 2 {
+        writeln!(source, "  value{index} += 1;").unwrap();
+    }
+    source.push_str("}\n");
+    source
+}
+
+pub fn perf_coverage_result(
+    path: &std::path::Path,
+    cycle: usize,
+) -> crate::state::coverage::CoverageResult {
+    use tempest_test::{Coverage, FileCoverage, LineHits};
+
+    let root = path.parent().expect("coverage fixture root");
+    let files = (0..PERF_COVERAGE_FOLDERS).flat_map(|folder| {
+        (0..PERF_COVERAGE_FILES / PERF_COVERAGE_FOLDERS).map(move |file| FileCoverage {
+            path: root.join(format!("group-{folder:04}/module-{file:02}.js")),
+            lines: vec![LineHits {
+                line: 1,
+                hits: ((file + cycle) % 3) as u64,
+            }],
+            branches: Vec::new(),
+        })
+    });
+    crate::state::coverage::CoverageResult::collect(
+        root,
+        Coverage {
+            complete: true,
+            files: files
+                .take(PERF_COVERAGE_FILES - 1)
+                .chain(std::iter::once(FileCoverage {
+                    path: path.to_owned(),
+                    lines: (1..=PERF_COVERAGE_FILES as u32)
+                        .map(|line| LineHits {
+                            line,
+                            hits: u64::from(line % 3),
+                        })
+                        .collect(),
+                    branches: Vec::new(),
+                }))
+                .collect(),
+        },
+    )
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_test_debug(
+        &mut self,
+        path: std::path::PathBuf,
+        inline: bool,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::{
+            debug::{LaunchKind, LaunchRequest},
+            dock::ToolWindowId,
+        };
+
+        // The generated buffer and reports have a path for editor identity and
+        // freshness checks, while the workloads need no external language service.
+        self.set_power_save(true, cx);
+        self.focus_editor(window, cx);
+        self.open_document(path.clone(), cx);
+        with_test_debug_measurements(|data| {
+            if inline {
+                data.inline_values = Some(InlineValuesReadings::default());
+            } else {
+                data.coverage = Some(CoverageReadings::default());
+            }
+        });
+        if inline {
+            self.settings.debugger_inline_values = true;
+            let root = path.parent().expect("inline fixture root").to_owned();
+            self.debug.controller.launch(LaunchRequest {
+                name: "Inline values workload".into(),
+                root: root.clone(),
+                target: LaunchKind::Program(path),
+                args: Vec::new(),
+                cwd: root,
+                breakpoints: Vec::new(),
+                exception_filters: Vec::new(),
+            });
+            self.update_debug(
+                crate::debug::Update {
+                    launch: self.debug.controller.launch_id(),
+                    payload: crate::debug::Payload::Reply(crate::state::debug::DebugReply::Started),
+                },
+                cx,
+            );
+        } else {
+            self.show_tool_window(ToolWindowId::Coverage, window, cx);
+        }
+    }
+
+    pub fn perf_test_debug_ready(&self) -> bool {
+        self.documents
+            .active()
+            .is_some_and(|doc| doc.buffer.is_some())
+            && self.active_syntax_ready()
+    }
+
+    pub fn step_perf_inline_values(
+        &mut self,
+        cycle: usize,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::{
+            debug::{Payload, Update},
+            state::debug::DebugReply,
+        };
+        use tempest_dap::{
+            SessionEvent, SessionId,
+            protocol::{Scope, Source, StackFrame, Thread, Variable},
+        };
+
+        let path = self
+            .documents
+            .active()?
+            .key()?
+            .path()
+            .to_string_lossy()
+            .into_owned();
+        let launch = self.debug.controller.launch_id();
+        let mut inject =
+            |view: &mut Self, payload| view.update_debug(Update { launch, payload }, cx);
+        let started = now();
+        inject(
+            self,
+            Payload::Event(SessionEvent::Stopped {
+                session: SessionId::ROOT,
+                thread_id: Some(1),
+                reason: "step".into(),
+                description: None,
+                hit_breakpoint_ids: Vec::new(),
+                all_threads_stopped: true,
+            }),
+        );
+        let controller = &self.debug.controller;
+        let ticket = controller.ticket(controller.selected_session()?);
+        for reply in [
+            DebugReply::Threads {
+                ticket,
+                result: Ok(vec![Thread {
+                    id: 1,
+                    name: "Main".into(),
+                }]),
+            },
+            DebugReply::Frames {
+                ticket,
+                thread: 1,
+                result: Ok(vec![StackFrame {
+                    id: 1,
+                    name: "calculate".into(),
+                    source: Some(Source {
+                        name: None,
+                        path: Some(path),
+                    }),
+                    line: PERF_INLINE_LINES - 1 - (cycle % 2) as u32,
+                    column: 3,
+                }]),
+            },
+            DebugReply::InlineScopes {
+                ticket,
+                frame: 1,
+                result: Ok(vec![Scope {
+                    name: "Local".into(),
+                    variables_reference: 2,
+                    expensive: false,
+                }]),
+            },
+            DebugReply::InlineVariables {
+                ticket,
+                scope: 0,
+                result: Ok((0..PERF_INLINE_VARIABLES)
+                    .map(|index| Variable {
+                        name: format!("value{index}"),
+                        value: (index + cycle).to_string(),
+                        type_name: None,
+                        variables_reference: 0,
+                    })
+                    .collect()),
+            },
+        ] {
+            inject(self, Payload::Reply(reply));
+        }
+        self.refresh_inline_value_labels();
+        let shown = self.debug.controller.inline_values.shown()?;
+        if shown.frame.ticket != ticket || self.debug.inline_labels.is_none() {
+            return None;
+        }
+        with_test_debug_measurements(|data| {
+            data.inline_values.as_mut().unwrap().variable_count = shown.values.len();
+        });
+        TestDebugSample::InlineStep.request(started);
+        Some(())
+    }
+
+    pub fn apply_perf_coverage(
+        &mut self,
+        result: crate::state::coverage::CoverageResult,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<()> {
+        use crate::state::test_runs::LastRun;
+        use tempest_test::{RunnerKind, Scope, TestEvent};
+
+        let root = self.project_root.clone()?;
+        let epoch = self.tests.state.begin(LastRun {
+            package_dir: root,
+            scope: Scope::All,
+            options: Default::default(),
+            coverage: true,
+        });
+        self.tests.last_runner = Some(RunnerKind::Jest);
+        let started = now();
+        self.tests.state.receive_coverage(epoch, result);
+        self.update_test_run(
+            epoch,
+            Ok(TestEvent::Completed {
+                report: None,
+                code: Some(0),
+                signal: None,
+            }),
+            cx,
+        );
+        let coverage = &self.tests.state.coverage;
+        with_test_debug_measurements(|data| {
+            let readings = data.coverage.as_mut().unwrap();
+            readings.file_count = coverage.files.len();
+            readings.folder_count = coverage.folders.folders.len();
+        });
+        TestDebugSample::CoverageApply.request(started);
+        Some(())
+    }
+
+    pub fn expand_perf_coverage_tree(&self, cx: &mut gpui::Context<Self>) {
+        let coverage = &self.tests.state.coverage;
+        self.coverage_window.sync(coverage);
+        for name in coverage.folders.folders.keys() {
+            self.coverage_window.toggle(&vec![name.clone()], coverage);
+        }
+        cx.notify();
+    }
+
+    pub fn show_perf_coverage_gutter(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let side = self
+            .dock
+            .side_of(crate::state::dock::ToolWindowId::Coverage);
+        self.hide_dock_side(side, window, cx);
+        self.focus_editor(window, cx);
+    }
+
+    pub fn perf_coverage_gutter_ready(&self) -> bool {
+        self.documents
+            .active()
+            .and_then(|doc| self.coverage_marks(doc))
+            .is_some_and(|entry| entry.lines_total >= PERF_COVERAGE_FILES)
+    }
+
+    pub fn scroll_perf_test_debug(
+        &mut self,
+        sample: TestDebugSample,
+        step: usize,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        match sample {
+            TestDebugSample::InlineScroll => self.scroll_editor(0., (step % 300) as f32 * 16., cx),
+            TestDebugSample::CoverageTreeScroll => {
+                self.coverage_window
+                    .scroll
+                    .scroll_to_item_strict(step * 61, gpui::ScrollStrategy::Top);
+                cx.notify();
+            }
+            TestDebugSample::CoverageGutterScroll => {
+                self.scroll_editor(0., (step * 701) as f32, cx)
+            }
+            _ => unreachable!("scroll sample expected"),
+        }
+        sample.request(0.);
+    }
+
+    pub fn finish_perf_test_debug(&self, inline: bool) -> Result<(), &'static str> {
+        use TestDebugSample::*;
+
+        let kinds: &[TestDebugSample] = if inline {
+            &[InlineStep, InlineScroll]
+        } else {
+            &[CoverageApply, CoverageTreeScroll, CoverageGutterScroll]
+        };
+        if kinds
+            .iter()
+            .any(|sample| sample.recorded() < sample.count())
+        {
+            return Err("insufficient submitted test and debug samples");
+        }
+        with_test_debug_measurements(|data| {
+            if inline {
+                let readings = data
+                    .inline_values
+                    .as_mut()
+                    .ok_or("missing inline values readings")?;
+                if readings.variable_count < PERF_INLINE_VARIABLES {
+                    return Err("insufficient inline variables");
+                }
+                readings.complete = true;
+            } else {
+                let readings = data.coverage.as_mut().ok_or("missing coverage readings")?;
+                if readings.file_count < PERF_COVERAGE_FILES
+                    || readings.folder_count < PERF_COVERAGE_FOLDERS
+                {
+                    return Err("insufficient coverage files or folders");
+                }
+                readings.complete = true;
+            }
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
+#[cfg(test)]
+mod test_debug_measurement_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use std::path::{Path, PathBuf};
+
+    fn start(
+        cx: &mut TestAppContext,
+        inline: bool,
+    ) -> (
+        crate::run_tests::Fixture,
+        gpui::Entity<crate::foundation::Foundation>,
+        VisualTestContext,
+        PathBuf,
+    ) {
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        let owner = fixture.view(cx);
+        let path = fixture.project.join("perf-test-debug.js");
+        std::fs::write(&path, perf_test_debug_source(inline)).unwrap();
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                view.begin_perf_test_debug(path.clone(), inline, window, cx)
+            });
+        });
+        visual.run_until_parked();
+        assert!(owner.read_with(&visual, |view, _| view.perf_test_debug_ready()));
+        (fixture, owner, visual, path)
+    }
+
+    fn submit(visual: &mut VisualTestContext) {
+        let started = now();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        test_debug_submitted(started, now());
+    }
+
+    #[gpui::test]
+    fn the_inline_values_workload_records_steps_and_scroll_frames(cx: &mut TestAppContext) {
+        let _session = super::tests::SessionGuard::new();
+        let (_fixture, owner, mut visual, _) = start(cx, true);
+        for cycle in 0..2 {
+            owner.update(&mut visual, |view, cx| {
+                view.step_perf_inline_values(cycle, cx).unwrap()
+            });
+            assert_eq!(TestDebugSample::InlineStep.recorded(), cycle);
+            submit(&mut visual);
+            assert_eq!(TestDebugSample::InlineStep.recorded(), cycle + 1);
+        }
+        owner.update(&mut visual, |view, cx| {
+            view.scroll_perf_test_debug(TestDebugSample::InlineScroll, 1, cx)
+        });
+        submit(&mut visual);
+        assert_eq!(TestDebugSample::InlineScroll.recorded(), 1);
+        assert!(owner.read_with(&visual, |view, _| {
+            view.finish_perf_test_debug(true).is_err()
+        }));
+    }
+
+    #[gpui::test]
+    fn the_coverage_workload_scrolls_the_tree_and_the_gutter(cx: &mut TestAppContext) {
+        let _session = super::tests::SessionGuard::new();
+        let (_fixture, owner, mut visual, path) = start(cx, false);
+        let path = Path::new(&path).canonicalize().unwrap();
+        owner.update(&mut visual, |view, cx| {
+            view.apply_perf_coverage(perf_coverage_result(&path, 0), cx)
+                .unwrap()
+        });
+        visual.run_until_parked();
+        submit(&mut visual);
+        assert_eq!(TestDebugSample::CoverageApply.recorded(), 1);
+        owner.update(&mut visual, |view, cx| view.expand_perf_coverage_tree(cx));
+        owner.update(&mut visual, |view, cx| {
+            view.scroll_perf_test_debug(TestDebugSample::CoverageTreeScroll, 2, cx);
+        });
+        submit(&mut visual);
+        assert_eq!(TestDebugSample::CoverageTreeScroll.recorded(), 1);
+        assert!(owner.read_with(&visual, |view, _| {
+            let scroll = &view.coverage_window.scroll;
+            f32::from(scroll.0.borrow().base_handle.offset().y) < 0.
+                && view.perf_coverage_gutter_ready()
+        }));
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                view.show_perf_coverage_gutter(window, cx);
+                view.scroll_perf_test_debug(TestDebugSample::CoverageGutterScroll, 2, cx);
+            });
+        });
+        submit(&mut visual);
+        assert_eq!(TestDebugSample::CoverageGutterScroll.recorded(), 1);
+        assert!(owner.read_with(&visual, |view, _| {
+            view.documents.active().unwrap().viewport.borrow().y > 0.
+                && view.finish_perf_test_debug(false).is_err()
+        }));
+    }
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_todo_tree(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), String> {
+        use crate::state::{dock::ToolWindowId, measurement::TodoTreeReadings};
+
+        if self.todo_window.started || self.power_save() {
+            return Err("TODO perf requires an unscanned project with Power Save off".into());
+        }
+        let (rss_before, _) = resident_mb()?;
+        let opened_at = now();
+        record(|m| m.todo_tree = Some(TodoTreeReadings::new(opened_at, rss_before)))
+            .ok_or("measurement disabled")?;
+        self.toggle_tool_window(ToolWindowId::Todo, window, cx);
+        Ok(())
+    }
+
+    pub fn scroll_perf_todo_tree(&self, cx: &mut gpui::Context<Self>) {
+        let scroll = &self.todo_window.scroll.0.borrow().base_handle;
+        let mut offset = scroll.offset();
+        let bottom = -scroll.max_offset().y;
+        offset.y = if offset.y > bottom {
+            (offset.y - scroll.bounds().size.height).max(bottom)
+        } else {
+            Default::default()
+        };
+        scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    pub fn finish_perf_todo_tree(&self) -> Result<(), String> {
+        let (rss_after, _) = resident_mb()?;
+        record(|m| {
+            m.todo_tree
+                .as_mut()
+                .ok_or("missing TODO measurements")?
+                .finish(rss_after)
+        })
+        .ok_or("measurement disabled")??;
+        Ok(())
+    }
+
+    pub(crate) fn perf_todo_tree_paint(&self, rows: usize) -> Option<impl IntoElement + use<>> {
+        use gpui::Styled;
+
+        if !self.todo_window.settled() || !record(|m| m.todo_tree.is_some()).unwrap_or(false) {
+            return None;
+        }
+        let scroll = self.todo_window.scroll.clone();
+        let file_count = self.todo_window.snapshot.len();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let y = f32::from(scroll.0.borrow().base_handle.offset().y);
+                    let at = now();
+                    record(|m| {
+                        if let Some(run) = &mut m.todo_tree {
+                            run.painted(rows, file_count, y, at);
                         }
                     });
                 },

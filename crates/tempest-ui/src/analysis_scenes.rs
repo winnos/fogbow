@@ -242,8 +242,7 @@ impl Foundation {
                         .is_some_and(|level| {
                             let rows = &level.rows;
                             rows.iter().any(|row| {
-                                row.action == Some(ActionId::HighlightAllProblems)
-                                    && row.annotation == Some("✓")
+                                row.action == Some(ActionId::HighlightAllProblems) && row.checked
                             }) && rows
                                 .iter()
                                 .any(|row| row.action == Some(ActionId::TogglePowerSave))

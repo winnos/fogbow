@@ -49,6 +49,7 @@ pub(crate) struct Session {
     cancelled: Arc<AtomicBool>,
     task: Option<Task<()>>,
     pending_origin: Option<(DocumentId, u64)>,
+    lens_anchor: Option<Rect>,
 }
 
 impl Drop for Session {
@@ -66,10 +67,21 @@ impl Foundation {
         self.commit_composition();
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if let Some(doc) = self.documents.active() {
+            self.open_usages_popup_at(doc.selections.selections[0].head, None, window, cx);
+        }
+    }
+
+    pub(crate) fn open_usages_popup_at(
+        &mut self,
+        byte: usize,
+        lens_anchor: Option<Rect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(doc) = self.documents.active() else {
             return;
         };
-        let byte = doc.selections.selections[0].head;
         let Some((origin, symbol)) = doc
             .key()
             .zip(doc.buffer.as_ref().and_then(|b| symbol_at(b, byte)))
@@ -84,6 +96,13 @@ impl Foundation {
         };
         let origin = (doc.id, doc.version);
         self.begin_usages_popup(query, Some(origin), window, cx);
+        self.popup
+            .as_mut()
+            .unwrap()
+            .usages
+            .as_mut()
+            .unwrap()
+            .lens_anchor = lens_anchor;
         self.sync_usages_popup(cx);
     }
 
@@ -115,6 +134,7 @@ impl Foundation {
                 cancelled: Arc::default(),
                 task: None,
                 pending_origin,
+                lens_anchor: None,
             }),
             ..crate::popup::Session::empty(max)
         });
@@ -229,6 +249,22 @@ impl Foundation {
                 session.model.capped = answer.capped;
                 session.model.incomplete = self.lsp_status.has_progress();
                 update_rows(popup, None);
+                let session = popup.usages.as_ref().unwrap();
+                if session.lens_anchor.is_some()
+                    && !session.model.capped
+                    && let [PopupRow::Usage { file, occurrence }] = session.rows.as_slice()
+                    && session
+                        .model
+                        .files
+                        .iter()
+                        .map(|file| file.usages.len())
+                        .sum::<usize>()
+                        == 1
+                    && session.model.files[*file].usages[*occurrence].usage_validity
+                        == UsageValidity::Current
+                {
+                    self.accept_single_lens_usage(cx);
+                }
             }
             Err(error) => {
                 session.model.status = if error == UNSUPPORTED {
@@ -239,6 +275,24 @@ impl Foundation {
             }
         }
         cx.notify();
+    }
+
+    fn accept_single_lens_usage(&self, cx: &mut Context<Self>) {
+        let generation = self.popup_generation;
+        let owner = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if this.popup_generation == generation
+                            && this.focus_handle.is_focused(window)
+                        {
+                            this.accept_usages_popup_row(0, window, cx);
+                        }
+                    });
+                });
+            }
+        });
     }
 
     pub(crate) fn usages_popup_key(
@@ -422,7 +476,10 @@ impl Foundation {
         if self.documents.active()?.key() != Some(&session.model.query.origin) {
             return None;
         }
-        let (anchor, area) = self.caret_anchor_rect(session.model.query.byte, window, cx)?;
+        let (anchor, area) = match session.lens_anchor {
+            Some(anchor) => (anchor, self.hover_editor_area()?),
+            None => self.caret_anchor_rect(session.model.query.byte, window, cx)?,
+        };
         let s = &a.scales;
         let c = &a.theme.color;
         let gap = s.metric.anchored_gap;

@@ -1120,7 +1120,7 @@ fn vcs_tokens_match_the_approved_delta() {
             [
                 "#719FDC", "#BB8CCF", "#79BA87", "#D5AF65", "#E97985", "#63B7B8", "#F2D04B",
                 "#A9DA8C", "#7CC3F7", "#C4A7FF", "#A7D7FF", "#97C7EF", "#87B7E0", "#77A6CF",
-                "#6894BA",
+                "#6894BA", "#354351", "#2D3946", "#26313D", "#202934", "#1C232C",
             ],
         ),
         (
@@ -1128,7 +1128,7 @@ fn vcs_tokens_match_the_approved_delta() {
             [
                 "#365FAB", "#754485", "#32633C", "#865F12", "#AC283D", "#1A7475", "#785107",
                 "#276B33", "#1D5FB0", "#6B3FD1", "#255681", "#355E86", "#406487", "#47688A",
-                "#4D6C8D",
+                "#4D6C8D", "#CBD7E2", "#D6DEE7", "#DEE4EB", "#E5EAF0", "#ECF0F4",
             ],
         ),
     ] {
@@ -1150,8 +1150,36 @@ fn vcs_tokens_match_the_approved_delta() {
                 color.annotate_age_3,
                 color.annotate_age_4,
                 color.annotate_age_5,
+                color.annotate_tint_1,
+                color.annotate_tint_2,
+                color.annotate_tint_3,
+                color.annotate_tint_4,
+                color.annotate_tint_5,
             ],
             expected.map(|value| Color::parse(value).unwrap()),
         );
+    }
+}
+
+#[test]
+fn coverage_gutter_tokens_are_defined_in_both_themes() {
+    assert_eq!(Scales::load().unwrap().metric.coverage_lane_width, 4.);
+    for (appearance, values) in [
+        (Appearance::Dark, ["#58B376", "#D9AC57", "#E67D88"]),
+        (Appearance::Light, ["#218345", "#996800", "#BC404C"]),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let entries = theme.color.entries();
+        for (key, expected) in ["coverage.covered", "coverage.partial", "coverage.uncovered"]
+            .into_iter()
+            .zip(values)
+        {
+            assert_eq!(
+                entries
+                    .iter()
+                    .find_map(|(name, color)| (*name == key).then_some(*color)),
+                Some(Color::parse(expected).unwrap()),
+            );
+        }
     }
 }

@@ -8,12 +8,33 @@ use crate::{
         code_style::{Formatter, Row, rows},
         focus::FocusRegion,
         measurement::Target,
-        settings_dialog::{Group, Page, SettingsDialog},
+        settings::{TodoPattern, compile_todo_patterns},
+        settings_dialog::{Group, Page, SettingsDialog, Sizing, size as dialog_size},
+        settings_write::edit_todo_patterns,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 use gpui::{prelude::*, *};
 use tempest_lsp::lifecycle::State;
+
+#[derive(IntoElement)]
+struct SettingsDialogFrame {
+    dialog: Stateful<Div>,
+    sizing: Sizing,
+    margin: f32,
+}
+
+impl RenderOnce for SettingsDialogFrame {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let (width, height) = dialog_size(
+            (viewport.width.into(), viewport.height.into()),
+            self.sizing,
+            self.margin,
+        );
+        self.dialog.w(length(width)).h(length(height))
+    }
+}
 
 pub(crate) struct CodeStylePage {
     pub(crate) header: String,
@@ -189,6 +210,10 @@ impl Foundation {
                 self.close_settings_dialog(window, cx);
                 return true;
             }
+            "enter" if self.settings_dialog.as_ref().unwrap().page == Page::Todo => {
+                self.add_todo_pattern(window, cx);
+                return true;
+            }
             "enter" if watchers && input.is_some() => {
                 self.apply_watcher_settings(window, cx);
                 return true;
@@ -259,6 +284,9 @@ impl Foundation {
             Page::VersionControl => self.version_control_page(a, cx),
             Page::PostfixTemplates => self.settings_postfix_page(a, cx),
             Page::WebLanguages => self.web_settings_page(a, cx),
+            Page::Debugger => self.debugger_page(a, cx),
+            Page::Todo => self.todo_settings_page(a, cx),
+            Page::CodeVision => self.code_vision_settings_page(a, cx),
             Page::Frameworks => self.frameworks_settings_page(a, cx),
             Page::FileWatchers => self.settings_watchers_page(a, cx),
         };
@@ -273,14 +301,19 @@ impl Foundation {
                 .items_center()
                 .justify_center()
                 .p(length(s.space.step_4))
-                .child(
-                    div()
+                .child(SettingsDialogFrame {
+                    sizing: Sizing {
+                        min_width: s.metric.settings_dialog_width,
+                        max_width: s.metric.settings_dialog_max_width,
+                        width_ratio: s.metric.settings_dialog_width_ratio,
+                        min_height: s.metric.settings_dialog_height,
+                        max_height: s.metric.settings_dialog_max_height,
+                        height_ratio: s.metric.settings_dialog_height_ratio,
+                    },
+                    margin: s.space.step_4,
+                    dialog: div()
                         .id("settings-dialog")
                         .debug_selector(|| "settings-dialog".into())
-                        .w(length(s.metric.settings_dialog_width))
-                        .h(length(s.metric.settings_dialog_height))
-                        .max_w_full()
-                        .max_h_full()
                         .p(length(s.space.step_5))
                         .rounded(length(s.radius.lg))
                         .bg(color(c.surface_overlay))
@@ -347,6 +380,27 @@ impl Foundation {
                                         ))
                                         .child(settings_group(
                                             dialog,
+                                            Group::Debugger,
+                                            &[Page::Debugger],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::Todo,
+                                            &[Page::Todo],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
+                                            Group::CodeVision,
+                                            &[Page::CodeVision],
+                                            a,
+                                            cx,
+                                        ))
+                                        .child(settings_group(
+                                            dialog,
                                             Group::Frameworks,
                                             &[Page::Frameworks],
                                             a,
@@ -363,6 +417,7 @@ impl Foundation {
                                 .child(
                                     div()
                                         .id("settings-page-content")
+                                        .debug_selector(|| "settings-page-content".into())
                                         .flex_1()
                                         .min_w(length(s.space.step_0))
                                         .overflow_y_scroll()
@@ -399,7 +454,7 @@ impl Foundation {
                                     Self::close_settings_dialog,
                                 )),
                         ),
-                )
+                })
                 .into_any_element(),
         )
     }
@@ -450,6 +505,64 @@ impl Foundation {
                             .err()
                             .map(|(title, detail)| format!("{title}. {detail}"));
                         this.settings_dialog.as_mut().unwrap().inline_author_error = error;
+                        cx.notify();
+                    })),
+            )
+            .when_some(error, |page, message| {
+                page.child(div().text_color(color(c.diag_error)).child(message))
+            })
+            .into_any_element()
+    }
+
+    fn debugger_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let checked = self.settings.debugger_inline_values;
+        let error = self
+            .settings_dialog
+            .as_ref()
+            .unwrap()
+            .inline_values_error
+            .clone();
+        div()
+            .debug_selector(|| "settings-debugger-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("Debugger", a))
+            .child(
+                div()
+                    .id("settings-inline-values")
+                    .debug_selector(|| "settings-inline-values".into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .cursor_pointer()
+                    .child(
+                        checkbox(
+                            "settings-inline-values-checkbox",
+                            if checked { Check::On } else { Check::Off },
+                            true,
+                            a,
+                        )
+                        .debug_selector(|| "settings-inline-values-checkbox".into()),
+                    )
+                    .child("Show inline values")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let enabled = !this.settings.debugger_inline_values;
+                        let error = this
+                            .write_setting(
+                                |source| {
+                                    crate::state::settings_write::edit_inline_values(
+                                        source, enabled,
+                                    )
+                                },
+                                crate::typescript::SettingWrite::InlineValues,
+                                cx,
+                            )
+                            .err()
+                            .map(|(title, detail)| format!("{title}. {detail}"));
+                        this.settings_dialog.as_mut().unwrap().inline_values_error = error;
                         cx.notify();
                     })),
             )
@@ -714,9 +827,11 @@ impl Foundation {
                             .child(style_columns(row.label, row.value, row.source, a))
                             .children(row.note.map(|note| {
                                 div()
-                                    .debug_selector(move || note.into())
-                                    .text_color(muted)
-                                    .child(note)
+                                    .pl(length(s.metric.tree_indent))
+                                    .text_color(color(c.text_muted))
+                                    .text_size(length(s.typography.ui_xs.size))
+                                    .line_height(length(s.typography.ui_xs.line))
+                                    .child(div().debug_selector(move || note.into()).child(note))
                             }))
                     })),
             )
@@ -822,11 +937,19 @@ fn settings_group(
         Group::Languages => ("Languages", "settings-languages-group"),
         Group::VersionControl => ("Version Control", "settings-version-control-group"),
         Group::Completion => ("Completion", "settings-completion-group"),
+        Group::Debugger => ("Debugger", "settings-debugger-group"),
+        Group::Todo => ("TODO", "settings-todo-group"),
+        Group::CodeVision => ("Code Vision", "settings-code-vision-group"),
         Group::Frameworks => ("Frameworks", "settings-frameworks-group"),
         Group::Tools => ("Tools", "settings-tools-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;
+    if let &[page] = pages
+        && settings_page_identity(page).0 == title
+    {
+        return div().child(settings_page_row(dialog, page, s.space.step_1_5, a, cx));
+    }
     let expanded = dialog.group_expanded(group);
     div()
         .child(
@@ -863,45 +986,64 @@ fn settings_group(
         )
         .when(expanded, |el| {
             el.children(pages.iter().copied().map(|page| {
-                let (title, page_id) = match page {
-                    Page::CodeStyle => ("Code Style", "settings-code-style"),
-                    Page::TypeScriptServer => ("TypeScript Server", "settings-typescript-server"),
-                    Page::VersionControl => ("Version Control", "settings-version-control"),
-                    Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
-                    Page::WebLanguages => ("Web Languages", "settings-web-languages"),
-                    Page::Frameworks => ("Frameworks", "settings-frameworks"),
-                    Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
-                };
-                div()
-                    .id(page_id)
-                    .debug_selector(move || page_id.into())
-                    .w_full()
-                    .h(length(s.metric.tree_row_height))
-                    .flex()
-                    .items_center()
-                    .pl(length(s.space.step_1_5 + s.metric.tree_indent))
-                    .rounded(length(s.radius.sm))
-                    .when(dialog.page == page, |el| el.bg(color(c.fill_selected)))
-                    .when(dialog.page != page, |el| {
-                        el.hover(|style| style.bg(color(c.fill_hover)))
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.commit_composition();
-                        this.settings_dialog.as_mut().unwrap().page = page;
-                        if page == Page::FileWatchers {
-                            this.load_watcher_settings();
-                        }
-                        if page == Page::Frameworks {
-                            this.load_alias_settings();
-                        }
-                        this.input.line_bounds = None;
-                        this.reset_caret(cx);
-                        window.notify_text_input_changed(&this.focus_handle);
-                    }))
-                    .child(title)
+                settings_page_row(dialog, page, s.space.step_1_5 + s.metric.tree_indent, a, cx)
             }))
         })
+}
+
+fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
+    match page {
+        Page::CodeStyle => ("Code Style", "settings-code-style"),
+        Page::TypeScriptServer => ("TypeScript Server", "settings-typescript-server"),
+        Page::VersionControl => ("Version Control", "settings-version-control"),
+        Page::PostfixTemplates => ("Postfix Templates", "settings-postfix-templates"),
+        Page::WebLanguages => ("Web Languages", "settings-web-languages"),
+        Page::Debugger => ("Debugger", "settings-debugger"),
+        Page::Todo => ("TODO", "settings-todo"),
+        Page::CodeVision => ("Code Vision", "settings-code-vision"),
+        Page::Frameworks => ("Frameworks", "settings-frameworks"),
+        Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
+    }
+}
+
+fn settings_page_row(
+    dialog: &SettingsDialog,
+    page: Page,
+    indent: f32,
+    a: &ThemeAdapter,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    let (title, page_id) = settings_page_identity(page);
+    let s = &a.scales;
+    let c = &a.theme.color;
+    div()
+        .id(page_id)
+        .debug_selector(move || page_id.into())
+        .w_full()
+        .h(length(s.metric.tree_row_height))
+        .flex()
+        .items_center()
+        .pl(length(indent))
+        .rounded(length(s.radius.sm))
+        .when(dialog.page == page, |el| el.bg(color(c.fill_selected)))
+        .when(dialog.page != page, |el| {
+            el.hover(|style| style.bg(color(c.fill_hover)))
+        })
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.commit_composition();
+            this.settings_dialog.as_mut().unwrap().page = page;
+            if page == Page::FileWatchers {
+                this.load_watcher_settings();
+            }
+            if page == Page::Frameworks {
+                this.load_alias_settings();
+            }
+            this.input.line_bounds = None;
+            this.reset_caret(cx);
+            window.notify_text_input_changed(&this.focus_handle);
+        }))
+        .child(title)
 }
 
 pub(crate) fn settings_button(
@@ -937,4 +1079,275 @@ pub(crate) fn settings_button(
                 .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
         })
         .child(title)
+}
+
+impl Foundation {
+    fn todo_settings_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        div()
+            .debug_selector(|| "settings-todo-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("TODO", a))
+            .children(["TODO", "FIXME"].map(|label| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(length(s.metric.button_height))
+                    .child(label)
+                    .child(div().text_color(color(c.text_muted)).child("Built in"))
+            }))
+            .children(
+                self.settings
+                    .todo_patterns
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        div()
+                            .id(("settings-todo-pattern", index))
+                            .flex()
+                            .items_center()
+                            .gap(length(s.space.step_2))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(length(s.space.step_0))
+                                    .overflow_hidden()
+                                    .child(entry.pattern.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("case")
+                                    .debug_selector(move || format!("settings-todo-case-{index}"))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(length(s.space.step_1))
+                                    .cursor_pointer()
+                                    .child(checkbox(
+                                        "settings-todo-case-checkbox",
+                                        if entry.case_sensitive {
+                                            Check::On
+                                        } else {
+                                            Check::Off
+                                        },
+                                        true,
+                                        a,
+                                    ))
+                                    .child("Case sensitive")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut patterns = this.settings.todo_patterns.clone();
+                                        if let Some(entry) = patterns.get_mut(index) {
+                                            entry.case_sensitive = !entry.case_sensitive;
+                                            this.save_todo_patterns(&patterns, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                settings_button(
+                                    "settings-todo-remove",
+                                    "Remove",
+                                    true,
+                                    a,
+                                    cx,
+                                    move |this, _, cx| {
+                                        let mut patterns = this.settings.todo_patterns.clone();
+                                        if index < patterns.len() {
+                                            patterns.remove(index);
+                                            this.save_todo_patterns(&patterns, cx);
+                                        }
+                                    },
+                                )
+                                .debug_selector(move || format!("settings-todo-remove-{index}")),
+                            )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_2))
+                    .child(self.todo_pattern_field(a, cx))
+                    .child(settings_button(
+                        "settings-todo-add",
+                        "Add Pattern",
+                        dialog.todo_input.composition().is_none(),
+                        a,
+                        cx,
+                        Self::add_todo_pattern,
+                    )),
+            )
+            .when_some(dialog.todo_error.clone(), |page, message| {
+                page.child(
+                    div()
+                        .debug_selector(|| "settings-todo-error".into())
+                        .text_color(color(c.diag_error))
+                        .child(message),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn todo_pattern_field(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let owner = cx.entity();
+        div()
+            .id("settings-todo-field")
+            .debug_selector(|| "settings-todo-field".into())
+            .flex_1()
+            .min_w(length(s.space.step_0))
+            .h(length(s.metric.button_height))
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(c.focus_ring))
+            .bg(color(c.surface_editor))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let index = this.character_index_for_point(event.position, window, cx);
+                    this.commit_composition();
+                    if let Some(index) = index {
+                        let input = &mut this.settings_dialog.as_mut().unwrap().todo_input;
+                        let byte = input.buffer.utf16_offset_to_byte(index);
+                        input.select_pointer(byte, event.modifiers.shift, event.click_count);
+                    }
+                    this.reset_caret(cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let (focus, bounds) = owner.update(cx, |view, cx| {
+                            let dialog = view.settings_dialog.as_ref().unwrap();
+                            let bounds = paint_query(
+                                view,
+                                QueryPaint {
+                                    input: &dialog.todo_input,
+                                    placeholder: "Regular expression",
+                                    scroll: &dialog.todo_scroll,
+                                    target: Target::LineInput {
+                                        session: view.popup_generation,
+                                        revision: dialog.todo_input.revision,
+                                        generation: view.input.composition_generation,
+                                    },
+                                },
+                                bounds,
+                                window,
+                                cx,
+                            );
+                            view.input.line_bounds = Some(bounds);
+                            (view.focus_handle.clone(), bounds)
+                        });
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, owner), cx);
+                    },
+                )
+                .size_full(),
+            )
+    }
+
+    pub(crate) fn add_todo_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.settings_dialog.as_ref().unwrap();
+        if dialog.todo_input.composition().is_some() {
+            return;
+        }
+        let mut patterns = self.settings.todo_patterns.clone();
+        patterns.push(TodoPattern {
+            pattern: dialog.todo_input.buffer.serialize(),
+            case_sensitive: false,
+        });
+        if self.save_todo_patterns(&patterns, cx) {
+            let dialog = self.settings_dialog.as_mut().unwrap();
+            dialog.todo_input = Default::default();
+            dialog.todo_scroll.set(0.);
+        }
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn save_todo_patterns(&mut self, patterns: &[TodoPattern], cx: &mut Context<Self>) -> bool {
+        let error = match compile_todo_patterns(patterns) {
+            Err(error) => Some(error.to_string()),
+            Ok(_) => {
+                let current = self.settings.todo_patterns.clone();
+                self.write_setting(
+                    |source| edit_todo_patterns(source, &current, patterns),
+                    crate::typescript::SettingWrite::Setting("TODO patterns"),
+                    cx,
+                )
+                .err()
+                .map(|(title, detail)| format!("{title}. {detail}"))
+            }
+        };
+        let saved = error.is_none();
+        self.settings_dialog.as_mut().unwrap().todo_error = error;
+        cx.notify();
+        saved
+    }
+}
+
+impl Foundation {
+    fn code_vision_settings_page(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let s = &a.scales;
+        let checked = self.settings.code_vision_enabled;
+        let error = self
+            .settings_dialog
+            .as_ref()
+            .unwrap()
+            .code_vision_error
+            .clone();
+        div()
+            .debug_selector(|| "settings-code-vision-page".into())
+            .flex()
+            .flex_col()
+            .gap(length(s.space.step_2))
+            .child(page_heading("Code Vision", a))
+            .child(
+                div()
+                    .id("settings-code-vision-enabled")
+                    .debug_selector(|| "settings-code-vision-enabled".into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .cursor_pointer()
+                    .child(checkbox(
+                        "settings-code-vision-checkbox",
+                        if checked { Check::On } else { Check::Off },
+                        true,
+                        a,
+                    ))
+                    .child("Show usages and implementations above declarations")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let enabled = !this.settings.code_vision_enabled;
+                        let error = this
+                            .write_setting(
+                                |source| {
+                                    crate::state::settings_write::edit_code_vision(source, enabled)
+                                },
+                                crate::typescript::SettingWrite::Setting("code vision"),
+                                cx,
+                            )
+                            .err()
+                            .map(|(title, detail)| format!("{title}. {detail}"));
+                        this.settings_dialog.as_mut().unwrap().code_vision_error = error;
+                        cx.notify();
+                    })),
+            )
+            .when_some(error, |page, message| {
+                page.child(
+                    div()
+                        .text_color(color(a.theme.color.diag_error))
+                        .child(message),
+                )
+            })
+            .into_any_element()
+    }
 }

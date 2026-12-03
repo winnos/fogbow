@@ -15,3 +15,7 @@ mod trust;
 
 #[path = "dap/inspect.rs"]
 mod inspect;
+
+#[cfg(unix)]
+#[path = "dap/real_browser.rs"]
+mod real_browser;

@@ -52,13 +52,13 @@ fn frameworks_settings_opens_after_the_existing_completion_group(cx: &mut TestAp
         );
     });
     let postfix = work.bounds("settings-postfix-templates").unwrap();
-    let group = work.bounds("settings-frameworks-group").unwrap();
+    let code_vision = work.bounds("settings-code-vision").unwrap();
     let page = work.bounds("settings-frameworks").unwrap();
-    assert!(postfix.bottom() <= group.top());
-    assert!(group.bottom() <= page.top());
-    if let Some(tools) = work.bounds("settings-tools-group") {
-        assert!(page.bottom() <= tools.top());
-    }
+    assert!(work.bounds("settings-frameworks-group").is_none());
+    assert!(postfix.bottom() <= code_vision.top());
+    assert_eq!(code_vision.bottom(), page.top());
+    let tools = work.bounds("settings-tools-group").unwrap();
+    assert_eq!(page.bottom(), tools.top());
 }
 
 #[gpui::test]

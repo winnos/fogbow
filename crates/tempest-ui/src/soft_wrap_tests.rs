@@ -15,6 +15,9 @@ use gpui::{
 use std::{cell::RefCell, ops::Range, sync::Arc};
 use tempest_text::SelectionSet;
 
+#[path = "lens_rows_tests.rs"]
+mod lens_rows_tests;
+
 pub(crate) struct PaintedRow {
     pub index: usize,
     pub display: usize,

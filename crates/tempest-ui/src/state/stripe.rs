@@ -109,6 +109,18 @@ pub const BUTTONS: &[Button] = &[
         target: "stripe-call-hierarchy",
         group: Group::Bottom,
     },
+    Button {
+        action: ActionId::Bookmarks,
+        icon: "icons/bookmark.svg",
+        target: "stripe-bookmarks",
+        group: Group::Bottom,
+    },
+    Button {
+        action: ActionId::TodoWindow,
+        icon: "icons/list-todo.svg",
+        target: "stripe-todo",
+        group: Group::Bottom,
+    },
 ];
 
 pub(crate) struct Entry<'a> {

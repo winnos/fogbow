@@ -57,11 +57,13 @@ pub(super) fn wrapped_x(
     viewport: &mut Viewport,
     a: &ThemeAdapter,
     window: &Window,
+    mode: crate::state::view_mode::ViewMode,
 ) -> f32 {
     let Some(slice) = &row.slice else { return x };
     if !row.continuation {
         return x;
     }
+    let a = a.for_view_mode(mode);
     let cell = cell_width(a, window);
     let tab_width = viewport.tab_width;
     let prefix = line_cells(buffer, tab_width, cell, viewport, a, window)(row.index)
@@ -115,7 +117,7 @@ impl Foundation {
             && let Some(doc) = self.documents.active()
             && let Some(buffer) = &doc.buffer
         {
-            let cell = cell_width(cx.global::<ThemeAdapter>(), window);
+            let cell = cell_width(self.editor_theme(cx), window);
             self.input.drag = Some(doc.id);
             self.input.drag_additive = true;
             self.input.column_drag = Some(ColumnDrag {
@@ -148,7 +150,7 @@ impl Foundation {
         let Some(buffer) = &doc.buffer else {
             return false;
         };
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell = cell_width(a, window);
         let byte = byte.min(buffer.len_bytes());
         let head = (buffer.byte_to_line(byte), cell_at(x, cell));
@@ -223,10 +225,18 @@ impl Foundation {
         let Some(buffer) = &doc.buffer else {
             return true;
         };
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell = cell_width(a, window);
         let mut viewport = doc.viewport.borrow_mut();
-        let line_x = wrapped_x(buffer, row, x, &mut viewport, a, window);
+        let line_x = wrapped_x(
+            buffer,
+            row,
+            x,
+            &mut viewport,
+            cx.global::<ThemeAdapter>(),
+            window,
+            self.view_mode.mode(),
+        );
         let head = (row.index, cell_at(line_x, cell));
         if !drag.started
             && byte == drag.byte
@@ -277,7 +287,7 @@ impl Foundation {
         }
         let buffer = doc.buffer.as_ref()?;
         let map = self.display_map_for(doc, buffer, &doc.selections, None);
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let cell = cell_width(a, window);
         let tab_width = doc.indentation(&self.settings).tab_width;
         let mut viewport = doc.viewport.borrow_mut();

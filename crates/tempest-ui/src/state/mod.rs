@@ -243,6 +243,27 @@ pub mod tailwind_unknown;
 pub(crate) mod stylelint;
 
 pub(crate) mod html_tags;
+
+pub(crate) mod browser_debug;
+
+pub mod inline_values;
+
+pub mod coverage;
+
+pub mod test_debug_scenes;
+
+pub(crate) mod bookmark_picker;
+pub(crate) mod bookmarks;
+pub(crate) mod bookmarks_window;
+pub(crate) mod navigation_bar;
+pub mod scratch;
+pub(crate) mod todo;
+
+pub(crate) mod code_vision;
+
+pub(crate) mod view_mode;
+
+pub(crate) mod quick_switch;
 pub(crate) mod sfc_syntax;
 
 pub(crate) mod aliases;

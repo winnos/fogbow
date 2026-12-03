@@ -27,6 +27,7 @@ pub struct Started {
 
 #[derive(Debug)]
 pub enum ExecuteError {
+    NotRunnable,
     Untrusted,
     OutsideProject,
     HistoryRootMismatch,
@@ -37,6 +38,9 @@ pub enum ExecuteError {
 impl fmt::Display for ExecuteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotRunnable => {
+                f.write_str("JavaScript Debug configurations start a debug session")
+            }
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::OutsideProject => f.write_str("Working directory is outside the project"),
             Self::HistoryRootMismatch => f.write_str("History belongs to another project"),
@@ -113,6 +117,7 @@ pub fn execute_with_env(
             )?,
             None,
         ),
+        Target::JavaScriptDebug(_) => return Err(ExecuteError::NotRunnable),
     };
     let history = request
         .history

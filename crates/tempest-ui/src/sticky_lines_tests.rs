@@ -151,6 +151,56 @@ fn click(visual: &mut VisualTestContext, position: Point<Pixels>, modifiers: Mod
 }
 
 #[gpui::test]
+fn sticky_lines_pin_declaration_text_through_lens_rows(cx: &mut TestAppContext) {
+    let text = source().replacen(
+        "class Receiver",
+        &format!("class Receiver /* {} */", "long ".repeat(36)),
+        1,
+    );
+    let (_temp, owner, mut visual) = opened(cx, &text);
+    for wrapped in [false, true] {
+        owner.update(&mut visual, |view, cx| {
+            let pane = view.documents.groups.focused();
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.views.extras.wrap.override_on = Some(wrapped);
+            doc.set_view_lens_lines(pane, vec![0, 1, 2, 8]);
+            cx.notify();
+        });
+        paint(&mut visual);
+        let lens = owner.read_with(&visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            let v = doc.viewport.borrow();
+            v.wrap.as_ref().map_or_else(
+                || doc.folds.map().to_display(8),
+                |wrap| wrap.first_display(8),
+            ) - 1
+        });
+        scroll(&owner, &mut visual, lens);
+        let pinned = paint(&mut visual);
+        assert_eq!(lines(&pinned), [0, 1, 2]);
+        assert!(pinned[0].1.iter().all(|header| !header.bytes.is_empty()));
+        let method = position(&owner, &visual, 140., 1);
+        click(&mut visual, method, Modifiers::default());
+        paint(&mut visual);
+        owner.read_with(&visual, |view, cx| {
+            let doc = view.documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            assert_eq!(doc.selections.selections[0].head, buffer.line_to_byte(1));
+            let v = doc.viewport.borrow();
+            let method_display = v.wrap.as_ref().map_or_else(
+                || doc.folds.map().to_display(1),
+                |wrap| wrap.first_display(1),
+            );
+            let height = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+            assert_eq!(v.y, method_display as f32 * height);
+        });
+    }
+}
+
+#[gpui::test]
 fn three_nested_headers_pin_while_scrolling(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = opened(cx, &source());
     assert!(lines(&paint(&mut visual)).is_empty());

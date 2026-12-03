@@ -578,6 +578,7 @@ impl Foundation {
                     match opened {
                         Ok(opened) => {
                             if this.documents.complete_reload(id, version, opened).is_ok() {
+                                this.reconcile_document_bookmarks(id);
                                 this.request_syntax(id, Vec::new(), cx);
                             }
                         }

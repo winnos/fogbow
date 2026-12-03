@@ -82,6 +82,17 @@ impl TodoIndex {
             .filter_map(|name| groups.remove(name).map(|items| (name, items)))
             .collect()
     }
+
+    /// Update one successfully written file using its saved text. The caller supplies a
+    /// filtered, project-relative path, as for a watcher change batch.
+    pub fn apply_saved(&mut self, path: &Path, text: &str) {
+        let items = if text.len() as u64 <= MAX_BYTES && !text.as_bytes().contains(&0) {
+            crate::scan_text(path, text, &self.patterns).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        update_file(&mut self.files, path, Ok(items));
+    }
 }
 
 fn scan_project(root: &Path, patterns: &Patterns) -> io::Result<FileResults> {

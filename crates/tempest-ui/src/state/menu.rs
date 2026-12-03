@@ -17,6 +17,7 @@ pub struct Row {
     pub choice: Option<usize>,
     pub configuration: Option<usize>,
     pub annotation: Option<&'static str>,
+    pub checked: bool,
     pub disabled_reason: Option<&'static str>,
     stripe: Option<StripeCommand>,
 }
@@ -32,6 +33,7 @@ impl Row {
             choice: None,
             configuration: None,
             annotation: None,
+            checked: false,
             disabled_reason: None,
             stripe: None,
         }
@@ -47,6 +49,7 @@ impl Row {
             choice: None,
             configuration: None,
             annotation: None,
+            checked: false,
             disabled_reason: None,
             stripe: None,
         }
@@ -168,6 +171,7 @@ pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
     ];
     if !folder {
         rows.push(a(SafeDelete));
+        rows.push(a(ToggleBookmark));
     }
     rows
 }
@@ -185,6 +189,8 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(PasteFromHistory, context, true),
         Row::action(FindUsages, context, true),
         Row::action(SurroundWith, context, true),
+        Row::action(ToggleBookmark, context, true),
+        Row::action(ToggleBookmarkWithMnemonic, context, true),
     ]
 }
 pub fn tab_rows(context: &ActionContext) -> Vec<Row> {
@@ -396,6 +402,18 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constructors_leave_rows_unchecked() {
+        let rows = [
+            Row::action(ActionId::TogglePowerSave, &ActionContext::default(), true),
+            Row::separator(),
+            Row::recent_project(Path::new("/recent/project")),
+            Row::choice("Choice".into(), 0),
+            Row::configuration("Temporary configuration".into(), 0, true, None),
+        ];
+        assert!(rows.iter().all(|row| !row.checked));
+    }
     #[test]
     fn editor_menu_rows_and_their_enabled_state() {
         let ready = ActionContext {
@@ -409,48 +427,72 @@ mod tests {
             ..Default::default()
         };
         for (context, enabled) in [
-            (ready, [true, false, true, true, true, true, true, true]),
+            (
+                ready,
+                [
+                    true, false, true, true, true, true, true, true, false, false,
+                ],
+            ),
             (
                 ActionContext {
                     read_only: true,
                     ..ready
                 },
-                [true, false, false, true, false, false, true, false],
+                [
+                    true, false, false, true, false, false, true, false, false, false,
+                ],
             ),
             (
                 ActionContext {
                     has_selection: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, true, true],
+                [
+                    true, false, true, true, true, true, true, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     server_ready: false,
                     ..ready
                 },
-                [false, false, true, true, true, true, false, true],
+                [
+                    false, false, true, true, true, true, false, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     large_file: true,
                     ..ready
                 },
-                [false, false, true, true, true, true, false, true],
+                [
+                    false, false, true, true, true, true, false, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     can_references: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, false, true],
+                [
+                    true, false, true, true, true, true, false, true, false, false,
+                ],
             ),
             (
                 ActionContext {
                     script_document: false,
                     ..ready
                 },
-                [true, false, true, true, true, true, true, false],
+                [
+                    true, false, true, true, true, true, true, false, false, false,
+                ],
+            ),
+            (
+                ActionContext {
+                    bookmark_target: true,
+                    ..ready
+                },
+                [true, false, true, true, true, true, true, true, true, true],
             ),
         ] {
             let rows = editor_rows(&context);
@@ -465,6 +507,8 @@ mod tests {
                     Some(ActionId::PasteFromHistory),
                     Some(ActionId::FindUsages),
                     Some(ActionId::SurroundWith),
+                    Some(ActionId::ToggleBookmark),
+                    Some(ActionId::ToggleBookmarkWithMnemonic),
                 ]
             );
             assert_eq!(
@@ -630,7 +674,7 @@ mod tests {
             let rows = tree_rows(dir, expanded);
             assert_eq!(
                 rows.iter().map(|r| r.action).collect::<Vec<_>>(),
-                vec![
+                [
                     Some(first),
                     None,
                     Some(ActionId::New),
@@ -646,6 +690,7 @@ mod tests {
                 ]
                 .into_iter()
                 .chain((!dir).then_some(Some(ActionId::SafeDelete)))
+                .chain((!dir).then_some(Some(ActionId::ToggleBookmark)))
                 .collect::<Vec<_>>()
             );
             assert_eq!(

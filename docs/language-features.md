@@ -881,6 +881,16 @@ keeps the mirror active. Escape discards the marked text and ends the mirror.
 Tab commits the marked text and ends the mirror. A subsequent Tab follows the
 ordinary editor Tab order.
 
+## Code vision
+
+In JavaScript and TypeScript, a line above each declaration shows its project-wide
+usage count. Classes and interfaces also show their implementation count when they
+have implementations. Tempest loads counts as the declarations come into view
+in the focused editor split.
+
+Code vision runs at the **All** highlighting level and pauses in Power Save Mode.
+Set `editor.codeVision.enabled` to `false` in `settings.json` to hide it.
+
 ## Frameworks
 
 Tempest uses locally installed framework servers in trusted projects. The Vue, Angular and Svelte sample projects under `fixtures/` can be opened offline. The [live fixture](../fixtures/frameworks-live/README.md) pins the servers used to verify their protocol contracts.

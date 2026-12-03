@@ -1807,8 +1807,8 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 |---|---|---|---|
 | `git-inline-author` | Squall Dark | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
 | `git-inline-author` | Squall Light | The caret line in `src/cache.ts` ends with the author, date and subject in the inlay style. | pending-manager |
-| `settings-version-control` | Squall Dark | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
-| `settings-version-control` | Squall Light | Version Control is the last group. Its page shows the inline author checkbox. | pending-manager |
+| `settings-version-control` | Squall Dark | Version Control precedes Completion. Its page shows the inline author checkbox. | pending-manager |
+| `settings-version-control` | Squall Light | Version Control precedes Completion. Its page shows the inline author checkbox. | pending-manager |
 
 ### VCS Operations
 
@@ -1838,8 +1838,8 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `postfix-popup` | Squall Light | The completion popup shows `.for` selected and includes the server’s `forEach` suggestion beside the postfix templates. | pending-manager |
 | `postfix-chooser` | Squall Dark | The caret-anchored list shows `forecast.today` above `base + forecast.today`. The selected expression is highlighted in the editor. | pending-manager |
 | `postfix-chooser` | Squall Light | The caret-anchored list shows `forecast.today` above `base + forecast.today`. The selected expression is highlighted in the editor. | pending-manager |
-| `settings-postfix` | Squall Dark | The Completion group is last. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
-| `settings-postfix` | Squall Light | The Completion group is last. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
+| `settings-postfix` | Squall Dark | Completion follows Version Control and precedes TODO. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
+| `settings-postfix` | Squall Light | Completion follows Version Control and precedes TODO. The page shows the global checkbox and aligned template keys, descriptions, examples and checked states. | pending-manager |
 
 ## Generate
 
@@ -1968,6 +1968,233 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `web-emmet-css` | Squall Light | The `m10` abbreviation expanded to `margin: 10px;` inside the rule. | pending-manager |
 | `web-emmet-error` | Squall Dark | The notice shows the parse error for `div>>`. | pending-manager |
 | `web-emmet-error` | Squall Light | The notice shows the parse error for `div>>`. | pending-manager |
+
+## M6 test and debug
+
+| Scene | Theme | Visual check | Status |
+|---|---|---|---|
+| `debug-inline-values` | Squall Dark | Paused Node function with inline values and a highlighted change. | pending-manager |
+| `debug-inline-values` | Squall Light | Paused Node function with inline values and a highlighted change. | pending-manager |
+| `settings-debugger` | Squall Dark | Debugger settings with Inline values enabled. | pending-manager |
+| `settings-debugger` | Squall Light | Debugger settings with Inline values enabled. | pending-manager |
+| `run-config-javascript-debug` | Squall Dark | JavaScript Debug configuration with Before launch set to dev. | pending-manager |
+| `run-config-javascript-debug` | Squall Light | JavaScript Debug configuration with Before launch set to dev. | pending-manager |
+| `debug-browser-paused` | Squall Dark | Chrome debugging paused in src/main.ts. | pending-manager |
+| `debug-browser-paused` | Squall Light | Chrome debugging paused in src/main.ts. | pending-manager |
+| `debug-browser-not-found` | Squall Dark | Chrome discovery error with the checked executable paths. | pending-manager |
+| `debug-browser-not-found` | Squall Light | Chrome discovery error with the checked executable paths. | pending-manager |
+| `tests-mocha-stack` | Squall Dark | Mocha failure with project-local stack links and Show N more. | pending-manager |
+| `tests-mocha-stack` | Squall Light | Mocha failure with project-local stack links and Show N more. | pending-manager |
+| `tests-playwright-projects` | Squall Dark | Playwright project rows, attachment links, project selector and Headed toggle. | pending-manager |
+| `tests-playwright-projects` | Squall Light | Playwright project rows, attachment links, project selector and Headed toggle. | pending-manager |
+| `editor-coverage-gutter` | Squall Dark | Covered, partial and uncovered bars with the hit-count popover. | pending-manager |
+| `editor-coverage-gutter` | Squall Light | Covered, partial and uncovered bars with the hit-count popover. | pending-manager |
+| `coverage-window` | Squall Dark | Coverage tree in the Right dock at its default 248-point width. | pending-manager |
+| `coverage-window` | Squall Light | Coverage tree in the Right dock at its default 248-point width. | pending-manager |
+| `coverage-window-empty` | Squall Dark | Coverage empty state. | pending-manager |
+| `coverage-window-empty` | Squall Light | Coverage empty state. | pending-manager |
+| `run-config-javascript-debug-telex` | Squall Dark | Marked Vietnamese text in the JavaScript Debug URL field. | pending-manager |
+| `run-config-javascript-debug-telex` | Squall Light | Marked Vietnamese text in the JavaScript Debug URL field. | pending-manager |
+
+## Navigation workbench
+
+### Settings dialog size
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `settings-code-style` | Squall Dark | The Code Style table fits without scrolling at 1440×900. | pending-manager |
+| `settings-code-style` | Squall Light | The Code Style table fits without scrolling at 1440×900. | pending-manager |
+| `settings-code-style-unread` | Squall Dark | The trust note and all Code Style rows fit at 1440×900. | pending-manager |
+| `settings-code-style-unread` | Squall Light | The trust note and all Code Style rows fit at 1440×900. | pending-manager |
+| `settings-typescript-server` | Squall Dark | The expanded dialog shows the memory controls and footer. | pending-manager |
+| `settings-typescript-server` | Squall Light | The expanded dialog shows the memory controls and footer. | pending-manager |
+| `settings-typescript-server-auto` | Squall Dark | Automatic memory settings sit inside the expanded dialog. | pending-manager |
+| `settings-typescript-server-auto` | Squall Light | Automatic memory settings sit inside the expanded dialog. | pending-manager |
+| `settings-memory-telex` | Squall Dark | The marked memory input and server details sit inside the expanded dialog. | pending-manager |
+| `settings-memory-telex` | Squall Light | The marked memory input and server details sit inside the expanded dialog. | pending-manager |
+| `settings-version-control` | Squall Dark | The Version Control page and footer fit inside the expanded dialog. | pending-manager |
+| `settings-version-control` | Squall Light | The Version Control page and footer fit inside the expanded dialog. | pending-manager |
+| `settings-code-style-unread` | Squall Dark | The smaller, muted formatter note is indented beneath the Trailing commas row. | pending-manager |
+| `settings-code-style-unread` | Squall Light | The smaller, muted formatter note is indented beneath the Trailing commas row. | pending-manager |
+
+### Checked menu rows
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `highlight-level-menu` | Squall Dark | All problems uses normal text with a trailing accent check. | pending-manager |
+| `highlight-level-menu` | Squall Light | All problems uses normal text with a trailing accent check. | pending-manager |
+
+### Annotate tints
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `git-annotate` | Squall Dark | Commit age appears as a faint row tint with clear date and author text. | pending-manager |
+| `git-annotate` | Squall Light | Commit age appears as a faint row tint with clear date and author text. | pending-manager |
+| `git-annotate-hover` | Squall Dark | The commit card stays readable above the softened strip. | pending-manager |
+| `git-annotate-hover` | Squall Light | The commit card stays readable above the softened strip. | pending-manager |
+| `git-inline-author` | Squall Dark | The caret line still shows the inline author. | pending-manager |
+| `git-inline-author` | Squall Light | The caret line still shows the inline author. | pending-manager |
+
+### Bookmarks
+
+| Scene | Appearance | Check | State |
+|---|---|---|---|
+| `bookmarks-gutter` | Squall Dark | Two bookmark marks sit to the right of the fold strip beside the folded function and the visible breakpoint. | pending-manager |
+| `bookmarks-gutter` | Squall Light | Two bookmark marks sit to the right of the fold strip beside the folded function and the visible breakpoint. | pending-manager |
+
+### Bookmark mnemonic picker and list
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `bookmarks-mnemonic-picker` | Squall Dark | The grid shows keys 0–9 and A–Z. Used cells show relative locations, and A is selected. | pending-manager |
+| `bookmarks-mnemonic-picker` | Squall Light | The grid shows keys 0–9 and A–Z. Used cells show relative locations, and A is selected. | pending-manager |
+| `bookmarks-popup` | Squall Dark | The list shows the 3 and A bookmarks with relative locations and descriptions. The current row has full-width selection. | pending-manager |
+| `bookmarks-popup` | Squall Light | The list shows the 3 and A bookmarks with relative locations and descriptions. The current row has full-width selection. | pending-manager |
+
+### Bookmarks tool window
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `bookmarks-window` | Squall Dark | The left dock shows file groups, line and file bookmarks, mnemonic badges and full-width selection. | pending-manager |
+| `bookmarks-window` | Squall Light | The left dock shows file groups, line and file bookmarks, mnemonic badges and full-width selection. | pending-manager |
+| `bookmarks-window-empty` | Squall Dark | The left dock shows Bookmarks and the empty message. | pending-manager |
+| `bookmarks-window-empty` | Squall Light | The left dock shows Bookmarks and the empty message. | pending-manager |
+| `bookmarks-description-telex` | Squall Dark | The description field shows the underlined Telex mark over the open Bookmarks panel. | pending-manager |
+| `bookmarks-description-telex` | Squall Light | The description field shows the underlined Telex mark over the open Bookmarks panel. | pending-manager |
+
+### TODO tool window
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `todo-window` | Squall Dark | The Project scope shows expanded file groups with counts and colored TODO and FIXME markers. | pending-manager |
+| `todo-window` | Squall Light | The Project scope shows expanded file groups with counts and colored TODO and FIXME markers. | pending-manager |
+| `todo-window-current-file` | Squall Dark | Current File shows just the rows from the open file. | pending-manager |
+| `todo-window-current-file` | Squall Light | Current File shows just the rows from the open file. | pending-manager |
+| `todo-window-empty` | Squall Dark | Current File shows “No TODO items in this file”. | pending-manager |
+| `todo-window-empty` | Squall Light | Current File shows “No TODO items in this file”. | pending-manager |
+| `todo-window-power-save` | Squall Dark | Existing rows remain visible with “Paused in Power Save Mode” in the header. | pending-manager |
+| `todo-window-power-save` | Squall Light | Existing rows remain visible with “Paused in Power Save Mode” in the header. | pending-manager |
+
+### TODO patterns in Settings
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `settings-todo` | Squall Dark | TODO appears at the end of the page list. Built-in markers appear above the custom regex and its controls. | pending-manager |
+| `settings-todo` | Squall Light | TODO appears at the end of the page list. Built-in markers appear above the custom regex and its controls. | pending-manager |
+| `settings-todo-telex` | Squall Dark | The Add Pattern field shows the underlined Telex composition. | pending-manager |
+| `settings-todo-telex` | Squall Light | The Add Pattern field shows the underlined Telex composition. | pending-manager |
+| `settings-todo-invalid` | Squall Dark | The invalid expression stays in the field above a readable validation error. | pending-manager |
+| `settings-todo-invalid` | Squall Light | The invalid expression stays in the field above a readable validation error. | pending-manager |
+
+### Navigation Bar
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `navigation-bar` | Squall Dark | The bar above the editor shows the project, folders, file and current symbol. | pending-manager |
+| `navigation-bar` | Squall Light | The bar above the editor shows the project, folders, file and current symbol. | pending-manager |
+| `navigation-bar-dropdown` | Squall Dark | The popup sits below the file crumb and highlights the active file across the full row. | pending-manager |
+| `navigation-bar-dropdown` | Squall Light | The popup sits below the file crumb and highlights the active file across the full row. | pending-manager |
+| `navigation-bar-filter-telex` | Squall Dark | The filter shows the underlined Telex mark and the list responds to the visible query. | pending-manager |
+| `navigation-bar-filter-telex` | Squall Light | The filter shows the underlined Telex mark and the list responds to the visible query. | pending-manager |
+
+### Navigation Bar keyboard focus
+
+| Scene | Theme | Expected | Review |
+| --- | --- | --- | --- |
+| `navigation-bar-focused` | Squall Dark | The current file crumb has the focus highlight. The project, folder and symbol crumbs remain visible. | pending-manager |
+| `navigation-bar-focused` | Squall Light | The current file crumb has the focus highlight. The project, folder and symbol crumbs remain visible. | pending-manager |
+
+### Scratch files
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `scratch-language-picker` | Squall Dark | The language filter and supported file extensions are visible. The active row uses the selection fill. | pending-manager |
+| `scratch-language-picker` | Squall Light | The language filter and supported file extensions are visible. The active row uses the selection fill. | pending-manager |
+| `scratch-language-picker-telex` | Squall Dark | The underlined mark stays visible in the filter when there are no matching languages. | pending-manager |
+| `scratch-language-picker-telex` | Squall Light | The underlined mark stays visible in the filter when there are no matching languages. | pending-manager |
+| `scratch-editor` | Squall Dark | The TypeScript scratch has syntax highlighting, a diagnostic and a `map` completion. The Navigation Bar starts with Scratches. | pending-manager |
+| `scratch-editor` | Squall Light | The TypeScript scratch has syntax highlighting, a diagnostic and a `map` completion. The Navigation Bar starts with Scratches. | pending-manager |
+
+### Scratches in the Project tree
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `scratches-tree` | Squall Dark | The expanded Scratches branch follows the project rows, with an indented file row for each scratch. | pending-manager |
+| `scratches-tree` | Squall Light | The expanded Scratches branch follows the project rows, with an indented file row for each scratch. | pending-manager |
+
+### Code vision
+
+| Scene | Theme | Review |
+|---|---|---|
+| `code-vision` | Squall Dark | pending-manager |
+| `code-vision` | Squall Light | pending-manager |
+| `code-vision-soft-wrap` | Squall Dark | pending-manager |
+| `code-vision-soft-wrap` | Squall Light | pending-manager |
+
+### Code Vision clicks and Settings
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `code-vision-usages` | Squall Dark | The Show Usages popup is anchored to the usage count for Greeter. | pending-manager |
+| `code-vision-usages` | Squall Light | The Show Usages popup is anchored to the usage count for Greeter. | pending-manager |
+| `code-vision-implementations` | Squall Dark | The picker lists Greeter implementations with project-relative paths. | pending-manager |
+| `code-vision-implementations` | Squall Light | The picker lists Greeter implementations with project-relative paths. | pending-manager |
+| `settings-code-vision` | Squall Dark | Code Vision appears after TODO and its checkbox is checked by default. | pending-manager |
+| `settings-code-vision` | Squall Light | Code Vision appears after TODO and its checkbox is checked by default. | pending-manager |
+
+### View modes
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `view-distraction-free` | Squall Dark | The editor is centered with its gutter. Workbench chrome is hidden. | pending-manager |
+| `view-distraction-free` | Squall Light | The editor is centered with its gutter. Workbench chrome is hidden. | pending-manager |
+| `view-presentation` | Squall Dark | The same centered editor uses a 24-point font. | pending-manager |
+| `view-presentation` | Squall Light | The same centered editor uses a 24-point font. | pending-manager |
+
+### Quick Switch
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `quick-switch` | Squall Dark | Four numbered categories have chevrons and the selected row spans the panel. | pending-manager |
+| `quick-switch` | Squall Light | Four numbered categories have chevrons and the selected row spans the panel. | pending-manager |
+| `quick-switch-theme` | Squall Dark | The title shows Theme and the system setting is checked. | pending-manager |
+| `quick-switch-theme` | Squall Light | The title shows Theme and the system setting is checked. | pending-manager |
+| `quick-switch-look` | Squall Dark | Enabled options have accent checkmarks. | pending-manager |
+| `quick-switch-look` | Squall Light | Enabled options have accent checkmarks. | pending-manager |
+| `quick-switch-filter-telex` | Squall Dark | The underlined Vietnamese mark stays visible above the empty result. | pending-manager |
+| `quick-switch-filter-telex` | Squall Light | The underlined Vietnamese mark stays visible above the empty result. | pending-manager |
+
+### Zen and Quick Switch levels
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `view-zen` | Squall Dark | Zen hides the workbench chrome and centers the editor at the normal font size. | pending-manager |
+| `view-zen` | Squall Light | Zen hides the workbench chrome and centers the editor at the normal font size. | pending-manager |
+| `quick-switch-view-mode` | Squall Dark | View Mode lists all four numbered modes. | pending-manager |
+| `quick-switch-view-mode` | Squall Light | View Mode lists all four numbered modes. | pending-manager |
+| `quick-switch-keymap` | Squall Dark | Keymap shows the checked macOS default and the edit action. | pending-manager |
+| `quick-switch-keymap` | Squall Light | Keymap shows the checked macOS default and the edit action. | pending-manager |
+
+### Dock tabs and Bookmarks placement
+
+Use fresh layouts for these checks in both Squall themes. The Bookmarks window scenes now show
+their content in the bottom dock. Bookmarks belongs to the lower group of the left stripe.
+
+| Scenes | What to check |
+|---|---|
+| `main`, `code-vision`, `docks-three-sides` | Bookmarks is below Project and Structure in the lower stripe group. Each visible dock shows the active tab title in full. |
+| `bookmarks-window`, `bookmarks-window-empty` | Bookmarks is active in the bottom dock with its full title. The populated scene shows file groups and mnemonic badges. The empty scene shows the empty message. |
+| `bookmarks-description-telex` | The description overlay shows the underlined mark over the bottom dock. |
+
+Narrow a dock until its tab titles no longer fit. The active tab keeps its full title. Hover over
+an inactive icon to see its title.
+
+### Settings sidebar leaf rows
+
+In both Squall themes, `settings-version-control`, `settings-todo`, `settings-code-vision` and
+`settings-debugger` show a single selectable row without a chevron for the corresponding page.
+In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server and
+Web Languages. Debugger, TODO and Code Vision remain the final three rows in that order.
 
 ## M6 frameworks and packages
 

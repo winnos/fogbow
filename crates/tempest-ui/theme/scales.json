@@ -130,6 +130,11 @@
     "inlay-hint.scroll-delay.ms": 100,
     "syntax-error.delay.ms": 300,
     "find-window.drain.ms": 32
+    ,
+    "todo.debounce.ms": 300
+    ,
+    "code-vision.delay.ms": 1000,
+    "code-vision.scroll-delay.ms": 400
   },
   "metric": {
     "completion.width.min": 280,
@@ -292,8 +297,8 @@
     "welcome.mark.size": 48,
     "paste-history.width": 680,
     "paste-history.preview.lines": 8,
-    "settings-dialog.width": 680,
-    "settings-dialog.height": 360,
+    "settings-dialog.width": 720,
+    "settings-dialog.height": 480,
     "settings-dialog.page-list.width": 184
     ,
     "git-log.lane-width": 12,
@@ -318,6 +323,21 @@
     "color-picker.square": 190,
     "color-picker.strip": 16,
     "color-picker.thumb": 14,
-    "color-picker.thumb-ring": 1
+    "color-picker.thumb-ring": 1,
+    "coverage.lane-width": 4,
+    "coverage.lines-column-width": 91,
+    "coverage.branches-column-width": 58,
+    "settings-dialog.width-ratio": 0.72,
+    "settings-dialog.max-width": 1080,
+    "settings-dialog.height-ratio": 0.78,
+    "settings-dialog.max-height": 780,
+    "gutter.bookmark-lane": 14,
+    "bookmark.badge.size": 12,
+    "navigation-bar.height": 28
+    ,
+    "distraction-free.max-width": 960,
+    "presentation.font-size": 24
+    ,
+    "quick-switch.width": 360
   }
 }

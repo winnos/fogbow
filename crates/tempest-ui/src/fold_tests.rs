@@ -2251,6 +2251,44 @@ fn cancelling_a_composition_at_a_folded_header_keeps_the_fold(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn composition_moves_a_lens_without_a_collapsed_fold(cx: &mut TestAppContext) {
+    let source = "prefix\nconst declaration = 1;\n";
+    let (_temp, owner, mut visual) = setup(cx, source.as_bytes());
+    select(&owner, &mut visual, vec![Selection::caret(0)]);
+    owner.update(&mut visual, |view, _| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        assert!(doc.folds.is_empty());
+        assert!(doc.folds.set_lens_lines(vec![1]));
+    });
+    for (marked, line) in [("tiế\n", 2), ("tiếng\n\n", 3)] {
+        mark(&owner, &mut visual, marked);
+        owner.read_with(&visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert!(doc.folds.is_empty());
+            assert_eq!(doc.folds.map().lens_at(1), Some(1));
+            let (buffer, selections, preview) = view.editor_snapshot().unwrap();
+            assert!(preview.is_some());
+            let map = view.display_map_of(
+                view.documents.groups.focused(),
+                doc,
+                &buffer,
+                &selections,
+                preview.as_ref(),
+            );
+            assert_eq!(map.lens_at(line), Some(line));
+            assert_eq!(map.to_display(line), line + 1);
+            assert_eq!(
+                buffer.line(line).unwrap().to_string(),
+                "const declaration = 1;\n"
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn telex_at_a_header_end_with_a_secondary_caret_below_the_fold(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
     let head = mark_at_header(&owner, &mut visual, true);

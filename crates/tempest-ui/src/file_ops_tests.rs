@@ -1880,6 +1880,60 @@ mod tree_import_updates {
     }
 
     #[gpui::test]
+    fn bookmark_review_workspace_replay_moves_closed_file_bookmarks(cx: &mut TestAppContext) {
+        use tempest_bookmarks::{BookmarkStore, Mnemonic, NewBookmark, Target};
+
+        server(cx, |work, fixture, _| {
+            let config = tempfile::tempdir().unwrap();
+            let old = work.write("util.ts", "export {};\n");
+            let root = work.root.clone();
+            let new = root.join("moved.ts");
+            let open = root.join("open.ts");
+            work.update(|view, _, _| {
+                view.config_directory = Some(config.path().to_owned());
+                view.open_bookmarks(&root);
+                view.bookmarks
+                    .as_mut()
+                    .unwrap()
+                    .add(NewBookmark {
+                        path: &old,
+                        target: Target::Line(0),
+                        text: Some("export {};\n"),
+                        mnemonic: Mnemonic::new('3'),
+                        description: "",
+                        replace: false,
+                    })
+                    .unwrap();
+            });
+            set_response(
+                fixture,
+                vec![edit_file(
+                    &open,
+                    OLD.trim_end().len() as u32,
+                    RENAMED.trim_end(),
+                    None,
+                )],
+            );
+            rename_inline(work, &old);
+
+            let assert_bookmark = |expected: &Path| {
+                let relative = expected.strip_prefix(&root).unwrap();
+                let store = BookmarkStore::open(config.path(), &root).unwrap();
+                let mark = store.by_mnemonic(Mnemonic::new('3').unwrap()).unwrap();
+                assert_eq!(mark.path, relative);
+                assert_eq!(mark.target, Target::Line(0));
+            };
+            assert_bookmark(&new);
+            accept_tree_replay(work, "cmd-z", "Undo Rename 'util.ts' (2 files)?");
+            assert!(old.exists());
+            assert_bookmark(&old);
+            accept_tree_replay(work, "shift-cmd-z", "Redo Rename 'util.ts' (2 files)?");
+            assert!(new.exists());
+            assert_bookmark(&new);
+        });
+    }
+
+    #[gpui::test]
     fn inline_rename_updates_open_and_unopened_imports_in_one_tree_history_step(
         cx: &mut TestAppContext,
     ) {

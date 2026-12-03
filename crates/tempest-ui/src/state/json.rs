@@ -534,6 +534,18 @@ mod config_schemas {
                 SettingType::TailwindUnknownClass => {
                     json!({"type": "string", "enum": ["hint", "off"]})
                 }
+                SettingType::TodoPatterns => json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "pattern": {"type": "string", "minLength": 1},
+                            "caseSensitive": {"type": "boolean"},
+                        },
+                        "required": ["pattern", "caseSensitive"],
+                        "additionalProperties": false,
+                    },
+                }),
             };
             property["default"] = (spec.default)();
             property["description"] = json!(spec.description);
@@ -1000,6 +1012,31 @@ mod tests {
             assert_eq!(schema["properties"][key]["enum"], serde_json::json!(words));
             let source = serde_json::json!({key: "unknown"}).to_string();
             assert!(!schema_errors(schema.clone(), &source).is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_json_settings_schema_checks_todo_pattern_shape() {
+        let schema = config_schemas::settings();
+        assert_eq!(
+            schema["properties"]["todo.patterns"]["default"],
+            serde_json::json!([])
+        );
+        for value in ["[]", r#"[{"pattern":"NOTE","caseSensitive":false}]"#] {
+            let source = format!(r#"{{"todo.patterns":{value}}}"#);
+            assert!(schema_errors(schema.clone(), &source).is_empty(), "{value}");
+        }
+        for value in [
+            "{}",
+            r#"[{"pattern":"NOTE"}]"#,
+            r#"[{"pattern":"NOTE","caseSensitive":"false"}]"#,
+            r#"[{"pattern":"","caseSensitive":false}]"#,
+        ] {
+            let source = format!(r#"{{"todo.patterns":{value}}}"#);
+            assert!(
+                !schema_errors(schema.clone(), &source).is_empty(),
+                "{value}"
+            );
         }
     }
 }

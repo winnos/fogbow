@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::{
     RunnerKind, Status, TestEvent, TestReport, karma,
-    report::{duration_ms, parse_failure, parse_status},
+    report::{ProjectFields, duration_ms, parse_failure, parse_status},
 };
 
 pub const MARKER_ENV: &str = "TEMPEST_TEST_MARKER";
@@ -155,6 +155,9 @@ fn stdout(bytes: Vec<u8>) -> TestEvent {
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 enum Record {
+    Projects {
+        names: Vec<String>,
+    },
     Root {
         path: PathBuf,
     },
@@ -175,6 +178,8 @@ enum Record {
         #[serde(default)]
         duration: Option<f64>,
         messages: Vec<String>,
+        #[serde(flatten)]
+        project: ProjectFields,
     },
     Console {
         file: PathBuf,
@@ -193,6 +198,7 @@ impl Record {
     fn into_event(self, karma: Option<&karma::Index>) -> Option<TestEvent> {
         Some(match self {
             Self::Root { .. } | Self::Files { .. } => return None,
+            Self::Projects { names } => TestEvent::Projects(names),
             Self::Start { file, names } => TestEvent::Started { file, names },
             Self::Result {
                 file,
@@ -201,6 +207,7 @@ impl Record {
                 line,
                 duration,
                 messages,
+                project,
             } => {
                 let file = file.or_else(|| karma.map(|index| index.file_for(&names)))?;
                 let status = parse_status(&status);
@@ -208,18 +215,21 @@ impl Record {
                     return None;
                 }
                 let line = line.filter(|line| *line > 0);
-                let failures = messages
+                let failures: Vec<_> = messages
                     .iter()
                     .map(|text| parse_failure(&file, line, text))
                     .collect();
+                let duration_ms = duration_ms(duration);
+                let projects = project.outcomes(status, duration_ms, &failures);
                 TestEvent::Finished {
                     file,
                     test: TestReport {
                         names,
                         status,
                         line,
-                        duration_ms: duration_ms(duration),
+                        duration_ms,
                         failures,
+                        projects,
                     },
                 }
             }

@@ -20,6 +20,9 @@ pub enum ToolWindowId {
     Structure,
     CallHierarchy,
     Git,
+    Coverage,
+    Bookmarks,
+    Todo,
 }
 
 pub struct ToolWindowSpec {
@@ -128,6 +131,27 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Git",
         target: "dock-tab-git",
         empty: "No Git repository",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Coverage,
+        action: ActionId::Coverage,
+        title: "Coverage",
+        target: "dock-tab-coverage",
+        empty: "Run tests with coverage to see results",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Bookmarks,
+        action: ActionId::Bookmarks,
+        title: "Bookmarks",
+        target: "dock-tab-bookmarks",
+        empty: "No bookmarks",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::Todo,
+        action: ActionId::TodoWindow,
+        title: "TODO",
+        target: "dock-tab-todo",
+        empty: "No TODO items",
     },
 ];
 
@@ -238,6 +262,7 @@ const DEFAULT_SIDES: &[(ToolWindowId, Side)] = &[
     (ToolWindowId::Project, Side::Left),
     (ToolWindowId::NpmScripts, Side::Right),
     (ToolWindowId::Structure, Side::Left),
+    (ToolWindowId::Coverage, Side::Right),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,6 +270,8 @@ pub struct DocksLayout {
     pub(super) sides: [SideLayout; 3],
     pub(super) placements: Vec<(ToolWindowId, Side)>,
     pub(super) maximized: bool,
+    pub(crate) view_mode: super::view_mode::ViewMode,
+    pub(crate) view_full_screen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -581,6 +608,8 @@ impl Docks {
                 })
                 .collect(),
             maximized: self.maximized,
+            view_mode: Default::default(),
+            view_full_screen: false,
         }
     }
 
@@ -700,7 +729,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 14);
+        assert_eq!(TOOL_WINDOWS.len(), 17);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {
@@ -847,5 +876,10 @@ mod tests {
         restored.restore(saved.unwrap(), |_| true);
         assert_eq!(restored.layout(|_| true), layout);
         assert!(restored.showing(ToolWindowId::Git));
+    }
+    #[test]
+    fn the_coverage_window_defaults_to_right() {
+        let docks = Docks::new(248., 304.);
+        assert_eq!(docks.side_of(ToolWindowId::Coverage), Side::Right);
     }
 }

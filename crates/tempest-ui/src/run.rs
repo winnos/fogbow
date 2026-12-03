@@ -17,6 +17,7 @@ use futures::{
     future::{BoxFuture, Either, select},
 };
 use gpui::{AppContext, Context, Task, Window};
+use tempest_dap::BrowserKind;
 use tempest_process::{Event, Killer, Running};
 use tempest_project::TrustStore;
 use tempest_run::{RunConfiguration, RunRequest, Target, run_script_with_env};
@@ -28,6 +29,7 @@ use crate::{
     project_switch::{Shutdown, bounded_exit},
     state::{
         actions::ActionId,
+        debug::{BrowserLaunch, BrowserLaunchRequest, LaunchKind, LaunchRequest},
         dialog::Dialog,
         dock::ToolWindowId,
         label::single_line,
@@ -155,15 +157,17 @@ impl Foundation {
         let Some(root) = self.canonical_file_operation_root.as_deref() else {
             return Some(Invalid::WorkingDirectory);
         };
-        validity(entry, &self.run_config_packages, root)
-            .err()
-            .or_else(|| {
-                matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
-                    .then_some(Invalid::WorkingDirectory)
+        validity(entry, &self.run_config_packages, root, |name| {
+            self.run_configs.saved.iter().any(|entry| {
+                entry.name == name && !matches!(entry.target, Target::JavaScriptDebug(_))
             })
-            .or_else(|| {
-                tempest_run::angular_cli_missing(&entry.target).then_some(Invalid::AngularCli)
-            })
+        })
+        .err()
+        .or_else(|| {
+            matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
+                .then_some(Invalid::WorkingDirectory)
+        })
+        .or_else(|| tempest_run::angular_cli_missing(&entry.target).then_some(Invalid::AngularCli))
     }
 
     pub(crate) fn recheck_run_selection(&mut self) {
@@ -195,6 +199,11 @@ impl Foundation {
             return;
         }
         if let Some(entry) = self.run_configs.selected().cloned() {
+            if matches!(entry.target, Target::JavaScriptDebug(_)) {
+                self.clear_menu(cx);
+                self.debug_selected(window, cx);
+                return;
+            }
             self.clear_menu(cx);
             self.start_run(
                 self.selected_run_identity(&entry),
@@ -271,7 +280,8 @@ impl Foundation {
         let id = self
             .runs
             .model
-            .start(identity, label, target, Instant::now());
+            .start(identity, label, target, Instant::now())
+            .ok()?;
         if first {
             self.services.selection.select(id);
         }
@@ -325,6 +335,61 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn debug_run_url(&mut self, id: RunId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.debug_start_disabled_reason().is_some() {
+            return;
+        }
+        let (Some(root), Some(raw_url)) = (
+            self.project_root.clone(),
+            self.runs.model.get(id).and_then(|run| run.url.clone()),
+        ) else {
+            return;
+        };
+        let Some(url) = url_scan::browser_url(&raw_url).map(|url| url.into_owned()) else {
+            return;
+        };
+        let ticket = self.debug.next_lookup_ticket();
+        let find = self.debug.browser_discovery();
+        let lookup = cx.background_executor().spawn(async move {
+            if find(BrowserKind::Chrome).is_err() && find(BrowserKind::Edge).is_ok() {
+                BrowserKind::Edge
+            } else {
+                BrowserKind::Chrome
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let browser = lookup.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.debug.is_current_lookup(ticket)
+                    || this.project_root.as_ref() != Some(&root)
+                    || this.debug_start_disabled_reason().is_some()
+                    || this.runs.model.get(id).and_then(|run| run.url.as_ref()) != Some(&raw_url)
+                {
+                    return;
+                }
+                let browser = BrowserLaunch {
+                    browser,
+                    request: BrowserLaunchRequest::Launch { url: Some(url) },
+                    web_root: root.clone(),
+                };
+                this.start_debug(
+                    LaunchRequest {
+                        name: browser.name(),
+                        root: root.clone(),
+                        target: LaunchKind::Browser(browser),
+                        args: Vec::new(),
+                        cwd: root,
+                        breakpoints: this.breakpoint_requests(),
+                        exception_filters: Vec::new(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn close_run(&mut self, id: RunId, cx: &mut Context<Self>) {
         self.runs.hooks.forget(id);
         self.services.selection.removing(&self.runs.model, id);
@@ -337,6 +402,7 @@ impl Foundation {
             cx.background_spawn(exit.clone()).detach();
             self.runs.closed.push(exit);
         }
+        self.poll_before_launch(id, cx);
         cx.notify();
     }
 
@@ -442,6 +508,7 @@ impl Foundation {
                     return;
                 }
                 run.url.get_or_insert(url);
+                self.poll_before_launch(id, cx);
             }
             Update::Finished(state) => {
                 let finished = crate::run_hooks::finish_state(run, &state);
@@ -453,9 +520,15 @@ impl Foundation {
                     self.spawn_run(id, cx);
                     return;
                 }
+                self.poll_before_launch(id, cx);
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_run_url(&mut self, id: RunId, url: String, cx: &mut Context<Self>) {
+        self.update_run(id, Update::Url(url), cx);
     }
 }
 
@@ -528,6 +601,9 @@ fn launch(
             )
             .map(|started| started.running)
             .map_err(|error| error.to_string())
+        }
+        Target::JavaScriptDebug(_) => {
+            Err("JavaScript Debug configurations start a debug session".into())
         }
     }
 }

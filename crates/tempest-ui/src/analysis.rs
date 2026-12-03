@@ -29,19 +29,37 @@ struct Persistence {
 struct MenuPowerSave(bool);
 impl Global for MenuPowerSave {}
 
+#[derive(Clone, Default)]
+struct MenuChecks(Vec<ActionId>);
+impl Global for MenuChecks {}
+
 pub fn checked_actions(cx: &App) -> Vec<ActionId> {
+    let mut checked = cx.try_global::<MenuChecks>().cloned().unwrap_or_default().0;
     if cx
         .try_global::<MenuPowerSave>()
         .is_some_and(|state| state.0)
     {
-        vec![ActionId::TogglePowerSave]
-    } else {
-        Vec::new()
+        checked.push(ActionId::TogglePowerSave);
     }
+    checked
 }
 
 pub fn observe_menu_checkmarks(cx: &mut App, refresh: fn(&mut App)) {
     cx.observe_global::<MenuPowerSave>(refresh).detach();
+    cx.observe_global::<MenuChecks>(refresh).detach();
+}
+
+pub(crate) fn set_menu_check(action: ActionId, on: bool, cx: &mut App) {
+    let mut checks = cx.try_global::<MenuChecks>().cloned().unwrap_or_default();
+    if checks.0.contains(&action) == on {
+        return;
+    }
+    if on {
+        checks.0.push(action);
+    } else {
+        checks.0.retain(|&checked| checked != action);
+    }
+    cx.set_global(checks);
 }
 
 pub(crate) fn set_menu_power_save(on: bool, cx: &mut App) {
@@ -185,7 +203,9 @@ impl Foundation {
             self.sync_analysis(cx);
             self.sync_tailwind_unknown_classes(cx);
             self.sync_stylelint(cx);
-            if !on {
+            if on {
+                self.cancel_code_vision_outline_requests();
+            } else {
                 self.sync_language_server(cx);
             }
             self.sync_npm_policy();

@@ -4,7 +4,9 @@ use gpui::{
     App, Context, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
     VisualTestContext, Window,
 };
-use tempest_run::{CONFIG_PATH, RunConfiguration, Target, load_configurations};
+use tempest_run::{
+    Browser, BrowserDebug, CONFIG_PATH, DebugRequest, RunConfiguration, Target, load_configurations,
+};
 
 use crate::{
     actions,
@@ -12,7 +14,8 @@ use crate::{
     project_switch,
     state::{
         actions::ActionId,
-        run_dialog::{Field, Focus},
+        run_configs::Invalid,
+        run_dialog::{Choice, Field, Focus, Kind},
         scenes::Step,
         theme::Appearance,
     },
@@ -83,6 +86,18 @@ impl Workbench {
         app
     }
 
+    fn existing_browser(cx: &mut TestAppContext) -> Self {
+        let mut app = Self::new(
+            cx,
+            Some(
+                r#"{"configurations":[{"name":"Web","type":"javascript-debug","browser":"chrome","request":"attach","url":"http://localhost:5173","port":9222}]}"#,
+            ),
+            Appearance::Dark,
+        );
+        app.open();
+        app
+    }
+
     fn open(&mut self) {
         self.visual.dispatch_action(actions::EditConfigurations);
         self.visual.run_until_parked();
@@ -117,6 +132,8 @@ impl Workbench {
             Field::Name => "run-dialog-name",
             Field::Command => "run-dialog-command",
             Field::WorkingDirectory => "run-dialog-directory",
+            Field::Url => "run-dialog-url",
+            Field::Port => "run-dialog-port",
         });
         assert_eq!(
             self.read(|view, _| view.run_dialog.as_ref().unwrap().model.focus),
@@ -446,6 +463,151 @@ fn escape_with_a_mark_clears_the_mark_before_closing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_type_menu_offers_javascript_debug(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    app.click("run-dialog-choice-0");
+    app.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows.iter().map(|row| row.title()).collect::<Vec<_>>(),
+            ["Script", "Command", "JavaScript Debug"]
+        );
+    });
+    app.click("menu-row-title-0-2");
+    assert_eq!(
+        app.read(|view, _| view
+            .run_dialog
+            .as_ref()
+            .unwrap()
+            .model
+            .current()
+            .unwrap()
+            .kind()),
+        Kind::JavaScriptDebug
+    );
+}
+
+#[gpui::test]
+fn ok_writes_a_javascript_debug_configuration(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    app.click("run-dialog-add");
+    app.click("run-dialog-choice-0");
+    app.click("menu-row-title-0-2");
+    app.field(Field::Url);
+    app.visual.simulate_input("http://localhost:5173/đường");
+    app.click("run-dialog-browser");
+    app.click("menu-row-title-0-1");
+    app.click("run-dialog-request");
+    app.click("menu-row-title-0-1");
+    app.field(Field::Port);
+    app.visual.simulate_keystrokes("cmd-a");
+    app.visual.simulate_input("9333");
+    app.click("run-dialog-before-launch");
+    app.click("menu-row-title-0-1");
+    app.click("run-dialog-ok");
+    let saved = load_configurations(&app.root).unwrap();
+    assert_eq!(
+        saved[1].target,
+        Target::JavaScriptDebug(Box::new(BrowserDebug {
+            browser: Browser::Edge,
+            request: DebugRequest::Attach { port: 9333 },
+            url: Some("http://localhost:5173/đường".into()),
+            web_root: app.root.clone(),
+            before_launch: Some("Type check".into()),
+        }))
+    );
+}
+
+#[gpui::test]
+fn marked_text_in_the_url_field_is_previewed_and_enter_commits_only_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Workbench::existing_browser(cx);
+    mark_then_enter(&mut app, Field::Url, "http://localhost:5173/tiếng");
+}
+
+#[gpui::test]
+fn marked_text_in_the_port_field_is_previewed_and_enter_commits_only_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Workbench::existing_browser(cx);
+    mark_then_enter(&mut app, Field::Port, "chín");
+}
+
+fn browser_field_tab(cx: &mut TestAppContext, field: Field, mark: &str, next: Choice) {
+    let mut app = Workbench::existing_browser(cx);
+    app.field(field);
+    app.mark(mark);
+    app.visual.simulate_keystrokes("tab");
+    app.committed(field, mark);
+    assert_eq!(
+        app.read(|view, _| view.run_dialog.as_ref().unwrap().model.focus),
+        Focus::Choice(next)
+    );
+}
+
+#[gpui::test]
+fn marked_text_in_the_url_field_survives_a_tab_to_the_next_field(cx: &mut TestAppContext) {
+    browser_field_tab(
+        cx,
+        Field::Url,
+        "http://localhost:5173/tiếng",
+        Choice::Browser,
+    );
+}
+
+#[gpui::test]
+fn marked_text_in_the_port_field_survives_a_tab_to_the_next_field(cx: &mut TestAppContext) {
+    browser_field_tab(cx, Field::Port, "chín", Choice::BeforeLaunch);
+}
+
+fn browser_field_escape(cx: &mut TestAppContext, field: Field, mark: &str, original: &str) {
+    let mut app = Workbench::existing_browser(cx);
+    app.field(field);
+    app.mark(mark);
+    app.visual.simulate_keystrokes("escape");
+    app.committed(field, original);
+    app.visual.simulate_keystrokes("escape");
+    assert!(app.read(|view, _| view.run_dialog.is_none()));
+}
+
+#[gpui::test]
+fn escape_with_a_mark_in_the_url_field_clears_the_mark_before_closing(cx: &mut TestAppContext) {
+    browser_field_escape(
+        cx,
+        Field::Url,
+        "http://localhost:5173/tiếng",
+        "http://localhost:5173",
+    );
+}
+
+#[gpui::test]
+fn escape_with_a_mark_in_the_port_field_clears_the_mark_before_closing(cx: &mut TestAppContext) {
+    browser_field_escape(cx, Field::Port, "chín", "9222");
+}
+
+#[gpui::test]
+fn a_marked_port_is_not_validated_until_committed(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_browser(cx);
+    let validity = |view: &Foundation, _: &App| {
+        view.run_dialog
+            .as_ref()
+            .unwrap()
+            .model
+            .validate(
+                &view.run_config_packages,
+                view.canonical_file_operation_root.as_deref().unwrap(),
+            )
+            .remove(0)
+    };
+    app.field(Field::Port);
+    app.mark("chín");
+    assert!(app.read(validity).is_ok());
+    app.visual.simulate_keystrokes("enter");
+    assert_eq!(app.read(validity), Err(Invalid::Port));
+}
+
+#[gpui::test]
 fn actions_are_disabled_while_the_dialog_is_open(cx: &mut TestAppContext) {
     let mut app = Workbench::existing_command(cx);
     let other = app.other.clone();
@@ -685,4 +847,13 @@ fn run_dialog_scene_detects_the_workspace_manager_for_a_member(cx: &mut TestAppC
         let menu = view.menu.as_ref().unwrap();
         assert_eq!(menu.state.levels[0].rows[0].title(), "site · pnpm");
     });
+}
+
+#[test]
+fn the_browser_attach_port_placeholder_uses_the_adapter_default() {
+    let dialog = include_str!("run_dialog.rs");
+    let placeholder = dialog.split_once("Field::Port,\n").unwrap().1;
+    let placeholder = placeholder.lines().nth(1).unwrap().trim();
+    assert_eq!(placeholder, "&BROWSER_ATTACH_PORT_PLACEHOLDER,");
+    assert!(dialog.contains("|| tempest_dap::DEFAULT_BROWSER_ATTACH_PORT.to_string()"));
 }

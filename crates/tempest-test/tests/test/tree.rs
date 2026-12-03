@@ -1,11 +1,97 @@
 use std::path::Path;
 
 use tempest_test::{
-    Coverage, Failure, FileReport, NodeKind, Report, Status, TestEvent, TestNode, TestReport,
-    TestTree,
+    Coverage, Failure, FileReport, NodeKind, ProjectOutcome, Report, Status, TestEvent, TestNode,
+    TestReport, TestTree,
 };
 
 const FILE: &str = "/p/src/test.js";
+
+fn project_result(project: &str, status: Status) -> TestReport {
+    let mut test = result(&["suite", "first"], status, Some(2));
+    test.projects.push(ProjectOutcome {
+        name: project.into(),
+        status,
+        duration_ms: Some(8),
+        failures: test.failures.clone(),
+        attachments: Vec::new(),
+    });
+    test.duration_ms = Some(8);
+    for failure in &mut test.failures {
+        failure.message = format!("[{project}] {}", failure.message);
+    }
+    test
+}
+
+#[test]
+fn two_projects_merge_into_one_leaf_with_the_worst_status() {
+    let mut tree = listed();
+    for (project, status) in [("chromium", Status::Failed), ("webkit", Status::Passed)] {
+        started(&mut tree, &["suite", "first"]);
+        tree.apply(&TestEvent::Finished {
+            file: FILE.into(),
+            test: project_result(project, status),
+        });
+    }
+    let children = &file(&tree).children[0].children;
+    assert_eq!(children.len(), 2);
+    let leaf = &children[0];
+    assert_eq!(leaf.name, "first");
+    assert_eq!(leaf.status, Status::Failed);
+    assert_eq!(leaf.duration_ms, Some(16));
+    assert_eq!(
+        leaf.projects
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect::<Vec<_>>(),
+        ["chromium", "webkit"]
+    );
+    assert_eq!(tree.failed(), [(FILE.into(), names(&["suite", "first"]))]);
+}
+
+#[test]
+fn a_single_project_run_keeps_one_outcome() {
+    let mut tree = listed();
+    let chromium = project_result("chromium", Status::Failed);
+    let webkit = project_result("webkit", Status::Passed);
+    for test in [chromium, webkit.clone()] {
+        tree.apply(&TestEvent::Finished {
+            file: FILE.into(),
+            test,
+        });
+    }
+    completed(&mut tree, None);
+    let next = project_result("webkit", Status::Skipped);
+    tree.apply(&TestEvent::Finished {
+        file: FILE.into(),
+        test: next.clone(),
+    });
+    let leaf = &file(&tree).children[0].children[0];
+    assert_eq!(leaf.projects, next.projects);
+    assert_eq!(leaf.status, Status::Skipped);
+    assert!(tree.failed().is_empty());
+}
+
+#[test]
+fn a_playwright_retry_replaces_its_project_outcome() {
+    let mut tree = listed();
+    for (project, status) in [
+        ("chromium", Status::Failed),
+        ("webkit", Status::Skipped),
+        ("chromium", Status::Passed),
+    ] {
+        tree.apply(&TestEvent::Finished {
+            file: FILE.into(),
+            test: project_result(project, status),
+        });
+    }
+    let leaf = &file(&tree).children[0].children[0];
+    assert_eq!(leaf.projects.len(), 2);
+    assert_eq!(leaf.projects[0].status, Status::Passed);
+    assert_eq!(leaf.projects[1].status, Status::Skipped);
+    assert_eq!(leaf.status, Status::Passed);
+    assert!(leaf.failures.is_empty());
+}
 
 #[test]
 fn coverage_events_leave_the_test_tree_unchanged() {
@@ -37,6 +123,7 @@ fn finished_with_duration(tree: &mut TestTree, chain: &[&str], duration_ms: u64)
     tree.apply(&TestEvent::Finished {
         file: FILE.into(),
         test: TestReport {
+            projects: Vec::new(),
             duration_ms: Some(duration_ms),
             ..result(chain, Status::Passed, None)
         },
@@ -144,6 +231,7 @@ fn file(tree: &TestTree) -> &tempest_test::FileNode {
 fn result(parts: &[&str], status: Status, line: Option<u32>) -> TestReport {
     let failures = if status == Status::Failed {
         vec![Failure {
+            stack: Vec::new(),
             message: "failed on purpose".into(),
             location: None,
         }]
@@ -151,6 +239,7 @@ fn result(parts: &[&str], status: Status, line: Option<u32>) -> TestReport {
         Vec::new()
     };
     TestReport {
+        projects: Vec::new(),
         names: names(parts),
         status,
         line,

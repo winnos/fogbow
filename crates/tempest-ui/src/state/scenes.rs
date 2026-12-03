@@ -92,6 +92,8 @@ pub enum Step {
     Analysis(AnalysisScene),
     RefactorGen(super::refactor_gen_scenes::RefactorGenScene),
     Web(super::web_scenes::WebScene),
+    TestDebug(super::test_debug_scenes::TestDebugScene),
+    NavWorkbench(NavWorkbenchScene),
     Frameworks(super::frameworks_scenes::FrameworksScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3980,6 +3982,479 @@ pub const SCENES: &[Scene] = &[
         ],
     },
     Scene {
+        name: "perf-inline-values",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-coverage",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "debug-inline-values",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::InlineValues),
+        ],
+    },
+    Scene {
+        name: "settings-debugger",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::SettingsDebugger),
+        ],
+    },
+    Scene {
+        name: "run-config-javascript-debug",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserConfiguration),
+        ],
+    },
+    Scene {
+        name: "debug-browser-paused",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserPaused),
+        ],
+    },
+    Scene {
+        name: "debug-browser-not-found",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserNotFound),
+        ],
+    },
+    Scene {
+        name: "tests-mocha-stack",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::MochaStack),
+        ],
+    },
+    Scene {
+        name: "tests-playwright-projects",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::PlaywrightProjects),
+        ],
+    },
+    Scene {
+        name: "editor-coverage-gutter",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::CoverageGutter),
+        ],
+    },
+    Scene {
+        name: "coverage-window",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::CoverageWindow),
+        ],
+    },
+    Scene {
+        name: "coverage-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::CoverageEmpty),
+        ],
+    },
+    Scene {
+        name: "run-config-javascript-debug-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::BrowserConfigurationTelex),
+        ],
+    },
+    Scene {
+        name: "bookmarks-gutter",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksGutter),
+        ],
+    },
+    Scene {
+        name: "bookmarks-mnemonic-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksMnemonicPicker),
+        ],
+    },
+    Scene {
+        name: "bookmarks-popup",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksPopup),
+        ],
+    },
+    Scene {
+        name: "bookmarks-window",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksWindow),
+        ],
+    },
+    Scene {
+        name: "bookmarks-window-empty",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksWindowEmpty),
+        ],
+    },
+    Scene {
+        name: "bookmarks-description-telex",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::BookmarksDescriptionTelex),
+        ],
+    },
+    Scene {
+        name: "todo-window",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoWindow),
+        ],
+    },
+    Scene {
+        name: "todo-window-current-file",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoCurrentFile),
+        ],
+    },
+    Scene {
+        name: "todo-window-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoEmpty),
+        ],
+    },
+    Scene {
+        name: "todo-window-power-save",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoPowerSave),
+        ],
+    },
+    Scene {
+        name: "perf-todo-tree",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
+        name: "settings-todo",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoSettings),
+        ],
+    },
+    Scene {
+        name: "settings-todo-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoSettingsTelex),
+        ],
+    },
+    Scene {
+        name: "settings-todo-invalid",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::TodoSettingsInvalid),
+        ],
+    },
+    Scene {
+        name: "navigation-bar",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBar),
+        ],
+    },
+    Scene {
+        name: "navigation-bar-dropdown",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBarDropdown),
+        ],
+    },
+    Scene {
+        name: "navigation-bar-filter-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBarFilterTelex),
+        ],
+    },
+    Scene {
+        name: "navigation-bar-focused",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::NavigationBarFocused),
+        ],
+    },
+    Scene {
+        name: "scratch-language-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchLanguagePicker),
+        ],
+    },
+    Scene {
+        name: "scratch-language-picker-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchLanguagePickerTelex),
+        ],
+    },
+    Scene {
+        name: "scratch-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchEditor),
+        ],
+    },
+    Scene {
+        name: "scratches-tree",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::ScratchesTree),
+        ],
+    },
+    Scene {
+        name: "code-vision",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::CodeVision),
+        ],
+    },
+    Scene {
+        name: "code-vision-soft-wrap",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::CodeVisionSoftWrap),
+        ],
+    },
+    Scene {
+        name: "code-vision-usages",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::CodeVisionUsages),
+        ],
+    },
+    Scene {
+        name: "code-vision-implementations",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::CodeVisionImplementations),
+        ],
+    },
+    Scene {
+        name: "settings-code-vision",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::CodeVisionSettings),
+        ],
+    },
+    Scene {
+        name: "perf-code-vision",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
+        name: "view-distraction-free",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::ViewDistractionFree),
+        ],
+    },
+    Scene {
+        name: "view-presentation",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::ViewPresentation),
+        ],
+    },
+    Scene {
+        name: "quick-switch",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitch),
+        ],
+    },
+    Scene {
+        name: "quick-switch-theme",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchTheme),
+        ],
+    },
+    Scene {
+        name: "quick-switch-look",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchLook),
+        ],
+    },
+    Scene {
+        name: "quick-switch-filter-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchFilterTelex),
+        ],
+    },
+    Scene {
+        name: "view-zen",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::ViewZen),
+        ],
+    },
+    Scene {
+        name: "quick-switch-view-mode",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchViewMode),
+        ],
+    },
+    Scene {
+        name: "quick-switch-keymap",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchKeymap),
+        ],
+    },
+    Scene {
+        name: "perf-navigation-dropdown",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
         name: "perf-frameworks",
         tree_required: false,
         tooltip_required: false,
@@ -5194,4 +5669,121 @@ fn vcs_operations_scenes_are_registered() {
         assert_eq!(scene.steps, &[Step::ShowShell, Step::Git(kind)]);
         assert_eq!(names().iter().filter(|&&entry| entry == name).count(), 1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn perf_inline_values_is_registered() {
+    let scene = find("perf-inline-values").unwrap();
+    assert!(!scene.tree_required && !scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell]);
+}
+
+#[cfg(test)]
+#[test]
+fn perf_coverage_is_registered() {
+    let scene = find("perf-coverage").unwrap();
+    assert!(!scene.tree_required && !scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell]);
+}
+
+#[cfg(test)]
+#[test]
+fn test_debug_scenes_are_registered() {
+    let names = [
+        "debug-inline-values",
+        "settings-debugger",
+        "run-config-javascript-debug",
+        "debug-browser-paused",
+        "debug-browser-not-found",
+        "tests-mocha-stack",
+        "tests-playwright-projects",
+        "editor-coverage-gutter",
+        "coverage-window",
+        "coverage-window-empty",
+        "run-config-javascript-debug-telex",
+    ];
+    for (name, kind) in names
+        .into_iter()
+        .zip(super::test_debug_scenes::TestDebugScene::ALL)
+    {
+        let scene = find(name).unwrap();
+        assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::TestDebug(kind)],
+            "{name}"
+        );
+    }
+    let count = SCENES
+        .iter()
+        .filter(|scene| matches!(scene.steps, [Step::ShowShell, Step::TestDebug(_)]))
+        .count();
+    assert_eq!(count, 11);
+    let all = self::names();
+    assert_eq!(
+        all.len(),
+        all.iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    );
+    let start = all
+        .iter()
+        .position(|&name| name == "perf-inline-values")
+        .unwrap();
+    assert_eq!(
+        &all[start..start + 2],
+        &["perf-inline-values", "perf-coverage"]
+    );
+    assert_eq!(&all[start + 2..start + 2 + names.len()], &names);
+    assert_eq!(all[start + 2 + names.len()], "bookmarks-gutter");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavWorkbenchScene {
+    BookmarksGutter,
+    BookmarksMnemonicPicker,
+    BookmarksPopup,
+    BookmarksWindow,
+    BookmarksWindowEmpty,
+    BookmarksDescriptionTelex,
+    TodoWindow,
+    TodoCurrentFile,
+    TodoEmpty,
+    TodoPowerSave,
+    TodoSettings,
+    TodoSettingsTelex,
+    TodoSettingsInvalid,
+    NavigationBar,
+    NavigationBarDropdown,
+    NavigationBarFilterTelex,
+    NavigationBarFocused,
+    ScratchLanguagePicker,
+    ScratchLanguagePickerTelex,
+    ScratchEditor,
+    ScratchesTree,
+    CodeVision,
+    CodeVisionSoftWrap,
+    CodeVisionUsages,
+    CodeVisionImplementations,
+    CodeVisionSettings,
+    ViewDistractionFree,
+    ViewPresentation,
+    QuickSwitch,
+    QuickSwitchTheme,
+    QuickSwitchLook,
+    QuickSwitchFilterTelex,
+    ViewZen,
+    QuickSwitchViewMode,
+    QuickSwitchKeymap,
+}
+
+#[cfg(test)]
+#[test]
+fn perf_todo_tree_is_registered() {
+    let scene = find("perf-todo-tree").unwrap();
+    assert!(scene.tree_required);
+    assert!(!scene.tooltip_required);
+    assert_eq!(scene.steps, &[Step::ShowShell, Step::MainTree]);
 }

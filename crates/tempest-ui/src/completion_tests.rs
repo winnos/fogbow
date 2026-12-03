@@ -1418,6 +1418,40 @@ fn popup_sits_below_the_line_with_the_label_at_the_word_start(cx: &mut TestAppCo
     h.shutdown();
 }
 #[gpui::test]
+fn presentation_completion_popup_uses_the_scaled_caret_row(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "\n\nal", true, false);
+    h.v.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.skip_native_view_mode();
+            view.set_view_mode(crate::state::view_mode::ViewMode::Presentation, window, cx);
+        });
+    });
+    h.caret(4);
+    h.open();
+    let popup = h.popup_bounds();
+    let (anchor, _) = h.anchor();
+    h.owner.read_with(&h.v, |view, app| {
+        let scales = &view.editor_theme(app).scales;
+        let line = scales.typography.code_md.line;
+        let (_, editor) = view.input.bounds.unwrap();
+        assert_ne!(
+            line,
+            app.global::<ThemeAdapter>().scales.typography.code_md.line
+        );
+        assert_eq!(
+            anchor.y,
+            editor.top().as_f32() + scales.space.step_1 + 2. * line
+        );
+        assert_eq!(anchor.height, line);
+        assert_eq!(
+            popup.top().as_f32(),
+            anchor.y + line + scales.metric.anchored_gap
+        );
+    });
+    h.shutdown();
+}
+
+#[gpui::test]
 fn completion_and_signature_help_show_together(cx: &mut TestAppContext) {
     let mut h = Harness::middle(cx, false);
     h.signature();

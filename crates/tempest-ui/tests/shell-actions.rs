@@ -62,6 +62,12 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
                         | ActionId::CodeStyleSettings
                         | ActionId::PostfixTemplateSettings
                         | ActionId::WebLanguageSettings
+                        | ActionId::Coverage
+                        | ActionId::Bookmarks
+                        | ActionId::TodoWindow
+                        | ActionId::ToggleNavigationBar
+                        | ActionId::ToggleFullScreen
+                        | ActionId::QuickSwitch
                         | ActionId::FrameworksSettings
                         | ActionId::FileWatchersSettings
                 ),

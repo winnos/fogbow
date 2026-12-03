@@ -62,6 +62,141 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let frameworks_scenes = concat!(
+        "perf-frameworks\n",
+        "fw-vue-sfc-highlight\n",
+        "fw-svelte-highlight\n",
+        "fw-vue-status-not-installed\n",
+        "fw-vue-status-untrusted\n",
+        "fw-settings-frameworks\n",
+        "fw-vue-completion\n",
+        "fw-vue-diagnostics\n",
+        "fw-vue-hover\n",
+        "fw-angular-template-completion\n",
+        "fw-angular-inline-template-diagnostics\n",
+        "fw-svelte-completion\n",
+        "fw-svelte-diagnostics\n",
+        "fw-sveltekit-route-markers\n",
+        "fw-svelte-server-live\n",
+        "fw-vue-structure\n",
+        "fw-watchers-run-console\n",
+        "fw-watchers-live\n",
+        "fw-angular-run-configs\n",
+        "fw-watchers-settings-list\n",
+        "fw-watchers-settings-editor\n",
+        "fw-watchers-settings-telex\n",
+        "fw-watchers-settings-validation\n",
+        "fw-watchers-error-status\n",
+        "fw-watchers-paused\n",
+        "fw-alias-import-completion\n",
+        "fw-settings-frameworks-manual-alias\n",
+        "fw-alias-find-usages\n",
+        "fw-alias-project-errors-unsupported\n",
+        "fw-npm-hints-inlay\n",
+        "fw-npm-hints-hover\n",
+        "fw-npm-upgrade-intention\n",
+        "fw-npm-safe-candidate-hover\n",
+        "fw-npm-safe-candidate-fix\n",
+    );
+    assert!(output.stdout.ends_with(frameworks_scenes.as_bytes()));
+    output
+        .stdout
+        .truncate(output.stdout.len() - frameworks_scenes.len());
+    let view_review_scenes =
+        b"view-zen\nquick-switch-view-mode\nquick-switch-keymap\nperf-navigation-dropdown\n";
+    assert!(output.stdout.ends_with(view_review_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - view_review_scenes.len());
+    let quick_switch =
+        b"quick-switch\nquick-switch-theme\nquick-switch-look\nquick-switch-filter-telex\n";
+    assert!(output.stdout.ends_with(quick_switch));
+    output
+        .stdout
+        .truncate(output.stdout.len() - quick_switch.len());
+    let view_modes = b"view-distraction-free\nview-presentation\n";
+    assert!(output.stdout.ends_with(view_modes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - view_modes.len());
+    let code_vision_batch = b"code-vision-usages\ncode-vision-implementations\nsettings-code-vision\nperf-code-vision\n";
+    assert!(output.stdout.ends_with(code_vision_batch));
+    output
+        .stdout
+        .truncate(output.stdout.len() - code_vision_batch.len());
+    let code_vision_scenes = b"code-vision\ncode-vision-soft-wrap\n";
+    assert!(output.stdout.ends_with(code_vision_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - code_vision_scenes.len());
+    let scratches_tree = b"scratches-tree\n";
+    assert!(output.stdout.ends_with(scratches_tree));
+    output
+        .stdout
+        .truncate(output.stdout.len() - scratches_tree.len());
+    let scratch_scenes =
+        b"scratch-language-picker\nscratch-language-picker-telex\nscratch-editor\n";
+    assert!(output.stdout.ends_with(scratch_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - scratch_scenes.len());
+    let keyboard_scene = b"navigation-bar-focused\n";
+    assert!(output.stdout.ends_with(keyboard_scene));
+    output
+        .stdout
+        .truncate(output.stdout.len() - keyboard_scene.len());
+    let navigation_bar_scenes =
+        b"navigation-bar\nnavigation-bar-dropdown\nnavigation-bar-filter-telex\n";
+    assert!(output.stdout.ends_with(navigation_bar_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - navigation_bar_scenes.len());
+    let todo_settings_scenes = b"settings-todo\nsettings-todo-telex\nsettings-todo-invalid\n";
+    assert!(output.stdout.ends_with(todo_settings_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - todo_settings_scenes.len());
+    let todo_perf = b"perf-todo-tree\n";
+    assert!(output.stdout.ends_with(todo_perf));
+    output
+        .stdout
+        .truncate(output.stdout.len() - todo_perf.len());
+    let todo_scenes =
+        b"todo-window\ntodo-window-current-file\ntodo-window-empty\ntodo-window-power-save\n";
+    assert!(output.stdout.ends_with(todo_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - todo_scenes.len());
+    let bookmarks_window_scenes =
+        b"bookmarks-window\nbookmarks-window-empty\nbookmarks-description-telex\n";
+    assert!(output.stdout.ends_with(bookmarks_window_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - bookmarks_window_scenes.len());
+    let nav_workbench_scenes = b"bookmarks-gutter\nbookmarks-mnemonic-picker\nbookmarks-popup\n";
+    assert!(output.stdout.ends_with(nav_workbench_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - nav_workbench_scenes.len());
+    let test_debug_scenes = concat!(
+        "perf-inline-values\n",
+        "perf-coverage\n",
+        "debug-inline-values\n",
+        "settings-debugger\n",
+        "run-config-javascript-debug\n",
+        "debug-browser-paused\n",
+        "debug-browser-not-found\n",
+        "tests-mocha-stack\n",
+        "tests-playwright-projects\n",
+        "editor-coverage-gutter\n",
+        "coverage-window\n",
+        "coverage-window-empty\n",
+        "run-config-javascript-debug-telex\n",
+    );
+    assert!(output.stdout.ends_with(test_debug_scenes.as_bytes()));
+    output
+        .stdout
+        .truncate(output.stdout.len() - test_debug_scenes.len());
     let web_scenes = concat!(
         "web-css-highlight\n",
         "web-scss-highlight\n",
@@ -99,40 +234,6 @@ fn scene_inventory_is_available_without_a_folder() {
         "web-emmet-jsx\n",
         "web-emmet-css\n",
         "web-emmet-error\n",
-        "perf-frameworks\n",
-        "fw-vue-sfc-highlight\n",
-        "fw-svelte-highlight\n",
-        "fw-vue-status-not-installed\n",
-        "fw-vue-status-untrusted\n",
-        "fw-settings-frameworks\n",
-        "fw-vue-completion\n",
-        "fw-vue-diagnostics\n",
-        "fw-vue-hover\n",
-        "fw-angular-template-completion\n",
-        "fw-angular-inline-template-diagnostics\n",
-        "fw-svelte-completion\n",
-        "fw-svelte-diagnostics\n",
-        "fw-sveltekit-route-markers\n",
-        "fw-svelte-server-live\n",
-        "fw-vue-structure\n",
-        "fw-watchers-run-console\n",
-        "fw-watchers-live\n",
-        "fw-angular-run-configs\n",
-        "fw-watchers-settings-list\n",
-        "fw-watchers-settings-editor\n",
-        "fw-watchers-settings-telex\n",
-        "fw-watchers-settings-validation\n",
-        "fw-watchers-error-status\n",
-        "fw-watchers-paused\n",
-        "fw-alias-import-completion\n",
-        "fw-settings-frameworks-manual-alias\n",
-        "fw-alias-find-usages\n",
-        "fw-alias-project-errors-unsupported\n",
-        "fw-npm-hints-inlay\n",
-        "fw-npm-hints-hover\n",
-        "fw-npm-upgrade-intention\n",
-        "fw-npm-safe-candidate-hover\n",
-        "fw-npm-safe-candidate-fix\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

@@ -1839,6 +1839,87 @@ expand `div.foo`, and fifty fall through to indentation.
 |---|---|---|
 | `web_emmet_tab_p95` | Tab to the first submitted frame with the expected expansion or indentation, nearest-rank p95 | Informational |
 
+## Inline debugger values
+
+Run `scripts/perf.sh <label> perf-inline-values` on the frozen release.
+The in-process workload opens a 400-line JavaScript function, supplies 200
+variables through injected debugger replies, then records 100 stop-to-submission
+samples and 300 submitted scroll frames. The harness requires a complete record
+with at least those counts.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `inline_values_step_p95` | Stop event to submission with the refreshed inline values | Report above 16 ms |
+| `inline_values_scroll_frame_p95` | Draw start to submission while scrolling the labeled editor | Report above 10 ms |
+
+Both readings are informational. The separate manual Chrome check covers
+adapter latency on large bundles, which the injected replies bypass.
+
+## Coverage tree and gutter
+
+Run `scripts/perf.sh <label> perf-coverage` on the frozen release. The
+in-process workload uses at least 20,000 files in 1,000 folders and a
+20,000-line covered buffer. It publishes 20 prepared reports and records
+300 submitted scroll frames each for the Coverage tree and the editor.
+The harness requires a complete record with at least those counts.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `coverage_tree_scroll_frame_p95` | Draw start to submission while scrolling the Coverage tree | Report above 10 ms |
+| `coverage_apply_p95` | Prepared coverage event to submitted frame with the updated tree | Report above 16 ms |
+| `coverage_gutter_scroll_frame_p95` | Draw start to submission while scrolling the covered editor | Report above 10 ms |
+
+All three readings are informational.
+
+## TODO tree
+
+Run `scripts/perf.sh <label> perf-todo-tree` on the frozen release. The harness
+opens an empty temporary project for each attempt. The driver writes 2,000
+TypeScript files under `todo-stress/`, each with ten TODO comments, then opens
+the TODO tool window in Project scope. The normal lazy index scans those
+files, and the existing virtual list displays the results. The driver pages
+through the list and records 300 submitted frames with changed scroll offsets.
+
+| Reading | Measurement |
+|---|---|
+| `todo_tree_first_scan_ms` | First scan dispatch to the UI adopting the index snapshot |
+| `todo_tree_open_to_frame_ms` | Opening TODO to submission of the first frame with all 20,000 hits available in the expanded list |
+| `todo_tree_scroll_frame_p95` | Draw start to submission for 300 paging frames, nearest-rank p95 |
+| `todo_tree_rss_delta_mb` | App resident memory after the last sampled page minus the reading just before opening TODO, in decimal MB |
+| `todo_tree_hit_count` | Hit rows in the submitted expanded list, required to equal 20,000 |
+
+File generation finishes before these measurements begin. All five readings
+are informational and show `NOT MEASURED` when the scenario is omitted.
+
+## Code Vision
+
+Run `scripts/perf.sh <label> perf-code-vision` on the frozen release. The driver
+writes a 5,000-line TypeScript fixture with 800 declarations into a fresh temporary
+project and seeds the real Code Vision cache. It measures the same sequence of
+300 scroll steps with lens rows enabled and disabled. It records the scheduler's
+requests for the first cold viewport, including editor overscan, without sending
+the requests to a language server.
+
+| Reading | What it measures |
+|---|---|
+| `code_vision_scroll_frame_p95` | Draw start to submission for 300 moved editor frames with counts visible, nearest-rank p95 |
+| `code_vision_scroll_frame_p95_off` | The same traversal with lens rows disabled |
+| `code_vision_requests_per_screen` | Requests issued by the queue for the first cold viewport |
+| `code_vision_lens_rows` | Total lens rows in the enabled display map, required to equal 800 |
+
+These readings are informational. In a separate manual check, open a real
+TypeScript project where references are slow. Scroll through declarations and
+click a usage count while the background requests are active. Check request
+latency, whether the editor keeps scrolling smoothly, and whether the popup
+settles at the selected declaration.
+
+### Navigation Bar dropdown
+
+The opt-in `perf-navigation-dropdown` scenario opens the file crumb's dropdown
+in a folder containing 5,000 files. The informational
+`navigation_dropdown_open_to_frame_ms` row measures from opening the dropdown
+through submission of the first frame with the full listing.
+
 ## Frameworks and packages
 
 Run `scripts/perf.sh <label> perf-frameworks` for the opt-in frameworks and packages workload. Its measurements are informational.

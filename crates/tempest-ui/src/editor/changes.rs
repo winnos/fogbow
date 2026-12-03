@@ -147,7 +147,7 @@ impl Foundation {
         let doc = self.documents.active()?;
         let buffer = doc.buffer.as_ref()?;
         let map = self.visible_display_map(None)?;
-        let a = cx.global::<ThemeAdapter>();
+        let a = self.editor_theme(cx);
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
@@ -169,9 +169,9 @@ impl Foundation {
             return None;
         }
         let display = (y / line).floor() as usize;
-        let row = map.to_buffer(display);
+        let row = map.text_line(display)?;
         let strip = chevron_strip(
-            bounds.origin.x + length(lanes.width),
+            bounds.origin.x + length(lanes.fold.end),
             bounds.origin.y + length(s.space.step_1 + display as f32 * line - viewport.y),
             a,
         );

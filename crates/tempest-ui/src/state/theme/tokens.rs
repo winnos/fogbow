@@ -158,6 +158,20 @@ tokens!(Colors {
     editor_swatch_checker_dark: Color => "editor.swatch.checker-dark",
     color_picker_light: Color => "color-picker.light",
     color_picker_dark: Color => "color-picker.dark",
+    debug_inline_value: Color => "debug.inline-value",
+    debug_inline_value_changed: Color => "debug.inline-value-changed",
+    coverage_covered: Color => "coverage.covered",
+    coverage_partial: Color => "coverage.partial",
+    coverage_uncovered: Color => "coverage.uncovered",
+    annotate_tint_1: Color => "annotate.tint-1",
+    annotate_tint_2: Color => "annotate.tint-2",
+    annotate_tint_3: Color => "annotate.tint-3",
+    annotate_tint_4: Color => "annotate.tint-4",
+    annotate_tint_5: Color => "annotate.tint-5",
+    bookmark_icon: Color => "bookmark.icon",
+    bookmark_badge_background: Color => "bookmark.badge.background",
+    bookmark_badge_text: Color => "bookmark.badge.text",
+    todo_marker: Color => "todo.marker",
 });
 
 tokens!(Syntax {
@@ -273,6 +287,9 @@ tokens!(Motion {
     inlay_hint_delay_ms: f32 => "inlay-hint.delay.ms",
     inlay_hint_scroll_delay_ms: f32 => "inlay-hint.scroll-delay.ms",
     syntax_error_delay_ms: f32 => "syntax-error.delay.ms",
+    todo_debounce_ms: f32 => "todo.debounce.ms",
+    code_vision_delay_ms: f32 => "code-vision.delay.ms",
+    code_vision_scroll_delay_ms: f32 => "code-vision.scroll-delay.ms",
 });
 
 tokens!(Metric {
@@ -464,6 +481,19 @@ tokens!(Metric {
     color_picker_strip: f32 => "color-picker.strip",
     color_picker_thumb: f32 => "color-picker.thumb",
     color_picker_thumb_ring: f32 => "color-picker.thumb-ring",
+    coverage_lane_width: f32 => "coverage.lane-width",
+    coverage_lines_column_width: f32 => "coverage.lines-column-width",
+    coverage_branches_column_width: f32 => "coverage.branches-column-width",
+    settings_dialog_width_ratio: f32 => "settings-dialog.width-ratio",
+    settings_dialog_max_width: f32 => "settings-dialog.max-width",
+    settings_dialog_height_ratio: f32 => "settings-dialog.height-ratio",
+    settings_dialog_max_height: f32 => "settings-dialog.max-height",
+    gutter_bookmark_lane: f32 => "gutter.bookmark-lane",
+    bookmark_badge_size: f32 => "bookmark.badge.size",
+    navigation_bar_height: f32 => "navigation-bar.height",
+    distraction_free_max_width: f32 => "distraction-free.max-width",
+    presentation_font_size: f32 => "presentation.font-size",
+    quick_switch_width: f32 => "quick-switch.width",
 });
 
 tokens!(UiFont {
@@ -544,7 +574,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 92] {
+    pub fn entries(&self) -> [(&'static str, Color); 97] {
         [
             (
                 "editor.snippet-placeholder",
@@ -677,6 +707,14 @@ impl Colors {
             ),
             ("color-picker.light", self.color_picker_light),
             ("color-picker.dark", self.color_picker_dark),
+            ("debug.inline-value", self.debug_inline_value),
+            (
+                "debug.inline-value-changed",
+                self.debug_inline_value_changed,
+            ),
+            ("coverage.covered", self.coverage_covered),
+            ("coverage.partial", self.coverage_partial),
+            ("coverage.uncovered", self.coverage_uncovered),
         ]
     }
 }
@@ -692,7 +730,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                92,
+                97,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

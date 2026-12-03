@@ -902,6 +902,30 @@ impl WorkspaceHistory {
         Ok(report.conflicts)
     }
 
+    pub(crate) fn replayed_renames(&self, direction: Direction) -> Vec<(PathBuf, PathBuf)> {
+        // The replay moved the entry to the opposite stack and dropped skipped resources.
+        let Some(entry) = self.newest(direction.opposite()) else {
+            return Vec::new();
+        };
+        let mut renames = entry
+            .resources
+            .iter()
+            .filter_map(|resource| {
+                let FsOp::Rename { from, to } = &resource.op else {
+                    return None;
+                };
+                Some(match direction {
+                    Direction::Undo => (to.clone(), from.clone()),
+                    Direction::Redo => (from.clone(), to.clone()),
+                })
+            })
+            .collect::<Vec<_>>();
+        if direction == Direction::Undo {
+            renames.reverse();
+        }
+        renames
+    }
+
     pub(super) fn rebind_baselines(&mut self, report: &ReplayReport) {
         for change in &report.baselines {
             for entry in self.undo.iter_mut().chain(self.redo.iter_mut()) {

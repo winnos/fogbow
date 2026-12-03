@@ -216,6 +216,7 @@ pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
     contextual_with(ActionId::OpenInOtherSplit, "enter", SHIFT, "ProjectTree"),
     contextual(ActionId::Generate, "n", "Tempest"),
     contextual_with(ActionId::SafeDelete, "delete", CMD, "ProjectTree"),
+    contextual_with(ActionId::ToggleBookmark, "f3", 0, "ProjectTree"),
 ];
 
 pub const COMMIT_MESSAGE_ACTIONS: &[ActionId] = &[
@@ -689,6 +690,23 @@ mod tests {
     }
 
     #[test]
+    fn shipped_bindings_are_unique_within_each_context() {
+        let keymap = Keymap::default();
+        let mut keys = HashSet::new();
+        for binding in &keymap.bindings {
+            let key = binding.keystroke();
+            assert!(keys.insert(key.clone()), "{:?}: {key}", binding.action);
+        }
+        let mut contextual = HashSet::new();
+        for (action, shortcut, context) in CONTEXT_DEFAULTS {
+            assert!(
+                contextual.insert((shortcut, context)),
+                "{action:?}: {shortcut:?} in {context}"
+            );
+        }
+    }
+
+    #[test]
     fn malformed_entries_reject_the_whole_file() {
         for source in [
             "",
@@ -1074,4 +1092,50 @@ fn ctrl_v_opens_vcs_operations_and_passes_through_in_the_terminal() {
             .iter()
             .any(|stroke| { stroke.keystroke() == binding.keystroke() })
     );
+}
+
+#[cfg(test)]
+#[test]
+fn bookmark_keymap_binds_picker_list_and_digit_jumps() {
+    let map = Keymap::default();
+    for (id, key) in [
+        (ActionId::ToggleBookmarkWithMnemonic, "alt-f3"),
+        (ActionId::ShowBookmarks, "cmd-f3"),
+    ] {
+        assert_eq!(map.effective_shortcut(id).unwrap().keystroke(), key);
+    }
+    let passthrough = map.terminal_passthrough();
+    for digit in '0'..='9' {
+        let id = ActionId::from_identifier(&format!("JumpToBookmark{digit}")).unwrap();
+        let key = format!("ctrl-{digit}");
+        assert_eq!(map.effective_shortcut(id).unwrap().keystroke(), key);
+        assert!(passthrough.iter().any(|stroke| stroke.keystroke() == key));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn navigation_bar_keymap_allows_the_document_start_shortcut_to_be_rebound() {
+    let defaults = Keymap::default();
+    let jump = ActionId::JumpToNavigationBar;
+    let start = ActionId::MoveToDocumentStart;
+    assert_eq!(
+        defaults.effective_shortcut(jump).unwrap().keystroke(),
+        "alt-home"
+    );
+    assert_eq!(
+        defaults.effective_shortcut(start).unwrap().keystroke(),
+        "cmd-up"
+    );
+
+    let custom = load(
+        &defaults,
+        Some(r#"[{"key":"cmd-up","action":"JumpToNavigationBar"}]"#),
+    )
+    .unwrap();
+    assert_eq!(
+        custom.effective_shortcut(jump).unwrap().keystroke(),
+        "cmd-up"
+    );
+    assert!(custom.effective_shortcut(start).is_none());
 }

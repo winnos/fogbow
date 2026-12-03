@@ -3,13 +3,18 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use tempest_test::{
-    Failure, NodeKind, RunnerKind, Scope, Status, TestEvent, TestNode, TestTree, TreeNode,
+    Attachment, Failure, NodeKind, PlaywrightFailureGroup, RunnerKind, RunnerOptions, Scope,
+    StackLine, Status, TestEvent, TestNode, TestTree, TreeNode,
 };
 
-use super::virtual_tree::{Key, Node, VirtualTree};
+use super::{
+    coverage::{CoverageResult, CoverageState},
+    virtual_tree::{Key, Node, VirtualTree},
+};
 
 const MAX_DEBUG_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -119,6 +124,7 @@ pub enum RowKind {
     File,
     Suite,
     Test,
+    Project,
 }
 
 pub struct ResultRow {
@@ -128,12 +134,25 @@ pub struct ResultRow {
     pub duration_ms: Option<u64>,
     pub line: Option<u32>,
     indices: Vec<usize>,
+    pub(crate) project: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct OutputView {
     pub failures: Vec<Failure>,
     pub console: String,
+    pub attachments: Vec<Attachment>,
+}
+
+pub(crate) fn project_frame(root: &Path, frame: &StackLine) -> bool {
+    frame.location.as_ref().is_some_and(|location| {
+        let file = &location.file;
+        file.is_absolute()
+            && file.starts_with(root)
+            && !file.components().any(|part| {
+                part == std::path::Component::ParentDir || part.as_os_str() == "node_modules"
+            })
+    })
 }
 
 pub fn format_duration(ms: u64) -> String {
@@ -148,6 +167,20 @@ pub fn format_duration(ms: u64) -> String {
 pub struct LastRun {
     pub package_dir: PathBuf,
     pub scope: Scope,
+    pub options: RunnerOptions,
+    pub coverage: bool,
+}
+
+impl LastRun {
+    fn project_selection(&self) -> Option<(&Path, &[String])> {
+        if matches!(self.scope, Scope::PlaywrightFailed(_)) {
+            Some((&self.package_dir, &[]))
+        } else if !self.options.projects.is_empty() {
+            Some((&self.package_dir, &self.options.projects))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +208,12 @@ struct FailureOwner {
 #[derive(Default)]
 pub struct TestRuns {
     pub tree: TestTree,
+    pub projects: Vec<String>,
+    pub selected_projects: Vec<String>,
+    pub headed: bool,
+    pub coverage: CoverageState,
+    pending_coverage: Option<CoverageResult>,
+    pub(crate) coverage_started_at: Option<SystemTime>,
     pub last: Option<LastRun>,
     pub running: bool,
     pub error: Option<String>,
@@ -361,6 +400,15 @@ impl TestRuns {
     pub fn begin(&mut self, run: LastRun) -> u64 {
         self.stop();
         self.epoch += 1;
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|last| last.package_dir != run.package_dir)
+        {
+            self.projects.clear();
+        }
+        self.coverage.running = run.coverage;
+        self.coverage_started_at = run.coverage.then(SystemTime::now);
         self.last = Some(run);
         self.running = true;
         self.error = None;
@@ -381,6 +429,16 @@ impl TestRuns {
 
     pub fn accepts(&self, epoch: u64) -> bool {
         self.running && epoch == self.epoch
+    }
+
+    pub(crate) fn receive_coverage(&mut self, epoch: u64, result: CoverageResult) {
+        if self.accepts(epoch) && self.coverage.running {
+            self.pending_coverage = Some(result);
+        }
+    }
+
+    pub(crate) fn current_epoch(&self) -> u64 {
+        self.epoch
     }
 
     pub(crate) fn failed_for_last(
@@ -405,23 +463,68 @@ impl TestRuns {
             })
     }
 
+    pub(crate) fn playwright_failure_groups(
+        &self,
+        fallback: &[String],
+    ) -> Vec<PlaywrightFailureGroup> {
+        let mut groups = BTreeMap::<Vec<String>, Vec<_>>::new();
+        for (path, names) in self.failed_for_last(RunnerKind::Playwright) {
+            let mut projects = BTreeSet::new();
+            if let Some(file) = self.tree.file(path) {
+                collect_failing_projects(&file.children, names, &mut projects);
+            }
+            let projects = if projects.is_empty() {
+                fallback.to_vec()
+            } else {
+                projects.into_iter().collect()
+            };
+            groups
+                .entry(projects)
+                .or_default()
+                .push((path.to_owned(), names.to_vec()));
+        }
+        groups
+            .into_iter()
+            .map(|(projects, tests)| PlaywrightFailureGroup { projects, tests })
+            .collect()
+    }
+
     pub(crate) fn apply_from_runner(&mut self, epoch: u64, event: &TestEvent, runner: RunnerKind) {
+        let publish_coverage = self.coverage.running;
         if !self.apply(epoch, event) {
             return;
         }
         let Some(last) = &self.last else {
             return;
         };
+        if matches!(event, TestEvent::Completed { .. })
+            && let Some(result) = self.pending_coverage.take()
+            && publish_coverage
+        {
+            self.coverage.replace(result, runner, &last.scope);
+        }
         let owner = FailureOwner {
             package_dir: last.package_dir.clone(),
             runner,
         };
         match event {
             TestEvent::Started { file, names } if !names.is_empty() => {
-                self.record_failure(file, names, false, &owner);
+                let failed = runner == RunnerKind::Playwright
+                    && self
+                        .tree
+                        .file(file)
+                        .is_some_and(|file| has_failed_node(&file.children, names));
+                self.record_failure(file, names, failed, &owner);
             }
             TestEvent::Finished { file, test } if !test.names.is_empty() => {
-                self.record_failure(file, &test.names, test.status == Status::Failed, &owner);
+                let failed = if runner == RunnerKind::Playwright {
+                    self.tree
+                        .file(file)
+                        .is_some_and(|file| has_failed_node(&file.children, &test.names))
+                } else {
+                    test.status == Status::Failed
+                };
+                self.record_failure(file, &test.names, failed, &owner);
             }
             TestEvent::FileFinished { file, failed, .. } => {
                 self.record_failure(file, &[], *failed, &owner);
@@ -430,22 +533,42 @@ impl TestRuns {
                 report: Some(report),
                 ..
             } => {
-                if report.all_files {
+                let project_limited = last.project_selection().is_some();
+                if project_limited && !report.partial {
+                    self.failure_owners.retain(|file, owners| {
+                        if file.starts_with(&owner.package_dir)
+                            && (report.all_files
+                                || report.files.iter().any(|entry| entry.path == *file))
+                        {
+                            let node = self.tree.file(file);
+                            owners.retain(|names, previous| {
+                                previous.runner != owner.runner
+                                    || previous.package_dir != owner.package_dir
+                                    || names.is_empty()
+                                    || node
+                                        .is_some_and(|file| has_failed_node(&file.children, names))
+                            });
+                        }
+                        !owners.is_empty()
+                    });
+                } else if report.all_files {
                     let paths: HashSet<_> = report.files.iter().map(|file| &file.path).collect();
                     self.failure_owners.retain(|file, _| paths.contains(file));
                 }
                 for file in &report.files {
-                    if !report.partial {
+                    if !report.partial && !project_limited {
                         self.failure_owners.remove(&file.path);
                     }
                     self.record_failure(&file.path, &[], file.failed, &owner);
                     for test in file.tests.iter().filter(|test| !test.names.is_empty()) {
-                        self.record_failure(
-                            &file.path,
-                            &test.names,
-                            test.status == Status::Failed,
-                            &owner,
-                        );
+                        let failed = if project_limited {
+                            self.tree
+                                .file(&file.path)
+                                .is_some_and(|node| has_failed_node(&node.children, &test.names))
+                        } else {
+                            test.status == Status::Failed
+                        };
+                        self.record_failure(&file.path, &test.names, failed, &owner);
                     }
                 }
             }
@@ -578,20 +701,27 @@ impl TestRuns {
             TestEvent::TestOutput {
                 file, names, text, ..
             } => self.append_node_output(file, names, text),
+            // The worker forwards coverage separately with the file stamps.
             TestEvent::Coverage(_) => false,
+            TestEvent::Projects(names) => {
+                self.projects.clone_from(names);
+                false
+            }
             _ => {
                 if let TestEvent::Started { file, names } = event
                     && let Some(node) = output_node_mut(&mut self.tree, file, names)
                 {
                     self.remaining_output += node.output.first().map_or(0, String::len);
                 }
-                self.tree.apply(event);
+                let selection = self.last.as_ref().and_then(LastRun::project_selection);
+                self.tree.apply_with_project_selection(event, selection);
                 self.rows_dirty = true;
                 true
             }
         };
         if let TestEvent::Completed { report, .. } = event {
             self.running = false;
+            self.coverage.running = false;
             if report.is_some() {
                 let retained = self.run_output.text.len()
                     + self
@@ -614,6 +744,7 @@ impl TestRuns {
     }
 
     pub fn stop(&mut self) {
+        self.pending_coverage = None;
         self.apply(
             self.epoch,
             &TestEvent::Completed {
@@ -633,7 +764,9 @@ impl TestRuns {
         let (roots, branches) = self.result_nodes("");
         self.rows.set_roots(roots);
         for key in branches.difference(&self.known_branches) {
-            self.rows.toggle(key);
+            if !self.rows.expanded().contains(key) {
+                self.rows.toggle(key);
+            }
         }
         self.known_branches = branches;
         self.rows.prune();
@@ -704,6 +837,7 @@ impl TestRuns {
                         duration_ms: None,
                         line: Some(1),
                         indices,
+                        project: None,
                     },
                     expandable: !children.is_empty(),
                     children: Some(children),
@@ -738,6 +872,7 @@ impl TestRuns {
                     duration_ms: None,
                     line: None,
                     indices: Vec::new(),
+                    project: None,
                 },
                 expandable: !children.is_empty(),
                 children: Some(children),
@@ -763,6 +898,55 @@ impl TestRuns {
         Some(chain)
     }
 
+    pub(crate) fn has_concrete_result_title(&self, row: &ResultRow) -> bool {
+        if !matches!(row.kind, RowKind::Test | RowKind::Project) {
+            return false;
+        }
+        let Some((&file, indices)) = row.indices.split_first() else {
+            return false;
+        };
+        let mut children = self.tree.files[file].children.as_slice();
+        let mut concrete = false;
+        for &index in indices {
+            let node = &children[index];
+            concrete = !node.dynamic;
+            children = &node.children;
+        }
+        concrete
+    }
+
+    pub(crate) fn scope_for_result(&self, row: &ResultRow) -> Option<Scope> {
+        let file = self.file_for(row)?;
+        let mut chain = self.source_chain(row)?;
+        if self.listings.contains_key(file) {
+            return Some(self.scope_for(file, &chain, row.line));
+        }
+        // A report can contain tests from files never opened in the editor.
+        // Their reported titles are concrete, even if produced dynamically.
+        Some(match row.kind {
+            RowKind::Test | RowKind::Project => Scope::Test {
+                file: file.to_owned(),
+                names: chain,
+            },
+            RowKind::Suite => {
+                let (&file_index, indices) = row.indices.split_first()?;
+                let mut children = &self.tree.files.get(file_index)?.children;
+                for &index in indices {
+                    children = &children.get(index)?.children;
+                }
+                let mut tests = Vec::new();
+                result_leaves(file, children, &mut chain, &mut tests);
+                if tests.is_empty() {
+                    Scope::File(file.to_owned())
+                } else {
+                    Scope::Failed(tests)
+                }
+            }
+            RowKind::File => Scope::File(file.to_owned()),
+            RowKind::Root => return None,
+        })
+    }
+
     pub fn output_for(&self, key: &Key) -> OutputView {
         let Some(row) = self.visible_rows().get(key) else {
             return OutputView::default();
@@ -771,6 +955,7 @@ impl TestRuns {
             return OutputView {
                 failures: Vec::new(),
                 console: self.run_output.display(self.run_truncated),
+                attachments: Vec::new(),
             };
         }
         let Some((&index, chain)) = row.indices.split_first() else {
@@ -785,9 +970,11 @@ impl TestRuns {
                     .map(|message| Failure {
                         message: message.clone(),
                         location: None,
+                        stack: Vec::new(),
                     })
                     .collect(),
                 console: self.run_output.display(self.run_truncated),
+                attachments: Vec::new(),
             };
         }
         let mut children = &file.children;
@@ -810,9 +997,23 @@ impl TestRuns {
                 node.output.len() > 1,
             )
         };
+        let project = row
+            .project
+            .as_ref()
+            .and_then(|name| node.projects.iter().find(|project| &project.name == name));
         OutputView {
-            failures: node.failures.clone(),
+            failures: project
+                .map_or(&node.failures, |project| &project.failures)
+                .clone(),
             console,
+            attachments: match project {
+                Some(project) => project.attachments.clone(),
+                None => node
+                    .projects
+                    .iter()
+                    .flat_map(|project| project.attachments.clone())
+                    .collect(),
+            },
         }
     }
 }
@@ -871,8 +1072,33 @@ fn result_children(
             };
             let part = node.name.clone();
             key.push(part.clone());
-            let children = result_children(&node.children, indices, key, branches, query);
-            if !children.is_empty() {
+            let mut children = result_children(&node.children, indices, key, branches, query);
+            if kind == RowKind::Test && node.projects.len() > 1 {
+                children.extend(
+                    node.projects
+                        .iter()
+                        .filter(|project| {
+                            name_matches(&node.name, query) || name_matches(&project.name, query)
+                        })
+                        .map(|project| Node {
+                            part: format!("project:{}", project.name),
+                            value: ResultRow {
+                                kind: RowKind::Project,
+                                name: project.name.clone(),
+                                status: project.status,
+                                duration_ms: project.duration_ms,
+                                line: node.line,
+                                indices: indices.clone(),
+                                project: Some(project.name.clone()),
+                            },
+                            expandable: false,
+                            children: None,
+                        }),
+                );
+            }
+            if !children.is_empty()
+                && (kind != RowKind::Test || node.status == Status::Failed || !query.is_empty())
+            {
                 branches.insert(key.clone());
             }
             let row = (!children.is_empty() || name_matches(&node.name, query)).then(|| Node {
@@ -884,6 +1110,7 @@ fn result_children(
                     duration_ms: node.duration_ms,
                     line: node.line,
                     indices: indices.clone(),
+                    project: None,
                 },
                 expandable: !children.is_empty(),
                 children: Some(children),
@@ -893,6 +1120,22 @@ fn result_children(
             row
         })
         .collect()
+}
+
+fn result_leaves(
+    file: &Path,
+    nodes: &[TreeNode],
+    names: &mut Vec<String>,
+    tests: &mut Vec<(PathBuf, Vec<String>)>,
+) {
+    for node in nodes {
+        names.push(node.name.clone());
+        match node.kind {
+            NodeKind::Suite => result_leaves(file, &node.children, names, tests),
+            NodeKind::Test => tests.push((file.to_owned(), names.clone())),
+        }
+        names.pop();
+    }
 }
 
 fn name_matches(name: &str, query: &str) -> bool {
@@ -942,6 +1185,21 @@ fn has_failed_node(nodes: &[TreeNode], names: &[String]) -> bool {
             node.kind == NodeKind::Suite && has_failed_node(&node.children, descendants)
         }
     })
+}
+
+fn collect_failing_projects(nodes: &[TreeNode], names: &[String], projects: &mut BTreeSet<String>) {
+    let Some((name, descendants)) = names.split_first() else {
+        return;
+    };
+    for node in nodes.iter().filter(|node| node.name == *name) {
+        if descendants.is_empty() {
+            projects.extend(node.projects.iter().filter_map(|project| {
+                (project.status == Status::Failed).then(|| project.name.clone())
+            }));
+        } else {
+            collect_failing_projects(&node.children, descendants, projects);
+        }
+    }
 }
 
 fn matching_nodes<'a>(
@@ -1001,6 +1259,24 @@ mod tests {
     const FILE: &str = "/project/math.test.js";
     const SOURCE: &str = "describe('math', () => {\n  it('adds', () => {});\n  describe('nested', () => {\n    it('subtracts', () => {});\n  });\n});";
 
+    #[test]
+    fn project_names_are_recorded_for_the_current_package_and_epoch() {
+        let mut state = TestRuns::default();
+        let epoch = begin(&mut state);
+        assert!(state.apply(epoch, &TestEvent::Projects(names(&["chrome", "webkit"]))));
+        assert_eq!(state.projects, ["chrome", "webkit"]);
+        let next = state.begin(LastRun {
+            package_dir: "/other".into(),
+            scope: Scope::All,
+            options: Default::default(),
+            coverage: false,
+        });
+        assert!(!state.apply(epoch, &TestEvent::Projects(names(&["stale"]))));
+        assert!(state.projects.is_empty());
+        assert!(state.apply(next, &TestEvent::Projects(names(&["node"]))));
+        assert_eq!(state.projects, ["node"]);
+    }
+
     fn names(chain: &[&str]) -> Vec<String> {
         chain.iter().map(|name| (*name).to_owned()).collect()
     }
@@ -1017,7 +1293,91 @@ mod tests {
         state.begin(LastRun {
             package_dir: "/project".into(),
             scope: Scope::File(FILE.into()),
+            options: Default::default(),
+            coverage: false,
         })
+    }
+
+    #[test]
+    fn a_project_limited_run_keeps_the_other_projects_failures_and_attachments() {
+        let mut state = listed(SOURCE);
+        let epoch = begin(&mut state);
+        let read = |entries: serde_json::Value| {
+            tempest_test::parse_report(
+                serde_json::json!({"testResults": [{
+                    "name": FILE, "status": "passed", "assertionResults": entries,
+                }]})
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let firefox = serde_json::json!({
+            "ancestorTitles": ["math"], "title": "adds", "status": "passed", "project": "firefox"
+        });
+        let complete = |state: &mut TestRuns, epoch, report| {
+            state.apply_from_runner(
+                epoch,
+                &TestEvent::Completed {
+                    report: Some(report),
+                    code: Some(0),
+                    signal: None,
+                },
+                RunnerKind::Playwright,
+            );
+        };
+        complete(
+            &mut state,
+            epoch,
+            read(serde_json::json!([
+                {
+                    "ancestorTitles": ["math"], "title": "adds", "status": "failed",
+                    "project": "chromium", "failureMessages": ["failed"],
+                    "attachments": [{"name": "trace", "contentType": "application/zip", "path": "/project/trace.zip"}]
+                },
+                firefox,
+            ])),
+        );
+        assert_eq!(
+            state.playwright_failure_groups(&[])[0].projects,
+            ["chromium"]
+        );
+
+        let mut request = state.last.clone().unwrap();
+        request.options.projects = vec!["firefox".into()];
+        let epoch = state.begin(request);
+        let report = read(serde_json::json!([firefox]));
+        state.apply_from_runner(
+            epoch,
+            &TestEvent::Started {
+                file: FILE.into(),
+                names: names(&["math", "adds"]),
+            },
+            RunnerKind::Playwright,
+        );
+        state.apply_from_runner(
+            epoch,
+            &TestEvent::Finished {
+                file: FILE.into(),
+                test: report.files[0].tests[0].clone(),
+            },
+            RunnerKind::Playwright,
+        );
+        complete(&mut state, epoch, report);
+
+        assert_eq!(
+            state.playwright_failure_groups(&[]),
+            [PlaywrightFailureGroup {
+                projects: vec!["chromium".into()],
+                tests: vec![(FILE.into(), names(&["math", "adds"]))],
+            }]
+        );
+        let leaf = &state.tree.file(Path::new(FILE)).unwrap().children[0].children[0];
+        assert_eq!(leaf.status, Status::Failed);
+        assert_eq!(
+            leaf.projects[0].attachments[0].path,
+            Path::new("/project/trace.zip")
+        );
     }
 
     #[test]
@@ -1087,6 +1447,7 @@ mod tests {
             &TestEvent::Finished {
                 file: file.into(),
                 test: TestReport {
+                    projects: Vec::new(),
                     names: names(&["math", "adds"]),
                     status: Status::Passed,
                     line: None,
@@ -1187,6 +1548,131 @@ mod tests {
         )
     }
 
+    fn playwright_outcome(name: &str, status: Status) -> tempest_test::ProjectOutcome {
+        tempest_test::ProjectOutcome {
+            name: name.into(),
+            status,
+            duration_ms: Some(12),
+            failures: if status == Status::Failed {
+                vec![Failure {
+                    message: format!("{name} failed"),
+                    location: None,
+                    stack: Vec::new(),
+                }]
+            } else {
+                Vec::new()
+            },
+            attachments: vec![Attachment {
+                name: "screenshot".into(),
+                content_type: "image/png".into(),
+                path: format!("/p/{name}.png").into(),
+            }],
+        }
+    }
+
+    fn playwright_leaf(projects: Vec<tempest_test::ProjectOutcome>) -> TestRuns {
+        let mut state = TestRuns::default();
+        let epoch = begin(&mut state);
+        let failed = projects
+            .iter()
+            .any(|project| project.status == Status::Failed);
+        state.apply_from_runner(
+            epoch,
+            &TestEvent::Finished {
+                file: FILE.into(),
+                test: tempest_test::TestReport {
+                    names: names(&["adds"]),
+                    status: if failed {
+                        Status::Failed
+                    } else {
+                        Status::Passed
+                    },
+                    line: Some(2),
+                    duration_ms: Some(12),
+                    failures: projects
+                        .iter()
+                        .flat_map(|project| project.failures.clone())
+                        .collect(),
+                    projects,
+                },
+            },
+            RunnerKind::Playwright,
+        );
+        state.flush_rows();
+        state
+    }
+
+    #[test]
+    fn project_rows_appear_only_when_more_than_one_project_ran() {
+        let one = playwright_leaf(vec![playwright_outcome("chromium", Status::Failed)]);
+        assert!(
+            one.rows
+                .get(&result_key(&["adds", "project:chromium"]))
+                .is_none()
+        );
+        assert_eq!(one.output_for(&result_key(&["adds"])).attachments.len(), 1);
+        let two = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Passed),
+            playwright_outcome("webkit", Status::Passed),
+        ]);
+        assert!(
+            two.rows
+                .get(&result_key(&["adds", "project:chromium"]))
+                .is_some()
+        );
+        assert!(
+            two.rows
+                .get(&result_key(&["adds", "project:webkit"]))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn project_rows_start_collapsed_unless_the_leaf_failed() {
+        for status in [Status::Passed, Status::Failed] {
+            let state = playwright_leaf(vec![
+                playwright_outcome("chromium", Status::Passed),
+                playwright_outcome("webkit", status),
+            ]);
+            assert_eq!(
+                state.rows.expanded().contains(&result_key(&["adds"])),
+                status == Status::Failed
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_row_reports_its_own_failures_and_attachments() {
+        let state = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Failed),
+            playwright_outcome("webkit", Status::Failed),
+        ]);
+        let output = state.output_for(&result_key(&["adds", "project:webkit"]));
+        assert_eq!(output.failures[0].message, "webkit failed");
+        assert_eq!(output.failures.len(), 1);
+        assert_eq!(output.attachments[0].path, Path::new("/p/webkit.png"));
+        assert_eq!(output.attachments.len(), 1);
+    }
+
+    #[test]
+    fn a_project_row_keeps_the_leafs_source_chain() {
+        let state = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Passed),
+            playwright_outcome("webkit", Status::Failed),
+        ]);
+        let leaf = state.rows.get(&result_key(&["adds"])).unwrap();
+        let project = state
+            .rows
+            .get(&result_key(&["adds", "project:webkit"]))
+            .unwrap();
+        assert_eq!(project.kind, RowKind::Project);
+        assert_eq!(state.source_chain(project), Some(names(&["adds"])));
+        assert_eq!(
+            state.scope_for_result(project),
+            state.scope_for_result(leaf)
+        );
+    }
+
     #[test]
     fn rows_are_root_file_suite_test() {
         let mut state = listed(SOURCE);
@@ -1219,6 +1705,7 @@ mod tests {
         let mut state = listed(SOURCE);
         let epoch = begin(&mut state);
         let mut test = TestReport {
+            projects: Vec::new(),
             names: names(&["math", "adds"]),
             status: Status::Passed,
             line: None,
@@ -1280,6 +1767,7 @@ mod tests {
         let epoch = begin(&mut state);
         let the_failure = Failure {
             message: "expected two".into(),
+            stack: Vec::new(),
             location: Some(tempest_test::Location {
                 file: FILE.into(),
                 line: 2,
@@ -1307,6 +1795,7 @@ mod tests {
             &TestEvent::Finished {
                 file: FILE.into(),
                 test: TestReport {
+                    projects: Vec::new(),
                     names: names(&["math", "adds"]),
                     status: Status::Failed,
                     line: None,
@@ -1322,6 +1811,7 @@ mod tests {
             OutputView {
                 failures: vec![the_failure],
                 console: "own".into(),
+                attachments: Vec::new(),
             }
         );
         assert_eq!(state.output_for(&result_key(&[])).console, "otherown");
@@ -1333,6 +1823,8 @@ mod tests {
         let epoch = state.begin(LastRun {
             package_dir: "/project".into(),
             scope: Scope::All,
+            options: Default::default(),
+            coverage: false,
         });
         state.apply(epoch, &TestEvent::InvocationStarted { files: Vec::new() });
         for bytes in [&[0xc3][..], &[0xa9][..]] {
@@ -1653,6 +2145,7 @@ mod tests {
         let finished = TestEvent::Finished {
             file: FILE.into(),
             test: TestReport {
+                projects: Vec::new(),
                 names: adds,
                 status: Status::Failed,
                 line: None,
@@ -1704,5 +2197,67 @@ mod tests {
             ),
             Scope::File(FILE.into())
         );
+    }
+
+    #[test]
+    fn project_frames_are_under_the_root_and_outside_node_modules() {
+        let root = Path::new("/project");
+        for (file, expected) in [
+            ("/project/src/helper.ts", true),
+            ("/project-other/test.ts", false),
+            ("/project/../elsewhere.ts", false),
+            ("/project/node_modules/mocha/runner.js", false),
+            ("src/helper.ts", false),
+        ] {
+            let frame = StackLine {
+                text: file.into(),
+                location: Some(tempest_test::Location {
+                    file: file.into(),
+                    line: 1,
+                    column: Some(1),
+                }),
+            };
+            assert_eq!(project_frame(root, &frame), expected, "{file}");
+        }
+        assert!(!project_frame(
+            root,
+            &StackLine {
+                text: "at <anonymous>".into(),
+                location: None
+            }
+        ));
+    }
+
+    #[test]
+    fn unnamed_single_and_three_project_runs_show_rows_only_for_many() {
+        // A Playwright config without `projects` reports one project named "".
+        for runs in [Vec::new(), vec![playwright_outcome("", Status::Failed)]] {
+            let state = playwright_leaf(runs);
+            assert!(state.rows.get(&result_key(&["adds"])).is_some());
+            assert!(state.rows.get(&result_key(&["adds", "project:"])).is_none());
+            assert!(
+                state.rows.rows().iter().all(|row| row
+                    .key
+                    .last()
+                    .is_none_or(|part| !part.starts_with("project:"))),
+                "no project child rows"
+            );
+        }
+        let state = playwright_leaf(vec![
+            playwright_outcome("chromium", Status::Passed),
+            playwright_outcome("firefox", Status::Passed),
+            playwright_outcome("webkit", Status::Failed),
+        ]);
+        for name in ["chromium", "firefox", "webkit"] {
+            assert!(
+                state
+                    .rows
+                    .get(&result_key(&["adds", &format!("project:{name}")]))
+                    .is_some(),
+                "{name}"
+            );
+        }
+        let output = state.output_for(&result_key(&["adds", "project:webkit"]));
+        assert_eq!(output.failures[0].message, "webkit failed");
     }
 }

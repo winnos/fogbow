@@ -14,6 +14,12 @@ mod inlays;
 
 mod annotate;
 
+pub(crate) mod inline_values;
+
+mod coverage;
+
+mod bookmarks;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -271,6 +277,8 @@ struct DisplayRow {
     continuation: bool,
     slice: Option<Range<usize>>,
     ends_line: bool,
+    coverage: Option<tempest_test::LineState>,
+    bookmark: Option<bookmarks::Mark>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -301,6 +309,8 @@ pub(crate) struct Layout {
     navigation: Option<crate::state::wrap::Navigation>,
     sticky: Vec<sticky::Header>,
     annotate_hitbox: Option<Hitbox>,
+    lens_rows: Vec<(usize, usize)>,
+    code_vision: crate::code_vision::Frame,
 }
 // The normalized secondary tail is ordered and disjoint, so skip offscreen
 // selections with two binary searches instead of walking the entire set.
@@ -427,6 +437,9 @@ impl DisplayMapSnapshot<'_> {
     }
 
     fn is_empty(&self) -> bool {
+        if self.has_lenses() {
+            return false;
+        }
         let folds = self.source.folds();
         self.reveal
             .as_ref()
@@ -1177,7 +1190,13 @@ impl Foundation {
     ) -> GutterLanes {
         let change = doc.map_or(0., |doc| self.change_lane_width(doc, a));
         let run = doc.map_or(0., |doc| self.run_lane_width(doc, a));
+        let coverage = doc.map_or(0., |doc| self.coverage_lane_width(doc, a));
+        let bookmark = doc
+            .filter(|doc| doc.bookmark_edits.is_some() && !doc.is_diff() && doc.merge().is_none())
+            .map_or(0., |_| a.scales.metric.gutter_bookmark_lane);
         GutterLanes::new(line_count, cell, gutter_metrics(a), run, change)
+            .with_coverage_lane(coverage)
+            .with_bookmark_lane(bookmark)
     }
 
     fn fold_press_at(
@@ -1192,12 +1211,12 @@ impl Foundation {
             let buffer = doc.buffer.as_ref()?;
             let map = self.visible_display_map(None)?;
             let a = cx.global::<ThemeAdapter>();
+            let a = a.for_view_mode(self.view_mode.mode());
             let scales = &a.scales;
             let cell =
                 f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
-            let gutter = self
-                .gutter_lanes(Some(doc), buffer.line_count(), cell, a)
-                .width;
+            let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+            let gutter = lanes.width;
             let mut v = doc.viewport.borrow_mut();
             v.sync_segments(
                 (doc.version, self.input.composition_generation),
@@ -1218,17 +1237,21 @@ impl Foundation {
             let y = f32::from(press.y - bounds.origin.y) - scales.space.step_1 + v.y;
             if let Some(wrap) = wrap.as_deref() {
                 return wrap::fold_press(
-                    wrap, buffer, &map, press, y, bounds, gutter, &v, doc, a, window,
+                    wrap, buffer, &map, press, y, bounds, &lanes, &v, doc, a, window,
                 );
             }
             if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
                 return None;
             }
             let display = (y / line).floor() as usize;
+            if map.has_lenses() {
+                map.text_line(display)?;
+            }
             let row = map.to_buffer(display);
             let top = bounds.origin.y + length(scales.space.step_1 + display as f32 * line - v.y);
             let text_left = bounds.origin.x + length(gutter);
-            let in_strip = chevron_strip(text_left, top, a).contains(&press);
+            let in_strip =
+                chevron_strip(bounds.left() + length(lanes.fold.end), top, a).contains(&press);
             if let Some(fold) = map.header(row) {
                 if in_strip {
                     return Some(FoldPress::Unfold(row));
@@ -1364,6 +1387,7 @@ impl Foundation {
         );
         let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.view_mode.mode());
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
@@ -1470,6 +1494,7 @@ impl Foundation {
         };
         let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.view_mode.mode());
         let s = &a.scales;
         let cell =
             f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
@@ -1493,12 +1518,22 @@ impl Foundation {
         let x = f32::from(point.x - bounds.origin.x) - gutter + v.x;
         let y = f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y;
         if let Some(wrap) = wrap.as_deref() {
+            if map.has_lenses()
+                && wrap
+                    .row_at(&buffer, (y / s.typography.code_md.line).floor() as usize)
+                    .lens
+            {
+                return None;
+            }
             let (byte, placeholder) =
                 wrap::hit_at(wrap, &buffer, &map, x, y, v.tab_width, a, window);
             return Some((ime_index(byte), placeholder));
         }
         let row = (y.max(0.) / s.typography.code_md.line).floor() as usize;
         let display = row.min(map.display_rows(buffer.line_count()) - 1);
+        if map.has_lenses() {
+            map.text_line(display)?;
+        }
         let row = map.to_buffer(display);
         if let Some(fold) = map.header(row) {
             let position_x = position_x_in(&map);
@@ -1615,6 +1650,7 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Layout {
         let a = cx.global::<ThemeAdapter>();
+        let a = a.for_view_mode(self.owner.read(cx).view_mode.mode());
         let s = &a.scales;
         let line_height = s.typography.code_md.line;
         let match_min_width = s.border.indicator;
@@ -1628,6 +1664,7 @@ impl Element for EditorElement {
         let annotate_hitbox = (annotate_bounds.size.width > Pixels::ZERO)
             .then(|| window.insert_hitbox(annotate_bounds, HitboxBehavior::Normal));
         let lanes = owner.gutter_lanes(doc, self.buffer.line_count(), cell, a);
+        let coverage = doc.and_then(|doc| owner.coverage_marks(doc));
         let gutter = lanes.width;
         let test_file = doc
             .filter(|_| !lanes.run.is_empty())
@@ -1797,7 +1834,13 @@ impl Element for EditorElement {
             v.visible.clone(),
             &buffer_runs,
             &self.buffer,
+            display_map,
         );
+        let wrap::RowSources {
+            text: row_sources,
+            lens_rows,
+        } = row_sources;
+        let bookmark_rows = bookmarks::rows(owner, doc, &lanes);
         let rows = row_sources
             .into_iter()
             .map(|source| {
@@ -1942,6 +1985,11 @@ impl Element for EditorElement {
                     });
                 DisplayRow {
                     display,
+                    bookmark: bookmark_rows
+                        .get(&index)
+                        .copied()
+                        .filter(|_| !continuation)
+                        .map(bookmarks::Mark::from),
                     header,
                     hidden_severity,
                     chevron,
@@ -2012,6 +2060,11 @@ impl Element for EditorElement {
                     continuation,
                     slice: source.slice.map(|slice| slice.bytes),
                     ends_line,
+                    coverage: coverage.and_then(|entry| {
+                        entry
+                            .coverage
+                            .line_state(u32::try_from(index).ok()?.checked_add(1)?)
+                    }),
                 }
             })
             .collect::<Vec<_>>();
@@ -2204,8 +2257,19 @@ impl Element for EditorElement {
             coloured,
             match_min_width,
             navigation,
+            code_vision: self.layout_code_vision(
+                &lens_rows,
+                bounds,
+                gutter,
+                top,
+                sticky.len(),
+                line_height,
+                window,
+                cx,
+            ),
             sticky,
             annotate_hitbox,
+            lens_rows,
         }
     }
     fn paint(
@@ -2226,7 +2290,9 @@ impl Element for EditorElement {
         let mut annotation_cells = Vec::new();
         let mut diagnostic_targets = Vec::new();
         let mut breakpoint_tooltips = Vec::new();
+        let mut bookmark_tooltips = Vec::new();
         cx.update_global::<ThemeAdapter, _>(|a, cx| {
+            let a = a.for_view_mode(self.owner.read(cx).view_mode.mode());
             let s = &a.scales;
             let c = &a.theme.color;
             let v = self.viewport.borrow();
@@ -2557,6 +2623,7 @@ impl Element for EditorElement {
                             }
                         }
                         self.paint_inline_author(layout, text_bounds, a, window, cx);
+                        self.paint_inline_values(layout, text_bounds, a, window, cx);
                         if self.focused && self.caret_visible {
                             let virtual_carets = column::VirtualCarets::new(
                                 column::block_for_element(self, cx),
@@ -2635,7 +2702,7 @@ impl Element for EditorElement {
                             row.index,
                         );
                     }
-                    let strip = chevron_strip(text_left, y, a);
+                    let strip = chevron_strip(origin.x + length(layout.lanes.fold.end), y, a);
                     if let Some(change) = row
                         .change
                         .as_ref()
@@ -2650,6 +2717,17 @@ impl Element for EditorElement {
                             window,
                         );
                     }
+                    if let Some(mark) = row.coverage {
+                        coverage::paint(
+                            mark,
+                            coverage::lane_bounds(origin.x, y, layout.line_height, &layout.lanes),
+                            row.index,
+                            a,
+                            window,
+                        );
+                    }
+                    #[cfg(test)]
+                    crate::coverage_gutter_tests::observe_text_left(text_left);
                     if row.continuation {
                         continue;
                     }
@@ -2760,6 +2838,24 @@ impl Element for EditorElement {
                             row.index,
                         );
                     }
+                    if let Some(mark) = &row.bookmark {
+                        let area = bookmarks::paint(
+                            mark,
+                            &layout.lanes,
+                            point(origin.x, y),
+                            layout.line_height,
+                            a,
+                            window,
+                            cx,
+                        );
+                        let anchor = area.intersect(&clip);
+                        if !mark.description.is_empty()
+                            && anchor.size.width > Pixels::ZERO
+                            && anchor.size.height > Pixels::ZERO
+                        {
+                            bookmark_tooltips.push((row.index, mark.description.clone(), anchor));
+                        }
+                    }
                     if let Some(chevron) = row.chevron {
                         chevron.paint(
                             strip,
@@ -2853,6 +2949,9 @@ impl Element for EditorElement {
                         ));
                     }
                 }
+                self.paint_code_vision(
+                    layout, bounds, text_left, scroll_x, scroll_y, a, window, cx,
+                );
                 sticky::paint(
                     layout,
                     bounds,
@@ -2866,6 +2965,13 @@ impl Element for EditorElement {
             });
             drop(v);
         });
+        for (row, description, anchor) in bookmark_tooltips {
+            self.owner.read(cx).tooltips.anchor_bounds(
+                bookmarks::tooltip_id(self.pane, row),
+                crate::state::tooltip::Content::Text(description),
+                anchor,
+            );
+        }
         if self.primary {
             self.owner.update(cx, |this, _| {
                 this.input.bounds = Some((self.document, bounds));
@@ -2976,6 +3082,9 @@ impl Element for EditorElement {
             .collect::<Vec<_>>();
         let annotate_hitbox = layout.annotate_hitbox.clone();
         let click_cells = annotation_cells.clone();
+        let lens_rows = std::mem::take(&mut layout.lens_rows);
+        let drag_lens_rows = lens_rows.clone();
+        let vision_hits = std::mem::take(&mut layout.code_vision.hits);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
                 && event.position.x < bounds.origin.x
@@ -3036,6 +3145,13 @@ impl Element for EditorElement {
             {
                 return;
             }
+            if lanes
+                .bookmark
+                .contains(&f32::from(event.position.x - bounds.origin.x))
+            {
+                cx.stop_propagation();
+                return;
+            }
             if event.button == MouseButton::Left
                 && let Some(index) = sticky::hit(
                     bounds,
@@ -3081,9 +3197,25 @@ impl Element for EditorElement {
                 cx.stop_propagation();
                 return;
             }
+            if event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && let Some(hit) = vision_hits.iter().find(|hit| hit.hitbox.is_hovered(window))
+            {
+                owner.update(cx, |this, cx| this.open_code_vision(hit, window, cx));
+                cx.stop_propagation();
+                return;
+            }
             let v = viewport.borrow();
             let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
             let row = (y.max(0.) / line_height).floor() as usize;
+            if y >= 0.
+                && lens_rows
+                    .binary_search_by_key(&row, |&(display, _)| display)
+                    .is_ok()
+            {
+                cx.stop_propagation();
+                return;
+            }
             let Some(row) = rows.iter().min_by_key(|r| r.display.abs_diff(row)) else {
                 return;
             };
@@ -3093,10 +3225,16 @@ impl Element for EditorElement {
             let within_row =
                 y >= row.display as f32 * line_height && y < (row.display + 1) as f32 * line_height;
             let strip = chevron_strip(
-                bounds.origin.x + length(gutter),
+                bounds.origin.x + length(lanes.fold.end),
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );
+            let coverage_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && within_row
+                && row.coverage.is_some()
+                && lanes.hits(false).coverage.contains(&gutter_x);
+            let strip = Bounds::new(strip.origin, size(strip.size.width, length(line_height)));
             let run_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
@@ -3160,6 +3298,15 @@ impl Element for EditorElement {
                         this.fold_press_bounds(row, row_top, event.position, bounds, window, cx);
                     this.run_press_at(event.position, bounds, window, cx);
                     window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if coverage_target {
+                    this.focus_editor(window, cx);
+                    this.open_coverage_mark(
+                        row.index,
+                        coverage::lane_bounds(bounds.left(), row_top, line_height, &lanes),
+                        cx,
+                    );
                     return;
                 }
                 if change_target {
@@ -3251,6 +3398,7 @@ impl Element for EditorElement {
                         &mut viewport.borrow_mut(),
                         cx.global::<ThemeAdapter>(),
                         window,
+                        this.view_mode.mode(),
                     )
                 } else {
                     x
@@ -3319,6 +3467,13 @@ impl Element for EditorElement {
                     let v = viewport.borrow();
                     let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
                     let index = (y.max(0.) / line_height).floor() as usize;
+                    if y >= 0.
+                        && drag_lens_rows
+                            .binary_search_by_key(&index, |&(display, _)| display)
+                            .is_ok()
+                    {
+                        return;
+                    }
                     let row = rows
                         .iter()
                         .min_by_key(|r| r.display.abs_diff(index))
@@ -5094,6 +5249,7 @@ impl Foundation {
                 &map,
                 cx.global::<ThemeAdapter>(),
                 window,
+                self.view_mode.mode(),
             )?;
             let range = byte..byte + literal.range.len();
             let painted = painted_buffer.slice(literal.range).ok()?;
@@ -5113,5 +5269,104 @@ impl Foundation {
             return false;
         };
         self.open_color_picker(range, anchor, editor, window, cx)
+    }
+}
+
+#[cfg(test)]
+#[path = "lens_gutter_tests.rs"]
+mod lens_gutter_tests;
+
+pub(crate) fn code_vision_cell(a: &ThemeAdapter, window: &Window) -> f32 {
+    shape("0".into(), color(a.theme.color.text_primary), a, window)
+        .width()
+        .into()
+}
+
+impl EditorElement {
+    #[allow(clippy::too_many_arguments)]
+    fn layout_code_vision(
+        &self,
+        rows: &[(usize, usize)],
+        bounds: Bounds<Pixels>,
+        gutter: f32,
+        top: f32,
+        sticky: usize,
+        line_height: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> crate::code_vision::Frame {
+        if !self.owner.read(cx).code_vision.tracks(self.document) {
+            return crate::code_vision::Frame::default();
+        }
+        let v = self.viewport.borrow();
+        let visible = v.visible.clone();
+        let paint = crate::code_vision::Paint {
+            document: self.document,
+            group: self.pane,
+            version: self.version.0,
+            buffer: &self.buffer,
+            preview: self.usages.preview.as_ref(),
+            rows,
+            content: Bounds::from_corners(
+                bounds.origin + point(length(gutter), length(top)),
+                bounds.bottom_right(),
+            ),
+            sticky_height: length(sticky as f32 * line_height),
+            scroll_x: v.x,
+            scroll_y: v.y,
+            line_height,
+            tab_width: self.tab_width,
+        };
+        drop(v);
+        let lines = paint.visible_lines();
+        self.owner.update(cx, |this, cx| {
+            this.code_vision_viewport(self.document, self.pane, visible, lines, cx);
+        });
+        if rows.is_empty() {
+            return crate::code_vision::Frame::default();
+        }
+        paint.layout(&self.owner, cx.global::<ThemeAdapter>(), window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_code_vision(
+        &self,
+        layout: &Layout,
+        bounds: Bounds<Pixels>,
+        text_left: Pixels,
+        scroll_x: f32,
+        scroll_y: f32,
+        a: &ThemeAdapter,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        layout.code_vision.draw(
+            Bounds::from_corners(
+                point(text_left, bounds.origin.y + length(layout.top)),
+                bounds.bottom_right(),
+            ),
+            point(length(scroll_x), length(scroll_y)),
+            a.scales.typography.code_md.line,
+            window,
+            cx,
+        );
+        let host = &self.owner.read(cx).code_vision;
+        if self.primary && host.perf_document == Some(self.document) {
+            let at = crate::measurement::now();
+            crate::measurement::record(|m| {
+                m.code_vision.as_mut().unwrap().painted(
+                    scroll_y,
+                    layout.code_vision.hits.len(),
+                    at,
+                );
+            });
+        }
+        #[cfg(test)]
+        crate::code_vision_tests::observe_hits(&layout.code_vision.hits);
+        if self.primary && host.scene_query.is_some() {
+            self.owner.update(cx, |this, _| {
+                this.observe_code_vision_scene(&layout.code_vision.hits)
+            });
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::{collections::HashMap, ops::Range};
 use tempest_text::{AppliedEdit, AppliedTransaction, Buffer, Selection, SelectionSet};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::folds::DisplayMap;
+use super::folds::{DisplayMap, DisplayRowKind};
 
 pub struct Width<'a> {
     pub cell: f32,
@@ -33,6 +33,7 @@ pub enum Affinity {
 pub struct RowSlice {
     pub display: usize,
     pub line: usize,
+    pub lens: bool,
     /// Absolute byte range, excluding the line separator.
     pub bytes: Range<usize>,
     pub first: bool,
@@ -315,15 +316,19 @@ impl WrapMap {
         };
         let (mut covered, mut display) = (first - offset, start + 1);
         while covered < after && display < rows {
-            let line = self.folds.to_buffer(display);
-            covered += self.rows_of(buffer, line, w, &mut fresh);
+            covered += self
+                .folds
+                .text_line(display)
+                .map_or(1, |line| self.rows_of(buffer, line, w, &mut fresh));
             display += 1;
         }
         let (mut covered, mut display) = (offset, start);
         while covered < before && display > 0 {
             display -= 1;
-            let line = self.folds.to_buffer(display);
-            covered += self.rows_of(buffer, line, w, &mut fresh);
+            covered += self
+                .folds
+                .text_line(display)
+                .map_or(1, |line| self.rows_of(buffer, line, w, &mut fresh));
         }
         self.adopt(fresh)
     }
@@ -342,13 +347,21 @@ impl WrapMap {
         let mut near = Vec::new();
         for line in lines {
             let display = self.folds.to_display(line.min(self.line_count - 1));
-            near.extend(display.saturating_sub(1)..(display + 2).min(rows));
+            let start = display.saturating_sub(1);
+            let end = (display + 2).min(rows);
+            // If the adjacent row is a lens, include the text row beyond it.
+            near.extend(
+                start.saturating_sub(usize::from(self.folds.lens_at(start).is_some()))
+                    ..end + usize::from(end < rows && self.folds.lens_at(end - 1).is_some()),
+            );
         }
         near.sort_unstable();
         near.dedup();
         let mut fresh = Vec::new();
-        for display in near {
-            let line = self.folds.to_buffer(display);
+        for line in near
+            .into_iter()
+            .filter_map(|display| self.folds.text_line(display))
+        {
             self.rows_of(buffer, line, w, &mut fresh);
         }
         self.adopt(fresh)
@@ -616,7 +629,22 @@ impl WrapMap {
 
     pub fn row_at(&self, buffer: &Buffer, display: usize) -> RowSlice {
         let display = display.min(self.display_rows() - 1);
-        let line = self.folds.to_buffer(self.fold_display_y(display));
+        let line = match self.folds.row_kind(self.fold_display_y(display)) {
+            DisplayRowKind::Text(line) => line,
+            DisplayRowKind::Lens(line) => {
+                let start = buffer.line_to_byte(line);
+                return RowSlice {
+                    display,
+                    line,
+                    lens: true,
+                    bytes: start..start,
+                    first: false,
+                    last: false,
+                    indent: 0.,
+                    column: 0,
+                };
+            }
+        };
         let offset = display - self.first_display(line);
         self.slice(buffer, display, line, offset, self.entry(line))
     }
@@ -637,6 +665,7 @@ impl WrapMap {
         RowSlice {
             display,
             line,
+            lens: false,
             bytes: start + previous.map_or(0, |point| point.byte as usize)
                 ..next.map_or_else(
                     || line_end(buffer, line),
@@ -686,22 +715,32 @@ fn first_fold_change(
     after: &DisplayMap,
     new_count: usize,
 ) -> Option<usize> {
+    let mut old_lenses = before.lens_lines();
+    let mut new_lenses = after.lens_lines();
+    let first_lens_change = loop {
+        match (old_lenses.next(), new_lenses.next()) {
+            (Some(old), Some(new)) if old == new => {}
+            (old, new) => break old.into_iter().chain(new).min(),
+        }
+    };
     let mut before = before.runs(0..before.display_rows(old_count));
     let mut after = after.runs(0..after.display_rows(new_count));
-    loop {
+    let first_text_change = loop {
         match (before.next(), after.next()) {
             (Some(old), Some(new)) if old == new => {}
-            (Some(old), Some(new)) if old.start == new.start => return Some(old.end.min(new.end)),
-            (Some(old), Some(new)) => return Some(old.start.min(new.start)),
-            (Some(run), None) | (None, Some(run)) => return Some(run.start),
-            (None, None) => return None,
+            (Some(old), Some(new)) if old.start == new.start => break Some(old.end.min(new.end)),
+            (Some(old), Some(new)) => break Some(old.start.min(new.start)),
+            (Some(run), None) | (None, Some(run)) => break Some(run.start),
+            (None, None) => break None,
         }
-    }
+    };
+    first_text_change.into_iter().chain(first_lens_change).min()
 }
 
 pub fn top_anchor(map: &WrapMap, buffer: &Buffer, y: f32, line_height: f32) -> (usize, f32) {
     let display = (y / line_height).ceil() as usize;
     let row = map.row_at(buffer, display);
+    // A lens slice starts at the declaration byte, which restores to its text row.
     (row.bytes.start, y - row.display as f32 * line_height)
 }
 
@@ -861,13 +900,23 @@ pub fn move_vertical(
         let x = position
             .goal
             .unwrap_or_else(|| x_of(&row, head.clamp(row.bytes.start, row.bytes.end)));
-        let display = if down {
-            (row.display + 1 < rows).then_some(row.display + 1)
-        } else {
-            row.display.checked_sub(1)
+        let step = |display: usize| {
+            if down {
+                (display + 1 < rows).then_some(display + 1)
+            } else {
+                display.checked_sub(1)
+            }
         };
-        let (byte, affinity) = if let Some(display) = display {
-            let row = map.row_at(buffer, display);
+        let target = step(row.display)
+            .map(|display| map.row_at(buffer, display))
+            .and_then(|row| {
+                if row.lens {
+                    step(row.display).map(|display| map.row_at(buffer, display))
+                } else {
+                    Some(row)
+                }
+            });
+        let (byte, affinity) = if let Some(row) = target {
             let byte = byte_at(&row, x);
             (byte, row_affinity(&row, byte))
         } else {
@@ -964,6 +1013,112 @@ mod tests {
             },
         ));
         folds
+    }
+
+    #[test]
+    fn lens_rows_round_trip_through_wrap_and_folds() {
+        let buffer = Buffer::new("abcdef\nhidden\nuvwxyz\nend");
+        for folded in [false, true] {
+            let mut folds = if folded {
+                fold(&buffer, 0, 1)
+            } else {
+                Folds::default()
+            };
+            let plain = map(&buffer, folds.map(), 3.);
+            folds.set_lens_lines(vec![0, 1, 2]);
+            let wrapped = map(&buffer, folds.map(), 3.);
+            assert_eq!(
+                wrapped.display_rows(),
+                plain.display_rows() + if folded { 2 } else { 3 }
+            );
+            let rows = wrapped.rows(&buffer, 0..wrapped.display_rows());
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.lens)
+                    .map(|row| row.line)
+                    .collect::<Vec<_>>(),
+                if folded { vec![0, 2] } else { vec![0, 1, 2] }
+            );
+            for row in rows {
+                let text = wrapped.locate(&buffer, row.bytes.start, Affinity::Downstream);
+                if row.lens {
+                    assert_eq!(text.line, row.line);
+                    assert_eq!(text.display, row.display + 1);
+                    assert!(row.bytes.is_empty());
+                    assert!(wrapped.line_runs(row.display..row.display + 1).is_empty());
+                    let anchor = top_anchor(&wrapped, &buffer, row.display as f32 * 10., 10.);
+                    assert_eq!(
+                        restore_top(&wrapped, &buffer, anchor, 10.),
+                        text.display as f32 * 10.
+                    );
+                    assert_eq!(
+                        restore_top(&plain, &buffer, anchor, 10.),
+                        plain.first_display(row.line) as f32 * 10.
+                    );
+                } else {
+                    assert_eq!(text, row);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_only_changes_reindex_wrapped_endpoints() {
+        let buffer = Buffer::new("abcdef\nxyz\nuvwxyz");
+        let mut folds = Folds::default();
+        let mut wrapped = map(&buffer, folds.map(), 3.);
+        let old = folds.map().clone();
+        folds.set_lens_lines(vec![1]);
+        assert_eq!(
+            first_fold_change(&old, buffer.line_count(), folds.map(), buffer.line_count()),
+            Some(1)
+        );
+        wrapped.refresh(&buffer, folds.map(), &mut widths(&mut |_| 1.));
+        assert_eq!(wrapped.first_display(1), 3);
+        assert_eq!(wrapped.row_at(&buffer, 2).line, 1);
+        assert!(wrapped.row_at(&buffer, 2).lens);
+        assert_eq!(wrapped.row_at(&buffer, 5).bytes, 14..17);
+
+        folds.set_lens_lines(vec![]);
+        wrapped.refresh(&buffer, folds.map(), &mut widths(&mut |_| 1.));
+        assert_eq!(wrapped.row_at(&buffer, 4).bytes, 14..17);
+        assert!(!wrapped.row_at(&buffer, 2).lens);
+    }
+
+    #[test]
+    fn lens_rows_do_not_measure_their_text_twice_or_hide_the_next_caret_row() {
+        let buffer = Buffer::new("abcdef\nghijkl\nmnopqr");
+        let mut folds = Folds::default();
+        folds.set_lens_lines(vec![0, 1, 2]);
+        let mut glyph = |_: &str| 1.;
+        let mut w = widths(&mut glyph);
+
+        let mut cover = WrapMap::deferred(&buffer, folds.map(), key(0, 3.));
+        assert!(cover.cover(&buffer, 8, 4, 5, &mut w));
+        assert!(cover.is_complete());
+        assert_eq!(cover.entries.len(), 3);
+
+        let mut near = WrapMap::deferred(&buffer, folds.map(), key(0, 3.));
+        assert!(near.measure_near(&buffer, [1], &mut w));
+        assert!(near.is_complete());
+        assert_eq!(near.entries.len(), 3);
+
+        let start = Navigation::new(SelectionSet::caret(4));
+        let lower = vertical(&near, &buffer, &start, true, false);
+        assert_eq!(lower.selections, SelectionSet::caret(8));
+        assert_eq!(
+            vertical(&near, &buffer, &lower, false, false).selections,
+            start.selections
+        );
+        let edge = move_row_edge(&near, &buffer, &lower, false, false);
+        assert_eq!(edge.selections, SelectionSet::caret(7));
+        let edge = move_row_edge(&near, &buffer, &lower, true, false);
+        assert_eq!(edge.selections, SelectionSet::caret(10));
+        let top = Navigation::new(SelectionSet::caret(1));
+        assert_eq!(
+            vertical(&near, &buffer, &top, false, false).selections,
+            SelectionSet::caret(0)
+        );
     }
 
     fn break_bytes(line: &str, width: f32) -> Vec<u32> {

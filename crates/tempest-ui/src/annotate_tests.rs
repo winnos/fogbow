@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::BTreeMap, fs, path::Path, sync::mpsc};
 
 use gpui::{
-    Bounds, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
+    Bounds, Entity, EntityInputHandler, Hsla, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
     ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, point, size,
 };
 use tempest_git::Cancel;
@@ -19,7 +19,7 @@ use crate::{
         scenes::GitScene,
         theme::Appearance,
     },
-    theme_adapter::{ThemeAdapter, length},
+    theme_adapter::{ThemeAdapter, color, length},
 };
 
 type Gutter = (Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>, Pixels);
@@ -29,6 +29,7 @@ struct Paint {
     bounds: Option<(Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>, GutterLanes)>,
     gutter: BTreeMap<usize, Gutter>,
     cells: Vec<(usize, Bounds<Pixels>, bool, bool)>,
+    ink: BTreeMap<usize, Hsla>,
     inline_author: Vec<(usize, String)>,
 }
 
@@ -75,6 +76,14 @@ pub(crate) fn observe_inline_author(line: usize, text: &str) {
     PAINT.with_borrow_mut(|observed| {
         if let Some(observed) = observed {
             observed.inline_author.push((line, text.to_owned()));
+        }
+    });
+}
+
+pub(crate) fn observe_ink(line: usize, ink: Hsla) {
+    PAINT.with_borrow_mut(|observed| {
+        if let Some(observed) = observed {
+            observed.ink.insert(line, ink);
         }
     });
 }
@@ -192,6 +201,32 @@ fn opened(cx: &mut TestAppContext, source: &str) -> (Fixture, Workbench) {
     let mut work = Workbench::new(&fixture, cx);
     work.open(&fixture.root.join("cache.ts"));
     (fixture, work)
+}
+
+#[gpui::test]
+fn ordinary_annotate_rows_use_the_age_tint_and_secondary_text(cx: &mut TestAppContext) {
+    let (_fixture, mut work) = opened(cx, "const first = 1;\nconst second = 2;\n");
+    work.toggle();
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        work.visual
+            .update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        let paint = work.paint();
+        let ordinary = paint.cells.iter().find(|cell| cell.0 == 1).unwrap().1;
+        work.visual.update(|window, cx| {
+            let palette = &cx.global::<ThemeAdapter>().theme.color;
+            assert_eq!(paint.ink[&0], color(palette.annotate_age_1));
+            assert_eq!(paint.ink[&1], color(palette.text_secondary));
+            let center = ordinary.center().scale(window.scale_factor());
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    quad.bounds.contains(&center)
+                        && quad.content_mask.bounds.contains(&center)
+                        && quad.background == color(palette.annotate_tint_1).into()
+                }),
+                "{appearance:?}: missing age tint at {center:?}"
+            );
+        });
+    }
 }
 
 #[gpui::test]

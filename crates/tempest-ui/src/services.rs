@@ -148,6 +148,7 @@ impl Foundation {
                     .child(self.service_control(run, ActionId::Rerun, a, cx))
                     .when(run.url.is_some(), |el| {
                         el.child(self.service_control(run, ActionId::OpenInBrowser, a, cx))
+                            .child(self.service_control(run, ActionId::DebugInBrowser, a, cx))
                     }),
             )
             .when_some(run.url.as_deref(), |el, url| {
@@ -162,10 +163,20 @@ impl Foundation {
         a: &ThemeAdapter,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let reason = if action == ActionId::DebugInBrowser {
+            self.debug_start_disabled_reason()
+        } else {
+            None
+        };
         let (name, icon, enabled) = match action {
             ActionId::Stop => ("stop", "icons/square.svg", run.state.can_stop()),
             ActionId::Rerun => ("rerun", "icons/refresh-cw.svg", self.run_can_rerun(run)),
             ActionId::OpenInBrowser => ("open-in-browser", "icons/globe.svg", run.url.is_some()),
+            ActionId::DebugInBrowser => (
+                "debug-in-browser",
+                "icons/bug.svg",
+                run.url.is_some() && reason.is_none(),
+            ),
             _ => unreachable!(),
         };
         let id = run.id;
@@ -179,7 +190,9 @@ impl Foundation {
         });
         self.tooltips.anchor(
             &target,
-            Content::Action(action),
+            reason.map_or(Content::Action(action), |reason| {
+                Content::Text(reason.into())
+            }),
             div()
                 .id((name, id.0))
                 .debug_selector({
@@ -209,6 +222,7 @@ impl Foundation {
                                 ActionId::Stop => this.stop_run(id, cx),
                                 ActionId::Rerun => this.rerun(id, cx),
                                 ActionId::OpenInBrowser => this.open_run_url(id, cx),
+                                ActionId::DebugInBrowser => this.debug_run_url(id, window, cx),
                                 _ => unreachable!(),
                             }
                         }))

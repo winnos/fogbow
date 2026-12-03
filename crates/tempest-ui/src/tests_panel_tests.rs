@@ -86,6 +86,8 @@ fn status_icons_follow_started_and_finished_events(cx: &mut TestAppContext) {
         let epoch = view.tests.state.begin(LastRun {
             package_dir: fixture.project.clone(),
             scope: Scope::File(file.clone()),
+            options: Default::default(),
+            coverage: false,
         });
         view.update_test_run(
             epoch,
@@ -105,6 +107,7 @@ fn status_icons_follow_started_and_finished_events(cx: &mut TestAppContext) {
             Ok(TestEvent::Finished {
                 file,
                 test: TestReport {
+                    projects: Vec::new(),
                     names: vec!["example".into()],
                     status: Status::Passed,
                     line: None,
@@ -173,7 +176,7 @@ fn enter_or_double_click_opens_the_declaration_line(cx: &mut TestAppContext) {
 fn a_failure_location_link_opens_its_line(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx, true);
     let (owner, mut visual) = arrange(&fixture, TestScene::WindowFailedOutput, cx);
-    click(&mut visual, "tests-failure-location-0");
+    click(&mut visual, "tests-failure-0-frame-0");
     assert_source(&owner, &visual, 3);
     owner.read_with(&visual, |view, _| {
         let doc = view.documents.active().unwrap();
@@ -194,6 +197,8 @@ fn an_event_batch_rebuilds_rows_once(cx: &mut TestAppContext) {
         let epoch = view.tests.state.begin(LastRun {
             package_dir: fixture.project.clone(),
             scope: Scope::File(file.clone()),
+            options: Default::default(),
+            coverage: false,
         });
         for _ in 0..8 {
             view.update_test_run(
@@ -239,6 +244,8 @@ fn the_tree_renders_only_the_visible_range(cx: &mut TestAppContext) {
         state.begin(LastRun {
             package_dir: fixture.project.clone(),
             scope: Scope::File(file),
+            options: Default::default(),
+            coverage: false,
         });
         cx.notify();
     });
@@ -267,7 +274,7 @@ fn every_tests_window_scene_arranges_and_paints_in_both_themes(cx: &mut TestAppC
                 TestScene::WindowFailedOutput,
                 &[
                     "tests-failure-0",
-                    "tests-failure-location-0",
+                    "tests-failure-0-frame-0",
                     "tests-console",
                 ][..],
             ),
@@ -354,6 +361,7 @@ fn rerun_failed_sends_the_failed_leaves(cx: &mut TestAppContext) {
             Ok(TestEvent::Finished {
                 file: file.clone(),
                 test: TestReport {
+                    projects: Vec::new(),
                     names: names.clone(),
                     status: Status::Failed,
                     line: None,
@@ -410,6 +418,8 @@ fn rerun_failed_uses_only_the_last_package_and_runner(cx: &mut TestAppContext) {
             let epoch = view.tests.state.begin(LastRun {
                 package_dir: directory.clone(),
                 scope: Scope::File(path.clone()),
+                options: Default::default(),
+                coverage: false,
             });
             view.update_test_run(epoch, Ok(failed_test(path, name)), cx);
             view.stop_tests(cx);
@@ -418,6 +428,8 @@ fn rerun_failed_uses_only_the_last_package_and_runner(cx: &mut TestAppContext) {
         let epoch = view.tests.state.begin(LastRun {
             package_dir: package,
             scope: Scope::File(file.clone()),
+            options: Default::default(),
+            coverage: false,
         });
         assert!(!view.action_context().tests_have_failures);
         view.rerun_tests(true, cx);
@@ -436,6 +448,7 @@ fn failed_test(file: std::path::PathBuf, name: &str) -> TestEvent {
     TestEvent::Finished {
         file,
         test: TestReport {
+            projects: Vec::new(),
             names: vec![name.into()],
             status: Status::Failed,
             line: None,
@@ -824,6 +837,8 @@ fn the_tests_toolbar_debugs_a_result_from_an_earlier_package(cx: &mut TestAppCon
         let epoch = view.tests.state.begin(LastRun {
             package_dir,
             scope: Scope::File(other_file.clone()),
+            options: Default::default(),
+            coverage: false,
         });
         view.update_test_run(
             epoch,

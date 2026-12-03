@@ -374,10 +374,12 @@ pub(super) fn swatch_at(
     map: &DisplayMap,
     a: &ThemeAdapter,
     window: &Window,
+    mode: crate::state::view_mode::ViewMode,
 ) -> Option<(Literal, Bounds<Pixels>)> {
     if v.wrap.is_some() {
         return None;
     }
+    let a = a.for_view_mode(mode);
     let start = buffer.line_to_byte(index);
     let line_height = a.scales.typography.code_md.line;
     let built = geometry_row(v, buffer, index, start, map, a, window)?;
@@ -1431,7 +1433,18 @@ mod tests {
             };
             let buffer = Buffer::new(source);
             let map = DisplayMap::default();
-            let hit = |p| swatch_at(&viewport, &buffer, 0, p, &map, a, window);
+            let hit = |p| {
+                swatch_at(
+                    &viewport,
+                    &buffer,
+                    0,
+                    p,
+                    &map,
+                    a,
+                    window,
+                    Default::default(),
+                )
+            };
             let origin = point(length(0.), length(0.));
             let square = swatch.bounds(origin, line, swatch.fill_width());
             let (literal, bounds) = hit(square.center()).unwrap();
