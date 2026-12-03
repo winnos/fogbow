@@ -1,8 +1,8 @@
 use std::{fs, time::Duration};
 
 use gpui::{
-    Entity, EntityInputHandler, Modifiers, MouseButton, ScrollStrategy, TestAppContext,
-    VisualTestContext,
+    Corners, Edges, Entity, EntityInputHandler, Modifiers, MouseButton, ScrollStrategy,
+    TestAppContext, VisualTestContext, size,
 };
 use tempest_git::LogPage;
 
@@ -13,7 +13,9 @@ use crate::{
     state::{
         git_log::{Field, tests::row},
         git_window::Tab,
+        theme::Appearance,
     },
+    theme_adapter::{ThemeAdapter, color, length},
 };
 
 fn workbench(
@@ -531,6 +533,59 @@ fn the_git_log_and_revision_diff_scenes_reach_ready(cx: &mut TestAppContext) {
         owner.update(&mut visual, |view, cx| {
             view.close_document(view.documents.active.unwrap(), cx);
         });
+    }
+}
+
+#[gpui::test]
+fn filter_triggers_are_bordered_chips_with_a_caret(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("file.txt", "committed\n");
+    let (_, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        draw(&mut visual);
+        for field in Field::ALL {
+            let label = field.label();
+            let chip = visual
+                .debug_bounds(format!("git-log-filter-{label}").leak())
+                .unwrap_or_else(|| panic!("{label} trigger is missing"));
+            let caret_size = visual.update(|window, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                let scale = window.scale_factor();
+                let bounds = chip.scale(scale);
+                let border = Edges::all(length(a.scales.border.hairline)).scale(scale);
+                let corners = Corners::all(length(a.scales.radius.sm)).scale(scale);
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == bounds
+                            && quad.border_color == color(a.theme.color.border_default)
+                            && quad.border_widths == border
+                            && quad.corner_radii == corners
+                    }),
+                    "{label} trigger must paint the chip border in {appearance:?}"
+                );
+                length(a.scales.metric.menu_chevron_size)
+            });
+            let caret = visual
+                .debug_bounds(format!("git-log-filter-chevron-{label}").leak())
+                .unwrap_or_else(|| panic!("{label} trigger has no caret"));
+            assert!(caret.is_contained_within(&chip) && caret.left() > chip.center().x);
+            assert_eq!(caret.size, size(caret_size, caret_size));
+
+            visual.simulate_mouse_move(chip.center(), None, Modifiers::default());
+            draw(&mut visual);
+            visual.update(|window, cx| {
+                let hover = color(cx.global::<ThemeAdapter>().theme.color.fill_hover);
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == chip.scale(window.scale_factor())
+                            && quad.background == hover.into()
+                    }),
+                    "{label} trigger must carry the hover fill in {appearance:?}"
+                );
+            });
+        }
     }
 }
 
