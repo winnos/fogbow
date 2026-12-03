@@ -13,16 +13,24 @@ use sha2::{Digest, Sha256};
 use tempest_npm::{Hint, HintError, HintRequest, NpmHints, Options, Transport, Update};
 use tempest_project::TrustStore;
 
+#[path = "npm/advisories.rs"]
+mod advisories;
 #[path = "npm/auth.rs"]
 mod auth;
+#[path = "npm/cacache.rs"]
+mod cacache;
 #[path = "npm/installed.rs"]
 mod installed;
+#[path = "npm/lockfile.rs"]
+mod lockfile;
 #[path = "npm/manifest.rs"]
 mod manifest;
 #[path = "npm/npmrc.rs"]
 mod npmrc;
 #[path = "npm/service.rs"]
 mod service;
+#[path = "npm/source.rs"]
+mod source;
 #[path = "npm/spec.rs"]
 mod spec;
 mod support;
@@ -110,6 +118,19 @@ impl Fixture {
             },
             &self.trust,
         )
+    }
+
+    fn source_hints(&self, service: &NpmHints, manifest: &Path, source: &str) -> Vec<Hint> {
+        service
+            .hints_for_source(
+                source,
+                &HintRequest {
+                    project_root: &self.root,
+                    manifest,
+                },
+                &self.trust,
+            )
+            .unwrap()
     }
 
     fn update(&self, service: &NpmHints) -> Update {

@@ -24,6 +24,7 @@ pub(crate) struct Dependency {
     pub(crate) section: Section,
     pub(crate) declared: String,
     pub(crate) declared_range: Range<usize>,
+    pub(crate) name_range: Range<usize>,
 }
 
 pub(crate) fn read(path: &Path) -> io::Result<String> {
@@ -53,10 +54,19 @@ fn too_large() -> io::Error {
 
 pub(crate) fn dependencies(path: &Path) -> Result<Vec<Dependency>, HintError> {
     let source = read(path).map_err(HintError::Io)?;
+    dependencies_from_source(path, &source)
+}
+
+pub(crate) fn dependencies_from_source(
+    path: &Path,
+    source: &str,
+) -> Result<Vec<Dependency>, HintError> {
+    if source.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(HintError::Io(too_large()));
+    }
     let file = path.to_string_lossy();
-    let at =
-        |offset, message| HintError::Manifest(ConfigError::at(&file, &source, offset, message));
-    let value = jsonc::parse(&file, &source).map_err(HintError::Manifest)?;
+    let at = |offset, message| HintError::Manifest(ConfigError::at(&file, source, offset, message));
+    let value = jsonc::parse(&file, source).map_err(HintError::Manifest)?;
     let object = value
         .as_object()
         .ok_or_else(|| at(value.range().start, "Expected a package object"))?;
@@ -81,11 +91,18 @@ pub(crate) fn dependencies(path: &Path) -> Result<Vec<Dependency>, HintError> {
                     "Expected a dependency version string",
                 )
             })?;
+            let name = entry.name.range();
+            let name_range = if source.as_bytes().get(name.start) == Some(&b'"') {
+                name.start + 1..name.end - 1
+            } else {
+                name.start..name.end
+            };
             dependencies.push(Dependency {
                 name: entry.name.as_str().to_owned(),
                 section,
                 declared: version.value.to_string(),
                 declared_range: version.range.start + 1..version.range.end - 1,
+                name_range,
             });
         }
     }

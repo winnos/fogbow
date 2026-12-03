@@ -1,0 +1,29 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "react": {
+      "name": "react",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        {"source": 900001, "name": "react", "dependency": "react", "title": "Fixture advisory", "severity": "high", "range": "<18.3.1 || >=19.0.0"}
+      ],
+      "effects": [],
+      "range": "<18.3.1 || >=19.0.0",
+      "nodes": ["node_modules/react"],
+      "fixAvailable": false
+    },
+    "is-number": {
+      "name": "is-number",
+      "severity": "low",
+      "isDirect": true,
+      "via": [
+        {"source": 900002, "name": "is-number", "dependency": "is-number", "title": "Fixture advisory", "severity": "low", "range": "<7.0.0"}
+      ],
+      "effects": [],
+      "range": "<7.0.0",
+      "nodes": ["node_modules/is-number"],
+      "fixAvailable": true
+    }
+  }
+}

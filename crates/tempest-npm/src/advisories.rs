@@ -1,0 +1,93 @@
+//! Local, lockfile-scoped findings from the last explicit npm audit.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use nodejs_semver::{Range, Version};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tempest_project::atomic;
+
+use crate::{Lockfile, cacache::read_bounded};
+
+const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Advisory {
+    pub package: String,
+    pub vulnerable_range: String,
+    pub id: String,
+    pub severity: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Report {
+    pub checked_at: SystemTime,
+    pub advisories: Vec<Advisory>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StoredReport {
+    lockfile_hash: String,
+    report: Report,
+}
+
+pub struct Store(PathBuf);
+
+impl Store {
+    pub fn new(cache_dir: &Path) -> Self {
+        Self(cache_dir.join("advisories"))
+    }
+
+    pub fn save(&self, manifest: &Path, lockfile: &Lockfile, report: &Report) -> io::Result<()> {
+        let path = self.path(manifest)?;
+        fs::create_dir_all(&self.0)?;
+        atomic::write(
+            &path,
+            &serde_json::to_vec(&StoredReport {
+                lockfile_hash: lockfile.hash.clone(),
+                report: report.clone(),
+            })?,
+        )
+    }
+
+    pub fn load(&self, manifest: &Path, lockfile: &Lockfile, now: SystemTime) -> Option<Report> {
+        let path = self.path(manifest).ok()?;
+        let stored: StoredReport = serde_json::from_slice(&read_bounded(&path)?).ok()?;
+        let age = now.duration_since(stored.report.checked_at).ok()?;
+        (stored.lockfile_hash == lockfile.hash && age <= MAX_AGE).then_some(stored.report)
+    }
+
+    fn path(&self, manifest: &Path) -> io::Result<PathBuf> {
+        let canonical = manifest.canonicalize()?;
+        let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+        Ok(self.0.join(format!("{digest:x}.json")))
+    }
+}
+
+/// Finds a stable upgrade outside every recorded range for a flagged package.
+pub fn safe_candidate(
+    versions: &[String],
+    declared: &str,
+    advisories: &[&Advisory],
+) -> Option<String> {
+    if advisories.is_empty() {
+        return None;
+    }
+    let current = Version::parse(declared).ok()?;
+    let ranges = advisories
+        .iter()
+        .map(|advisory| Range::parse(&advisory.vulnerable_range))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    versions
+        .iter()
+        .filter_map(|version| Version::parse(version).ok())
+        .filter(|version| version > &current && !version.is_prerelease())
+        .filter(|version| ranges.iter().all(|range| !range.satisfies(version)))
+        .max()
+        .map(|version| version.to_string())
+}

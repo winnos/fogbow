@@ -182,7 +182,7 @@ impl Package {
 }
 
 #[derive(Deserialize)]
-struct Packument {
+pub(crate) struct Packument {
     versions: BTreeMap<String, serde::de::IgnoredAny>,
     #[serde(rename = "dist-tags")]
     dist_tags: BTreeMap<String, String>,
@@ -194,12 +194,22 @@ fn packument(
 ) -> Result<CacheEntry, FetchError> {
     let metadata: Packument =
         serde_json::from_slice(&response.body).map_err(|_| FetchError::InvalidPackument)?;
-    Ok(CacheEntry {
-        fetched_at,
-        etag: response.header("etag").map(str::to_owned),
-        versions: metadata.versions.into_keys().collect(),
-        dist_tags: metadata.dist_tags,
-    })
+    Ok(metadata.entry(fetched_at, response.header("etag").map(str::to_owned)))
+}
+
+impl Packument {
+    pub(crate) fn entry(
+        self,
+        fetched_at: std::time::SystemTime,
+        etag: Option<String>,
+    ) -> CacheEntry {
+        CacheEntry {
+            fetched_at,
+            etag,
+            versions: self.versions.into_keys().collect(),
+            dist_tags: self.dist_tags,
+        }
+    }
 }
 
 fn redact_error(error: TransportError, npmrc: &Npmrc) -> TransportError {

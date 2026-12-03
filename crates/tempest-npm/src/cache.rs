@@ -24,6 +24,10 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    pub(crate) fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
+
     pub(crate) fn new(
         directory: PathBuf,
         clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,

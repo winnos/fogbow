@@ -94,3 +94,22 @@ A failed refresh can be retried on a later hint request. The delay starts
 at one minute and doubles after each consecutive failure, up to one hour.
 A successful refresh resets the delay. After HTTP 401 or 403, a change in
 the effective bearer token for the registry URL allows an immediate retry.
+
+## Offline sources
+
+Live-buffer hints use the Tempest cache first, then npm's read-only
+`_cacache`. npm's cache location comes from `npm_config_cache`, the user
+npmrc's `cache` setting or `~/.npm`. Tempest validates the npm index and
+content hashes, reads at most 32 MiB per entry and reuses parsed packument
+summaries until the index changes. An unrecognized layout is a cache miss.
+When `node_modules` has no version for the dependency, Tempest can show the
+version recorded by the nearest npm lockfile. The lockfile supplies the
+installed field, while the two metadata caches supply latest and compatible.
+
+## Advisory-aware candidate
+
+The local advisory store keys reports by manifest and lockfile content.
+Reports expire after seven days or when the lockfile changes. Candidate
+selection uses stable cached upgrades outside the recorded ranges for a
+dependency flagged by that report. The candidate is omitted when the
+report, usable version data or recorded ranges are absent.

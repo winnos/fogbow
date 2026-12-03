@@ -1,0 +1,18 @@
+{
+  "name": "npm-hints-sample",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "react": "^18.2.0",
+    "lodash": "~4.17.20",
+    "is-number": "6.0.0",
+    "left-pad": "^1.0.0",
+    "@example/scoped": "^1.0.0",
+    "react-compat": "npm:react@^18",
+    "tagged": "next",
+    "compound": "^1.0.0 || ^2.0.0",
+    "git-sample": "git+https://example.invalid/example.git",
+    "local-sample": "workspace:*",
+    "uncached": "^1.0.0"
+  }
+}

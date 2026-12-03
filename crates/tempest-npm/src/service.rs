@@ -14,7 +14,9 @@ use std::{
 use tempest_project::{TrustStore, jsonc::ConfigError};
 
 use crate::{
-    FetchError, Installed, Section, SpecKind, Transport,
+    FetchError, Installed, Lockfile, Section, SpecKind, Transport,
+    advisories::{self, Report, Store},
+    cacache::Cacache,
     cache::{Cache, CacheEntry},
     installed,
     manifest::{self, Dependency},
@@ -70,6 +72,17 @@ pub struct Hint {
     pub freshness: Freshness,
     pub private_registry: bool,
     pub upgrade_fix_allowed: bool,
+    pub safe: Option<String>,
+    pub source: Option<Source>,
+    pub fetched_at: Option<SystemTime>,
+    pub advisory_checked_at: Option<SystemTime>,
+    pub name_range: Range<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Source {
+    TempestCache,
+    NpmCache,
 }
 
 #[derive(Debug)]
@@ -111,6 +124,13 @@ pub struct NpmHints {
     env: Arc<EnvLookup>,
     workers: Option<Workers>,
     updates: Receiver<Update>,
+    cacache: Cacache,
+}
+
+struct LocalSources {
+    npm_cache: Option<PathBuf>,
+    lockfile: Option<Lockfile>,
+    report: Option<Report>,
 }
 
 impl NpmHints {
@@ -127,6 +147,7 @@ impl NpmHints {
             env: options.env,
             workers,
             updates,
+            cacache: Cacache::default(),
         })
     }
 
@@ -156,11 +177,18 @@ impl NpmHints {
         ));
         Ok(dependencies
             .into_iter()
-            .map(|dependency| self.hint(dependency, &root, dir, &npmrc))
+            .map(|dependency| self.hint(dependency, &root, dir, &npmrc, None))
             .collect())
     }
 
-    fn hint(&self, dependency: Dependency, root: &Path, dir: &Path, npmrc: &Arc<Npmrc>) -> Hint {
+    fn hint(
+        &self,
+        dependency: Dependency,
+        root: &Path,
+        dir: &Path,
+        npmrc: &Arc<Npmrc>,
+        local: Option<&LocalSources>,
+    ) -> Hint {
         let spec = Spec::parse(&dependency.declared);
         let package = spec.package_name(&dependency.name);
         let mut hint = Hint {
@@ -175,12 +203,18 @@ impl NpmHints {
             freshness: Freshness::Missing,
             private_registry: false,
             upgrade_fix_allowed: false,
+            safe: None,
+            source: None,
+            fetched_at: None,
+            advisory_checked_at: None,
+            name_range: dependency.name_range,
         };
         if !valid_package_name(&dependency.name) || !valid_package_name(package) {
             hint.freshness = Freshness::Unavailable(Reason::InvalidName);
             return hint;
         }
 
+        let mut versions = None;
         let selector = spec.selector();
         if let Some(selector) = selector {
             let registry = npmrc.registry(package);
@@ -188,9 +222,33 @@ impl NpmHints {
             hint.upgrade_fix_allowed = !hint.private_registry;
             let (entry, freshness) = self.entry(registry, package, &hint.name, npmrc);
             hint.freshness = freshness;
+            let entry = if let Some(entry) = entry {
+                hint.source = Some(Source::TempestCache);
+                Some(Arc::new(entry))
+            } else {
+                local
+                    .and_then(|local| local.npm_cache.as_deref())
+                    .and_then(|cache| self.cacache.read(cache, registry, package))
+                    .filter(|entry| {
+                        !entry
+                            .versions
+                            .iter()
+                            .chain(entry.dist_tags.keys())
+                            .chain(entry.dist_tags.values())
+                            .any(|value| npmrc.contains_token(value))
+                    })
+                    .inspect(|entry| {
+                        hint.source = Some(Source::NpmCache);
+                        hint.freshness = Freshness::Offline {
+                            fetched_at: entry.fetched_at,
+                        };
+                    })
+            };
             if let Some(entry) = entry {
+                hint.fetched_at = Some(entry.fetched_at);
                 hint.compatible = selector.compatible(&entry.versions, &entry.dist_tags);
                 hint.latest = entry.dist_tags.get("latest").cloned();
+                versions = Some(entry);
             }
         }
         hint.installed = installed::find(
@@ -200,6 +258,39 @@ impl NpmHints {
             selector,
             hint.compatible.as_deref(),
         );
+        if hint.installed == Installed::NotInstalled
+            && let Some(version) = local
+                .and_then(|local| local.lockfile.as_ref())
+                .and_then(|lockfile| lockfile.version(dir, &dependency.name))
+        {
+            hint.installed = Installed::Version {
+                satisfies: selector.map_or(Some(true), |selector| {
+                    selector.satisfies(&version, hint.compatible.as_deref())
+                }),
+                version,
+            };
+        }
+        if !hint.private_registry
+            && let Some(report) = local.and_then(|local| local.report.as_ref())
+            && let Some(entry) = versions
+        {
+            // Audit findings for npm aliases are reported under the installed key, or the target.
+            let advisories = report
+                .advisories
+                .iter()
+                .filter(|advisory| {
+                    advisory.package == package || advisory.package == dependency.name
+                })
+                .collect::<Vec<_>>();
+            let current = match &hint.installed {
+                Installed::Version { version, .. } => Some(version.as_str()),
+                Installed::NotInstalled => hint.compatible.as_deref(),
+            };
+            hint.safe = current.and_then(|current| {
+                advisories::safe_candidate(&entry.versions, current, &advisories)
+            });
+            hint.advisory_checked_at = hint.safe.as_ref().map(|_| report.checked_at);
+        }
         hint
     }
 
@@ -278,6 +369,43 @@ impl NpmHints {
             pending(&entry)
         };
         (entry, freshness)
+    }
+
+    /// Returns hints for the current buffer using the registry cache, npm's
+    /// read-only cache and the project's lockfile. Only opt-in refresh is queued.
+    pub fn hints_for_source(
+        &self,
+        text: &str,
+        request: &HintRequest<'_>,
+        trust: &TrustStore,
+    ) -> Result<Vec<Hint>, HintError> {
+        let root = request.project_root.canonicalize().map_err(HintError::Io)?;
+        let path = request.manifest.canonicalize().map_err(HintError::Io)?;
+        let dir = path
+            .parent()
+            .filter(|dir| dir.starts_with(&root))
+            .ok_or(HintError::OutsideProject)?;
+        let dependencies = manifest::dependencies_from_source(&path, text)?;
+        let npmrc = Arc::new(Npmrc::load(
+            &root,
+            dir,
+            self.user_npmrc.as_deref(),
+            self.env.as_ref(),
+            trust,
+        ));
+        let lockfile = Lockfile::find(&root, dir);
+        let report = lockfile.as_ref().and_then(|lockfile| {
+            Store::new(self.cache.directory()).load(&path, lockfile, self.cache.now())
+        });
+        let local = LocalSources {
+            npm_cache: npmrc.cache_directory(self.env.as_ref()),
+            lockfile,
+            report,
+        };
+        Ok(dependencies
+            .into_iter()
+            .map(|dependency| self.hint(dependency, &root, dir, &npmrc, Some(&local)))
+            .collect())
     }
 }
 
