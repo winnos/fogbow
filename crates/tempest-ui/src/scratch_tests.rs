@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{EntityInputHandler, TestAppContext};
+use gpui::{AppContext as _, EntityInputHandler, TestAppContext};
 
 use crate::{
     bookmarks_tests::Workbench,
@@ -97,6 +97,49 @@ fn scratch_tree_is_absent_until_created_and_enter_opens_a_file(cx: &mut TestAppC
     select_scratch_header(&mut work);
     work.keys("enter down enter");
     work.read(|view, _| assert_eq!(view.documents.active().unwrap().path, scratch));
+}
+
+#[gpui::test]
+fn creating_the_first_scratch_refreshes_other_open_project_trees(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let support = work.read(|view, _| view.config_directory.clone().unwrap());
+    let other_root = work.root.parent().unwrap().join("other-project");
+    fs::create_dir(&other_root).unwrap();
+    let other = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = crate::foundation::Foundation::new(window, cx);
+            view.scratches_root = Some(crate::state::scratch::directory(&support));
+            view.config_directory = Some(support);
+            view.open_project(other_root, cx);
+            view
+        });
+        gpui_component::Root::new(view, window, cx)
+    });
+    let owner = other.root(cx).unwrap().read_with(cx, |root, _| {
+        root.view()
+            .clone()
+            .downcast::<crate::foundation::Foundation>()
+            .unwrap()
+    });
+    let visual = gpui::VisualTestContext::from_window(other.into(), cx);
+    visual.run_until_parked();
+    let has_scratches = || {
+        owner.read_with(&visual, |view, cx| {
+            view.project
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .state
+                .has_scratches()
+        })
+    };
+    assert!(!has_scratches());
+    create(&mut work, "Plain Text");
+    assert_eq!(scratch_tree_names(&work), ["notes.txt", "Scratches"]);
+    assert!(
+        has_scratches(),
+        "the other project tree should list the shared scratch"
+    );
 }
 
 #[gpui::test]

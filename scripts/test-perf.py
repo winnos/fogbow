@@ -2040,6 +2040,36 @@ class CodeVisionTests(unittest.TestCase):
         self.assertTrue(all(row.endswith('NOT MEASURED') for row in rows))
 
 
+class NavigationDropdownTests(unittest.TestCase):
+    def test_opt_in_run_reports_the_large_folder_open_time(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            destination = Path(directory)
+            display = display_snapshot('Main', '1', '1920x1080 @ 60Hz')
+            identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+            record = {'navigation_dropdown': {'open_to_frame_ms': 4.25}}
+            with patch.object(sys, 'argv', ['perf.sh', 'navigation', 'perf-navigation-dropdown']), \
+                 patch.object(perf, 'LARGE', destination / 'missing-typescript'), \
+                 patch.object(perf, 'command', return_value=display), \
+                 patch.object(perf, 'run_pair', side_effect=lambda run, *_, **__: run(destination / 'log', None)), \
+                 patch.object(perf, 'run', return_value=record) as launch:
+                options = perf.arguments()
+                table, missed = perf.run_set(destination, options.scenarios, identity, None, options)
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[:2], ('perf-navigation-dropdown', None))
+            self.assertFalse(missed)
+            self.assertNotIn('perf-navigation-dropdown', perf.SCENARIOS)
+            self.assertIn('navigation_dropdown_open_to_frame_ms | informational | 4.250 ms', table)
+
+    def test_rejects_missing_and_invalid_frame_readings(self):
+        for reading in [None, -1, True, float('nan')]:
+            with self.subTest(reading=reading), self.assertRaisesRegex(RuntimeError, 'perf-navigation-dropdown'):
+                perf.navigation_dropdown_readings({'navigation_dropdown': {'open_to_frame_ms': reading}})
+
+
 class JsonValidateTests(unittest.TestCase):
     @staticmethod
     def record():

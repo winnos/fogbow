@@ -378,6 +378,8 @@ impl Foundation {
 fn quick_switch_scene_level(kind: NavWorkbenchScene) -> Level {
     match kind {
         NavWorkbenchScene::QuickSwitchTheme => Level::Theme,
+        NavWorkbenchScene::QuickSwitchViewMode => Level::ViewMode,
+        NavWorkbenchScene::QuickSwitchKeymap => Level::Keymap,
         NavWorkbenchScene::QuickSwitchLook => Level::Look,
         _ => Level::Root,
     }

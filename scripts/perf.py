@@ -658,9 +658,11 @@ def language_process_overhead(stderr, process_ms):
 def run(scenario, fixture, log, identity, file=None, memory=None,
         *, display=None, window=None, fresh_since=None, diagnostic=None, snippet=False):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
-        if scenario in {'perf-todo-tree', 'perf-code-vision'}:
+        if scenario in {'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}:
             # Each workload writes its own fixture into a fresh project.
-            fixture = Path(runtime, 'todo-project' if scenario == 'perf-todo-tree' else 'vision-project')
+            folder = {'perf-todo-tree': 'todo-project', 'perf-code-vision': 'vision-project',
+                      'perf-navigation-dropdown': 'navigation-project'}[scenario]
+            fixture = Path(runtime, folder)
             fixture.mkdir()
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
@@ -754,6 +756,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 todo_tree_readings(value)
             if scenario == 'perf-code-vision':
                 code_vision_readings(value)
+            if scenario == 'perf-navigation-dropdown':
+                navigation_dropdown_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -833,6 +837,7 @@ CODE_VISION_INFORMATIONAL_ROWS = dict.fromkeys((
     'code_vision_scroll_frame_p95', 'code_vision_scroll_frame_p95_off',
     'code_vision_requests_per_screen', 'code_vision_lens_rows',
 ))
+NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS = {'navigation_dropdown_open_to_frame_ms': None}
 DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS = {
     'debug_breakpoints_scroll_frame_p95': 10, 'debug_breakpoints_toggle_p95': 16,
 }
@@ -1898,7 +1903,8 @@ def compare(limits, values, snippet=None):
                             *POWER_SAVE_INFORMATIONAL_ROWS.items(),
                             *GIT_LOG_INFORMATIONAL_ROWS.items(), *POSTFIX_INFORMATIONAL_ROWS.items(),
                             *SAFE_DELETE_INFORMATIONAL_ROWS.items(),
-                            *WEB_INFORMATIONAL_ROWS.items(), *CODE_VISION_INFORMATIONAL_ROWS.items()]:
+                            *WEB_INFORMATIONAL_ROWS.items(), *CODE_VISION_INFORMATIONAL_ROWS.items(),
+                            *NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             unit = {'log_rss_delta_mb': 'MB', 'todo_tree_rss_delta_mb': 'MB',
@@ -1919,6 +1925,7 @@ def compare(limits, values, snippet=None):
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
               or name in TODO_TREE_INFORMATIONAL_ROWS
               or name in CODE_VISION_INFORMATIONAL_ROWS
+              or name in NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS
               or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
@@ -1992,6 +1999,7 @@ def arguments():
                                       'perf-replace-preview', 'perf-usages', 'perf-search-everywhere',
                                       'perf-debug-vars', 'perf-test-tree', 'perf-refactor', 'perf-problems-tree',
                                       'perf-json-validate', 'perf-todo-tree', 'perf-code-vision',
+                                      'perf-navigation-dropdown',
                                       'perf-debug-breakpoints', 'perf-debug-console',
                                       'perf-debug-attach-picker', 'perf-structure-nav', 'perf-inlay',
                                       'perf-editor-view', 'perf-history', 'perf-edit-assist',
@@ -2103,7 +2111,7 @@ def run_diagnostic(destination, fixture, identity, window, options, display):
         path = LARGE_UNTRACKED
     if scenario == 'perf-git-log':
         path = LARGE_LOG
-    if scenario in {'perf-todo-tree', 'perf-code-vision'}:
+    if scenario in {'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}:
         path = None  # run() creates an empty project per attempt.
     record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
                                              display=display, window=window, fresh_since=fresh, diagnostic=options),
@@ -2133,7 +2141,8 @@ def run_set(destination, scenarios, identity, window, options):
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     needs_typescript = options.snippet_only or any(
-        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', 'perf-todo-tree', 'perf-code-vision'}
+        scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', 'perf-todo-tree', 'perf-code-vision',
+                         'perf-navigation-dropdown'}
         for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
@@ -2159,7 +2168,7 @@ def run_set(destination, scenarios, identity, window, options):
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
-    todo_tree = code_vision = None
+    todo_tree = code_vision = navigation_dropdown = None
     refactor = None
     json_validate = debug_breakpoints = None
     debug_console = debug_attach_picker = None
@@ -2212,6 +2221,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('todo', None)]
             if scenario == 'perf-code-vision':
                 projects = [('vision', None)]
+            if scenario == 'perf-navigation-dropdown':
+                projects = [('navigation', None)]
             if scenario in ['perf-open', 'perf-memory', 'perf-structure-nav']:
                 projects.append(('sample', fixture))
             if scenario == 'perf-edit-assist':
@@ -2247,6 +2258,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-problems-tree': problems_tree = result
                 elif scenario == 'perf-todo-tree': todo_tree = result
                 elif scenario == 'perf-code-vision': code_vision = result
+                elif scenario == 'perf-navigation-dropdown': navigation_dropdown = result
                 elif scenario == 'perf-json-validate': json_validate = result
                 elif scenario == 'perf-debug-breakpoints': debug_breakpoints = result
                 elif scenario == 'perf-debug-console': debug_console = result
@@ -2280,6 +2292,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(problems_tree_readings(problems_tree))
     values.update(todo_tree_readings(todo_tree))
     values.update(code_vision_readings(code_vision))
+    values.update(navigation_dropdown_readings(navigation_dropdown))
     values.update(json_validate_readings(json_validate))
     values.update(debug_breakpoints_readings(debug_breakpoints))
     values.update(debug_console_readings(debug_console))
@@ -2351,6 +2364,16 @@ def todo_tree_readings(record):
     if tree['open_to_frame_ms'] < tree['first_scan_ms']:
         raise RuntimeError('perf-todo-tree submitted the tree before the scan finished')
     return {row: tree[row.removeprefix('todo_tree_')] for row in TODO_TREE_INFORMATIONAL_ROWS}
+
+
+def navigation_dropdown_readings(record):
+    if record is None:
+        return NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS.copy()
+    dropdown = record.get('navigation_dropdown') if isinstance(record, dict) else None
+    elapsed = dropdown.get('open_to_frame_ms') if isinstance(dropdown, dict) else None
+    if type(elapsed) not in (int, float) or not 0 <= elapsed <= sys.float_info.max:
+        raise RuntimeError('perf-navigation-dropdown requires a valid submitted-frame time')
+    return {'navigation_dropdown_open_to_frame_ms': elapsed}
 
 
 def code_vision_readings(record):

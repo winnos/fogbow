@@ -749,10 +749,6 @@ key identifies the canonical folder so a symlink to the same folder uses the
 same layout. The file stays outside the repository. A corrupt file or an
 unsupported version restores the default layout.
 
-The same file records the window's view mode in `view.mode`. Supported values
-are `normal`, `distraction-free`, and `zen`. Missing and unknown values open
-in Normal mode.
-
 Hide All Tool Windows and Jump to Last Tool Window are unbound by default so
 Tempest can retain the existing editor and tool window shortcuts. Run either
 action from the command palette or assign a binding in `keymap.json`.
@@ -1024,9 +1020,6 @@ values and their sources. The read-only page is also available under
 [Code Style page](format-and-lint.md#code-style-page) for project defaults and
 configuration changes.
 
-The Settings dialog scales with the window, and the page scrolls when its
-content exceeds the available space.
-
 ### Postfix Templates
 
 Open **Postfix Templates…** from the command palette or choose **Completion → Postfix Templates** in Settings. Use the global checkbox to turn postfix completion on or off. Each template has a checkbox for its key and an expansion example. Use Up and Down to move between rows and Space to toggle the highlighted checkbox. Settings save to `settings.json` as you change them.
@@ -1087,8 +1080,8 @@ press Escape.
 
 Use ← and → to move between crumbs, then press ↓ or Enter to open a dropdown.
 Type to filter, use ↑ and ↓ to select an entry, and press Enter to open it. Use → to
-enter a folder and ← to return to its parent listing. Escape returns focus to the
-editor.
+enter a folder and ← to return to its parent listing when the filter is empty.
+With a filter, ← moves the caret. Escape returns focus to the editor.
 
 ⌘↑ moves to the start of the document by default. To use the JetBrains macOS
 shortcut for the Navigation Bar, add this entry to the `keymap.json` array.
@@ -1127,8 +1120,13 @@ Zen adds native full screen. Presentation fixes the editor font at 24 points
 and restores the prior session zoom on exit. Leaving native full screen also
 exits Zen or Presentation.
 
-Distraction-Free and Zen reopen with the project. Presentation lasts for the
-current window session and reopens in Normal mode.
+Full Screen, Distraction-Free and Zen reopen with the project. Presentation
+lasts for the current window session and reopens in Normal mode.
+
+The same file that stores the dock layout (`layout/v1`) records the window's
+view mode in `view.mode`. Supported values are `normal`, `full-screen`,
+`distraction-free`, and `zen`. Distraction-Free also remembers native full screen
+in `view.fullScreen`. Missing and unknown values open in Normal mode.
 
 ## Quick Switch
 
@@ -1149,3 +1147,8 @@ Adding or removing a pattern or changing its case sensitivity on the **TODO**
 Settings page rewrites the whole `todo.patterns` array. This removes comments
 inside the array. Place comments above the `todo.patterns` setting to keep
 them when editing patterns in Settings.
+
+## Settings dialog size
+
+The Settings dialog scales with the window, and the page scrolls when its
+content exceeds the available space.

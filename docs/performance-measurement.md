@@ -1880,3 +1880,10 @@ TypeScript project where references are slow. Scroll through declarations and
 click a usage count while the background requests are active. Check request
 latency, whether the editor keeps scrolling smoothly, and whether the popup
 settles at the selected declaration.
+
+### Navigation Bar dropdown
+
+The opt-in `perf-navigation-dropdown` scenario opens the file crumb's dropdown
+in a folder containing 5,000 files. The informational
+`navigation_dropdown_open_to_frame_ms` row measures from opening the dropdown
+through submission of the first frame with the full listing.

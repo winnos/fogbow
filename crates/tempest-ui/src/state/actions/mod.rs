@@ -198,7 +198,6 @@ pub struct ActionContext {
     pub server_out_of_memory: bool,
 
     pub git_history_target: bool,
-    pub bookmark_target: bool,
     pub git_history_selection: bool,
     pub stash_dialog_text: bool,
 
@@ -210,6 +209,7 @@ pub struct ActionContext {
     pub can_web_hover: bool,
     pub stylelint_active: bool,
     pub emmet_document: bool,
+    pub bookmark_target: bool,
     pub bookmarks_available: bool,
     pub bookmark_file_target: bool,
 }

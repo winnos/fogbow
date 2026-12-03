@@ -4306,6 +4306,41 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::QuickSwitchFilterTelex),
         ],
     },
+    Scene {
+        name: "view-zen",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::NavWorkbench(NavWorkbenchScene::ViewZen),
+        ],
+    },
+    Scene {
+        name: "quick-switch-view-mode",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchViewMode),
+        ],
+    },
+    Scene {
+        name: "quick-switch-keymap",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchKeymap),
+        ],
+    },
+    Scene {
+        name: "perf-navigation-dropdown",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -5219,6 +5254,9 @@ pub enum NavWorkbenchScene {
     QuickSwitchTheme,
     QuickSwitchLook,
     QuickSwitchFilterTelex,
+    ViewZen,
+    QuickSwitchViewMode,
+    QuickSwitchKeymap,
 }
 
 #[cfg(test)]

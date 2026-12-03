@@ -1,4 +1,4 @@
-use gpui::{Context, Keystroke, Modifiers, Window};
+use gpui::{AppContext as _, Context, Keystroke, Modifiers, Window};
 use std::path::Path;
 
 use crate::{
@@ -67,9 +67,12 @@ impl Foundation {
             let result = create.await;
             let _ = this.update(cx, |this, cx| {
                 this.scratch_create = None;
-                if let Ok(path) = &result {
-                    this.scratches_root = path.parent().map(std::path::Path::to_owned);
+                if let Ok(path) = &result
+                    && let Some(root) = path.parent()
+                {
+                    this.scratches_root = Some(root.to_owned());
                     this.refresh_project_scratches(cx);
+                    refresh_other_project_scratches(root.to_owned(), cx);
                 }
                 if this.project_root.as_ref() == Some(&project)
                     && !this.project_switch_waiting
@@ -160,4 +163,27 @@ impl Foundation {
         }
         true
     }
+}
+
+fn refresh_other_project_scratches(root: std::path::PathBuf, cx: &mut Context<Foundation>) {
+    let creator = cx.entity().entity_id();
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let view = window.root::<Foundation>().flatten().or_else(|| {
+                    let shell = window.root::<gpui_component::Root>().flatten()?;
+                    shell.read(cx).view().clone().downcast::<Foundation>().ok()
+                });
+                if let Some(view) = view
+                    && view.entity_id() != creator
+                {
+                    view.update(cx, |view, cx| {
+                        if view.scratches_root.as_deref() == Some(root.as_path()) {
+                            view.refresh_project_scratches(cx);
+                        }
+                    });
+                }
+            });
+        }
+    });
 }

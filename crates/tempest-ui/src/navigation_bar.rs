@@ -5,6 +5,7 @@ use tempest_project::{DirectoryEntry, IgnoreMatcher};
 
 use crate::{
     foundation::Foundation,
+    measurement,
     owned_popup::Owned,
     popup::highlight,
     state::{
@@ -423,7 +424,7 @@ impl Foundation {
         let dropdown = self.navigation_bar.dropdown.as_mut().unwrap();
         let popup = self.popup.as_mut().unwrap();
         if drill {
-            if name == "left" && dropdown.trail.back() {
+            if name == "left" && popup.state.query().is_empty() && dropdown.trail.back() {
                 self.open_line_input(window, cx);
                 self.load_navigation_folder(cx);
                 cx.notify();
@@ -598,7 +599,8 @@ impl Foundation {
                 .track_scroll(&popup.scroll)
                 .h((row_height * rows as f32).min(available.max(row_height)))
                 .into_any_element()
-            });
+            })
+            .children(navigation_dropdown_perf_paint(count));
         div()
             .absolute()
             .size_full()
@@ -663,4 +665,67 @@ impl Foundation {
                 )
             })
     }
+}
+
+impl Foundation {
+    pub fn open_perf_navigation_dropdown(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::measurement::NavigationDropdownReadings;
+
+        let crumbs = self.navigation_crumbs();
+        let Some(index) = crumbs
+            .iter()
+            .position(|crumb| matches!(crumb.target, Target::File(_)))
+        else {
+            return false;
+        };
+        if !self
+            .navigation_bar
+            .bounds
+            .borrow()
+            .get(index)
+            .is_some_and(|bounds| bounds.size.width > Pixels::ZERO)
+        {
+            return false;
+        }
+        let at = measurement::now();
+        measurement::record(|m| {
+            m.navigation_dropdown = Some(NavigationDropdownReadings::new(at));
+        });
+        self.open_navigation_crumb(index, window, cx);
+        true
+    }
+}
+
+fn navigation_dropdown_perf_paint(count: usize) -> Option<impl IntoElement> {
+    use crate::state::measurement::NavigationDropdownReadings;
+
+    if count != NavigationDropdownReadings::FILE_COUNT
+        || !measurement::record(|m| {
+            m.navigation_dropdown
+                .as_ref()
+                .is_some_and(|reading| reading.open_to_frame_ms.is_none())
+        })
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    Some(
+        canvas(
+            |_, _, _| (),
+            |_, _, _, _| {
+                let at = measurement::now();
+                measurement::record(|m| {
+                    if let Some(reading) = &mut m.navigation_dropdown {
+                        reading.painted(at);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full(),
+    )
 }

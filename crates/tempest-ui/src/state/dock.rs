@@ -263,6 +263,7 @@ pub struct DocksLayout {
     pub(super) placements: Vec<(ToolWindowId, Side)>,
     pub(super) maximized: bool,
     pub(crate) view_mode: super::view_mode::ViewMode,
+    pub(crate) view_full_screen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -600,6 +601,7 @@ impl Docks {
                 .collect(),
             maximized: self.maximized,
             view_mode: Default::default(),
+            view_full_screen: false,
         }
     }
 

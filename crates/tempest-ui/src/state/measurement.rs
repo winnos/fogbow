@@ -1946,6 +1946,8 @@ pub struct Measurement {
     pub todo_tree: Option<TodoTreeReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_vision: Option<CodeVisionReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation_dropdown: Option<NavigationDropdownReadings>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.
@@ -2492,6 +2494,9 @@ impl Measurement {
             run.submitted(draw_start, submitted);
         }
         if let Some(run) = &mut self.code_vision {
+            run.submitted(draw_start, submitted);
+        }
+        if let Some(run) = &mut self.navigation_dropdown {
             run.submitted(draw_start, submitted);
         }
         self.first_frame.get_or_insert(submitted);
@@ -5411,4 +5416,50 @@ fn code_vision_measures_only_moved_submitted_frames_with_the_expected_lenses() {
     run.finish().unwrap();
     assert_eq!(run.scroll_frame_p95, Some(4.));
     assert_eq!(run.scroll_frame_p95_off, Some(2.));
+}
+
+#[derive(Debug, Serialize)]
+pub struct NavigationDropdownReadings {
+    #[serde(skip)]
+    opened_at: f64,
+    #[serde(skip)]
+    paint: Option<((), f64)>,
+    pub open_to_frame_ms: Option<f64>,
+}
+
+impl NavigationDropdownReadings {
+    pub const FILE_COUNT: usize = 5_000;
+
+    pub(crate) fn new(opened_at: f64) -> Self {
+        Self {
+            opened_at,
+            paint: None,
+            open_to_frame_ms: None,
+        }
+    }
+
+    pub(crate) fn painted(&mut self, at: f64) {
+        self.paint = Some(((), at));
+    }
+
+    fn submitted(&mut self, start: f64, end: f64) {
+        if submitted_paint(&mut self.paint, start, end).is_some() {
+            self.open_to_frame_ms.get_or_insert(end - self.opened_at);
+        }
+    }
+}
+
+#[test]
+fn navigation_dropdown_measures_the_first_submitted_paint() {
+    let mut readings = NavigationDropdownReadings::new(10.);
+    readings.submitted(11., 12.);
+    assert_eq!(readings.open_to_frame_ms, None);
+    readings.painted(14.);
+    readings.submitted(11., 12.);
+    assert_eq!(readings.open_to_frame_ms, None);
+    readings.submitted(13., 16.);
+    assert_eq!(readings.open_to_frame_ms, Some(6.));
+    readings.painted(17.);
+    readings.submitted(17., 18.);
+    assert_eq!(readings.open_to_frame_ms, Some(6.));
 }

@@ -3640,6 +3640,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-web" => Some(run_web),
         "perf-todo-tree" => Some(run_todo_tree),
         "perf-code-vision" => Some(run_code_vision),
+        "perf-navigation-dropdown" => Some(run_navigation_dropdown),
         _ => None,
     }
 }
@@ -5801,4 +5802,98 @@ fn perf_code_vision_routes_to_the_workload_and_generates_the_pinned_shape() {
             .count(),
         800
     );
+}
+
+fn run_navigation_dropdown<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::state::measurement::NavigationDropdownReadings;
+
+    Box::pin(async move {
+        let folder = std::path::PathBuf::from(
+            std::env::args_os()
+                .nth(1)
+                .expect("Navigation Bar fixture root"),
+        )
+        .join("navigation-stress");
+        let file = folder.join("entry-0000.txt");
+        cx.background_executor()
+            .spawn(async move {
+                std::fs::create_dir(&folder)?;
+                for index in 0..NavigationDropdownReadings::FILE_COUNT {
+                    std::fs::write(folder.join(format!("entry-{index:04}.txt")), "")?;
+                }
+                Ok::<_, std::io::Error>(())
+            })
+            .await
+            .unwrap_or_else(|error| fail(&format!("Navigation Bar fixture: {error}")));
+        cx.update(|_, cx| view.update(cx, |view, cx| view.open_document(file, cx)))
+            .expect("Navigation Bar project window");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        language_wait(
+            view,
+            cx,
+            deadline,
+            Foundation::documents_ready,
+            "Navigation Bar fixture file",
+        )
+        .await;
+        cx.update(|window, cx| {
+            require_foreground(window);
+            window.dispatch_keystroke(gpui::Keystroke::parse("alt-home").unwrap(), cx);
+        })
+        .expect("Navigation Bar focus");
+        loop {
+            let opened = cx
+                .update(|window, cx| {
+                    require_foreground(window);
+                    view.update(cx, |view, cx| {
+                        view.open_perf_navigation_dropdown(window, cx)
+                    })
+                })
+                .expect("Navigation Bar dropdown window");
+            if opened {
+                break;
+            }
+            WaitBudget::from(deadline).check("Navigation Bar file crumb");
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+        }
+        loop {
+            let submitted = cx
+                .update(|window, cx| {
+                    require_foreground(window);
+                    measurement::collect(cx);
+                    measurement::record(|m| {
+                        m.navigation_dropdown
+                            .as_ref()
+                            .is_some_and(|reading| reading.open_to_frame_ms.is_some())
+                    })
+                    .unwrap_or(false)
+                })
+                .expect("Navigation Bar dropdown window");
+            if submitted {
+                break;
+            }
+            WaitBudget::from(deadline).check("submitted dropdown with 5,000 entries");
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+        }
+        cx.update(|_, cx| cx.quit())
+            .expect("Navigation Bar perf shutdown");
+    })
+}
+
+#[test]
+fn additional_nav_workbench_perf_routes_to_a_project_workload() {
+    let run = in_memory_workload("perf-navigation-dropdown").expect("Navigation Bar perf driver");
+    assert!(std::ptr::fn_addr_eq(
+        run,
+        run_navigation_dropdown as InMemoryWorkload
+    ));
+    let scene = tempest_ui::state::scenes::find("perf-navigation-dropdown").unwrap();
+    assert!(scene.tree_required);
 }

@@ -76,10 +76,11 @@ impl Foundation {
         });
         if let Some(layout) = layout {
             let mode = layout.view_mode;
+            let full_screen = layout.view_full_screen;
             self.restore_dock_layout(layout);
-            self.restore_view_mode(mode);
+            self.restore_view_mode(mode, full_screen);
         } else {
-            self.restore_view_mode(Default::default());
+            self.restore_view_mode(Default::default(), false);
         }
     }
 
@@ -264,6 +265,7 @@ impl Foundation {
     fn saved_window_layout(&self) -> DocksLayout {
         let mut layout = self.dock_layout();
         layout.view_mode = self.view_mode.mode();
+        layout.view_full_screen = self.native_fullscreen.requested();
         layout
     }
 

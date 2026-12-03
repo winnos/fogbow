@@ -116,6 +116,27 @@ fn right_drills_into_a_folder_and_left_returns_to_it(cx: &mut TestAppContext) {
         );
         assert_eq!(selected_label(view), "leaf.txt");
     });
+    work.visual.simulate_input("lea");
+    work.keys("left");
+    work.read(|view, _| {
+        assert_eq!(
+            view.navigation_bar
+                .dropdown
+                .as_ref()
+                .unwrap()
+                .trail
+                .current()
+                .unwrap()
+                .path,
+            Path::new("sub")
+        );
+        assert_eq!(view.popup.as_ref().unwrap().state.query(), "lea");
+    });
+    work.visual.simulate_input("f");
+    work.read(|view, _| {
+        assert_eq!(view.popup.as_ref().unwrap().state.query(), "lefa");
+    });
+    work.keys("cmd-a backspace");
     work.keys("left");
     work.read(|view, _| {
         assert!(

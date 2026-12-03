@@ -1,5 +1,8 @@
 //! Versioned per-project dock preferences and ordered publication.
-use super::dock::{DocksLayout, Side, TOOL_WINDOWS, ToolWindowId};
+use super::{
+    dock::{DocksLayout, Side, TOOL_WINDOWS, ToolWindowId},
+    view_mode::ViewMode,
+};
 use serde_json::{Map, Value, json};
 use std::{
     fs, io,
@@ -107,7 +110,11 @@ impl LayoutWriter {
             }
         }
         layout.maximized = file["docks"]["bottom"]["maximized"].as_bool() == Some(true);
-        layout.view_mode = super::view_mode::ViewMode::restore(file["view"]["mode"].as_str());
+        let view = &file["view"];
+        let mode = view["mode"].as_str();
+        layout.view_mode = ViewMode::restore(mode);
+        layout.view_full_screen = mode == Some("full-screen")
+            || mode == Some("distraction-free") && view["fullScreen"].as_bool() == Some(true);
     }
 
     fn encode(&self, layout: &DocksLayout) -> Value {
@@ -128,12 +135,20 @@ impl LayoutWriter {
         for &(id, side) in &layout.placements {
             moved.insert(stable_id(id).into(), json!(side.name()));
         }
+        let mut view = json!({ "mode": layout.view_mode.persisted_name() });
+        if layout.view_full_screen {
+            match layout.view_mode {
+                ViewMode::Normal => view["mode"] = json!("full-screen"),
+                ViewMode::DistractionFree => view["fullScreen"] = json!(true),
+                ViewMode::Zen | ViewMode::Presentation => (),
+            }
+        }
         json!({
             "version": VERSION,
             "root": self.root.to_string_lossy(),
             "docks": docks,
             "moved": moved,
-            "view": { "mode": layout.view_mode.persisted_name() },
+            "view": view,
         })
     }
 

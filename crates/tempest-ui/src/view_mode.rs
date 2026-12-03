@@ -20,6 +20,7 @@ const MODES: [(ViewMode, ActionId); 3] = [
 pub(crate) struct NativeFullscreen {
     target: Option<bool>,
     pending: Option<bool>,
+    actual: bool,
     skip: bool,
     menu_dirty: bool,
 }
@@ -29,16 +30,25 @@ impl Default for NativeFullscreen {
         Self {
             target: None,
             pending: None,
+            actual: false,
             skip: false,
             menu_dirty: true,
         }
     }
 }
 
+impl NativeFullscreen {
+    pub(crate) fn requested(&self) -> bool {
+        self.target.or(self.pending).unwrap_or(self.actual)
+    }
+}
+
 impl Foundation {
-    pub(crate) fn restore_view_mode(&mut self, mode: ViewMode) {
+    pub(crate) fn restore_view_mode(&mut self, mode: ViewMode, full_screen: bool) {
         self.view_mode.set(mode);
-        self.native_fullscreen.target = mode.needs_full_screen().then_some(true);
+        let full_screen = full_screen || mode.needs_full_screen();
+        self.native_fullscreen.target =
+            (full_screen || self.native_fullscreen.requested()).then_some(full_screen);
         self.native_fullscreen.menu_dirty = true;
         if mode.hides_chrome() {
             self.focus.set(FocusRegion::Editor);
@@ -50,12 +60,13 @@ impl Foundation {
         native_fullscreen: NativeFullscreen,
         outgoing_mode: ViewMode,
     ) {
+        let incoming_fullscreen = self.native_fullscreen.requested();
+        let outgoing_fullscreen =
+            native_fullscreen.requested() || outgoing_mode.needs_full_screen();
         self.native_fullscreen = native_fullscreen;
         self.native_fullscreen.menu_dirty = true;
-        let incoming_fullscreen = self.view_mode.mode().needs_full_screen();
-        if incoming_fullscreen || outgoing_mode.needs_full_screen() {
-            self.native_fullscreen.target = Some(incoming_fullscreen);
-        }
+        self.native_fullscreen.target =
+            (incoming_fullscreen || outgoing_fullscreen).then_some(incoming_fullscreen);
     }
 
     pub(crate) fn set_view_mode(
@@ -98,14 +109,12 @@ impl Foundation {
         if std::mem::take(&mut self.native_fullscreen.menu_dirty) {
             self.sync_view_mode_menu(window, cx);
         }
-        if self.native_fullscreen.skip
-            || (self.native_fullscreen.pending.is_none()
-                && self.native_fullscreen.target.is_none()
-                && !self.view_mode.mode().needs_full_screen())
-        {
+        if self.native_fullscreen.skip {
             return;
         }
         let actual = window.is_fullscreen();
+        let requested =
+            self.native_fullscreen.pending.is_some() || self.native_fullscreen.target.is_some();
         // AppKit reports the change asynchronously. Keep a later request until
         // the first one has been observed, including across a project switch.
         if let Some(pending) = self.native_fullscreen.pending {
@@ -114,15 +123,20 @@ impl Foundation {
             }
             self.native_fullscreen.pending = None;
         }
+        let full_screen_changed =
+            std::mem::replace(&mut self.native_fullscreen.actual, actual) != actual;
+        let old = self.view_mode.mode();
         if let Some(target) = self.native_fullscreen.target.take() {
             if target != actual {
                 self.native_fullscreen.pending = Some(target);
                 window.toggle_fullscreen();
             }
         } else if !actual && self.view_mode.full_screen_lost() {
-            self.mark_dock_layout_dirty(cx);
             self.sync_view_mode_menu(window, cx);
             cx.notify();
+        }
+        if full_screen_changed && !requested || old != self.view_mode.mode() {
+            self.mark_dock_layout_dirty(cx);
         }
     }
 
@@ -145,6 +159,7 @@ impl Foundation {
                 .unwrap_or_else(|| window.is_fullscreen());
             self.native_fullscreen.target = Some(!target);
             self.sync_view_mode(window, cx);
+            self.mark_dock_layout_dirty(cx);
         }
     }
 

@@ -237,7 +237,6 @@ pub struct Foundation {
     pub(crate) breakpoint_popover: Option<crate::breakpoint_popover::BreakpointPopover>,
     pub(crate) json: crate::json::Host,
     pub(crate) outline: crate::outline::Host,
-    pub(crate) code_vision: crate::code_vision::Host,
     pub(crate) breadcrumbs: crate::breadcrumbs::Breadcrumbs,
     pub(crate) structure: crate::structure_window::StructureWindow,
     pub(crate) call_hierarchy: crate::call_hierarchy::CallHierarchy,
@@ -273,6 +272,7 @@ pub struct Foundation {
     pub(crate) scratch_create: Option<Task<()>>,
     pub(crate) view_mode: crate::state::view_mode::ViewModeState,
     pub(crate) native_fullscreen: crate::view_mode::NativeFullscreen,
+    pub(crate) code_vision: crate::code_vision::Host,
 }
 
 impl Foundation {
@@ -496,7 +496,6 @@ impl Foundation {
             breakpoint_popover: None,
             json: Default::default(),
             outline: Default::default(),
-            code_vision: Default::default(),
             breadcrumbs: Default::default(),
             structure: crate::structure_window::StructureWindow::new(cx),
             call_hierarchy: Default::default(),
@@ -532,6 +531,7 @@ impl Foundation {
             scratch_create: None,
             view_mode: Default::default(),
             native_fullscreen: Default::default(),
+            code_vision: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -964,53 +964,9 @@ impl Foundation {
             },
         )
         .detach();
-        cx.subscribe(
-            &project,
-            |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
-                if this.project.as_ref() == Some(&project)
-                    && this.bookmarks.as_ref().is_some_and(|store| {
-                        store.bookmarks().iter().any(|mark| {
-                            event
-                                .0
-                                .iter()
-                                .any(|change| mark.path.starts_with(&change.path))
-                        })
-                    })
-                {
-                    this.invalidate_bookmarks_window_files();
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
-        self.todo_window = Default::default();
-        cx.subscribe(
-            &project,
-            |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
-                if this.project.as_ref() == Some(&project) {
-                    this.todo_files_changed(&event.0, cx);
-                }
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &project,
-            |this, project, _: &crate::tree::ProjectRescan, cx| {
-                if this.project.as_ref() == Some(&project) {
-                    this.todo_project_rescan(cx);
-                }
-            },
-        )
-        .detach();
         self.project = Some(project);
-        self.refresh_project_scratches(cx);
-        self.reset_code_vision();
-        self.watch_code_vision(cx);
+        self.attach_nav_workbench_project(cx);
         cx.notify();
-    }
-
-    pub(crate) fn todo_ignore_matcher(&self) -> Option<Arc<tempest_project::IgnoreMatcher>> {
-        self.project_ignore.clone()
     }
 
     pub fn arrange_settings_error(&mut self, cx: &mut Context<Self>) {
@@ -4113,5 +4069,56 @@ mod untracked_status_note_edge_tests {
 impl Foundation {
     pub(crate) fn open_quick_switch_keymap(&mut self, cx: &mut Context<Self>) {
         self.open_configuration("keymap.json", "[]\n".into(), cx);
+    }
+}
+
+impl Foundation {
+    fn attach_nav_workbench_project(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.as_ref().unwrap();
+        cx.subscribe(
+            project,
+            |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
+                if this.project.as_ref() == Some(&project)
+                    && this.bookmarks.as_ref().is_some_and(|store| {
+                        store.bookmarks().iter().any(|mark| {
+                            event
+                                .0
+                                .iter()
+                                .any(|change| mark.path.starts_with(&change.path))
+                        })
+                    })
+                {
+                    this.invalidate_bookmarks_window_files();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.todo_window = Default::default();
+        cx.subscribe(
+            project,
+            |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.todo_files_changed(&event.0, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            project,
+            |this, project, _: &crate::tree::ProjectRescan, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.todo_project_rescan(cx);
+                }
+            },
+        )
+        .detach();
+        self.refresh_project_scratches(cx);
+        self.reset_code_vision();
+        self.watch_code_vision(cx);
+    }
+
+    pub(crate) fn todo_ignore_matcher(&self) -> Option<Arc<tempest_project::IgnoreMatcher>> {
+        self.project_ignore.clone()
     }
 }

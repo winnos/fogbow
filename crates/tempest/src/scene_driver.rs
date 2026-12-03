@@ -4031,3 +4031,26 @@ fn quick_switch_scenes_use_the_project_tree_and_nav_workbench_hook() {
         assert_eq!(nav_workbench_kind(scene), Some(kind));
     }
 }
+
+#[test]
+fn additional_nav_workbench_scenes_are_registered() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind, tree_required) in [
+        ("view-zen", NavWorkbenchScene::ViewZen, false),
+        (
+            "quick-switch-view-mode",
+            NavWorkbenchScene::QuickSwitchViewMode,
+            true,
+        ),
+        (
+            "quick-switch-keymap",
+            NavWorkbenchScene::QuickSwitchKeymap,
+            true,
+        ),
+    ] {
+        let scene = find(name).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(scene.tree_required, tree_required);
+        assert_eq!(scene.steps.contains(&Step::MainTree), tree_required);
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+    }
+}

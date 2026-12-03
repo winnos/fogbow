@@ -89,7 +89,9 @@ impl Foundation {
                     self.hold_scene_caret(cx);
                 }
             }
-            NavWorkbenchScene::ViewDistractionFree | NavWorkbenchScene::ViewPresentation => {
+            NavWorkbenchScene::ViewDistractionFree
+            | NavWorkbenchScene::ViewPresentation
+            | NavWorkbenchScene::ViewZen => {
                 let Some(doc) = self.bookmarks_gutter_document() else {
                     if let Some(root) = &self.project_root {
                         self.open_document(root.join(BOOKMARKS_FILE), cx);
@@ -105,6 +107,8 @@ impl Foundation {
             }
             NavWorkbenchScene::QuickSwitch
             | NavWorkbenchScene::QuickSwitchTheme
+            | NavWorkbenchScene::QuickSwitchViewMode
+            | NavWorkbenchScene::QuickSwitchKeymap
             | NavWorkbenchScene::QuickSwitchLook
             | NavWorkbenchScene::QuickSwitchFilterTelex => {
                 self.arrange_quick_switch_scene(kind, window, cx);
@@ -250,7 +254,9 @@ impl Foundation {
                 .settings_dialog
                 .as_ref()
                 .is_some_and(|dialog| dialog.page == Page::CodeVision),
-            NavWorkbenchScene::ViewDistractionFree | NavWorkbenchScene::ViewPresentation => {
+            NavWorkbenchScene::ViewDistractionFree
+            | NavWorkbenchScene::ViewPresentation
+            | NavWorkbenchScene::ViewZen => {
                 self.view_mode.mode() == scene_view_mode(kind)
                     && self.documents_ready()
                     && self.active_syntax_ready()
@@ -260,6 +266,8 @@ impl Foundation {
             }
             NavWorkbenchScene::QuickSwitch
             | NavWorkbenchScene::QuickSwitchTheme
+            | NavWorkbenchScene::QuickSwitchViewMode
+            | NavWorkbenchScene::QuickSwitchKeymap
             | NavWorkbenchScene::QuickSwitchLook
             | NavWorkbenchScene::QuickSwitchFilterTelex => self.quick_switch_scene_ready(kind),
         }
@@ -508,6 +516,7 @@ fn scene_view_mode(kind: NavWorkbenchScene) -> ViewMode {
     match kind {
         NavWorkbenchScene::ViewDistractionFree => ViewMode::DistractionFree,
         NavWorkbenchScene::ViewPresentation => ViewMode::Presentation,
+        NavWorkbenchScene::ViewZen => ViewMode::Zen,
         _ => unreachable!("view mode scene"),
     }
 }

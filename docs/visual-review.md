@@ -2136,3 +2136,14 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `quick-switch-look` | Squall Light | Enabled options have accent checkmarks. | pending-manager |
 | `quick-switch-filter-telex` | Squall Dark | The underlined Vietnamese mark stays visible above the empty result. | pending-manager |
 | `quick-switch-filter-telex` | Squall Light | The underlined Vietnamese mark stays visible above the empty result. | pending-manager |
+
+### Zen and Quick Switch levels
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `view-zen` | Squall Dark | Zen hides the workbench chrome and centers the editor at the normal font size. | pending-manager |
+| `view-zen` | Squall Light | Zen hides the workbench chrome and centers the editor at the normal font size. | pending-manager |
+| `quick-switch-view-mode` | Squall Dark | View Mode lists all four numbered modes. | pending-manager |
+| `quick-switch-view-mode` | Squall Light | View Mode lists all four numbered modes. | pending-manager |
+| `quick-switch-keymap` | Squall Dark | Keymap shows the checked macOS default and the edit action. | pending-manager |
+| `quick-switch-keymap` | Squall Light | Keymap shows the checked macOS default and the edit action. | pending-manager |
