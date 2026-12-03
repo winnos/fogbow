@@ -747,28 +747,86 @@ impl Foundation {
         {
             return;
         }
-        if let (Some(kind), Some(last), Some(scope)) = (
-            state
-                .file_for(row)
-                .and_then(|file| self.test_result_runner(file)),
+        let (Some(file), Some(last), Some(scope)) = (
+            state.file_for(row),
             &state.last,
             state.scope_for_result(row),
-        ) {
-            if coverage && !supports_coverage(kind) {
-                return;
-            }
-            let request = LastRun {
-                package_dir: last.package_dir.clone(),
+        ) else {
+            return;
+        };
+        let package = last.package_dir.clone();
+        let project = row.project.clone();
+        if let Some(runner) = self
+            .listed_test_runner(file)
+            .filter(|runner| runner.package_dir == package)
+        {
+            self.start_test_result(
+                runner.kind,
+                package,
                 scope,
-                options: if kind == RunnerKind::Playwright {
-                    self.playwright_options(&last.package_dir, row.project.as_deref())
-                } else {
-                    RunnerOptions::default()
-                },
+                project.as_deref(),
                 coverage,
-            };
-            let _ = self.start_test_run(kind, request, cx);
+                cx,
+            );
+            return;
         }
+        let Some(key) = self.test_debug_key(file, self.tests.last_runner) else {
+            return;
+        };
+        let root = key.root.clone();
+        let epoch = state.current_epoch();
+        let config_cache = self.tests.config_cache.clone();
+        let lookup = cx
+            .background_executor()
+            .spawn(async move { resolve_test_file_runner(&key, &config_cache) });
+        cx.spawn(async move |this, cx| {
+            let Ok((_, _, runner)) = lookup.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.project_root.as_ref() == Some(&root)
+                    && this.tests.state.current_epoch() == epoch
+                    && !this.tests.state.running
+                    && runner.package_dir == package
+                {
+                    this.start_test_result(
+                        runner.kind,
+                        package,
+                        scope,
+                        project.as_deref(),
+                        coverage,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_test_result(
+        &mut self,
+        kind: RunnerKind,
+        package: PathBuf,
+        scope: Scope,
+        project: Option<&str>,
+        coverage: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if coverage && !supports_coverage(kind) {
+            return;
+        }
+        let options = if kind == RunnerKind::Playwright {
+            self.playwright_options(&package, project)
+        } else {
+            RunnerOptions::default()
+        };
+        let request = LastRun {
+            package_dir: package,
+            scope,
+            options,
+            coverage,
+        };
+        let _ = self.start_test_run(kind, request, cx);
     }
 
     pub(crate) fn rerun_tests(&mut self, failed: bool, cx: &mut Context<Self>) {
@@ -1488,13 +1546,10 @@ impl Foundation {
     }
 }
 
-fn debug_test_target(
+fn resolve_test_file_runner(
     key: &TestDebugKey,
-    selection: &DebugTestSelection,
-    nodes: Option<&[TestNode]>,
     config_cache: &ConfigCache,
-    options: impl FnOnce(&Path, RunnerKind) -> RunnerOptions,
-) -> Result<LaunchRequest, &'static str> {
+) -> Result<(PathBuf, PathBuf, Runner), &'static str> {
     let root = key
         .root
         .canonicalize()
@@ -1530,6 +1585,17 @@ fn debug_test_target(
         package_dir,
         bin: None,
     };
+    Ok((root, file, runner))
+}
+
+fn debug_test_target(
+    key: &TestDebugKey,
+    selection: &DebugTestSelection,
+    nodes: Option<&[TestNode]>,
+    config_cache: &ConfigCache,
+    options: impl FnOnce(&Path, RunnerKind) -> RunnerOptions,
+) -> Result<LaunchRequest, &'static str> {
+    let (root, file, runner) = resolve_test_file_runner(key, config_cache)?;
     if matches!(runner.kind, RunnerKind::Karma | RunnerKind::Cypress) {
         return Err("Debug is available for Jest, Vitest, Mocha and Playwright");
     }

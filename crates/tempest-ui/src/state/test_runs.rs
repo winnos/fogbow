@@ -437,7 +437,6 @@ impl TestRuns {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn current_epoch(&self) -> u64 {
         self.epoch
     }

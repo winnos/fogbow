@@ -1602,6 +1602,71 @@ fn show_playwright_tests(view: &Entity<Foundation>, visual: &mut VisualTestConte
 }
 
 #[gpui::test]
+fn running_a_retained_playwright_row_uses_its_runner_after_a_mocha_run(cx: &mut TestAppContext) {
+    let (fixture, file, view, _) = playwright_panel(
+        cx,
+        true,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = --list ]; then
+        exit 0
+    fi
+done
+printf 'playwright\n' >> invocations
+printf '{"testResults":[{"name":"%s/auth.spec.js","status":"passed","assertionResults":[{"title":"login","status":"passed","project":"chromium"}]}]}' "$PWD" > "$TEMPEST_TEST_REPORT"
+"#,
+    );
+    let mocha = fixture.project.join("node_modules/.bin/mocha");
+    fs::write(&mocha, "#!/bin/sh\nprintf 'mocha\n' >> invocations\n").unwrap();
+    fs::set_permissions(&mocha, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1","mocha":"1"}}"#,
+    )
+    .unwrap();
+    let mocha_file = fixture.project.join("unit.test.js");
+    fs::write(
+        &mocha_file,
+        "import { it } from 'mocha';\nit('unit', () => {});\n",
+    )
+    .unwrap();
+
+    view.update(cx, |view, cx| {
+        view.set_power_save(true, cx);
+        view.tests.spawn_worker = true;
+        view.run_tests(Scope::File(file.clone()), cx).unwrap();
+    });
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    view.update(cx, |view, cx| {
+        view.close_document(view.documents.active.unwrap(), cx);
+        view.sync_test_discovery(cx);
+        view.open_document(mocha_file.clone(), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.run_tests(Scope::File(mocha_file), cx).unwrap()
+    });
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    view.update(cx, |view, cx| {
+        assert_eq!(view.tests.last_runner, Some(RunnerKind::Mocha));
+        let key = vec![
+            "results".into(),
+            file.to_string_lossy().into_owned(),
+            "login".into(),
+        ];
+        view.tests.state.flush_rows();
+        assert!(view.tests.state.visible_rows().get(&key).is_some());
+        view.run_test_result(&key, cx);
+    });
+    cx.run_until_parked();
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+    assert_eq!(
+        fs::read_to_string(fixture.project.join("invocations")).unwrap(),
+        "playwright\nmocha\nplaywright\n"
+    );
+}
+
+#[gpui::test]
 fn the_project_selector_and_headed_toggle_show_only_for_playwright(cx: &mut TestAppContext) {
     let (_fixture, _, _, mut jest) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
     assert!(jest.debug_bounds("tests-project-select").is_none());
