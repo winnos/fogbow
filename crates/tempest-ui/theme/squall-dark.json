@@ -149,6 +149,9 @@
     "editor.swatch.checker-dark": "#3D4556",
     "color-picker.light": "#FFFFFF",
     "color-picker.dark": "#000000"
+    ,
+    "debug.inline-value": "#9AA6BA",
+    "debug.inline-value-changed": "#F2D04B"
   },
   "syntax": {
     "keyword": {

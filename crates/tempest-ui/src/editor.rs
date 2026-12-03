@@ -14,6 +14,8 @@ mod inlays;
 
 mod annotate;
 
+pub(crate) mod inline_values;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -2557,6 +2559,7 @@ impl Element for EditorElement {
                             }
                         }
                         self.paint_inline_author(layout, text_bounds, a, window, cx);
+                        self.paint_inline_values(layout, text_bounds, a, window, cx);
                         if self.focused && self.caret_visible {
                             let virtual_carets = column::VirtualCarets::new(
                                 column::block_for_element(self, cx),

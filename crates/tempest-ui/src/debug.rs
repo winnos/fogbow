@@ -74,12 +74,13 @@ pub(crate) struct Host {
     pub(crate) variables_focus: FocusHandle,
     pub(crate) variables_scroll: UniformListScrollHandle,
     pub(crate) watch_editor: Option<crate::debug_panel::WatchEditor>,
-    canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
+    pub(crate) canonical_pause: Option<(tempest_project::DocumentKey, u32)>,
     worker: Option<Worker>,
     configuration: Option<Availability<(PathBuf, Target)>>,
     pending_browser: Option<PendingBrowserDebug>,
     pending_browser_timer: Option<Task<()>>,
     inline_hold_timer: Option<Task<()>>,
+    pub(crate) inline_labels: Option<std::rc::Rc<crate::editor::inline_values::Labels>>,
     lookup_ticket: u64,
     #[cfg(test)]
     pub(crate) spawn_worker: bool,
@@ -233,6 +234,8 @@ impl Foundation {
     }
 
     pub(crate) fn sync_debug_configuration(&mut self, cx: &mut Context<Self>) {
+        self.sync_debug_inline_values();
+        self.refresh_inline_value_labels();
         let target = self
             .run_configs
             .selected()
@@ -590,6 +593,7 @@ impl Foundation {
             self.clear_terminal_inspector_offers(host, port, cx);
             self.refresh_terminal_attach_offers(cx);
         }
+        self.sync_debug_inline_values();
         let previous_location = self.debug.controller.paused_location();
         let commands = match update.payload {
             Payload::Event(event) => {
@@ -687,6 +691,15 @@ impl Foundation {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn sync_debug_inline_values(&mut self) {
+        let enabled = self.settings.debugger_inline_values;
+        self.debug.controller.inline_values.set_enabled(enabled);
+        if !enabled {
+            self.debug.inline_labels = None;
+            self.debug.inline_hold_timer = None;
+        }
     }
 
     fn arm_inline_hold(&mut self, cx: &mut Context<Self>) {
@@ -962,6 +975,7 @@ impl Host {
             pending_browser: None,
             pending_browser_timer: None,
             inline_hold_timer: None,
+            inline_labels: None,
             lookup_ticket: 0,
             #[cfg(test)]
             spawn_worker: false,

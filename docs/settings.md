@@ -94,6 +94,7 @@ use their defaults. For example:
 | `actionsOnSave.stylelintFix` | `false` | Apply Stylelint fixes to CSS, SCSS and Less when saving with ⌘S. |
 | `emmet.enabled` | `true` | Enable Emmet expansion in HTML, JSX, TSX, CSS, SCSS and Less. |
 | `emmet.jsx` | `true` | Expand Emmet abbreviations with Tab in JSX and TSX. |
+| `debugger.inlineValues` | `true` | Show variable values at the ends of lines while paused in the debugger. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

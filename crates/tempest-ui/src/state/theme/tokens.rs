@@ -158,6 +158,8 @@ tokens!(Colors {
     editor_swatch_checker_dark: Color => "editor.swatch.checker-dark",
     color_picker_light: Color => "color-picker.light",
     color_picker_dark: Color => "color-picker.dark",
+    debug_inline_value: Color => "debug.inline-value",
+    debug_inline_value_changed: Color => "debug.inline-value-changed",
 });
 
 tokens!(Syntax {
@@ -544,7 +546,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 92] {
+    pub fn entries(&self) -> [(&'static str, Color); 94] {
         [
             (
                 "editor.snippet-placeholder",
@@ -677,6 +679,11 @@ impl Colors {
             ),
             ("color-picker.light", self.color_picker_light),
             ("color-picker.dark", self.color_picker_dark),
+            ("debug.inline-value", self.debug_inline_value),
+            (
+                "debug.inline-value-changed",
+                self.debug_inline_value_changed,
+            ),
         ]
     }
 }
@@ -692,7 +699,7 @@ mod tests {
             let entries = theme.color.entries();
             assert_eq!(
                 entries.len(),
-                92,
+                94,
                 "fold colors duplicated in generic contrast entries"
             );
             assert!(

@@ -572,3 +572,6 @@ mod html_tags_tests;
 mod emmet;
 #[cfg(test)]
 mod emmet_tests;
+
+#[cfg(test)]
+mod inline_values_tests;
