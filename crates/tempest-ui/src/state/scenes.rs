@@ -4266,6 +4266,46 @@ pub const SCENES: &[Scene] = &[
             Step::NavWorkbench(NavWorkbenchScene::ViewPresentation),
         ],
     },
+    Scene {
+        name: "quick-switch",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitch),
+        ],
+    },
+    Scene {
+        name: "quick-switch-theme",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchTheme),
+        ],
+    },
+    Scene {
+        name: "quick-switch-look",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchLook),
+        ],
+    },
+    Scene {
+        name: "quick-switch-filter-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::NavWorkbench(NavWorkbenchScene::QuickSwitchFilterTelex),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -5175,6 +5215,10 @@ pub enum NavWorkbenchScene {
     CodeVisionSettings,
     ViewDistractionFree,
     ViewPresentation,
+    QuickSwitch,
+    QuickSwitchTheme,
+    QuickSwitchLook,
+    QuickSwitchFilterTelex,
 }
 
 #[cfg(test)]

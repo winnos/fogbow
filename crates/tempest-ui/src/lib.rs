@@ -606,3 +606,7 @@ mod code_vision_tests;
 mod view_mode;
 #[cfg(test)]
 mod view_mode_tests;
+
+mod quick_switch;
+#[cfg(test)]
+mod quick_switch_tests;

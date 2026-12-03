@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let quick_switch =
+        b"quick-switch\nquick-switch-theme\nquick-switch-look\nquick-switch-filter-telex\n";
+    assert!(output.stdout.ends_with(quick_switch));
+    output
+        .stdout
+        .truncate(output.stdout.len() - quick_switch.len());
     let view_modes = b"view-distraction-free\nview-presentation\n";
     assert!(output.stdout.ends_with(view_modes));
     output

@@ -40,6 +40,7 @@ pub(crate) enum Owned {
     BookmarkDescription(tempest_bookmarks::BookmarkId),
     NavigationBar,
     ScratchLanguage,
+    QuickSwitch(crate::state::quick_switch::Level),
 }
 
 impl Foundation {
@@ -108,6 +109,9 @@ impl Foundation {
             if matches!(self.owned_popup(), Some(Owned::ScratchLanguage)) {
                 self.sync_owned_popup(cx);
             }
+            if self.quick_switch_level().is_some() {
+                self.sync_quick_switch();
+            }
             return true;
         }
         match self.owned_popup() {
@@ -135,6 +139,9 @@ impl Foundation {
             }
             Some(Owned::NavigationBar) => self.navigation_bar_key(&event.keystroke, window, cx),
             Some(Owned::ScratchLanguage) => self.picker_key(key, window, cx),
+            Some(Owned::QuickSwitch(level)) => {
+                self.quick_switch_key(*level, &event.keystroke, window, cx)
+            }
             None => false,
         }
     }
@@ -154,6 +161,7 @@ impl Foundation {
             Some(Owned::ExtractComponent) => self.sync_extract_component(),
             Some(Owned::BookmarkMnemonic { .. } | Owned::ShowBookmarks(_)) => {}
             Some(Owned::NavigationBar) => self.sync_navigation_filter(),
+            Some(Owned::QuickSwitch(_)) => self.sync_quick_switch(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
                     popup.state.filter(&input.text());
@@ -196,6 +204,7 @@ impl Foundation {
             )),
             Owned::NavigationBar => Some(self.render_navigation_dropdown(a, window, cx)),
             Owned::ScratchLanguage => self.render_picker_popup(a, window, cx),
+            Owned::QuickSwitch(level) => Some(self.render_quick_switch(*level, a, window, cx)),
         }
     }
 

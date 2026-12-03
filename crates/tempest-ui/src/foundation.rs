@@ -2893,6 +2893,11 @@ impl Render for Foundation {
                 },
             )
             .map(|el| crate::view_mode::register(el, &context, cx))
+            .when(ActionId::QuickSwitch.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::QuickSwitch, window, cx| {
+                    this.open_quick_switch(window, cx);
+                }))
+            })
             .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -4110,5 +4115,11 @@ mod untracked_status_note_edge_tests {
             None
         );
         assert!(visual.debug_bounds("untracked-status-note").is_none());
+    }
+}
+
+impl Foundation {
+    pub(crate) fn open_quick_switch_keymap(&mut self, cx: &mut Context<Self>) {
+        self.open_configuration("keymap.json", "[]\n".into(), cx);
     }
 }

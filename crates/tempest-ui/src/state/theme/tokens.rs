@@ -485,6 +485,7 @@ tokens!(Metric {
     navigation_bar_height: f32 => "navigation-bar.height",
     distraction_free_max_width: f32 => "distraction-free.max-width",
     presentation_font_size: f32 => "presentation.font-size",
+    quick_switch_width: f32 => "quick-switch.width",
 });
 
 tokens!(UiFont {

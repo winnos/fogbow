@@ -334,5 +334,7 @@
     ,
     "distraction-free.max-width": 960,
     "presentation.font-size": 24
+    ,
+    "quick-switch.width": 360
   }
 }

@@ -332,6 +332,7 @@ macro_rules! action_table {
             ToggleDistractionFree, "ToggleDistractionFree", "Distraction-Free Mode", None, None, 6, Some(|context| context.has_project), true;
             ToggleZen, "ToggleZen", "Zen Mode", None, None, 6, Some(|context| context.has_project), true;
             TogglePresentation, "TogglePresentation", "Presentation Mode", None, None, 6, Some(|context| context.has_project), true;
+            QuickSwitch, "QuickSwitch", "Quick Switch…", None, key("`", CTRL), 6, Some(always), true;
         }
     };
 }

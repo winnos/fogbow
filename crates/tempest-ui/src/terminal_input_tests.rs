@@ -656,3 +656,16 @@ fn bookmark_control_digit_keeps_sending_escape_to_the_focused_terminal(cx: &mut 
         assert!(view.terminal_focused());
     });
 }
+
+#[gpui::test]
+fn quick_switch_control_backtick_reaches_the_focused_terminal(cx: &mut TestAppContext) {
+    let terminal = TextFixture::new(cx);
+    let owner = terminal.workbench.view(cx);
+    owner.read_with(cx, |view, _| assert!(view.terminal_focused()));
+    assert!(!terminal.propagates("ctrl-`", cx));
+    assert_eq!(terminal.bytes(), b"\0");
+    owner.read_with(cx, |view, _| {
+        assert!(view.popup.is_none());
+        assert!(view.terminal_focused());
+    });
+}

@@ -254,3 +254,5 @@ pub(crate) mod todo;
 pub(crate) mod code_vision;
 
 pub(crate) mod view_mode;
+
+pub(crate) mod quick_switch;

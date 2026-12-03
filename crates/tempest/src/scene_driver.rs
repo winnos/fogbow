@@ -4009,3 +4009,25 @@ fn view_mode_scenes_use_the_nav_workbench_hook_with_docks_hidden() {
         assert_eq!(nav_workbench_kind(scene), Some(kind));
     }
 }
+
+#[test]
+fn quick_switch_scenes_use_the_project_tree_and_nav_workbench_hook() {
+    use tempest_ui::state::scenes::{NavWorkbenchScene, find};
+    for (name, kind) in [
+        ("quick-switch", NavWorkbenchScene::QuickSwitch),
+        ("quick-switch-theme", NavWorkbenchScene::QuickSwitchTheme),
+        ("quick-switch-look", NavWorkbenchScene::QuickSwitchLook),
+        (
+            "quick-switch-filter-telex",
+            NavWorkbenchScene::QuickSwitchFilterTelex,
+        ),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(scene.tree_required);
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::NavWorkbench(kind)]
+        );
+        assert_eq!(nav_workbench_kind(scene), Some(kind));
+    }
+}

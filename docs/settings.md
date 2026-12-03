@@ -578,6 +578,7 @@ expanded when recent projects are available.
 | `ToggleDistractionFree` | Distraction-Free Mode | Unbound | Built |
 | `ToggleZen` | Zen Mode | Unbound | Built |
 | `TogglePresentation` | Presentation Mode | Unbound | Built |
+| `QuickSwitch` | Quick Switch… | `` ctrl-` `` | Built |
 
 <!-- /actions -->
 
@@ -1128,3 +1129,16 @@ exits Zen or Presentation.
 
 Distraction-Free and Zen reopen with the project. Presentation lasts for the
 current window session and reopens in Normal mode.
+
+## Quick Switch
+
+Press Control-backtick or choose **View → Quick Switch…**. Use a row's number
+with an empty filter, or type to filter and use the arrow keys and Enter.
+Numbers stay with their options while filtering. Escape goes back one level,
+then closes the popup. The filter accepts Gõ Nhanh/Telex input.
+
+- **Theme** selects System, Squall Light, or Squall Dark and saves the choice in `theme`.
+- **View Mode** toggles Full Screen, Distraction-Free Mode, Zen Mode, or Presentation Mode.
+- **Keymap** shows the bundled Default (macOS) keymap and opens `keymap.json` for edits.
+- **Look** toggles `navigationBar.enabled`, `editor.breadcrumbs.enabled`,
+  `editor.codeVision.enabled`, `editor.stickyLines.enabled`, and `editor.indentGuides`.

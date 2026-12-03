@@ -354,3 +354,28 @@ pub(crate) fn edit_code_vision(
     let after = load(&before, Some(&edited))?;
     Ok((edited, after))
 }
+
+pub(crate) fn edit_theme(
+    source: &str,
+    theme: super::settings::Theme,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let value = serde_json::to_string(&theme).expect("fixed theme setting");
+    let edited = edit_key(source, "theme", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn toggle_look(
+    source: &str,
+    look: super::quick_switch::Look,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(
+        source,
+        look.key(),
+        Some((!look.enabled(&before)).to_string()),
+    )?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}

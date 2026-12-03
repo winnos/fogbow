@@ -69,6 +69,7 @@ pub fn encode(key: &str, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
         _ if mods.control => {
             let control = match key {
                 "space" | "@" | "2" => 0,
+                "`" => 0,
                 "3" => 0x1b,
                 "4" => 0x1c,
                 "5" => 0x1d,

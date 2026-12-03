@@ -103,6 +103,12 @@ impl Foundation {
                 self.set_view_mode(scene_view_mode(kind), window, cx);
                 self.hold_scene_caret(cx);
             }
+            NavWorkbenchScene::QuickSwitch
+            | NavWorkbenchScene::QuickSwitchTheme
+            | NavWorkbenchScene::QuickSwitchLook
+            | NavWorkbenchScene::QuickSwitchFilterTelex => {
+                self.arrange_quick_switch_scene(kind, window, cx);
+            }
         }
     }
 
@@ -252,6 +258,10 @@ impl Foundation {
                         .bookmarks_gutter_document()
                         .is_some_and(|doc| self.input.bounds.is_some_and(|(id, _)| id == doc.id))
             }
+            NavWorkbenchScene::QuickSwitch
+            | NavWorkbenchScene::QuickSwitchTheme
+            | NavWorkbenchScene::QuickSwitchLook
+            | NavWorkbenchScene::QuickSwitchFilterTelex => self.quick_switch_scene_ready(kind),
         }
     }
 

@@ -2123,3 +2123,16 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `view-distraction-free` | Squall Light | The editor is centered with its gutter. Workbench chrome is hidden. | pending-manager |
 | `view-presentation` | Squall Dark | The same centered editor uses a 24-point font. | pending-manager |
 | `view-presentation` | Squall Light | The same centered editor uses a 24-point font. | pending-manager |
+
+### Quick Switch
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `quick-switch` | Squall Dark | Four numbered categories have chevrons and the selected row spans the panel. | pending-manager |
+| `quick-switch` | Squall Light | Four numbered categories have chevrons and the selected row spans the panel. | pending-manager |
+| `quick-switch-theme` | Squall Dark | The title shows Theme and the system setting is checked. | pending-manager |
+| `quick-switch-theme` | Squall Light | The title shows Theme and the system setting is checked. | pending-manager |
+| `quick-switch-look` | Squall Dark | Enabled options have accent checkmarks. | pending-manager |
+| `quick-switch-look` | Squall Light | Enabled options have accent checkmarks. | pending-manager |
+| `quick-switch-filter-telex` | Squall Dark | The underlined Vietnamese mark stays visible above the empty result. | pending-manager |
+| `quick-switch-filter-telex` | Squall Light | The underlined Vietnamese mark stays visible above the empty result. | pending-manager |
