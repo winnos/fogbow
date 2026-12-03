@@ -1084,3 +1084,34 @@ fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
         assert!(view.text_target().is_none());
     });
 }
+
+mod formatter_note_typography {
+    use super::*;
+
+    #[gpui::test]
+    fn the_formatter_note_uses_the_extra_small_ui_type(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let mut work = style_workbench(root.path(), true, cx);
+        work.update(|view, _, cx| {
+            let loaded = settings::load(
+                &view.settings,
+                Some(r#"{"codeStyle.trailingCommas":"all"}"#),
+            );
+            view.apply_settings(loaded, cx);
+        });
+        let file = work.write("file.ts", "export {};\n");
+        work.open(&file);
+        open_code_style(&mut work);
+        let label = work.bounds("Trailing commas").unwrap();
+        let note = work
+            .bounds("Not applied by the TypeScript formatter")
+            .unwrap();
+        let (xs, sm) = work.read(|_, cx| {
+            let typography = &cx.global::<ThemeAdapter>().scales.typography;
+            (typography.ui_xs.line, typography.ui_sm.line)
+        });
+        assert!(xs < sm);
+        assert_eq!(note.size.height, length(xs));
+        assert!(note.size.height < label.size.height);
+    }
+}

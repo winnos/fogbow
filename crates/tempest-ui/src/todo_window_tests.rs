@@ -314,3 +314,31 @@ fn todo_window_shows_scan_errors_and_recovers_on_rescan(cx: &mut TestAppContext)
     assert_eq!(indexed(&work), [("a.ts".into(), "TODO recovered".into())]);
     assert!(work.visual.debug_bounds("todo-scan-error").is_none());
 }
+
+mod virtualized_list {
+    use super::*;
+
+    #[gpui::test]
+    fn todo_window_paints_only_the_visible_rows_of_thousands_of_hits(cx: &mut TestAppContext) {
+        let mut work = Workbench::new(cx);
+        let stress = work.root.join("stress");
+        fs::create_dir(&stress).unwrap();
+        let source: String = (1..=10).map(|n| format!("// TODO item {n}\n")).collect();
+        for index in 0..300 {
+            fs::write(stress.join(format!("file-{index:03}.ts")), &source).unwrap();
+        }
+        show(&mut work);
+        assert_eq!(indexed(&work).len(), 3_000);
+        let rows = work.read(|view, _| view.todo_window.model.tree.len());
+        assert_eq!(rows, 3_300);
+        assert!(work.visual.debug_bounds("todo-list").is_some());
+        assert!(work.visual.debug_bounds("todo-row-0").is_some());
+        assert!(work.visual.debug_bounds("todo-row-1").is_some());
+        for far in ["todo-row-200", "todo-row-1650", "todo-row-3299"] {
+            assert!(
+                work.visual.debug_bounds(far).is_none(),
+                "{far} was built although it is far below the viewport"
+            );
+        }
+    }
+}
