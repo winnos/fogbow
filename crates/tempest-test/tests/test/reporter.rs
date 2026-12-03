@@ -414,3 +414,228 @@ fn a_streamed_result_carries_its_stack() {
     );
     assert!(stack[2].location.is_none());
 }
+
+fn run_embedded_reporter(
+    kind: RunnerKind,
+    module: bool,
+    driver: &str,
+    args: &[&str],
+) -> Option<(Vec<TestEvent>, Option<tempest_test::Report>)> {
+    use std::{env, ffi::OsStr, fs, process::Command};
+
+    let path = env::var_os("PATH").unwrap_or_default();
+    let Some(node) = tempest_process::find_executable(OsStr::new("node"), &path) else {
+        eprintln!("node unavailable; skipping embedded {kind:?} reporter exercise");
+        return None;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let (filename, source) = reporter_source(kind);
+    let reporter = directory.path().join(filename);
+    let report = directory.path().join("report.json");
+    fs::write(&reporter, source).unwrap();
+    let mut command = Command::new(node);
+    if module {
+        command.arg("--input-type=module");
+    }
+    let output = command
+        .args(["-e", driver])
+        .arg(&reporter)
+        .args(args)
+        .env("TEMPEST_TEST_MARKER", MARKER)
+        .env("TEMPEST_TEST_REPORT", &report)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut splitter = StreamSplitter::new(MARKER);
+    let mut events = splitter.push(&output.stdout);
+    events.extend(splitter.finish());
+    let report = fs::read(&report)
+        .ok()
+        .map(|bytes| tempest_test::parse_report(&bytes).unwrap());
+    Some((events, report))
+}
+
+// Drives the shipped Playwright reporter with Playwright-shaped objects: a config without
+// `projects` gets one project named "", as Playwright gives it.
+const PLAYWRIGHT_DRIVER: &str = r#"
+import { pathToFileURL } from 'node:url';
+const [, reporterPath, scenario] = process.argv;
+const { default: Reporter } = await import(pathToFileURL(reporterPath).href);
+const scenarios = {
+  unnamed: [['', 'passed']],
+  one: [['chromium', 'failed']],
+  many: [['chromium', 'passed'], ['firefox', 'passed'], ['webkit', 'failed']],
+};
+const runs = scenarios[scenario];
+const reporter = new Reporter();
+reporter.onBegin({
+  configFile: '/p/playwright.config.ts',
+  rootDir: '/p/tests',
+  projects: runs.map(([name]) => ({ name })),
+});
+runs.forEach(([project, status], index) => {
+  const test = {
+    id: `t${index}`,
+    expectedStatus: 'passed',
+    location: { file: '/p/tests/login.spec.ts', line: 3 },
+    titlePath: () => ['', project, 'login.spec.ts', 'login', 'works'],
+  };
+  reporter.onTestBegin(test);
+  reporter.onTestEnd(test, {
+    status,
+    duration: 5,
+    errors: status === 'failed' ? [{ message: 'boom' }] : [],
+    attachments: [
+      { name: 'screenshot', contentType: 'image/png', path: `/p/test-results/${project || 'default'}.png` },
+      { name: 'stdout', contentType: 'text/plain', body: 'kept in memory' },
+    ],
+  });
+});
+reporter.onEnd({ status: 'passed' });
+"#;
+
+fn playwright_scenario(scenario: &str) -> Option<(Vec<TestEvent>, tempest_test::Report)> {
+    let (events, report) =
+        run_embedded_reporter(RunnerKind::Playwright, true, PLAYWRIGHT_DRIVER, &[scenario])?;
+    Some((events, report.expect("the reporter wrote its report")))
+}
+
+fn finished_projects(events: &[TestEvent]) -> Vec<(String, Status, usize)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Finished { test, .. } => Some(test),
+            _ => None,
+        })
+        .flat_map(|test| &test.projects)
+        .map(|project| {
+            (
+                project.name.clone(),
+                project.status,
+                project.attachments.len(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_playwright_reporter_reports_a_config_without_projects_as_one_unnamed_outcome() {
+    let Some((events, report)) = playwright_scenario("unnamed") else {
+        return;
+    };
+    let projects: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Projects(names) => Some(names.clone()),
+            _ => None,
+        })
+        .collect();
+    let [names] = projects.as_slice() else {
+        panic!("expected one projects event: {events:?}");
+    };
+    assert!(
+        names.iter().all(String::is_empty),
+        "no named project exists: {names:?}"
+    );
+    assert_eq!(
+        finished_projects(&events),
+        [(String::new(), Status::Passed, 1)]
+    );
+    let [test] = report.files[0].tests.as_slice() else {
+        panic!("expected one test: {report:?}");
+    };
+    assert_eq!(test.names, ["login", "works"]);
+    assert_eq!(test.status, Status::Passed);
+    assert_eq!(test.projects.len(), 1);
+}
+
+#[test]
+fn the_playwright_reporter_reports_one_project_with_its_failure_and_path_attachments() {
+    let Some((events, report)) = playwright_scenario("one") else {
+        return;
+    };
+    assert!(events.contains(&TestEvent::Projects(vec!["chromium".into()])));
+    assert_eq!(
+        finished_projects(&events),
+        [("chromium".into(), Status::Failed, 1)]
+    );
+    let [test] = report.files[0].tests.as_slice() else {
+        panic!("expected one test: {report:?}");
+    };
+    assert_eq!(test.status, Status::Failed);
+    assert_eq!(test.failures[0].message, "[chromium] boom");
+    let [project] = test.projects.as_slice() else {
+        panic!("expected one project: {test:?}");
+    };
+    assert_eq!(project.failures[0].message, "boom");
+    assert_eq!(
+        project.attachments,
+        [tempest_test::Attachment {
+            name: "screenshot".into(),
+            content_type: "image/png".into(),
+            path: "/p/test-results/chromium.png".into(),
+        }]
+    );
+}
+
+#[test]
+fn the_playwright_reporter_merges_many_projects_into_one_test_with_the_worst_status() {
+    let Some((events, report)) = playwright_scenario("many") else {
+        return;
+    };
+    assert!(events.contains(&TestEvent::Projects(vec![
+        "chromium".into(),
+        "firefox".into(),
+        "webkit".into()
+    ])));
+    assert_eq!(
+        finished_projects(&events),
+        [
+            ("chromium".into(), Status::Passed, 1),
+            ("firefox".into(), Status::Passed, 1),
+            ("webkit".into(), Status::Failed, 1),
+        ]
+    );
+    let [test] = report.files[0].tests.as_slice() else {
+        panic!("expected the three projects merged into one test: {report:?}");
+    };
+    assert_eq!(test.status, Status::Failed);
+    assert_eq!(
+        test.projects
+            .iter()
+            .map(|project| (project.name.as_str(), project.status))
+            .collect::<Vec<_>>(),
+        [
+            ("chromium", Status::Passed),
+            ("firefox", Status::Passed),
+            ("webkit", Status::Failed),
+        ]
+    );
+    assert_eq!(test.duration_ms, Some(15));
+}
+
+#[test]
+fn the_mocha_reporter_writes_an_empty_report_when_no_tests_ran() {
+    let Some((events, report)) = run_embedded_reporter(
+        RunnerKind::Mocha,
+        false,
+        r#"
+const { EventEmitter } = require('node:events');
+const Reporter = require(process.argv[1]);
+const runner = new EventEmitter();
+new Reporter(runner);
+runner.emit('end');
+"#,
+        &[],
+    ) else {
+        return;
+    };
+    assert!(events.is_empty(), "{events:?}");
+    let report = report.expect("an empty run still writes its report");
+    assert!(report.files.is_empty());
+    assert!(!report.partial);
+}

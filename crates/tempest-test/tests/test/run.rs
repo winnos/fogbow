@@ -2256,3 +2256,122 @@ fn vitest_coverage_selects_istanbul_when_v8_is_absent() {
             .any(|arg| arg.starts_with("--coverage.provider="))
     );
 }
+
+const WRITE_COVERAGE: &str = r#"for arg do
+    case "$arg" in
+        --coverageDirectory=*) coverage_json="${arg#*=}/coverage-final.json" ;;
+    esac
+done
+"#;
+
+fn coverage_events(fixture: &Fixture, body: &str) -> Vec<TestEvent> {
+    fixture.report(&[report_file(
+        &fixture.file,
+        "passed",
+        &[("selected", "passed")],
+    )]);
+    fixture.write("body", format!("{WRITE_COVERAGE}{body}"));
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    until_completed(&run(&request, &fixture.trust).unwrap())
+}
+
+#[test]
+fn an_empty_coverage_report_is_complete_with_no_files() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let events = coverage_events(&fixture, "printf '{}' > \"$coverage_json\"\n");
+    assert!(
+        matches!(
+            events.as_slice(),
+            [TestEvent::Coverage(Coverage { files, complete: true }), TestEvent::Completed { report: Some(report), code: Some(0), .. }]
+                if files.is_empty() && report.files.len() == 1
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn an_oversized_coverage_report_is_incomplete_and_keeps_the_test_report() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    // Valid JSON (an empty report plus 64 MiB of spaces), just over the coverage limit.
+    let events = coverage_events(
+        &fixture,
+        "{ printf '{}'; head -c 67108864 /dev/zero | tr '\\0' ' '; } > \"$coverage_json\"\n",
+    );
+    assert!(
+        matches!(
+            events.as_slice(),
+            [TestEvent::Coverage(Coverage { files, complete: false }), TestEvent::Completed { report: Some(report), code: Some(0), .. }]
+                if files.is_empty() && report.files.len() == 1
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_mocha_run_with_no_tests_completes_with_an_empty_report() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"mocha":"12"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("mocha"), RUNNER);
+    fixture.report(&[]);
+    let events = until_completed(&fixture.start(Scope::All));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [TestEvent::Completed { code: Some(0), signal: None, report: Some(report) }]
+                if report.files.is_empty() && !report.partial
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn an_attachment_through_a_symlinked_project_root_keeps_its_real_path() {
+    let fixture = playwright_stub_fixture();
+    let alias = fixture.scratch.join("alias");
+    symlink(&fixture.project, &alias).unwrap();
+    let aliased_package = alias.join("member");
+    let attachment = fixture.package.join("trace.zip");
+    fs::write(&attachment, "").unwrap();
+    let attachments =
+        json!([{"name": "trace", "contentType": "application/zip", "path": "trace.zip"}]);
+    fixture.records(&[json!({
+        "event": "result", "file": fixture.file, "names": ["selected"], "status": "passed",
+        "messages": [], "project": "chromium", "attachments": attachments,
+    })]);
+    fixture.report(&[json!({
+        "name": fixture.file, "status": "passed", "assertionResults": [
+            {"title": "selected", "status": "passed", "project": "chromium", "attachments": attachments},
+        ],
+    })]);
+    let request = TestRequest {
+        project_root: &alias,
+        package_dir: &aliased_package,
+        ..fixture.request(Scope::All)
+    };
+    let events = until_completed(&run(&request, &fixture.trust).unwrap());
+    let [
+        TestEvent::Finished { test, .. },
+        TestEvent::Completed {
+            report: Some(report),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected a streamed and final result: {events:?}");
+    };
+    assert_eq!(test.projects[0].attachments[0].path, attachment);
+    assert_eq!(
+        report.files[0].tests[0].projects[0].attachments[0].path,
+        attachment
+    );
+}
