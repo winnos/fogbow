@@ -1390,7 +1390,8 @@ impl Foundation {
     pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
         if let Some(dialog) = &self.settings_dialog {
             if dialog.page == crate::state::settings_dialog::Page::FileWatchers {
-                return (self.server_trust() == Some(true))
+                return self
+                    .watcher_folder_trusted()
                     .then(|| dialog.watchers.as_ref()?.input())
                     .flatten();
             }
@@ -1451,7 +1452,7 @@ impl Foundation {
     pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
         let color_picker_focused = self.color_picker_focused();
         if self.settings_dialog.is_some() {
-            let trusted = self.server_trust() == Some(true);
+            let trusted = self.watcher_folder_trusted();
             let dialog = self.settings_dialog.as_mut()?;
             if dialog.page == crate::state::settings_dialog::Page::FileWatchers {
                 return trusted
@@ -1943,6 +1944,7 @@ impl Foundation {
             .and_then(|id| self.angular_definition_target(id))
             .and_then(|target| target.definition_generation())
             .is_some();
+        context.file_watchers_status = self.has_watcher_status();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2228,6 +2230,7 @@ impl Render for Foundation {
             .map(|el| crate::intentions::stylelint_actions::register(el, &context, cx))
             .map(|el| crate::emmet::register(el, &context, cx))
             .map(|el| self.register_settings_dialog(el, &context, cx, Self::open_settings))
+            .map(|el| crate::file_watchers_status::register(el, &context, cx))
             .map(|el| crate::refactor_gen::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()

@@ -23,6 +23,10 @@ impl Foundation {
             self.arrange_file_watchers_settings_scene(scene, window, cx);
             return;
         }
+        if scene.watcher_status() {
+            self.arrange_file_watchers_status_scene(scene, window, cx);
+            return;
+        }
         if matches!(
             scene,
             FrameworksScene::WatchersRunConsole | FrameworksScene::WatchersLive
@@ -63,6 +67,12 @@ impl Foundation {
     pub fn frameworks_scene_ready(&self, scene: FrameworksScene) -> bool {
         if scene.watcher_settings() {
             return self.file_watchers_settings_scene_ready(scene);
+        }
+        if scene.watcher_status() {
+            return self.web_document_ready(scene.file())
+                && self.has_watcher_status()
+                && (scene == FrameworksScene::WatchersPaused
+                    || self.watcher_status_menu_visible());
         }
         if matches!(
             scene,
@@ -131,6 +141,75 @@ impl Foundation {
                 }
                 _ => true,
             }
+    }
+}
+
+impl Foundation {
+    fn arrange_file_watchers_status_scene(
+        &mut self,
+        scene: FrameworksScene,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::file_watchers::Update;
+        use tempest_process::ExitStatus;
+        use tempest_watchers::{Failure, RuleFile, WatcherEvent};
+
+        let Some(path) = self.web_document_path(scene.file()) else {
+            return;
+        };
+        if !self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.matches_file_path(&path))
+        {
+            self.open_document(path, cx);
+            self.focus_editor(window, cx);
+            self.hold_scene_caret(cx);
+            return;
+        }
+        if !self.web_document_ready(scene.file()) || !self.watcher_folder_trusted() {
+            return;
+        }
+        if self.file_watchers.state.rules.is_empty() {
+            let Some(root) = self.canonical_file_operation_root.clone() else {
+                return;
+            };
+            let Ok(file) = RuleFile::load(&root) else {
+                return;
+            };
+            self.apply_watcher_update(&root, Update::Rules(Ok(file.rules().to_vec())), cx);
+            if scene == FrameworksScene::WatchersPaused {
+                self.set_power_save(true, cx);
+            } else {
+                for event in [
+                    WatcherEvent::Started {
+                        rule: "Compile SCSS".into(),
+                        file: Some(path),
+                        paths: vec![scene.file().into()],
+                    },
+                    WatcherEvent::Finished {
+                        rule: "Compile SCSS".into(),
+                        status: Some(ExitStatus::Code(1)),
+                        problems: Vec::new(),
+                    },
+                    WatcherEvent::Disabled {
+                        rule: "Lint".into(),
+                        failure: Failure::ProgramNotFound,
+                    },
+                ] {
+                    self.apply_watcher_update(&root, Update::Event(event), cx);
+                }
+            }
+        } else if scene == FrameworksScene::WatchersErrorStatus
+            && !self.watcher_status_menu_visible()
+        {
+            self.toggle_watcher_status_menu(cx);
+            if let Some(menu) = &mut self.menu {
+                menu.animate = false;
+            }
+        }
+        self.hold_scene_caret(cx);
     }
 }
 

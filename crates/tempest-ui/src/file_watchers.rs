@@ -17,15 +17,20 @@ use gpui::{AppContext, Context, Entity, Task, Window};
 use tempest_process::{ExitStatus, Stream};
 use tempest_project::{ChangeKind, ProjectChange, ProjectEvent, TrustStore};
 use tempest_run::Target;
-use tempest_watchers::{Rule, WatcherEvent, Watchers, expand_output_paths, load_rules};
+use tempest_watchers::{
+    Problem, Rule, WatcherEvent, Watchers, WatchersError, expand_output_paths, load_rules,
+};
 
 use crate::{
+    file_watchers_status::{Widget, failure_message},
     foundation::Foundation,
     run::Console,
     state::{
+        diagnostics::{Diagnostic, Severity},
+        dialog::Dialog,
         dock::ToolWindowId,
         documents::DocumentId,
-        file_watchers::State,
+        file_watchers::{SERVER, State},
         label::single_line,
         runs::{Identity, RunId, State as RunState},
         terminal::{Emulator, Stream as ConsoleStream},
@@ -46,6 +51,9 @@ pub(crate) struct FileWatchers {
     jobs: HashMap<String, RunId>,
     pub(crate) live_save_sent: bool,
     pub(crate) allow_seeded_perf: bool,
+    pub(crate) status_widget: Widget,
+    problem_publishes: HashMap<DocumentId, u64>,
+    refused_notice: Option<String>,
 }
 
 struct Session {
@@ -66,7 +74,7 @@ enum Input {
     Saved { path: PathBuf, modified: SystemTime },
 }
 
-enum Update {
+pub(crate) enum Update {
     Rules(Result<Vec<Rule>, String>),
     Event(WatcherEvent),
     Outputs(Vec<PathBuf>),
@@ -108,10 +116,23 @@ impl Session {
 
     fn pause(&self, paused: bool) {
         let mut controls = self.controls.lock().unwrap();
+        if controls.stopping {
+            return;
+        }
         controls.paused = paused;
         if let Some(watchers) = &controls.watchers {
             watchers.set_paused(paused);
         }
+    }
+
+    fn stop(&self) -> bool {
+        let mut controls = self.controls.lock().unwrap();
+        controls.stopping = true;
+        controls.paused = true;
+        if let Some(watchers) = &controls.watchers {
+            watchers.set_paused(true);
+        }
+        controls.started_engine
     }
 }
 
@@ -194,7 +215,7 @@ impl Host {
             }
             Ok(rules)
         });
-        self.publish_rules(result.map_err(|error| error.to_string()), updates);
+        self.publish_rules(result.map_err(rule_load_error), updates);
     }
 
     fn publish_rules(&mut self, rules: Result<Vec<Rule>, String>, updates: &mut Vec<Update>) {
@@ -267,8 +288,8 @@ impl Host {
             WatcherEvent::RulesReloaded(result) => {
                 // The engine keeps its old rules after an invalid edit.
                 let rules = match result {
-                    Ok(_) => load_rules(&self.root, &self.trust).map_err(|error| error.to_string()),
-                    Err(error) => Err(error.to_string()),
+                    Ok(_) => load_rules(&self.root, &self.trust).map_err(rule_load_error),
+                    Err(error) => Err(rule_load_error(WatchersError::Config(error.clone()))),
                 };
                 if matches!(result, Ok(0)) {
                     self.changes = None;
@@ -325,16 +346,8 @@ impl FileWatchers {
         self.pending_focus = None;
         self.jobs.clear();
         let session = self.session.take()?;
-        let needs_join = {
-            let mut controls = session.controls.lock().unwrap();
-            controls.stopping = true;
-            controls.paused = true;
-            if let Some(watchers) = &controls.watchers {
-                watchers.set_paused(true);
-            }
-            // A dormant config listener owns no tools and must not delay folder replacement.
-            controls.started_engine
-        };
+        // A dormant config listener owns no tools and must not delay folder replacement.
+        let needs_join = session.stop();
         let Session { sender, exit, .. } = session;
         drop(sender);
         needs_join.then(|| {
@@ -401,7 +414,7 @@ impl Foundation {
 
     fn ensure_file_watchers(&mut self, cx: &mut Context<Self>) {
         if self.file_watchers.session.is_some()
-            || self.server_trust() != Some(true)
+            || !self.watcher_folder_trusted()
             || (self.web_lsp.seeded_features && !self.file_watchers.allow_seeded_perf)
             || self.quit_started
             || self.project_switch_waiting
@@ -449,16 +462,33 @@ impl Foundation {
             self.runs.model.activate(id);
             self.show_tool_window(ToolWindowId::Run, window, cx);
         }
+        if self.dialog.is_none()
+            && !self.quit_started
+            && let Some(rule) = self.file_watchers.refused_notice.take()
+        {
+            self.replace_dialog(Some(Dialog::notice(
+                "File Watchers stopped".into(),
+                format!(
+                    "Folder trust was revoked before \"{}\" could run.",
+                    single_line(&rule)
+                ),
+            )));
+        }
+        self.sync_watcher_problems();
+        if self.watcher_status_menu_visible() && !self.has_watcher_status() {
+            self.clear_menu(cx);
+        }
         self.sync_watcher_autosave(cx);
     }
 
     pub(crate) fn sync_watcher_autosave(&mut self, cx: &mut Context<Self>) {
-        if !self
-            .file_watchers
-            .state
-            .rules
-            .iter()
-            .any(|rule| rule.enabled && rule.auto_save)
+        if self.file_watchers.state.refused
+            || !self
+                .file_watchers
+                .state
+                .rules
+                .iter()
+                .any(|rule| rule.enabled && rule.auto_save)
         {
             return;
         }
@@ -521,7 +551,15 @@ impl Foundation {
         }
     }
 
-    fn apply_watcher_update(&mut self, root: &Path, update: Update, cx: &mut Context<Self>) {
+    pub(crate) fn apply_watcher_update(
+        &mut self,
+        root: &Path,
+        update: Update,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_watchers.state.refused {
+            return;
+        }
         match update {
             Update::Rules(Ok(rules)) => {
                 if self.file_watchers.state.rules == rules
@@ -534,28 +572,11 @@ impl Foundation {
             }
             Update::Rules(Err(error)) => self.file_watchers.state.config_error = Some(error),
             Update::Event(WatcherEvent::Started { rule, file, paths }) => {
-                let Some(config) = self
-                    .file_watchers
-                    .state
-                    .rules
-                    .iter()
-                    .find(|config| config.name == rule)
+                let Some(id) =
+                    self.attach_configured_watcher_console(&rule, root, file.as_deref(), cx)
                 else {
                     return;
                 };
-                let line = shlex::try_join(
-                    std::iter::once(config.program.as_str())
-                        .chain(config.args.iter().map(String::as_str)),
-                )
-                .unwrap_or_else(|_| config.program.clone());
-                let cwd = config
-                    .working_directory(root, file.as_deref())
-                    .unwrap_or_else(|_| root.to_owned());
-                let id = self.attach_watcher_console(
-                    &rule,
-                    Target::Command { line, cwd },
-                    cx.background_executor().now(),
-                );
                 self.file_watchers.jobs.insert(rule.clone(), id);
                 let mut suffix = paths
                     .first()
@@ -592,41 +613,163 @@ impl Foundation {
             Update::Event(WatcherEvent::Finished {
                 rule,
                 status,
-                problems,
+                mut problems,
             }) => {
-                self.file_watchers
-                    .state
-                    .problems
-                    .insert(rule.clone(), problems);
-                let Some(id) = self.file_watchers.jobs.remove(&rule) else {
-                    return;
-                };
-                let succeeded = status == Some(ExitStatus::Code(0));
-                let state = status
+                problems.retain_mut(|problem| {
+                    let Ok(path) = root.join(&problem.path).canonicalize() else {
+                        return false;
+                    };
+                    if !path.starts_with(root) {
+                        return false;
+                    }
+                    problem.path = path;
+                    true
+                });
+                self.file_watchers.state.replace_problems(&rule, problems);
+                let now = cx.background_executor().now();
+                let run_state = status
                     .map(RunState::Exited)
                     .unwrap_or_else(|| RunState::Failed("Exit status unavailable".to_owned()));
-                let now = cx.background_executor().now();
+                let summary = run_state.header(now, now);
+                let succeeded = status == Some(ExitStatus::Code(0));
+                if succeeded {
+                    self.file_watchers.state.failed.remove(&rule);
+                } else {
+                    self.file_watchers
+                        .state
+                        .failed
+                        .insert(rule.clone(), summary.clone());
+                }
+                let Some(id) = self.file_watchers.jobs.remove(&rule) else {
+                    cx.notify();
+                    return;
+                };
                 self.write_watcher_console(
                     id,
                     ConsoleStream::Stdout,
-                    format!("\r\n{}\r\n", state.header(now, now)).as_bytes(),
+                    format!("\r\n{summary}\r\n").as_bytes(),
                 );
-                self.runs.model.set_state(id, state);
+                self.runs.model.set_state(id, run_state);
                 if !succeeded {
                     self.file_watchers.pending_focus = Some(id);
                 }
             }
             Update::Event(WatcherEvent::Disabled { rule, failure }) => {
+                self.file_watchers.state.failed.remove(&rule);
+                if let Some(id) = self.attach_configured_watcher_console(&rule, root, None, cx) {
+                    let message = failure_message(&failure, root);
+                    self.write_watcher_console(
+                        id,
+                        ConsoleStream::Stderr,
+                        format!("{} · {message}\r\n", single_line(&rule),).as_bytes(),
+                    );
+                    self.runs.model.set_state(id, RunState::Failed(message));
+                }
                 self.file_watchers.state.disabled.insert(rule, failure);
             }
             Update::Event(WatcherEvent::Refused { rule }) => {
-                self.file_watchers.state.config_error =
-                    Some(format!("Trust this folder to run {}", single_line(&rule)));
+                self.file_watchers.state.refused = true;
+                if let Some(session) = &self.file_watchers.session {
+                    session.stop();
+                }
+                self.file_watchers.pending_focus = None;
+                for (_, id) in self.file_watchers.jobs.drain() {
+                    self.runs
+                        .model
+                        .set_state(id, RunState::Failed("Folder trust was revoked".into()));
+                }
+                self.file_watchers.refused_notice = Some(rule);
             }
             Update::Outputs(paths) => self.refresh_watcher_outputs(paths, cx),
             Update::Event(WatcherEvent::RulesReloaded(_)) => return,
         }
         cx.notify();
+    }
+
+    pub(crate) fn reenable_watcher_rule(&mut self, rule: &str, cx: &mut Context<Self>) {
+        let (Some(root), Some(trust), Some(session)) = (
+            &self.canonical_file_operation_root,
+            &self.folder_trust,
+            &self.file_watchers.session,
+        ) else {
+            return;
+        };
+        if self.file_watchers.state.refused
+            || trust.answer() != Some(true)
+            || !TrustStore::load(trust.store().directory()).is_trusted(root)
+        {
+            return;
+        }
+        let controls = session.controls.lock().unwrap();
+        if let Some(watchers) = &controls.watchers {
+            watchers.enable(rule);
+            self.file_watchers.state.disabled.remove(rule);
+            cx.notify();
+        }
+    }
+
+    fn attach_configured_watcher_console(
+        &mut self,
+        rule: &str,
+        root: &Path,
+        file: Option<&Path>,
+        cx: &Context<Self>,
+    ) -> Option<RunId> {
+        let config = self
+            .file_watchers
+            .state
+            .rules
+            .iter()
+            .find(|config| config.name == rule)?;
+        let line = shlex::try_join(
+            std::iter::once(config.program.as_str()).chain(config.args.iter().map(String::as_str)),
+        )
+        .unwrap_or_else(|_| config.program.clone());
+        let cwd = config
+            .working_directory(root, file)
+            .unwrap_or_else(|_| root.to_owned());
+        Some(self.attach_watcher_console(
+            rule,
+            Target::Command { line, cwd },
+            cx.background_executor().now(),
+        ))
+    }
+
+    fn sync_watcher_problems(&mut self) {
+        let FileWatchers {
+            state,
+            problem_publishes,
+            ..
+        } = &mut self.file_watchers;
+        if state.problems.is_empty() && problem_publishes.is_empty() {
+            return;
+        }
+        problem_publishes.retain(|id, _| self.documents.get(*id).is_some());
+        for doc in &mut self.documents.tabs {
+            if doc.view.is_some()
+                || problem_publishes.get(&doc.id) == Some(&state.problems_revision)
+            {
+                continue;
+            }
+            let (Some(key), Some(buffer)) = (doc.key(), &doc.buffer) else {
+                continue;
+            };
+            let entries: Vec<_> = state
+                .problems
+                .iter()
+                .flat_map(|(rule, rows)| {
+                    rows.iter()
+                        .filter(|row| row.path == key.path())
+                        .map(|row| watcher_diagnostic(rule, row, buffer))
+                })
+                .collect();
+            let version = doc.version;
+            let store = doc.diagnostic_store(SERVER);
+            if !entries.is_empty() || store.entries.iter().any(|entry| entry.server == SERVER) {
+                store.receive_local(SERVER, entries, version, version);
+            }
+            problem_publishes.insert(doc.id, state.problems_revision);
+        }
     }
 
     pub(crate) fn attach_watcher_console(
@@ -717,4 +860,41 @@ impl Foundation {
             .detach();
         }
     }
+}
+
+fn rule_load_error(error: WatchersError) -> String {
+    match error {
+        WatchersError::Config(error) => format!(
+            "{CONFIG_PATH}:{}:{}: {}",
+            error.line, error.column, error.message,
+        ),
+        error => error.to_string(),
+    }
+}
+
+fn watcher_diagnostic(rule: &str, problem: &Problem, buffer: &tempest_text::Buffer) -> Diagnostic {
+    let row = (problem.line.saturating_sub(1) as usize).min(buffer.line_count().saturating_sub(1));
+    let line = buffer
+        .line(row)
+        .map_or_else(String::new, |line| line.to_string());
+    let line = line.strip_suffix('\n').unwrap_or(&line);
+    let start = buffer.line_to_byte(row);
+    let range = if let Some(column) = problem.column {
+        let line_end = start + line.len();
+        line.char_indices()
+            .nth(column.saturating_sub(1) as usize)
+            .map_or(line_end..line_end, |(offset, character)| {
+                start + offset..start + offset + character.len_utf8()
+            })
+    } else {
+        start..start + line.len()
+    };
+    Diagnostic::local(
+        SERVER,
+        range,
+        Severity::Error,
+        "File Watchers",
+        Some(single_line(rule)),
+        problem.message.clone(),
+    )
 }

@@ -384,7 +384,7 @@ pub fn start(
                         return false;
                     }
                     if frameworks_scene.is_some() && view.trust_dialog_visible() {
-                        if frameworks_scene.is_some_and(|kind| kind.watcher_settings()) {
+                        if frameworks_scene.is_some_and(|kind| kind.requires_watcher_trust()) {
                             view.answer_folder_trust(true, cx);
                             return false;
                         }
@@ -3534,12 +3534,16 @@ mod tests {
             ("fw-watchers-settings-editor", "watchers-sample"),
             ("fw-watchers-settings-telex", "watchers-sample"),
             ("fw-watchers-settings-validation", "watchers-sample"),
+            ("fw-watchers-error-status", "watchers-sample"),
+            ("fw-watchers-paused", "watchers-sample"),
         ] {
             let root = fixtures.join(fixture).canonicalize().unwrap();
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let kind = frameworks_kind(scene).unwrap();
             // The capture driver also copies watcher fixtures outside the source
             // checkout. Trusting the checkout fixture prompts for repository trust.
-            let copy = name
-                .starts_with("fw-watchers-settings-")
+            let copy = kind
+                .requires_watcher_trust()
                 .then(|| tempfile::tempdir().unwrap());
             let root = if let Some(copy) = &copy {
                 for relative in [
@@ -3558,8 +3562,6 @@ mod tests {
                 root
             };
             let (owner, mut visual) = analysis_test_window(root, cx);
-            let scene = tempest_ui::state::scenes::find(name).unwrap();
-            let kind = frameworks_kind(scene).unwrap();
             let trust_directory = tempfile::tempdir().unwrap();
             assert!(matches!(
                 scene.steps,
@@ -3569,7 +3571,7 @@ mod tests {
                 window.activate_window();
                 owner.update(cx, |view, cx| {
                     view.prepare_frameworks_scene_driver();
-                    if kind.watcher_settings() {
+                    if kind.requires_watcher_trust() {
                         view.begin_folder_trust(trust_directory.path().to_owned(), cx);
                     }
                     assert!(!view.frameworks_scene_ready(kind));
@@ -3585,7 +3587,7 @@ mod tests {
                 });
                 if visual.update(|window, cx| {
                     owner.update(cx, |view, cx| {
-                        if kind.watcher_settings() && view.trust_dialog_visible() {
+                        if kind.requires_watcher_trust() && view.trust_dialog_visible() {
                             view.answer_folder_trust(true, cx);
                             return false;
                         }

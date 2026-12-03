@@ -22,6 +22,8 @@ pub enum FrameworksScene {
     WatchersSettingsEditor,
     WatchersSettingsTelex,
     WatchersSettingsValidation,
+    WatchersErrorStatus,
+    WatchersPaused,
 }
 
 impl FrameworksScene {
@@ -46,6 +48,7 @@ impl FrameworksScene {
             | Self::WatchersSettingsEditor
             | Self::WatchersSettingsTelex
             | Self::WatchersSettingsValidation => "styles/app.scss",
+            Self::WatchersErrorStatus | Self::WatchersPaused => "styles/app.scss",
         }
     }
 
@@ -57,5 +60,13 @@ impl FrameworksScene {
                 | Self::WatchersSettingsTelex
                 | Self::WatchersSettingsValidation
         )
+    }
+
+    pub fn watcher_status(self) -> bool {
+        matches!(self, Self::WatchersErrorStatus | Self::WatchersPaused)
+    }
+
+    pub fn requires_watcher_trust(self) -> bool {
+        self.watcher_settings() || self.watcher_status()
     }
 }

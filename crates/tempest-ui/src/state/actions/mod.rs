@@ -209,6 +209,7 @@ pub struct ActionContext {
     pub can_web_hover: bool,
     pub stylelint_active: bool,
     pub emmet_document: bool,
+    pub file_watchers_status: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -851,4 +852,8 @@ fn stylelint_fix(c: &ActionContext) -> bool {
 
 fn expand_emmet(c: &ActionContext) -> bool {
     text_plain(c) && c.document_writable && c.emmet_document
+}
+
+fn file_watchers_status(c: &ActionContext) -> bool {
+    c.file_watchers_status && !c.dialog_open && !c.popup_open
 }

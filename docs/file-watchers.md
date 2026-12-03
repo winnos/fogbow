@@ -146,3 +146,20 @@ go at the end. Reopen Settings to load an edit made elsewhere.
 Untrusted folders show rules read-only. Edit rules with literal semicolons in
 globs or output paths directly in `.tempest/watchers.json`. Invalid
 configuration shows its line and column and keeps the form closed.
+
+## Errors and status
+
+The status bar shows File Watchers when a rule fails, the engine disables a
+rule, the configuration fails to reload, or Power Save pauses the watchers.
+Click the status to see the reason and open the affected rule's Run tab
+with **Show output**. **Re-enable** resumes a rule that could not start.
+Configuration errors show the file, line and column. The previous rules
+continue running while a configuration error remains.
+
+An output filter sends parsed problems to the affected file's editor and
+Problems. A run replaces that rule's previous problems. A clean run or
+removing the rule clears them.
+
+If Tempest refuses a run after trust is revoked, it stops the watcher engine
+and shows one notice for the session. Tool and configuration failures use
+the status bar.

@@ -122,6 +122,8 @@ fn scene_inventory_is_available_without_a_folder() {
         "fw-watchers-settings-editor\n",
         "fw-watchers-settings-telex\n",
         "fw-watchers-settings-validation\n",
+        "fw-watchers-error-status\n",
+        "fw-watchers-paused\n",
     );
     assert!(output.stdout.ends_with(web_scenes.as_bytes()));
     output

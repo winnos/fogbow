@@ -2013,3 +2013,7 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `fw-watchers-settings-telex` | Squall Light | The Name field shows underlined Vietnamese marked text. | pending-manager |
 | `fw-watchers-settings-validation` | Squall Dark | An empty Program field shows its error and Apply is disabled. | pending-manager |
 | `fw-watchers-settings-validation` | Squall Light | An empty Program field shows its error and Apply is disabled. | pending-manager |
+| `fw-watchers-error-status` | Squall Dark | The status popover shows a failed and a disabled rule with their actions. | pending-manager |
+| `fw-watchers-error-status` | Squall Light | The status popover shows a failed and a disabled rule with their actions. | pending-manager |
+| `fw-watchers-paused` | Squall Dark | The status bar reads File Watchers · paused in Power Save Mode. | pending-manager |
+| `fw-watchers-paused` | Squall Light | The status bar reads File Watchers · paused in Power Save Mode. | pending-manager |

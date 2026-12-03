@@ -713,6 +713,9 @@ impl Foundation {
                     self.pick_test_run_menu(index, window, cx);
                 }
             }
+            Effect::Pick(index) if self.watcher_status_menu_visible() => {
+                self.pick_watcher_status_menu(index, window, cx);
+            }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
             Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),
             Effect::Stripe(command) => {

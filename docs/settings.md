@@ -558,6 +558,7 @@ expanded when recent projects are available.
 | `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
 | `FrameworksSettings` | Frameworks Settings… | Unbound | Built |
 | `FileWatchersSettings` | File Watchers… | Unbound | Built |
+| `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
 
 <!-- /actions -->
 

@@ -7,9 +7,12 @@ use std::{
 };
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use tempest_lsp::lifecycle::ServerId;
 use tempest_watchers::{Failure, Problem, Rule};
 
 use super::documents::DocumentId;
+
+pub(crate) const SERVER: ServerId = ServerId(u64::MAX - 5);
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -19,6 +22,9 @@ pub(crate) struct State {
     pub config_error: Option<String>,
     autosave: Vec<AutoSave>,
     edits: HashMap<DocumentId, Edit>,
+    pub failed: HashMap<String, String>,
+    pub problems_revision: u64,
+    pub refused: bool,
 }
 
 struct AutoSave {
@@ -44,8 +50,14 @@ impl State {
             .collect();
         self.disabled
             .retain(|name, _| unchanged.contains(name.as_str()));
+        self.failed
+            .retain(|name, _| unchanged.contains(name.as_str()));
+        let previous_problems = self.problems.len();
         self.problems
             .retain(|name, _| unchanged.contains(name.as_str()));
+        if previous_problems != self.problems.len() {
+            self.problems_revision = self.problems_revision.wrapping_add(1);
+        }
         self.autosave = rules
             .iter()
             .filter(|rule| rule.enabled && rule.auto_save)
@@ -59,6 +71,17 @@ impl State {
             .collect();
         self.edits.clear();
         self.rules = rules;
+    }
+
+    pub(crate) fn replace_problems(&mut self, rule: &str, problems: Vec<Problem>) {
+        if problems.is_empty() {
+            if self.problems.remove(rule).is_none() {
+                return;
+            }
+        } else {
+            self.problems.insert(rule.to_owned(), problems);
+        }
+        self.problems_revision = self.problems_revision.wrapping_add(1);
     }
 
     pub(crate) fn next_saves<'a>(

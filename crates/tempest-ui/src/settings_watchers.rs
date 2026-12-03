@@ -81,7 +81,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.server_trust() != Some(true) {
+        if !self.watcher_folder_trusted() {
             return;
         }
         let Some(settings) = self.watcher_settings_mut() else {
@@ -107,7 +107,7 @@ impl Foundation {
     }
 
     pub(crate) fn apply_watcher_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.server_trust() != Some(true) {
+        if !self.watcher_folder_trusted() {
             return;
         }
         self.commit_composition();
@@ -158,7 +158,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.commit_composition();
-        let trusted = self.server_trust() == Some(true);
+        let trusted = self.watcher_folder_trusted();
         if let Some(settings) = self.watcher_settings_mut() {
             let changed = settings.selected != Some(row);
             settings.select(row);
@@ -184,7 +184,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.server_trust() != Some(true) {
+        if !self.watcher_folder_trusted() {
             return;
         }
         self.commit_composition();
@@ -218,7 +218,7 @@ impl Foundation {
                 .child(detail("Open a folder to configure File Watchers", a))
                 .into_any_element();
         };
-        let trusted = self.server_trust() == Some(true);
+        let trusted = self.watcher_folder_trusted();
         let page = page.when(!trusted, |page| {
             page.child(detail("Trust this folder to run File Watchers", a))
         });
@@ -340,7 +340,7 @@ impl Foundation {
         } else {
             Check::Off
         };
-        let editable = self.server_trust() == Some(true) && !draft.read_only;
+        let editable = self.watcher_folder_trusted() && !draft.read_only;
         div()
             .id(("watcher-rule", row))
             .debug_selector(move || format!("watcher-rule-{row}"))

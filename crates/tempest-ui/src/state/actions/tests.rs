@@ -252,6 +252,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         ConvertToFunctionComponent,
         ConvertToClassComponent,
         WebLanguageServerMenu,
+        FileWatchersStatusMenu,
     ]
     .into_iter()
     .collect();
@@ -1442,6 +1443,7 @@ fn enabled_rule_table() {
             RestartWebLanguageServers,
             StylelintFixAll,
             ExpandEmmetAbbreviation,
+            FileWatchersStatusMenu,
         ]))
         .copied()
         .collect()
@@ -1836,6 +1838,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ExpandEmmetAbbreviation,
         FrameworksSettings,
         FileWatchersSettings,
+        FileWatchersStatusMenu,
     ]
     .into_iter()
     .collect();
@@ -2449,4 +2452,16 @@ fn file_watchers_settings_is_an_unbound_palette_action() {
     let spec = ActionId::FileWatchersSettings.spec();
     assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
     assert!(spec.enabled(&ActionContext::default(), true));
+}
+
+#[test]
+fn file_watchers_status_requires_an_issue_and_stays_out_of_the_palette() {
+    let spec = ActionId::FileWatchersStatusMenu.spec();
+    let mut context = ActionContext::default();
+    assert!(spec.is_built() && !spec.palette_listable && spec.shortcut.is_none());
+    assert!(!spec.enabled(&context, true));
+    context.file_watchers_status = true;
+    assert!(spec.enabled(&context, true));
+    context.dialog_open = true;
+    assert!(!spec.enabled(&context, true));
 }

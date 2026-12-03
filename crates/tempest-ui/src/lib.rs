@@ -598,3 +598,7 @@ mod vue_bridge;
 mod settings_watchers;
 #[cfg(test)]
 mod settings_watchers_tests;
+
+mod file_watchers_status;
+#[cfg(test)]
+mod file_watchers_status_tests;
