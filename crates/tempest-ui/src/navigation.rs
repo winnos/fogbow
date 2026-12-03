@@ -333,8 +333,9 @@ impl Foundation {
                                 targets,
                                 request,
                                 &this.documents,
-                                this.project_root
+                                this.canonical_file_operation_root
                                     .as_deref()
+                                    .or(this.project_root.as_deref())
                                     .unwrap_or(std::path::Path::new("")),
                             );
                             let owner = cx.entity().downgrade();

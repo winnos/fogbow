@@ -5,9 +5,39 @@ use std::{
 };
 use tempest_text::Buffer;
 
-pub(super) fn eligible(node: &SymbolNode) -> bool {
+fn eligible(node: &SymbolNode, member_parent: bool) -> bool {
     // The TypeScript bridge also reports top-level type aliases as Variable (13).
-    matches!(node.kind, 5..=12) || (matches!(node.kind, 13 | 14) && node.depth == 0)
+    match node.kind {
+        7 | 8 => member_parent,
+        5..=12 => true,
+        13 | 14 => node.depth == 0,
+        _ => false,
+    }
+}
+
+fn member_parent(outline: &Outline, buffer: &Buffer, parent: &SymbolNode) -> bool {
+    match parent.kind {
+        5 | 10 | 11 | 23 => true,
+        13 => {
+            // The bridge maps type aliases and ordinary variables to the same kind.
+            // A type alias includes its keyword before the selected name.
+            static TYPE_PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(
+                || {
+                    regex::Regex::new(
+                        r"(?s)\A(?:\s+|//[^\r\n]*|/\*.*?\*/|(?:export|declare)\b)*type\b(?:\s+|//[^\r\n]*|/\*.*?\*/)*\z",
+                    )
+                    .unwrap()
+                },
+            );
+            let prefix =
+                outline.live_byte(parent.range.start)..outline.live_byte(parent.selection.start);
+            !prefix.is_empty()
+                && buffer
+                    .slice(prefix)
+                    .is_ok_and(|prefix| TYPE_PREFIX.is_match(&prefix.to_string()))
+        }
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -29,7 +59,11 @@ pub(crate) fn declarations(
     let mut occurrences = HashMap::new();
     let mut lines = BTreeMap::<_, Vec<_>>::new();
     for (index, node) in outline.data.nodes.iter().enumerate() {
-        if !eligible(node) {
+        let typed_member = matches!(node.kind, 7 | 8)
+            && outline.data.parent[index].is_some_and(|parent| {
+                member_parent(outline, buffer, &outline.data.nodes[parent as usize])
+            });
+        if !eligible(node, typed_member) {
             continue;
         }
         let mut path = Vec::new();
@@ -95,7 +129,7 @@ impl Declaration {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Stamp {
     pub(crate) version: u64,
     pub(crate) generation: u64,
@@ -171,19 +205,27 @@ impl Cache {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Queue {
-    pending: VecDeque<Job>,
+pub(crate) struct Queue<T> {
+    pending: VecDeque<T>,
     in_flight: usize,
 }
 
-impl Queue {
-    pub(crate) fn replace(&mut self, jobs: impl IntoIterator<Item = Job>) {
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self {
+            pending: VecDeque::new(),
+            in_flight: 0,
+        }
+    }
+}
+
+impl<T> Queue<T> {
+    pub(crate) fn replace(&mut self, jobs: impl IntoIterator<Item = T>) {
         self.pending = jobs.into_iter().collect();
         self.in_flight = 0;
     }
 
-    pub(crate) fn take(&mut self) -> Option<Job> {
+    pub(crate) fn take(&mut self) -> Option<T> {
         if self.in_flight >= 2 {
             return None;
         }
@@ -243,12 +285,12 @@ mod tests {
     fn code_vision_eligibility_by_kind_and_depth() {
         for kind in 1..=26 {
             assert_eq!(
-                eligible(&symbol("a", kind, 0, 0)),
-                (5..=14).contains(&kind),
+                eligible(&symbol("a", kind, 0, 0), false),
+                matches!(kind, 5 | 6 | 9..=14),
                 "kind {kind}"
             );
             assert_eq!(
-                eligible(&symbol("a", kind, 1, 0)),
+                eligible(&symbol("a", kind, 1, 0), true),
                 (5..=12).contains(&kind),
                 "kind {kind}"
             );
@@ -265,6 +307,46 @@ mod tests {
                 (4, QueryKind::Usages),
             ]
         );
+    }
+
+    #[test]
+    fn code_vision_lenses_for_properties_and_fields_require_a_type_parent() {
+        let mut nodes = Vec::new();
+        for (index, kind) in [13, 5, 11, 10, 23, 12].into_iter().enumerate() {
+            let byte = index * 6;
+            nodes.extend([
+                symbol("parent", kind, 0, byte),
+                symbol("property", 7, 1, byte + 2),
+                symbol("field", 8, 1, byte + 4),
+            ]);
+        }
+        let mut text = "x\ny\nz\n".repeat(6);
+        let start = text.len();
+        let prefix = "export /* docs */ type ";
+        text.push_str(prefix);
+        text.push_str("Alias = {\ny: string;\nz: string;\n};\n");
+        let mut alias = symbol("Alias", 13, 0, start);
+        alias.range = start..text.len();
+        alias.selection = start + prefix.len()..start + prefix.len() + alias.name.len();
+        nodes.extend([
+            alias,
+            symbol("property", 7, 1, start + prefix.len() + "Alias = {\n".len()),
+            symbol(
+                "field",
+                8,
+                1,
+                start + prefix.len() + "Alias = {\ny: string;\n".len(),
+            ),
+        ]);
+        let outline = Outline {
+            version: 1,
+            generation: 1,
+            data: Arc::new(OutlineData::new(nodes, false)),
+            shifts: Vec::new(),
+        };
+        let lines = declarations(&outline, &Buffer::new(&text));
+        let members: Vec<_> = lines.keys().copied().filter(|line| line % 3 != 0).collect();
+        assert_eq!(members, [4, 5, 7, 8, 10, 11, 13, 14, 19, 20]);
     }
 
     #[test]

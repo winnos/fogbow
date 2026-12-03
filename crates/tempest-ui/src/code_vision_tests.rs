@@ -44,6 +44,10 @@ struct Harness {
 
 impl Harness {
     fn new(cx: &mut TestAppContext, enabled: bool) -> Self {
+        Self::with_project(cx, enabled, false, false)
+    }
+
+    fn with_project(cx: &mut TestAppContext, enabled: bool, symlink: bool, sticky: bool) -> Self {
         cx.executor().allow_parking();
         let fixture = Fixture::new(false);
         let script = fs::read_to_string(&fixture.server).unwrap()
@@ -55,7 +59,15 @@ impl Harness {
             return dict(line=row+shift, character=column)
         def symbol(name, kind, row, column):
             return dict(name=name, kind=kind, range=dict(start=position(row,0), end=position(row,19)), selectionRange=dict(start=position(row,column), end=position(row,column+1)))
-        send(dict(id=message['id'], result=[symbol('I',11,0,10),symbol('near',12,1,9),symbol('middle',12,100,9),symbol('late',12,200,9)]))
+        symbols = [symbol('I',11,0,10),symbol('near',12,1,9),symbol('middle',12,100,9),symbol('late',12,200,9)]
+        if os.path.exists(log + '.split'):
+            symbols[-1]['kind'] = 11
+        if os.path.exists(log + '.visibility'):
+            symbols.insert(3, symbol('below',12,103,9))
+        send(dict(id=message['id'], result=symbols))
+    if method == 'textDocument/didChange' and message['params']['textDocument']['uri'].endswith('/other.ts'):
+        with open(log + '.refs', 'w') as f:
+            f.write('2')
     if method in ('textDocument/references', 'textDocument/implementation'):
         params = message['params']
         uri = params['textDocument']['uri']
@@ -68,6 +80,10 @@ impl Harness {
             result = [location(params['position']), location(dict(line=0,character=0),uri.replace('a.ts','other.ts'))]
             if os.path.exists(log + '.multiple'):
                 result.append(location(dict(line=1,character=0),uri.replace('a.ts','other.ts')))
+            if os.path.exists(log + '.duplicate'):
+                duplicate = location(dict(line=0,character=0),uri.replace('a.ts','other.ts'))
+                duplicate['range']['end']['character'] += 1
+                result.append(duplicate)
         response = dict(id=message['id'], result=result)
         if os.path.exists(log + '.hold'):
             held.append(response)
@@ -79,12 +95,31 @@ impl Harness {
         held.clear()
     if method == 'unused-save':"#);
         fs::write(&fixture.server, script).unwrap();
-        let path = fixture.root.join("a.ts");
+        let root = if symlink {
+            let alias = fixture.temp.path().join("project-link");
+            std::os::unix::fs::symlink(&fixture.root, &alias).unwrap();
+            alias
+        } else {
+            fixture.root.clone()
+        };
+        let files = if symlink {
+            let src = root.join("src");
+            fs::create_dir(&src).unwrap();
+            src
+        } else {
+            root.clone()
+        };
+        let path = files.join("a.ts");
         let text = (0..=220)
             .map(|row| match row {
                 0 => "interface I {}",
                 1 => "function near() {}",
+                2 if sticky => "class Container {",
+                MIDDLE if sticky => "  middle() {}",
                 MIDDLE => "function middle() {}",
+                103 if sticky => "  below() {}",
+                103 => "function below() {}",
+                150 if sticky => "}",
                 LATE => "function late() {}",
                 10 => "I;",
                 11 => "I;",
@@ -94,7 +129,7 @@ impl Harness {
             .join("\n");
         fs::write(&path, text).unwrap();
         fs::write(
-            fixture.root.join("other.ts"),
+            files.join("other.ts"),
             "export class Other {}\nexport class Another {}\n",
         )
         .unwrap();
@@ -109,7 +144,7 @@ impl Harness {
             view.config_directory = Some(fixture.temp.path().to_path_buf());
             view.settings.breadcrumbs_enabled = false;
             view.lsp_environment = fixture.environment.clone();
-            view.open_project(fixture.root.clone(), cx);
+            view.open_project(root, cx);
             view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
             view.open_document(path, cx);
             view.focus_editor(window, cx);
@@ -203,7 +238,10 @@ impl Harness {
             self.owner.update(app, |view, cx| {
                 let doc = view.documents.active().unwrap();
                 let pane = pane.unwrap_or(doc.views.live);
-                let display = doc.view_of(pane).folds.map().to_display(line);
+                let map = doc.view_of(pane).folds.map();
+                let display = map.to_display(line);
+                let display =
+                    display - usize::from(display > 0 && map.text_line(display - 1).is_none());
                 doc.view_of(pane)
                     .viewport
                     .borrow_mut()
@@ -337,8 +375,9 @@ fn code_vision_edit_cancels_stale_replies_and_waits_for_debounce(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn code_vision_split_shares_rows_but_queries_only_the_focused_view(cx: &mut TestAppContext) {
+fn code_vision_split_counts_unfocused_rows_with_a_shared_request_limit(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, false);
+    fs::write(h.marker("split"), "").unwrap();
     let parked = h.read(|view| view.documents.groups.focused());
     h.visual.update(|window, app| {
         h.owner.update(app, |view, cx| {
@@ -353,10 +392,35 @@ fn code_vision_split_shares_rows_but_queries_only_the_focused_view(cx: &mut Test
         [vec![0, 1, MIDDLE, LATE], vec![0, 1, MIDDLE, LATE]]
     );
     let baseline = h.requests().len();
+    fs::write(h.marker("hold"), "").unwrap();
     h.scroll(Some(parked), MIDDLE);
+    h.scroll(None, LATE);
     h.advance(400);
-    assert_eq!(h.requests().len(), baseline);
-    assert!(h.count(MIDDLE).is_none());
+    h.until(|h| h.requests().len() >= baseline + 2);
+    let mut added = h.requests()[baseline..].to_vec();
+    added.sort();
+    assert_eq!(
+        added,
+        [
+            (REFERENCES.into(), MIDDLE as u64),
+            (REFERENCES.into(), LATE as u64)
+        ]
+    );
+    h.release();
+    h.until(|h| h.count(MIDDLE).is_some() && h.read(Foundation::code_vision_settled));
+    assert_eq!(h.requests().len(), baseline + 3);
+    let messages = h.fixture.messages();
+    let requests_before_release = messages
+        .iter()
+        .take_while(|message| message["method"] != "textDocument/didSave")
+        .filter(|message| {
+            matches!(
+                message["method"].as_str(),
+                Some(REFERENCES | IMPLEMENTATION)
+            )
+        })
+        .count();
+    assert_eq!(requests_before_release, baseline + 2);
 
     fs::write(h.marker("shift"), "").unwrap();
     h.owner.update(&mut h.visual, |view, cx| {
@@ -659,5 +723,199 @@ fn code_vision_power_save_removes_click_targets(cx: &mut TestAppContext) {
         .update(&mut h.visual, |view, cx| view.set_power_save(true, cx));
     h.draw();
     assert!(HITS.with_borrow(Vec::is_empty));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_split_requests_outlines_for_both_visible_documents(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, false);
+    let first = h.read(|view| view.documents.active.unwrap());
+    let other = h.fixture.root.join("other.ts");
+    h.visual.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.split_editor_group(Axis::Horizontal, window, cx);
+            view.open_document(other, cx);
+        });
+    });
+    h.until(|h| {
+        h.read(|view| {
+            view.documents.active != Some(first)
+                && view
+                    .documents
+                    .active()
+                    .is_some_and(|doc| doc.buffer.is_some())
+        })
+    });
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.settings.code_vision_enabled = true;
+        cx.notify();
+    });
+    h.until(|h| h.read(|view| view.code_vision_label(first, 0).is_some()) && h.count(0).is_some());
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_refreshes_after_an_unsaved_cross_file_edit(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true);
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    let a = h.fixture.root.join("a.ts");
+    let other = h.fixture.root.join("other.ts");
+    h.owner
+        .update(&mut h.visual, |view, cx| view.open_document(other, cx));
+    h.until(|h| {
+        h.read(|view| {
+            view.documents.active().is_some_and(|doc| {
+                doc.path.ends_with("other.ts") && view.lsp_attached.contains_key(&doc.id)
+            })
+        })
+    });
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.edit(
+            EditCommand::Insert(
+                "I;
+",
+            ),
+            EditKind::Isolated,
+            cx,
+        );
+        view.open_document(a, cx);
+    });
+    h.until(|h| h.marker("refs").exists());
+    h.until(|h| h.count(1).as_deref() == Some("2 usages"));
+    assert!(h.read(|view| {
+        view.documents
+            .tabs
+            .iter()
+            .any(|doc| doc.path.ends_with("other.ts") && doc.dirty)
+    }));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_refreshes_after_a_rescan_without_changed_paths(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, true);
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    fs::write(h.marker("refs"), "2").unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(Ok(tempest_project::ProjectEvent::Rescan), cx);
+        });
+    });
+    h.until(|h| h.count(1).as_deref() == Some("2 usages"));
+    h.shutdown();
+}
+
+impl Harness {
+    fn check_hidden_lens(&mut self, sticky: bool) {
+        fs::write(self.marker("visibility"), "").unwrap();
+        self.owner.update(&mut self.visual, |view, cx| {
+            view.settings.sticky_lines = sticky;
+            view.settings.code_vision_enabled = true;
+            cx.notify();
+        });
+        self.until(|h| h.read(Foundation::code_vision_settled));
+        if sticky {
+            self.until(|h| {
+                h.read(|view| {
+                    let doc = view.documents.active().unwrap();
+                    doc.syntax.tree(doc.version).is_some()
+                })
+            });
+        }
+        // With sticky lines the lens is the first viewport row, directly under
+        // the pinned class header. Otherwise it is just above the viewport.
+        self.visual.update(|_, app| {
+            let height = app.global::<ThemeAdapter>().scales.typography.code_md.line;
+            self.owner.update(app, |view, cx| {
+                let doc = view.documents.active().unwrap();
+                let text_row = doc.folds.map().to_display(MIDDLE);
+                let row = text_row - usize::from(sticky);
+                doc.viewport.borrow_mut().scroll_to(0., row as f32 * height);
+                cx.notify();
+            });
+        });
+        self.draw();
+        assert_eq!(
+            self.read(|view| view.documents.active().unwrap().viewport.borrow().top_inset > 0.),
+            sticky
+        );
+        self.advance(400);
+        self.until(|h| h.count(103).is_some());
+        assert!(
+            !self
+                .requests()
+                .contains(&(REFERENCES.into(), MIDDLE as u64))
+        );
+        self.scroll(None, MIDDLE - 4);
+        self.advance(400);
+        self.until(|h| h.count(MIDDLE).is_some());
+    }
+}
+
+#[gpui::test]
+fn code_vision_skips_lenses_in_overscan(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, false);
+    h.check_hidden_lens(false);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_skips_lenses_behind_sticky_headers(cx: &mut TestAppContext) {
+    let mut h = Harness::with_project(cx, false, false, true);
+    h.check_hidden_lens(true);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_counts_the_same_unique_destinations_as_the_implementation_list(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, false);
+    fs::write(h.marker("multiple"), "").unwrap();
+    fs::write(h.marker("duplicate"), "").unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.settings.code_vision_enabled = true;
+        cx.notify();
+    });
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    let count = h.count(0);
+    h.click(target(QueryKind::Implementations).center());
+    h.until(|h| {
+        h.read(|view| {
+            view.popup
+                .as_ref()
+                .is_some_and(|popup| popup.symbols.is_some())
+        })
+    });
+    h.read(|view| {
+        let targets = view.popup.as_ref().unwrap().symbols.as_ref().unwrap();
+        assert_eq!(targets.rows.len(), 2);
+    });
+    assert_eq!(count.as_deref(), Some("1 usage    2 implementations"));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn code_vision_implementation_paths_are_relative_through_a_symlink(cx: &mut TestAppContext) {
+    let mut h = Harness::with_project(cx, false, true, false);
+    fs::write(h.marker("multiple"), "").unwrap();
+    h.owner.update(&mut h.visual, |view, cx| {
+        view.settings.code_vision_enabled = true;
+        cx.notify();
+    });
+    h.until(|h| h.read(Foundation::code_vision_settled));
+    h.click(target(QueryKind::Implementations).center());
+    h.until(|h| {
+        h.read(|view| {
+            view.popup
+                .as_ref()
+                .is_some_and(|popup| popup.symbols.is_some())
+        })
+    });
+    h.read(|view| {
+        let targets = view.popup.as_ref().unwrap().symbols.as_ref().unwrap();
+        let names: Vec<_> = targets.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["src/other.ts:1", "src/other.ts:2"]);
+    });
     h.shutdown();
 }

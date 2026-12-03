@@ -1005,15 +1005,7 @@ impl Foundation {
         self.project = Some(project);
         self.refresh_project_scratches(cx);
         self.reset_code_vision();
-        cx.subscribe(
-            self.project.as_ref().unwrap(),
-            |this, project, _: &crate::tree::ProjectFilesChanged, cx| {
-                if this.project.as_ref() == Some(&project) {
-                    this.invalidate_code_vision(cx);
-                }
-            },
-        )
-        .detach();
+        self.watch_code_vision(cx);
         cx.notify();
     }
 
@@ -2168,7 +2160,7 @@ impl Render for Foundation {
         self.sync_bookmarks_window(cx);
         self.sync_todo_window(cx);
         self.sync_navigation_bar(window, cx);
-        self.sync_code_vision();
+        self.sync_code_vision(cx);
         self.sync_type_info(cx);
         self.sync_quick_definition(cx);
         self.sync_code_style(cx);

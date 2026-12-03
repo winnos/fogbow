@@ -17,7 +17,7 @@ use gpui::{
     ShapedLine, Task, TextAlign, TextRun, Window, point, size,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     time::Duration,
 };
@@ -30,10 +30,13 @@ pub(crate) struct Host {
     connection: Option<(u64, u64)>,
     generation: u64,
     documents: HashMap<DocumentId, Lenses>,
-    viewport: Option<Viewport>,
+    versions: HashMap<DocumentId, u64>,
+    viewports: BTreeMap<GroupId, Viewport>,
+    next_viewports: BTreeMap<GroupId, Viewport>,
+    flush_queued: bool,
     timer: Option<(Delay, Task<()>)>,
-    queue: Queue,
-    requests: HashMap<Job, Task<()>>,
+    queue: Queue<Request>,
+    requests: HashMap<Request, Task<()>>,
     pub(crate) scene_hit: Option<Hit>,
     pub(crate) scene_query: Option<QueryKind>,
     pub(crate) perf_document: Option<DocumentId>,
@@ -68,11 +71,17 @@ impl Lenses {
 #[derive(PartialEq, Eq)]
 struct Viewport {
     document: DocumentId,
-    group: GroupId,
     stamp: Stamp,
     ready: bool,
     rows: Range<usize>,
     lines: Vec<usize>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Request {
+    document: DocumentId,
+    stamp: Stamp,
+    job: Job,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,6 +101,15 @@ impl Host {
         self.timer.is_some() || !self.requests.is_empty() || !self.queue.is_idle()
     }
 
+    pub(crate) fn tracks(&self, document: DocumentId) -> bool {
+        self.documents.contains_key(&document)
+    }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.cancel_requests();
+    }
+
     fn cancel_requests(&mut self) {
         self.requests.clear();
         self.queue.replace([]);
@@ -99,7 +117,8 @@ impl Host {
 
     fn clear_viewport(&mut self) {
         self.timer = None;
-        self.viewport = None;
+        self.viewports.clear();
+        self.next_viewports.clear();
         self.cancel_requests();
     }
 
@@ -114,9 +133,44 @@ impl Host {
 }
 
 impl Foundation {
-    pub(crate) fn code_vision_needs_outline(&self) -> bool {
-        self.code_vision_connection().is_some()
-            && self.documents.active().is_some_and(Host::eligible)
+    pub(crate) fn code_vision_needs_outline(&self, doc: &Document) -> bool {
+        self.code_vision_connection().is_some() && Host::eligible(doc)
+    }
+
+    pub(crate) fn code_vision_visible_documents(&self) -> Vec<DocumentId> {
+        if self.visible_dock_maximized() || self.code_vision_connection().is_none() {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        self.documents
+            .groups
+            .order()
+            .into_iter()
+            .filter_map(|group| self.documents.groups.group(group)?.active)
+            .filter(|document| seen.insert(*document))
+            .collect()
+    }
+
+    pub(crate) fn watch_code_vision(&self, cx: &mut Context<Self>) {
+        let project = self.project.as_ref().unwrap();
+        cx.subscribe(
+            project,
+            |this, project, _: &crate::tree::ProjectFilesChanged, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.invalidate_code_vision(cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            project,
+            |this, project, _: &crate::tree::ProjectRescan, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.invalidate_code_vision(cx);
+                }
+            },
+        )
+        .detach();
     }
 
     pub fn disable_code_vision_for_driver(&mut self) {
@@ -124,8 +178,7 @@ impl Foundation {
     }
 
     pub(crate) fn invalidate_code_vision(&mut self, cx: &mut Context<Self>) {
-        self.code_vision.generation = self.code_vision.generation.wrapping_add(1);
-        self.code_vision.cancel_requests();
+        self.code_vision.invalidate();
         cx.notify();
     }
 
@@ -152,7 +205,7 @@ impl Foundation {
             .then_some((self.lsp_epoch, connection.generation))
     }
 
-    pub(crate) fn sync_code_vision(&mut self) {
+    pub(crate) fn sync_code_vision(&mut self, cx: &mut Context<Self>) {
         if self.code_vision.perf_document.is_some() {
             return;
         }
@@ -161,10 +214,22 @@ impl Foundation {
             self.reset_code_vision();
             self.code_vision.connection = connection;
         }
+        let versions = &mut self.code_vision.versions;
+        // References can change when any open buffer changes, even in a hidden tab.
+        let mut changed = false;
+        for doc in &self.documents.tabs {
+            changed |= versions.insert(doc.id, doc.version).unwrap_or_default() != doc.version;
+        }
+        if versions.len() != self.documents.tabs.len() {
+            versions.retain(|id, _| self.documents.get(*id).is_some());
+        }
+        if changed {
+            self.code_vision.invalidate();
+        }
         if connection.is_none() {
             return;
         }
-        let active = self.documents.active;
+        let visible = self.code_vision_visible_documents();
         let mut tracked = std::mem::take(&mut self.code_vision.documents);
         tracked.retain(|id, lenses| {
             let keep = self
@@ -176,13 +241,16 @@ impl Foundation {
             }
             keep
         });
-        let new_active = active.filter(|id| !tracked.contains_key(id));
+        let new_visible: Vec<_> = visible
+            .into_iter()
+            .filter(|id| !tracked.contains_key(id))
+            .collect();
         for id in tracked
             .keys()
             .copied()
             .collect::<Vec<_>>()
             .into_iter()
-            .chain(new_active)
+            .chain(new_visible)
         {
             let Some(doc) = self.documents.get(id).filter(|doc| Host::eligible(doc)) else {
                 continue;
@@ -215,12 +283,25 @@ impl Foundation {
             tracked.insert(id, lenses);
         }
         self.code_vision.documents = tracked;
-        if self.code_vision.viewport.as_ref().is_some_and(|viewport| {
-            Some(viewport.document) != active
-                || !self.code_vision.documents.contains_key(&viewport.document)
-        }) {
-            self.code_vision.clear_viewport();
+        if self
+            .code_vision
+            .viewports
+            .iter()
+            .any(|(&group, viewport)| !self.code_vision_shows(group, viewport.document))
+        {
+            self.flush_code_vision_on_defer(cx);
         }
+    }
+
+    fn code_vision_shows(&self, group: GroupId, document: DocumentId) -> bool {
+        !self.visible_dock_maximized()
+            && self
+                .documents
+                .groups
+                .group(group)
+                .and_then(|group| group.active)
+                == Some(document)
+            && self.code_vision.tracks(document)
     }
 
     pub(crate) fn code_vision_viewport(
@@ -228,52 +309,80 @@ impl Foundation {
         document: DocumentId,
         group: GroupId,
         rows: Range<usize>,
-        lens_rows: &[(usize, usize)],
+        lines: Vec<usize>,
         cx: &mut Context<Self>,
     ) {
-        if self.documents.groups.focused() != group || self.documents.active != Some(document) {
-            return;
-        }
         if self.code_vision.perf_document == Some(document) {
-            self.record_code_vision_scheduler(document, lens_rows);
-            return;
-        }
-        if self.composition().is_some() {
-            if let Some(viewport) = &mut self.code_vision.viewport {
-                viewport.ready = false;
+            if self.documents.groups.focused() == group {
+                self.record_code_vision_scheduler(document, &lines);
             }
-            self.code_vision.cancel_requests();
             return;
         }
         let Some(lenses) = self.code_vision.documents.get(&document) else {
-            self.code_vision.clear_viewport();
             return;
         };
         let viewport = Viewport {
             document,
-            group,
             stamp: Stamp {
                 version: lenses.version,
                 generation: self.code_vision.generation,
             },
             ready: lenses.version == lenses.outline_version
-                && self.lsp_attached.get(&document) == Some(&lenses.key),
+                && self.lsp_attached.get(&document) == Some(&lenses.key)
+                && self.composition().is_none(),
             rows,
-            lines: lens_rows.iter().map(|&(_, line)| line).collect(),
+            lines,
         };
-        let previous = self.code_vision.viewport.as_ref();
-        if previous == Some(&viewport) {
+        if self.code_vision.viewports.get(&group) != Some(&viewport) {
+            self.code_vision.next_viewports.insert(group, viewport);
+            self.flush_code_vision_on_defer(cx);
+        }
+    }
+
+    fn flush_code_vision_on_defer(&mut self, cx: &mut Context<Self>) {
+        if self.code_vision.flush_queued {
             return;
         }
-        let same_document = previous.is_some_and(|old| old.document == document);
-        let edited = previous
-            .is_some_and(|old| same_document && old.stamp.version != viewport.stamp.version);
-        let scrolled = previous
-            .is_some_and(|old| same_document && (old.group != group || old.rows != viewport.rows));
+        // Collect every pane's prepaint before changing the window-wide request queue.
+        self.code_vision.flush_queued = true;
+        let owner = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |view, cx| view.flush_code_vision_viewports(cx));
+        });
+    }
+
+    fn flush_code_vision_viewports(&mut self, cx: &mut Context<Self>) {
+        self.code_vision.flush_queued = false;
+        let next = std::mem::take(&mut self.code_vision.next_viewports);
+        let mut current = std::mem::take(&mut self.code_vision.viewports);
+        let before = current.len();
+        current.retain(|&group, viewport| self.code_vision_shows(group, viewport.document));
+        let mut changed = before != current.len();
+        let (mut edited, mut scrolled) = (false, false);
+        for (group, viewport) in next {
+            if !self.code_vision_shows(group, viewport.document) {
+                continue;
+            }
+            if let Some(old) = current.insert(group, viewport) {
+                let new = &current[&group];
+                if old == *new {
+                    continue;
+                }
+                if old.document == new.document {
+                    edited |= old.stamp.version != new.stamp.version;
+                    scrolled |= old.rows != new.rows;
+                }
+            }
+            changed = true;
+        }
+        self.code_vision.viewports = current;
+        if !changed {
+            return;
+        }
         self.code_vision.cancel_requests();
-        self.code_vision.viewport = Some(viewport);
-        if !same_document {
+        if self.code_vision.viewports.is_empty() {
             self.code_vision.timer = None;
+            return;
         }
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         let delay = if edited {
@@ -302,51 +411,74 @@ impl Foundation {
         }
     }
 
-    fn code_vision_target(&self) -> Option<(&Viewport, &Document)> {
-        let viewport = self.code_vision.viewport.as_ref()?;
-        let doc = self
-            .documents
-            .active()
-            .filter(|doc| doc.id == viewport.document)?;
-        let lenses = self.code_vision.documents.get(&doc.id)?;
-        if !viewport.ready
-            || viewport.group != self.documents.groups.focused()
-            || viewport.stamp.version != doc.version
-            || viewport.stamp.generation != self.code_vision.generation
+    fn code_vision_target(&self, document: DocumentId, stamp: Stamp) -> Option<&Document> {
+        let doc = self.documents.get(document)?;
+        let lenses = self.code_vision.documents.get(&document)?;
+        if stamp.version != doc.version
+            || stamp.generation != self.code_vision.generation
             || self.code_vision_connection()? != self.code_vision.connection?
             || !Host::eligible(doc)
             || self.composition().is_some()
-            || self.lsp_attached.get(&doc.id) != Some(&lenses.key)
+            || self.lsp_attached.get(&document) != Some(&lenses.key)
             || doc.key() != Some(&lenses.key)
+            || !self.code_vision.viewports.iter().any(|(&group, viewport)| {
+                viewport.ready
+                    && viewport.document == document
+                    && viewport.stamp == stamp
+                    && self.code_vision_shows(group, document)
+            })
         {
             return None;
         }
-        Some((viewport, doc))
+        Some(doc)
     }
 
     fn queue_code_vision(&mut self, cx: &mut Context<Self>) {
-        let Some((viewport, doc)) = self.code_vision_target() else {
-            return;
-        };
-        let lenses = &self.code_vision.documents[&doc.id];
-        let jobs = lenses.pending_jobs(
-            viewport.lines.iter().copied(),
-            viewport.stamp,
-            self.code_vision_implementations(),
-        );
+        let mut seen = HashSet::new();
+        let mut jobs = Vec::new();
+        for viewport in self
+            .code_vision
+            .viewports
+            .values()
+            .filter(|viewport| viewport.ready)
+        {
+            let document = viewport.document;
+            let stamp = viewport.stamp;
+            if self.code_vision_target(document, stamp).is_none() {
+                continue;
+            }
+            let lenses = &self.code_vision.documents[&document];
+            let lines = viewport
+                .lines
+                .iter()
+                .copied()
+                .filter(|line| seen.insert((document, *line)));
+            jobs.extend(
+                lenses
+                    .pending_jobs(lines, stamp, self.code_vision_implementations())
+                    .into_iter()
+                    .map(|job| Request {
+                        document,
+                        stamp,
+                        job,
+                    }),
+            );
+        }
         self.code_vision.queue.replace(jobs);
         self.dispatch_code_vision(cx);
     }
 
     fn dispatch_code_vision(&mut self, cx: &mut Context<Self>) {
-        let Some((viewport, doc)) = self.code_vision_target() else {
-            return;
-        };
-        let (document, stamp) = (doc.id, viewport.stamp);
-        let key = doc.key().unwrap().clone();
-        let generation = self.code_vision.connection.unwrap().1;
-        let session = self.lsp_session.as_ref().unwrap();
-        while let Some(job) = self.code_vision.queue.take() {
+        while let Some(request) = self.code_vision.queue.take() {
+            let Request {
+                document,
+                stamp,
+                job,
+            } = &request;
+            let Some(doc) = self.code_vision_target(*document, *stamp) else {
+                self.code_vision.queue.finish();
+                continue;
+            };
             let query = match job.kind {
                 QueryKind::Usages => Query::References { byte: job.byte },
                 QueryKind::Implementations => Query::Locations {
@@ -355,66 +487,66 @@ impl Foundation {
                 },
             };
             let (reply, incoming) = tokio::sync::oneshot::channel();
-            session.send(Command::Request {
-                key: Some(key.clone()),
+            self.lsp_session.as_ref().unwrap().send(Command::Request {
+                key: doc.key().cloned(),
                 version: stamp.version,
-                generation,
+                generation: self.code_vision.connection.unwrap().1,
                 query,
                 reply,
             });
-            let request = job.clone();
+            let pending = request.clone();
             let task = cx.spawn(async move |this, cx| {
                 let answer = incoming.await.ok().and_then(Result::ok);
                 let _ = this.update(cx, |view, cx| {
-                    if view.code_vision.requests.remove(&request).is_none() {
+                    if view.code_vision.requests.remove(&pending).is_none() {
                         return;
                     }
                     view.code_vision.queue.finish();
-                    let Some((viewport, doc)) = view
-                        .code_vision_target()
-                        .filter(|(viewport, doc)| viewport.stamp == stamp && doc.id == document)
-                    else {
-                        return;
-                    };
-                    let count = match answer {
-                        Some(Answer::References {
-                            targets, capped, ..
-                        }) => Some(Count {
-                            total: targets.len(),
-                            capped,
-                        }),
-                        Some(Answer::Locations(targets)) => {
-                            let key = doc.key().unwrap();
-                            let buffer = doc.buffer.as_ref().unwrap();
-                            let total = targets
-                                .into_iter()
-                                .filter(|target| {
-                                    if &target.key != key {
-                                        return true;
-                                    }
-                                    let byte = target.encoding.byte(buffer, target.position);
-                                    byte != request.byte && byte != request.start
+                    let Request {
+                        document,
+                        stamp,
+                        job,
+                    } = pending;
+                    if let Some(doc) = view.code_vision_target(document, stamp) {
+                        let count = match answer {
+                            Some(Answer::References {
+                                targets, capped, ..
+                            }) => Some(Count {
+                                total: targets.len(),
+                                capped,
+                            }),
+                            Some(Answer::Locations(targets)) => {
+                                let key = doc.key().unwrap();
+                                let buffer = doc.buffer.as_ref().unwrap();
+                                let total = crate::state::symbols::distinct_targets(targets)
+                                    .into_iter()
+                                    .filter(|target| {
+                                        if &target.key != key {
+                                            return true;
+                                        }
+                                        let byte = target.encoding.byte(buffer, target.position);
+                                        byte != job.byte && byte != job.start
+                                    })
+                                    .count();
+                                Some(Count {
+                                    total,
+                                    capped: false,
                                 })
-                                .count();
-                            Some(Count {
-                                total,
-                                capped: false,
-                            })
-                        }
-                        _ => None,
-                    };
-                    let document = viewport.document;
-                    view.code_vision
-                        .documents
-                        .get_mut(&document)
-                        .unwrap()
-                        .cache
-                        .record(&request, stamp, count);
+                            }
+                            _ => None,
+                        };
+                        view.code_vision
+                            .documents
+                            .get_mut(&document)
+                            .unwrap()
+                            .cache
+                            .record(&job, stamp, count);
+                        cx.notify();
+                    }
                     view.dispatch_code_vision(cx);
-                    cx.notify();
                 });
             });
-            self.code_vision.requests.insert(job, task);
+            self.code_vision.requests.insert(request, task);
         }
     }
 
@@ -426,7 +558,14 @@ impl Foundation {
     }
 
     pub(crate) fn code_vision_settled(&self) -> bool {
-        let Some((viewport, doc)) = self.code_vision_target() else {
+        let Some(viewport) = self
+            .code_vision
+            .viewports
+            .get(&self.documents.groups.focused())
+        else {
+            return false;
+        };
+        let Some(doc) = self.code_vision_target(viewport.document, viewport.stamp) else {
             return false;
         };
         let lenses = &self.code_vision.documents[&doc.id];
@@ -574,6 +713,21 @@ pub(crate) struct Frame {
 }
 
 impl Paint<'_> {
+    pub(crate) fn visible_lines(&self) -> Vec<usize> {
+        if self.preview.is_some() || self.content.size.height <= self.sticky_height {
+            return Vec::new();
+        }
+        self.rows
+            .iter()
+            .filter_map(|&(display, line)| {
+                let top = length(display as f32 * self.line_height) - length(self.scroll_y);
+                (top < self.content.size.height
+                    && top + length(self.line_height) > self.sticky_height)
+                    .then_some(line)
+            })
+            .collect()
+    }
+
     pub(crate) fn layout(
         &self,
         view: &Entity<Foundation>,
@@ -837,7 +991,7 @@ impl Foundation {
             .ok_or("measurement disabled")?
     }
 
-    fn record_code_vision_scheduler(&mut self, document: DocumentId, rows: &[(usize, usize)]) {
+    fn record_code_vision_scheduler(&mut self, document: DocumentId, rows: &[usize]) {
         if self.code_vision.perf_recorded || rows.is_empty() {
             return;
         }
@@ -848,7 +1002,7 @@ impl Foundation {
             generation: 1,
         };
         let mut queue = Queue::default();
-        queue.replace(lenses.pending_jobs(rows.iter().map(|&(_, line)| line), cold, false));
+        queue.replace(lenses.pending_jobs(rows.iter().copied(), cold, false));
         let mut requests = 0;
         while queue.take().is_some() {
             requests += 1;

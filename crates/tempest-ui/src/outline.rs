@@ -93,7 +93,10 @@ impl Foundation {
         self.dock.showing(ToolWindowId::Structure)
             || self.breadcrumbs_visible()
             || self.navigation_bar_needs_outline()
-            || self.code_vision_needs_outline()
+            || self
+                .documents
+                .active()
+                .is_some_and(|doc| self.code_vision_needs_outline(doc))
     }
 
     fn outline_generation(&self) -> Option<Generation> {
@@ -124,19 +127,44 @@ impl Foundation {
         let active = self.documents.active;
         let (previous_document, was_wanted) =
             std::mem::replace(&mut self.outline.last_sync, (active, wanted));
-        if !wanted {
-            return;
-        }
-        if self.sync_web_outline(cx) {
-            return;
-        }
+        let web = wanted && self.sync_web_outline(cx);
         let Some(generation) = generation else {
             return;
         };
+        if wanted
+            && !web
+            && let Some(document) = active
+        {
+            self.sync_document_outline(
+                document,
+                generation,
+                active != previous_document || !was_wanted,
+                cx,
+            );
+        }
+        for document in self.code_vision_visible_documents() {
+            if Some(document) != active
+                && self
+                    .documents
+                    .get(document)
+                    .is_some_and(|doc| self.code_vision_needs_outline(doc))
+            {
+                self.sync_document_outline(document, generation, false, cx);
+            }
+        }
+    }
+
+    fn sync_document_outline(
+        &mut self,
+        document: DocumentId,
+        generation: Generation,
+        retry: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.lsp_session.as_ref() else {
             return;
         };
-        let Some(doc) = self.documents.active() else {
+        let Some(doc) = self.documents.get(document) else {
             return;
         };
         if self.outline.measurement_owns(doc.id) {
@@ -144,7 +172,7 @@ impl Foundation {
         }
         let document = doc.id;
         let version = doc.version;
-        if (active != previous_document || !was_wanted)
+        if retry
             && let Some(entry) = doc.key().and_then(|key| self.outline.entries.get_mut(key))
             && entry.request.is_none()
             && entry.attempted == Some(version)

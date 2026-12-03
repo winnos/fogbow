@@ -2203,15 +2203,6 @@ impl Element for EditorElement {
                         .zip(rows.last().map(|row| row.index)),
                     cx,
                 );
-                if self.primary {
-                    this.code_vision_viewport(
-                        self.document,
-                        self.pane,
-                        self.viewport.borrow().visible.clone(),
-                        &lens_rows,
-                        cx,
-                    );
-                }
             });
         }
         #[cfg(test)]
@@ -5263,13 +5254,14 @@ impl EditorElement {
         sticky: usize,
         line_height: f32,
         window: &mut Window,
-        cx: &App,
+        cx: &mut App,
     ) -> crate::code_vision::Frame {
-        if rows.is_empty() {
+        if !self.owner.read(cx).code_vision.tracks(self.document) {
             return crate::code_vision::Frame::default();
         }
         let v = self.viewport.borrow();
-        crate::code_vision::Paint {
+        let visible = v.visible.clone();
+        let paint = crate::code_vision::Paint {
             document: self.document,
             group: self.pane,
             version: self.version.0,
@@ -5285,8 +5277,16 @@ impl EditorElement {
             scroll_y: v.y,
             line_height,
             tab_width: self.tab_width,
+        };
+        drop(v);
+        let lines = paint.visible_lines();
+        self.owner.update(cx, |this, cx| {
+            this.code_vision_viewport(self.document, self.pane, visible, lines, cx);
+        });
+        if rows.is_empty() {
+            return crate::code_vision::Frame::default();
         }
-        .layout(&self.owner, cx.global::<ThemeAdapter>(), window, cx)
+        paint.layout(&self.owner, cx.global::<ThemeAdapter>(), window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
