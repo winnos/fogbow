@@ -555,6 +555,7 @@ expanded when recent projects are available.
 | `StylelintFixAll` | Fix All Stylelint Problems | Unbound | Built |
 | `ExpandEmmetAbbreviation` | Expand Emmet Abbreviation | Unbound | Built |
 | `DebugInBrowser` | Debug in Browser | Unbound | Built |
+| `RunTestsWithCoverage` | Run Tests with Coverage | Unbound | Built |
 
 <!-- /actions -->
 

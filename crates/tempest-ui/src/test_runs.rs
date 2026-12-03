@@ -27,6 +27,7 @@ use crate::{
     debug::Availability,
     foundation::Foundation,
     state::{
+        coverage::{CoverageResult, DocumentStamp, FileEntry},
         debug::{LaunchKind, LaunchRequest},
         dock::ToolWindowId,
         documents::{Document, DocumentId},
@@ -43,6 +44,7 @@ use crate::{
 pub(crate) const DISCOVERY_DEBOUNCE: Duration = Duration::from_millis(150);
 const TEST_DEBUG_RETRY: Duration = Duration::from_secs(1);
 const MAX_RUNNER_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
+const COVERAGE_RUNNERS: &str = "Coverage is available for Jest, Vitest and Mocha";
 type Exit = Shared<BoxFuture<'static, ()>>;
 
 #[derive(Default)]
@@ -127,6 +129,11 @@ enum Control {
     Cancelled,
 }
 
+enum RunUpdate {
+    Event(TestEvent),
+    Coverage(CoverageResult),
+}
+
 impl Worker {
     fn stop(self) -> Exit {
         let mut control = self.control.lock().unwrap();
@@ -145,6 +152,7 @@ impl Foundation {
     }
 
     pub(crate) fn sync_test_discovery(&mut self, cx: &mut Context<Self>) {
+        self.sync_coverage_documents(cx);
         let Some(root) = self
             .project_root
             .as_deref()
@@ -467,6 +475,15 @@ impl Foundation {
 
     /// Start a scope in the active test file's package.
     pub fn run_tests(&mut self, scope: Scope, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        self.run_tests_mode(scope, false, cx)
+    }
+
+    fn run_tests_mode(
+        &mut self,
+        scope: Scope,
+        coverage: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
         if self.server_trust() != Some(true) {
             return Err("Running tests requires a trusted folder");
         }
@@ -484,6 +501,7 @@ impl Foundation {
             } else {
                 RunnerOptions::default()
             },
+            coverage,
         };
         self.start_test_run(runner.kind, request, cx)
     }
@@ -563,7 +581,7 @@ impl Foundation {
                     package_dir: &request.package_dir,
                     runner: Some(kind),
                     scope: request.scope,
-                    coverage: false,
+                    coverage: request.coverage,
                     options: request.options,
                     invocation_events: kind == RunnerKind::Jest,
                     path_env: &resolution.path,
@@ -582,7 +600,13 @@ impl Foundation {
                             match run.events().recv() {
                                 Ok(event) => {
                                     let completed = matches!(event, TestEvent::Completed { .. });
-                                    if !forward(Ok(event)) || completed {
+                                    let update = match event {
+                                        TestEvent::Coverage(coverage) => RunUpdate::Coverage(
+                                            CoverageResult::collect(&root, coverage),
+                                        ),
+                                        event => RunUpdate::Event(event),
+                                    };
+                                    if !forward(Ok(update)) || completed {
                                         break;
                                     }
                                 }
@@ -607,7 +631,13 @@ impl Foundation {
         cx.spawn(async move |this, cx| {
             while let Some(event) = receiver.next().await {
                 if this
-                    .update(cx, |this, cx| this.update_test_run(epoch, event, cx))
+                    .update(cx, |this, cx| match event {
+                        Ok(RunUpdate::Coverage(result)) => {
+                            this.tests.state.receive_coverage(epoch, result)
+                        }
+                        Ok(RunUpdate::Event(event)) => this.update_test_run(epoch, Ok(event), cx),
+                        Err(error) => this.update_test_run(epoch, Err(error), cx),
+                    })
                     .is_err()
                 {
                     break;
@@ -656,7 +686,19 @@ impl Foundation {
         }
     }
 
+    fn test_result_runner(&self, file: &Path) -> Option<RunnerKind> {
+        let last = self.tests.state.last.as_ref()?;
+        self.listed_test_runner(file)
+            .filter(|runner| runner.package_dir == last.package_dir)
+            .map(|runner| runner.kind)
+            .or(self.tests.last_runner)
+    }
+
     pub(crate) fn run_test_result(&mut self, key: &Key, cx: &mut Context<Self>) {
+        self.run_test_result_mode(key, false, cx);
+    }
+
+    fn run_test_result_mode(&mut self, key: &Key, coverage: bool, cx: &mut Context<Self>) {
         let state = &self.tests.state;
         let Some(row) = state.visible_rows().get(key) else {
             return;
@@ -668,16 +710,15 @@ impl Foundation {
             return;
         }
         if let (Some(kind), Some(last), Some(scope)) = (
-            self.tests.last_runner,
+            state
+                .file_for(row)
+                .and_then(|file| self.test_result_runner(file)),
             &state.last,
             state.scope_for_result(row),
         ) {
-            // The selected file may use another runner in the same package.
-            let kind = state
-                .file_for(row)
-                .and_then(|file| self.listed_test_runner(file))
-                .filter(|runner| runner.package_dir == last.package_dir)
-                .map_or(kind, |runner| runner.kind);
+            if coverage && !supports_coverage(kind) {
+                return;
+            }
             let request = LastRun {
                 package_dir: last.package_dir.clone(),
                 scope,
@@ -686,12 +727,45 @@ impl Foundation {
                 } else {
                     RunnerOptions::default()
                 },
+                coverage,
             };
             let _ = self.start_test_run(kind, request, cx);
         }
     }
 
     pub(crate) fn rerun_tests(&mut self, failed: bool, cx: &mut Context<Self>) {
+        self.rerun_tests_mode(failed, false, cx);
+    }
+
+    pub(crate) fn coverage_rerun_disabled_reason(&self) -> Option<&'static str> {
+        if self
+            .tests
+            .last_runner
+            .is_some_and(|kind| !supports_coverage(kind))
+        {
+            Some(COVERAGE_RUNNERS)
+        } else if self.tests.state.running {
+            Some("A test run is already in progress")
+        } else if !self.tests_can_rerun() || self.quit_started {
+            Some("A previous test run in a trusted folder is required")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn rerun_tests_with_coverage(&mut self, cx: &mut Context<Self>) {
+        if let Some(reason) = self.coverage_rerun_disabled_reason() {
+            if reason == COVERAGE_RUNNERS {
+                self.tests.state.error = Some(reason.to_owned());
+                self.tests_panel.open_on_render = true;
+                cx.notify();
+            }
+            return;
+        }
+        self.rerun_tests_mode(false, true, cx);
+    }
+
+    fn rerun_tests_mode(&mut self, failed: bool, coverage: bool, cx: &mut Context<Self>) {
         if !self.tests_can_rerun() {
             return;
         }
@@ -700,6 +774,7 @@ impl Foundation {
         else {
             return;
         };
+        request.coverage |= coverage;
         if failed {
             let tests: Vec<_> = self
                 .tests
@@ -752,6 +827,7 @@ impl Foundation {
         if !self.tests.state.accepts(epoch) {
             return;
         }
+        let coverage_epoch = self.tests.state.coverage.epoch;
         match event {
             Ok(event) => {
                 if let Some(runner) = self.tests.last_runner {
@@ -768,8 +844,80 @@ impl Foundation {
         if !self.tests.state.running {
             self.tests.worker.take();
         }
+        if coverage_epoch != self.tests.state.coverage.epoch {
+            self.sync_coverage_documents(cx);
+        }
         cx.notify();
     }
+
+    pub(crate) fn sync_coverage_documents(&mut self, cx: &mut Context<Self>) {
+        let coverage = &mut self.tests.state.coverage;
+        if coverage.files.is_empty() {
+            return;
+        }
+        let epoch = coverage.epoch;
+        let checks: Vec<_> = self
+            .documents
+            .tabs
+            .iter()
+            .filter_map(|doc| {
+                let (path, stamp) = coverage_document_stamp(doc)?;
+                let entry = coverage.begin_check(path, stamp)?;
+                Some((path.to_owned(), stamp, entry))
+            })
+            .collect();
+        if checks.is_empty() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async move {
+            checks
+                .into_iter()
+                .map(|(path, stamp, entry)| (path, stamp, entry.changed_on_disk(stamp.modified)))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let coverage = &mut this.tests.state.coverage;
+                for (path, stamp, stale) in results {
+                    coverage.finish_check(epoch, path, stamp, stale);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn coverage_marks(&self, doc: &Document) -> Option<&FileEntry> {
+        let (path, stamp) = coverage_document_stamp(doc)?;
+        let coverage = &self.tests.state.coverage;
+        if coverage.is_stale(path, doc.dirty, stamp) {
+            return None;
+        }
+        coverage.files.get(path).map(Arc::as_ref)
+    }
+}
+
+fn coverage_document_stamp(doc: &Document) -> Option<(&Path, DocumentStamp)> {
+    if doc.is_diff() || doc.merge().is_some() || !doc.valid_utf8 || doc.dirty {
+        return None;
+    }
+    let disk = doc.file.as_ref()?;
+    Some((
+        disk.key().path(),
+        DocumentStamp {
+            id: doc.id,
+            version: doc.version,
+            modified: disk.known_mtime(),
+        },
+    ))
+}
+
+fn supports_coverage(kind: RunnerKind) -> bool {
+    matches!(
+        kind,
+        RunnerKind::Jest | RunnerKind::Vitest | RunnerKind::Mocha
+    )
 }
 
 fn test_path<'a>(doc: &'a Document, root: &Path) -> Option<&'a Path> {
@@ -855,6 +1003,20 @@ impl Foundation {
             row.enabled = self.run_file_available();
             rows.push(row);
         }
+        if let Some(runner) = self.test_runner(doc) {
+            rows.extend(tests.iter().enumerate().map(|(index, test)| {
+                let name = single_line(test.chain.last().expect("listed test name"));
+                let mut row = Row::choice(
+                    format!("Run '{name}' with Coverage"),
+                    tests.len() * 2 + 1 + index,
+                );
+                row.disabled_reason = (!supports_coverage(runner.kind))
+                    .then_some(COVERAGE_RUNNERS)
+                    .or(disabled_reason);
+                row.enabled = row.disabled_reason.is_none();
+                row
+            }));
+        }
         let target = MenuTarget::Gutter {
             document: doc.id,
             version: doc.version,
@@ -882,16 +1044,25 @@ impl Foundation {
         let name = single_line(&row.name);
         let run_reason = self.test_result_run_disabled_reason(Some((file, row)));
         let debug_reason = self.test_debug_disabled_reason(file, self.tests.last_runner);
-        let rows = [("Run", run_reason), ("Debug", debug_reason)]
-            .into_iter()
-            .enumerate()
-            .map(|(index, (label, reason))| {
-                let mut row = Row::choice(format!("{label} '{name}'"), index);
-                row.enabled = reason.is_none();
-                row.disabled_reason = reason;
-                row
-            })
-            .collect();
+        let coverage_reason = self
+            .test_result_runner(file)
+            .is_some_and(|kind| !supports_coverage(kind))
+            .then_some(COVERAGE_RUNNERS)
+            .or(run_reason);
+        let rows = [
+            (format!("Run '{name}'"), run_reason),
+            (format!("Debug '{name}'"), debug_reason),
+            (format!("Run '{name}' with Coverage"), coverage_reason),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, reason))| {
+            let mut row = Row::choice(label, index);
+            row.enabled = reason.is_none();
+            row.disabled_reason = reason;
+            row
+        })
+        .collect();
         self.open_choice_menu(rows, anchor, cx);
         self.tests.menu_target = Some(MenuTarget::Result(key.clone()));
     }
@@ -963,6 +1134,7 @@ impl Foundation {
                 MenuTarget::Result(key) => match index {
                     0 => self.run_test_result(&key, cx),
                     1 => self.debug_test_result(&key, window, cx),
+                    2 => self.run_test_result_mode(&key, true, cx),
                     _ => {}
                 },
                 MenuTarget::PlaywrightProjects(package) => {
@@ -994,8 +1166,15 @@ impl Foundation {
             }
             return;
         }
-        let debug = index >= chains.len();
-        let index = if debug { index - chains.len() } else { index };
+        let coverage = index > chains.len() * 2;
+        let debug = !coverage && index >= chains.len();
+        let index = if coverage {
+            index - (chains.len() * 2 + 1)
+        } else if debug {
+            index - chains.len()
+        } else {
+            index
+        };
         if let Some(doc) = self.documents.active()
             && doc.id == document
             && doc.version == version
@@ -1011,12 +1190,17 @@ impl Foundation {
             if debug {
                 let file = key.path().to_owned();
                 self.debug_test(&file, chain, u32::try_from(row + 1).ok(), None, window, cx);
-            } else if self.test_run_disabled_reason().is_none() {
+            } else if self.test_run_disabled_reason().is_none()
+                && (!coverage
+                    || self
+                        .test_runner(doc)
+                        .is_some_and(|runner| supports_coverage(runner.kind)))
+            {
                 let scope =
                     self.tests
                         .state
                         .scope_for(key.path(), chain, u32::try_from(row + 1).ok());
-                let _ = self.run_tests(scope, cx);
+                let _ = self.run_tests_mode(scope, coverage, cx);
             }
         }
     }

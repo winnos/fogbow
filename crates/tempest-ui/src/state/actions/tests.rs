@@ -1047,7 +1047,10 @@ fn enabled_rule_table() {
                 tests_can_rerun: true,
                 ..ready()
             },
-            live.iter().copied().chain([RerunTests]).collect(),
+            live.iter()
+                .copied()
+                .chain([RerunTests, RunTestsWithCoverage])
+                .collect(),
         ),
         (
             ActionContext {
@@ -1057,7 +1060,7 @@ fn enabled_rule_table() {
             },
             live.iter()
                 .copied()
-                .chain([RerunTests, RerunFailedTests])
+                .chain([RerunTests, RerunFailedTests, RunTestsWithCoverage])
                 .collect(),
         ),
         (
@@ -1439,6 +1442,7 @@ fn enabled_rule_table() {
             StylelintFixAll,
             ExpandEmmetAbbreviation,
             DebugInBrowser,
+            RunTestsWithCoverage,
         ]))
         .copied()
         .collect()
@@ -1832,6 +1836,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         StylelintFixAll,
         ExpandEmmetAbbreviation,
         DebugInBrowser,
+        RunTestsWithCoverage,
     ]
     .into_iter()
     .collect();

@@ -473,6 +473,7 @@ impl Foundation {
             })
             .children(state.error.as_ref().map(|error| {
                 div()
+                    .debug_selector(|| "tests-run-error".into())
                     .text_color(color(c.text_secondary))
                     .child(error.clone())
             }))
@@ -700,6 +701,20 @@ impl Foundation {
                 }))
             },
         );
+        let coverage_reason = self.coverage_rerun_disabled_reason();
+        let can_cover = coverage_reason.is_none();
+        let coverage = header_control(
+            "tests-rerun-coverage",
+            "Coverage",
+            "icons/shield-check.svg",
+            can_cover,
+            a,
+        )
+        .when(can_cover, |el| {
+            el.on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(actions::RunTestsWithCoverage), cx);
+            })
+        });
         div()
             .id("tests-toolbar")
             .debug_selector(|| "tests-toolbar".into())
@@ -752,6 +767,12 @@ impl Foundation {
                 "tests-debug",
                 Content::Text(debug_reason.unwrap_or("Debug selected test").into()),
                 debug,
+                a,
+            ))
+            .child(self.tooltips.anchor(
+                "tests-rerun-coverage",
+                Content::Text(coverage_reason.unwrap_or("Run Tests with Coverage").into()),
+                coverage,
                 a,
             ))
             .children(self.playwright_package().map(|package| {

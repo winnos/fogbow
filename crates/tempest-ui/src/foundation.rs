@@ -2660,6 +2660,18 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(
+                ActionId::RunTestsWithCoverage
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::RunTestsWithCoverage, _, cx| {
+                            this.rerun_tests_with_coverage(cx);
+                        }),
+                    )
+                },
+            )
             .map(|el| self.register_dock_actions(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::CloseProject.spec(), cx),

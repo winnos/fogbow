@@ -477,7 +477,9 @@ fn the_run_menu_keeps_tests_that_share_a_line_reachable_after_horizontal_scroll(
                 "Run 'first'",
                 "Run 'second'",
                 "Debug 'first'",
-                "Debug 'second'"
+                "Debug 'second'",
+                "Run 'first' with Coverage",
+                "Run 'second' with Coverage",
             ]
         );
     });
@@ -904,7 +906,11 @@ fn the_row_menu_offers_run_and_debug(cx: &mut TestAppContext) {
             rows.iter()
                 .map(|row| (row.title(), row.enabled))
                 .collect::<Vec<_>>(),
-            [("Run 'adds'", true), ("Debug 'adds'", true)],
+            [
+                ("Run 'adds'", true),
+                ("Debug 'adds'", true),
+                ("Run 'adds' with Coverage", true)
+            ],
         );
     });
     click_tests_control(&mut visual, "menu-row-0-0");
@@ -1006,7 +1012,14 @@ fn the_gutter_menu_offers_debug_after_run(cx: &mut TestAppContext) {
             .iter()
             .map(|row| (row.title(), row.enabled))
             .collect::<Vec<_>>();
-        assert_eq!(rows, [("Run 'adds'", true), ("Debug 'adds'", true)]);
+        assert_eq!(
+            rows,
+            [
+                ("Run 'adds'", true),
+                ("Debug 'adds'", true),
+                ("Run 'adds' with Coverage", true)
+            ]
+        );
     });
 }
 
@@ -1032,7 +1045,12 @@ fn the_typescript_test_gutter_also_runs_the_file_with_node(cx: &mut TestAppConte
             let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
             assert_eq!(
                 rows.iter().map(|row| row.title()).collect::<Vec<_>>(),
-                ["Run 'adds'", "Debug 'adds'", "Run File with Node"]
+                [
+                    "Run 'adds'",
+                    "Debug 'adds'",
+                    "Run File with Node",
+                    "Run 'adds' with Coverage"
+                ]
             );
             assert!(rows[2].enabled);
             view.menu_effect(Effect::Pick(2), window, cx);
@@ -1343,6 +1361,7 @@ fn failure_with_frames(
                 package_dir: fixture.project.clone(),
                 scope: Scope::File(file.clone()),
                 options: Default::default(),
+                coverage: false,
             });
             state.apply(
                 epoch,
@@ -1562,6 +1581,7 @@ fn the_project_list_preflight_does_not_run_in_an_untrusted_folder(cx: &mut TestA
             package_dir: fixture.project.clone(),
             scope: Scope::All,
             options: Default::default(),
+            coverage: false,
         });
         view.stop_tests(cx);
     });
@@ -1709,4 +1729,261 @@ fn a_screenshot_uses_an_encoded_file_url_and_other_files_are_reveal_only() {
             None
         );
     }
+}
+
+fn send_coverage(
+    view: &mut Foundation,
+    package: &Path,
+    files: Vec<PathBuf>,
+    cx: &mut gpui::Context<Foundation>,
+) -> u64 {
+    use crate::state::coverage::CoverageResult;
+    use tempest_test::{Coverage, FileCoverage, LineHits};
+    let epoch = view.tests.state.current_epoch();
+    let result = CoverageResult::collect(
+        package,
+        Coverage {
+            complete: true,
+            files: files
+                .into_iter()
+                .map(|path| FileCoverage {
+                    path,
+                    lines: vec![LineHits { line: 1, hits: 3 }],
+                    branches: Vec::new(),
+                })
+                .collect(),
+        },
+    );
+    view.tests.state.receive_coverage(epoch, result);
+    cx.notify();
+    epoch
+}
+
+fn complete_tests(view: &mut Foundation, epoch: u64, cx: &mut gpui::Context<Foundation>) {
+    view.update_test_run(
+        epoch,
+        Ok(tempest_test::TestEvent::Completed {
+            report: None,
+            code: Some(0),
+            signal: None,
+        }),
+        cx,
+    );
+}
+
+#[gpui::test]
+fn run_with_coverage_sets_the_request_flag(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    click_tests_control(&mut visual, "tests-rerun-coverage");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(view.tests.requests[0].scope, Scope::All);
+        assert!(view.tests.requests[0].coverage);
+    });
+    view.update(&mut visual, |view, cx| view.stop_tests(cx));
+    visual.run_until_parked();
+    right_click_tests_control(&mut visual, "tests-row-3");
+    click_tests_control(&mut visual, "menu-row-0-2");
+    view.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.tests.requests[1].scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()],
+            }
+        );
+        assert!(view.tests.requests[1].coverage);
+    });
+}
+
+#[gpui::test]
+fn a_coverage_result_replaces_the_previous_one_on_completed(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    let other = fixture.project.join("other.js");
+    fs::write(&other, "export const x = 1;").unwrap();
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        assert!(view.tests.state.coverage.files.is_empty());
+        complete_tests(view, epoch, cx);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        view.rerun_tests(false, cx);
+        let epoch = send_coverage(view, &fixture.project, vec![other.clone()], cx);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        complete_tests(view, epoch, cx);
+        assert_eq!(
+            view.tests.state.coverage.files.keys().collect::<Vec<_>>(),
+            [&other]
+        );
+    });
+}
+
+#[gpui::test]
+fn a_run_without_coverage_keeps_the_previous_result(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        complete_tests(view, epoch, cx);
+        let coverage_epoch = view.tests.state.coverage.epoch;
+        view.run_tests(Scope::File(file.clone()), cx).unwrap();
+        let epoch = view.tests.state.current_epoch();
+        complete_tests(view, epoch, cx);
+        assert_eq!(view.tests.state.coverage.epoch, coverage_epoch);
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+    });
+}
+
+#[gpui::test]
+fn rerun_and_rerun_failed_repeat_coverage_mode(cx: &mut TestAppContext) {
+    let (_fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = view.tests.state.current_epoch();
+        let report = tempest_test::parse_report(
+            serde_json::json!({"testResults": [{
+                "name": file,
+                "status": "failed",
+                "assertionResults": [
+                    {"ancestorTitles":["math"], "title":"adds", "status":"failed"}
+                ]
+            }]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        view.update_test_run(
+            epoch,
+            Ok(tempest_test::TestEvent::Completed {
+                report: Some(report),
+                code: Some(1),
+                signal: None,
+            }),
+            cx,
+        );
+        view.rerun_tests(false, cx);
+        view.rerun_tests(true, cx);
+        assert_eq!(view.tests.requests.len(), 3);
+        assert!(view.tests.requests.iter().all(|request| request.coverage));
+        assert_eq!(
+            view.tests.requests[2].scope,
+            Scope::Failed(vec![(file, vec!["math".into(), "adds".into()])])
+        );
+    });
+}
+
+#[gpui::test]
+fn the_gutter_menu_offers_run_with_coverage(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (file, _, view) = debug_runner_fixture(&fixture, RunnerKind::Mocha, cx);
+    let mut visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[2];
+        assert_eq!(row.title(), "Run 'adds' with Coverage");
+        assert!(row.enabled);
+    });
+    click_tests_control(&mut visual, "menu-row-0-2");
+    view.read_with(&visual, |view, _| {
+        assert!(view.tests.requests[0].coverage);
+        assert_eq!(
+            view.tests.requests[0].scope,
+            Scope::Test {
+                file,
+                names: vec!["math".into(), "adds".into()],
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn coverage_rows_are_disabled_for_playwright_with_a_reason(cx: &mut TestAppContext) {
+    let (fixture, _, view, mut visual) = playwright_panel(cx, true, "#!/bin/sh\nexit 0\n");
+    view.update(&mut visual, |view, cx| {
+        view.set_power_save(true, cx);
+        view.run_tests(Scope::All, cx).unwrap();
+        view.stop_tests(cx);
+    });
+    show_playwright_tests(&view, &mut visual);
+    assert_eq!(
+        view.read_with(&visual, |view, _| {
+            view.tooltips
+                .content_for("tests-rerun-coverage")
+                .unwrap()
+                .lines()
+                .to_vec()
+        }),
+        ["Coverage is available for Jest, Vitest and Mocha"]
+    );
+    right_click_tests_control(&mut visual, "tests-row-2");
+    view.read_with(&visual, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[2];
+        assert!(!row.enabled);
+        assert_eq!(
+            row.disabled_reason,
+            Some("Coverage is available for Jest, Vitest and Mocha")
+        );
+    });
+    let gutter = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&gutter, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[2];
+        assert!(!row.enabled);
+        assert_eq!(
+            row.disabled_reason,
+            Some("Coverage is available for Jest, Vitest and Mocha")
+        );
+    });
+}
+
+#[gpui::test]
+fn coverage_unavailable_shows_in_the_tests_error_line(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let (_, _, view) = debug_runner_fixture(&fixture, RunnerKind::Mocha, cx);
+    let bin = fixture.project.join("node_modules/.bin");
+    symlink("/bin/sh", bin.join("node")).unwrap();
+    view.update(cx, |view, cx| {
+        view.run_tests(Scope::All, cx).unwrap();
+        view.stop_tests(cx);
+        view.run_environment = Some(bin.into());
+        view.tests.spawn_worker = true;
+        view.rerun_tests_with_coverage(cx);
+    });
+    wait_for_worker(&view, cx, |view| view.tests.state.error.is_some());
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.tests.state.error.as_deref(),
+            Some("Coverage is unavailable for mocha")
+        );
+    });
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("tests-run-error").is_some());
+}
+
+#[gpui::test]
+fn a_file_changed_on_disk_after_the_run_is_stale_without_paint_io(cx: &mut TestAppContext) {
+    let (fixture, file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        view.rerun_tests_with_coverage(cx);
+        let epoch = send_coverage(view, &fixture.project, vec![file.clone()], cx);
+        complete_tests(view, epoch, cx);
+    });
+    visual.run_until_parked();
+    let has_marks = |visual: &VisualTestContext| {
+        view.read_with(visual, |view, _| {
+            view.coverage_marks(view.documents.active().unwrap())
+                .is_some()
+        })
+    };
+    assert!(has_marks(&visual));
+    fs::remove_file(&file).unwrap();
+    assert!(has_marks(&visual), "a cached coverage lookup touched disk");
+    fs::write(&file, "// changed on disk\n").unwrap();
+    view.update(&mut visual, |view, cx| {
+        view.reload_document(view.documents.active.unwrap(), cx)
+    });
+    visual.run_until_parked();
+    assert!(!has_marks(&visual));
+    view.read_with(&visual, |view, _| {
+        assert!(view.tests.state.coverage.files.contains_key(&file));
+        assert!(!view.documents.active().unwrap().dirty);
+    });
 }

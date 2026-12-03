@@ -247,3 +247,5 @@ pub(crate) mod html_tags;
 pub(crate) mod browser_debug;
 
 pub mod inline_values;
+
+pub mod coverage;

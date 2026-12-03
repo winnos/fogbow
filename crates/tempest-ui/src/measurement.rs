@@ -1141,6 +1141,7 @@ impl crate::foundation::Foundation {
             package_dir: root,
             scope: Scope::All,
             options: Default::default(),
+            coverage: false,
         });
         let file_count = state.tree.files.len();
         let test_count = state

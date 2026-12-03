@@ -10,7 +10,10 @@ use tempest_test::{
     TestNode, TestTree, TreeNode,
 };
 
-use super::virtual_tree::{Key, Node, VirtualTree};
+use super::{
+    coverage::{CoverageResult, CoverageState},
+    virtual_tree::{Key, Node, VirtualTree},
+};
 
 const MAX_DEBUG_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -164,6 +167,7 @@ pub struct LastRun {
     pub package_dir: PathBuf,
     pub scope: Scope,
     pub options: RunnerOptions,
+    pub coverage: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +198,8 @@ pub struct TestRuns {
     pub projects: Vec<String>,
     pub selected_projects: Vec<String>,
     pub headed: bool,
+    pub coverage: CoverageState,
+    pending_coverage: Option<CoverageResult>,
     pub last: Option<LastRun>,
     pub running: bool,
     pub error: Option<String>,
@@ -387,6 +393,7 @@ impl TestRuns {
         {
             self.projects.clear();
         }
+        self.coverage.running = run.coverage;
         self.last = Some(run);
         self.running = true;
         self.error = None;
@@ -407,6 +414,12 @@ impl TestRuns {
 
     pub fn accepts(&self, epoch: u64) -> bool {
         self.running && epoch == self.epoch
+    }
+
+    pub(crate) fn receive_coverage(&mut self, epoch: u64, result: CoverageResult) {
+        if self.accepts(epoch) && self.coverage.running {
+            self.pending_coverage = Some(result);
+        }
     }
 
     #[cfg(test)]
@@ -447,12 +460,19 @@ impl TestRuns {
     }
 
     pub(crate) fn apply_from_runner(&mut self, epoch: u64, event: &TestEvent, runner: RunnerKind) {
+        let publish_coverage = self.coverage.running;
         if !self.apply(epoch, event) {
             return;
         }
         let Some(last) = &self.last else {
             return;
         };
+        if matches!(event, TestEvent::Completed { .. })
+            && let Some(result) = self.pending_coverage.take()
+            && publish_coverage
+        {
+            self.coverage.replace(result, runner, &last.scope);
+        }
         let owner = FailureOwner {
             package_dir: last.package_dir.clone(),
             runner,
@@ -631,6 +651,7 @@ impl TestRuns {
             TestEvent::TestOutput {
                 file, names, text, ..
             } => self.append_node_output(file, names, text),
+            // The worker forwards coverage separately with the file stamps.
             TestEvent::Coverage(_) => false,
             TestEvent::Projects(names) => {
                 self.projects.clone_from(names);
@@ -649,6 +670,7 @@ impl TestRuns {
         };
         if let TestEvent::Completed { report, .. } = event {
             self.running = false;
+            self.coverage.running = false;
             if report.is_some() {
                 let retained = self.run_output.text.len()
                     + self
@@ -671,6 +693,7 @@ impl TestRuns {
     }
 
     pub fn stop(&mut self) {
+        self.pending_coverage = None;
         self.apply(
             self.epoch,
             &TestEvent::Completed {
@@ -1178,6 +1201,7 @@ mod tests {
             package_dir: "/other".into(),
             scope: Scope::All,
             options: Default::default(),
+            coverage: false,
         });
         assert!(!state.apply(epoch, &TestEvent::Projects(names(&["stale"]))));
         assert!(state.projects.is_empty());
@@ -1202,6 +1226,7 @@ mod tests {
             package_dir: "/project".into(),
             scope: Scope::File(FILE.into()),
             options: Default::default(),
+            coverage: false,
         })
     }
 
@@ -1649,6 +1674,7 @@ mod tests {
             package_dir: "/project".into(),
             scope: Scope::All,
             options: Default::default(),
+            coverage: false,
         });
         state.apply(epoch, &TestEvent::InvocationStarted { files: Vec::new() });
         for bytes in [&[0xc3][..], &[0xa9][..]] {
