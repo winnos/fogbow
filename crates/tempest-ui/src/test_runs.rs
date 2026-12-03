@@ -1530,8 +1530,8 @@ fn debug_test_target(
 }
 
 fn playwright_config_stamp(package: &Path) -> Option<(PathBuf, SystemTime)> {
-    ["ts", "js", "mjs", "mts", "cjs", "cts"]
-        .into_iter()
+    tempest_test::PLAYWRIGHT_CONFIG_EXTENSIONS
+        .iter()
         .find_map(|extension| {
             let path = package.join(format!("playwright.config.{extension}"));
             let metadata = path.metadata().ok()?;

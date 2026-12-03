@@ -400,3 +400,19 @@ fn a_nested_mocha_package_keeps_its_runner_in_a_mixed_workspace() {
     assert_eq!(runner, detect(root, &package).unwrap());
     assert_eq!(runner.unwrap().kind, RunnerKind::Mocha);
 }
+
+#[test]
+fn a_file_under_test_dir_in_an_mts_config_uses_playwright() {
+    let project = playwright_package("vitest");
+    let root = project.path();
+    fs::write(
+        root.join("playwright.config.mts"),
+        "export default { testDir: './e2e' };",
+    )
+    .unwrap();
+
+    assert_eq!(
+        file_runner(root, "e2e/auth.spec.ts", "", &ConfigCache::default()),
+        RunnerKind::Playwright
+    );
+}

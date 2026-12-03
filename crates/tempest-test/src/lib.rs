@@ -20,6 +20,7 @@ pub use command::{
 pub use coverage::{
     BranchHits, Coverage, FileCoverage, LineHits, LineState, parse_istanbul, parse_lcov,
 };
+pub use detect::PLAYWRIGHT_CONFIG_EXTENSIONS;
 pub use detect::{
     ConfigCache, DetectError, Runner, RunnerKind, detect, detect_all, runner_for_file,
 };

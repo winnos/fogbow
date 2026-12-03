@@ -15,6 +15,8 @@ use tree_sitter::{Node, Parser, Tree};
 
 use crate::discover::string_name;
 
+pub const PLAYWRIGHT_CONFIG_EXTENSIONS: &[&str] = &["ts", "js", "mjs", "mts", "cjs", "cts"];
+
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const PRECEDENCE: &[RunnerKind] = &[
@@ -190,8 +192,8 @@ pub fn runner_for_file(
 
 impl ConfigCache {
     fn playwright_test_dir(&self, root: &Path, package: &Path) -> Option<PathBuf> {
-        let config = ["ts", "js", "mjs"]
-            .into_iter()
+        let config = PLAYWRIGHT_CONFIG_EXTENSIONS
+            .iter()
             .map(|ext| package.join(format!("playwright.config.{ext}")))
             .find(|path| path.is_file())?;
         let canonical = config.canonicalize().ok()?;
