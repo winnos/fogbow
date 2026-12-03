@@ -199,6 +199,59 @@ fn todo_window_coalesces_watcher_changes_and_rebuilds_on_rescan(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn todo_window_rescans_when_the_project_watcher_becomes_ready(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    let path = work.root.join("a.ts");
+    fs::write(&path, "export const a = 1;").unwrap();
+    show(&mut work);
+    work.read(|view, _| assert!(view.todo_window.settled()));
+    assert!(indexed(&work).is_empty());
+
+    fs::write(&path, "// TODO written before the watcher was ready").unwrap();
+    watch(&mut work, ProjectEvent::Changes(Vec::new()));
+    finish_debounce(&mut work);
+    assert_eq!(
+        indexed(&work),
+        [(
+            "a.ts".into(),
+            "TODO written before the watcher was ready".into()
+        )]
+    );
+}
+
+#[gpui::test]
+fn todo_window_does_not_publish_an_in_flight_scan_in_power_save(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    fs::write(work.root.join("a.ts"), "// TODO first scan").unwrap();
+    work.update(|view, window, cx| {
+        view.show_tool_window(ToolWindowId::Todo, window, cx);
+        view.sync_todo_window(cx);
+        assert!(view.todo_window.task.is_some());
+        // Switch policy before returning control to the executor.
+        view.set_power_save(true, cx);
+    });
+    assert_eq!(indexed(&work), Vec::<(String, String)>::new());
+    assert!(work.visual.debug_bounds("todo-list").is_none());
+
+    work.update(|view, _, cx| view.set_power_save(false, cx));
+    assert_eq!(indexed(&work), [("a.ts".into(), "TODO first scan".into())]);
+    work.read(|view, _| assert!(view.todo_window.settled()));
+}
+
+#[gpui::test]
+fn todo_window_empty_body_reports_power_save_before_the_first_scan(cx: &mut TestAppContext) {
+    let mut work = Workbench::new(cx);
+    fs::write(work.root.join("a.ts"), "// TODO waiting to be indexed").unwrap();
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    show(&mut work);
+    assert!(work.visual.debug_bounds("todo-empty").is_some());
+    work.read(|view, _| {
+        assert!(!view.todo_window.started);
+        assert_eq!(view.todo_empty_message(), "Paused in Power Save Mode");
+    });
+}
+
+#[gpui::test]
 fn todo_window_pauses_initial_scan_and_pending_updates_in_power_save(cx: &mut TestAppContext) {
     let mut work = Workbench::new(cx);
     let path = work.root.join("a.ts");

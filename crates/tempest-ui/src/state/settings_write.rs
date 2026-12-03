@@ -219,6 +219,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn todo_patterns_array_edit_replaces_only_the_array_value() {
+        use super::super::settings::TodoPattern;
+
+        let source = r#"{
+  // Keep this explanation next to the setting.
+  "todo.patterns": [
+    // Explanation for NOTE.
+    {"pattern":"NOTE","caseSensitive":false},
+  ],
+}"#;
+        let current = load(&Settings::default(), Some(source))
+            .unwrap()
+            .todo_patterns;
+        let mut updated = current.clone();
+        updated.push(TodoPattern {
+            pattern: "REVIEW".into(),
+            case_sensitive: false,
+        });
+        let (edited, settings) = edit_todo_patterns(source, &current, &updated).unwrap();
+        assert_eq!(settings.todo_patterns, updated);
+        assert!(edited.contains("// Keep this explanation next to the setting."));
+        assert!(!edited.contains("// Explanation for NOTE."), "{edited}");
+    }
+
+    #[test]
     fn todo_patterns_write_updates_only_the_setting_and_rejects_stale_rows() {
         use super::super::settings::TodoPattern;
 

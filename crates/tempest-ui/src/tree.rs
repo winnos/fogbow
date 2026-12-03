@@ -401,14 +401,12 @@ impl ProjectTree {
             || matches!(&event, Ok(ProjectEvent::Changes(changes)) if changes.is_empty())
         {
             cx.emit(TailwindInputsRescan);
+            cx.emit(ProjectRescan);
         }
         if let Ok(ProjectEvent::Changes(changes)) = &event
             && !changes.is_empty()
         {
             cx.emit(ProjectFilesChanged(changes.clone().into()));
-        }
-        if matches!(&event, Ok(ProjectEvent::Rescan)) {
-            cx.emit(ProjectRescan);
         }
         if matches!(&event, Ok(ProjectEvent::Rescan))
             || matches!(&event, Ok(ProjectEvent::Changes(changes))

@@ -1142,3 +1142,10 @@ then closes the popup. The filter accepts Gõ Nhanh/Telex input.
 - **Keymap** shows the bundled Default (macOS) keymap and opens `keymap.json` for edits.
 - **Look** toggles `navigationBar.enabled`, `editor.breadcrumbs.enabled`,
   `editor.codeVision.enabled`, `editor.stickyLines.enabled`, and `editor.indentGuides`.
+
+## Comments in TODO patterns
+
+Adding or removing a pattern or changing its case sensitivity on the **TODO**
+Settings page rewrites the whole `todo.patterns` array. This removes comments
+inside the array. Place comments above the `todo.patterns` setting to keep
+them when editing patterns in Settings.

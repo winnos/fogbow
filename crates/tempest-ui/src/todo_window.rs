@@ -218,8 +218,15 @@ impl Foundation {
         self.todo_window.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
+                let allowed = this.analysis_allows_project(Passive::TodoIndex);
                 let panel = &mut this.todo_window;
                 panel.task = None;
+                if !allowed {
+                    // The discarded result owned the index. Rebuild it on resume.
+                    panel.pending.rescan = true;
+                    cx.notify();
+                    return;
+                }
                 if this.settings.todo_patterns != patterns {
                     this.sync_todo_index(cx);
                     cx.notify();
@@ -453,15 +460,13 @@ impl Foundation {
         self.notify_selection_changed(cx);
     }
 
-    pub(crate) fn todo_window_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
-        let c = &a.theme.color;
-        let s = &a.scales;
+    pub(crate) fn todo_empty_message(&self) -> String {
         let panel = &self.todo_window;
-        let paused = self.power_save();
-        let rows = panel.model.tree.len();
-        let empty = if let Some(error) = &panel.error {
+        if let Some(error) = &panel.error {
             format!("Could not scan the project: {error}")
-        } else if !paused && (!panel.started || panel.task.is_some()) {
+        } else if self.power_save() {
+            "Paused in Power Save Mode".into()
+        } else if !panel.started || panel.task.is_some() {
             "Scanning the project…".into()
         } else {
             match panel.scope {
@@ -470,7 +475,15 @@ impl Foundation {
                 Scope::ChangedFiles => "No TODO items in changed files",
             }
             .into()
-        };
+        }
+    }
+
+    pub(crate) fn todo_window_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let c = &a.theme.color;
+        let s = &a.scales;
+        let panel = &self.todo_window;
+        let paused = self.power_save();
+        let rows = panel.model.tree.len();
         div()
             .debug_selector(|| "todo-window".into())
             .flex()
@@ -535,7 +548,7 @@ impl Foundation {
                         .items_center()
                         .justify_center()
                         .text_color(color(c.text_muted))
-                        .child(empty),
+                        .child(self.todo_empty_message()),
                 )
             })
             .when(rows > 0, |el| {
