@@ -31,8 +31,7 @@ pub fn debug_command(
     if !file.starts_with(&root) || !file.is_file() {
         return None;
     }
-    let entry =
-        ancestry(&root, &package_dir).find_map(|dir| debug_entry(&root, dir, runner.kind))?;
+    let entry = runner_entry(&root, &package_dir, runner.kind)?;
     if runner.kind == RunnerKind::Playwright {
         let mut pattern = String::new();
         regex_literal(&mut pattern, file.to_str()?);
@@ -62,6 +61,17 @@ pub fn debug_command(
         RunnerKind::Karma | RunnerKind::Cypress => return None,
     }
     Some((entry, args))
+}
+
+/// Locate the in-project Playwright CLI for a package, including hoisted installations.
+pub fn playwright_cli(project_root: &Path, package_dir: &Path) -> Option<PathBuf> {
+    let root = project_root.canonicalize().ok()?;
+    let package_dir = package_dir.canonicalize().ok()?;
+    runner_entry(&root, &package_dir, RunnerKind::Playwright)
+}
+
+fn runner_entry(root: &Path, package_dir: &Path, kind: RunnerKind) -> Option<PathBuf> {
+    ancestry(root, package_dir).find_map(|dir| debug_entry(root, dir, kind))
 }
 
 fn debug_entry(root: &Path, dir: &Path, kind: RunnerKind) -> Option<PathBuf> {

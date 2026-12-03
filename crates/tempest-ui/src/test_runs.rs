@@ -20,7 +20,8 @@ use tempest_project::{TrustStore, read_bounded};
 use tempest_run::Target;
 use tempest_test::{
     ConfigCache, Runner, RunnerKind, RunnerOptions, Scope, TestEvent, TestKiller, TestNode,
-    TestRequest, debug_command, list_tests_for, playwright_projects, run, runner_for_file,
+    TestRequest, debug_command, list_tests_for, playwright_cli, playwright_projects, run,
+    runner_for_file,
 };
 
 use crate::{
@@ -345,24 +346,45 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_start_run() {
+            return;
+        }
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
         let state = &self.tests.state;
         let rows = state.visible_rows();
-        if let Some(root) = &self.canonical_file_operation_root
-            && let Some(file) = rows
-                .selected()
-                .and_then(|key| rows.get(key))
-                .and_then(|row| state.file_for(row))
-            && let Some(package) = package_dir_for(file, root)
-            && let Some(target) = trace_target(root, &package, path)
-        {
-            self.start_run(
-                Identity::from(&target),
-                "Playwright Trace",
-                target,
-                window,
-                cx,
-            );
-        }
+        let Some(file) = rows
+            .selected()
+            .and_then(|key| rows.get(key))
+            .and_then(|row| state.file_for(row))
+            .map(Path::to_owned)
+        else {
+            return;
+        };
+        let path = path.to_owned();
+        let lookup_root = root.clone();
+        let lookup = cx.background_executor().spawn(async move {
+            let package = package_dir_for(&file, &lookup_root)?;
+            trace_target(&lookup_root, &package, &path)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(target) = lookup.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.canonical_file_operation_root.as_ref() == Some(&root) {
+                    this.start_run(
+                        Identity::from(&target),
+                        "Playwright Trace",
+                        target,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn sync_playwright_projects(&mut self, cx: &mut Context<Self>) {
@@ -1508,35 +1530,30 @@ fn playwright_config_stamp(package: &Path) -> Option<(PathBuf, SystemTime)> {
 }
 
 pub(crate) fn trace_target(root: &Path, package: &Path, path: &Path) -> Option<Target> {
-    let path = path.strip_prefix(root).ok()?;
-    let package_relative = package
-        .strip_prefix(root)
-        .ok()
-        .map(Path::to_owned)
-        .or_else(|| {
-            package
-                .canonicalize()
-                .ok()?
-                .strip_prefix(root)
-                .ok()
-                .map(Path::to_owned)
-        })?;
-    let relative = if let Ok(path) = path.strip_prefix(&package_relative) {
+    let package = package.canonicalize().ok()?;
+    let package_relative = package.strip_prefix(root).ok()?;
+    let cli = playwright_cli(root, &package)?;
+    let cli = trace_argument(cli.strip_prefix(root).ok()?, package_relative)?;
+    let trace = trace_argument(path.strip_prefix(root).ok()?, package_relative)?;
+    Some(Target::Command {
+        line: format!("node {cli} show-trace {trace}"),
+        cwd: package,
+    })
+}
+
+fn trace_argument(path: &Path, package: &Path) -> Option<String> {
+    let relative = if let Ok(path) = path.strip_prefix(package) {
         Path::new("./").join(path)
     } else {
-        let mut base = PathBuf::new();
-        for _ in package_relative.components() {
-            base.push("..");
-        }
-        base.join(path)
+        package
+            .components()
+            .fold(PathBuf::new(), |base, _| base.join(".."))
+            .join(path)
     };
     let relative = relative.to_str()?;
     if relative.contains(['\0', '\n', '\r']) {
         return None;
     }
     let quoted = relative.replace('\'', "'\\''");
-    Some(Target::Command {
-        line: format!("node node_modules/@playwright/test/cli.js show-trace '{quoted}'"),
-        cwd: package.to_owned(),
-    })
+    Some(format!("'{quoted}'"))
 }

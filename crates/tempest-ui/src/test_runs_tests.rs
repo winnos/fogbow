@@ -1694,32 +1694,48 @@ fn quitting_cancels_the_project_list_preflight(cx: &mut TestAppContext) {
     assert!(!process.alive());
 }
 
+fn trace_package(installed_at: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let cwd = root.join("packages/app");
+    let runner = root
+        .join(installed_at)
+        .join("node_modules/@playwright/test");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&runner).unwrap();
+    fs::write(
+        runner.join("package.json"),
+        r#"{"bin":{"playwright":"cli.js"}}"#,
+    )
+    .unwrap();
+    fs::write(runner.join("cli.js"), "").unwrap();
+    (temp, root, cwd)
+}
+
 #[test]
 fn a_trace_link_composes_a_show_trace_run() {
     use crate::test_runs::trace_target;
-    let root = Path::new("/project");
-    let cwd = root.join("packages/app");
+    let (_temp, root, cwd) = trace_package("packages/app");
     assert_eq!(
-        trace_target(root, &cwd, &cwd.join("test-results/trace.zip")),
+        trace_target(&root, &cwd, &cwd.join("test-results/trace.zip")),
         Some(tempest_run::Target::Command {
             cwd: cwd.clone(),
-            line: "node node_modules/@playwright/test/cli.js show-trace './test-results/trace.zip'"
+            line: "node './node_modules/@playwright/test/cli.js' show-trace './test-results/trace.zip'"
                 .into(),
         }),
     );
-    assert!(trace_target(root, &cwd, &cwd.join("line\nbreak.zip")).is_none());
+    assert!(trace_target(&root, &cwd, &cwd.join("line\nbreak.zip")).is_none());
 }
 
 #[test]
 fn a_trace_path_with_a_quote_is_quoted_not_executed() {
     use crate::test_runs::trace_target;
-    let root = Path::new("/project");
-    let cwd = root.join("packages/app");
+    let (_temp, root, cwd) = trace_package("packages/app");
     assert_eq!(
-        trace_target(root, &cwd, &root.join("test-results/bob's $(test).zip")),
+        trace_target(&root, &cwd, &root.join("test-results/bob's $(test).zip")),
         Some(tempest_run::Target::Command {
             cwd,
-            line: r"node node_modules/@playwright/test/cli.js show-trace '../../test-results/bob'\''s $(test).zip'".into(),
+            line: r"node './node_modules/@playwright/test/cli.js' show-trace '../../test-results/bob'\''s $(test).zip'".into(),
         }),
     );
 }
@@ -2037,4 +2053,18 @@ fn the_project_selector_does_not_offer_the_unnamed_default_project(cx: &mut Test
                 .is_empty()
         );
     });
+}
+
+#[test]
+fn a_trace_link_resolves_playwright_installed_at_the_workspace_root() {
+    let (_temp, root, cwd) = trace_package("");
+
+    assert_eq!(
+        crate::test_runs::trace_target(&root, &cwd, &cwd.join("test-results/trace.zip")),
+        Some(tempest_run::Target::Command {
+            cwd,
+            line: "node '../../node_modules/@playwright/test/cli.js' show-trace './test-results/trace.zip'"
+                .into(),
+        }),
+    );
 }
