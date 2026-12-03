@@ -330,3 +330,40 @@ fn replacing_discovered_targets_closes_a_stale_selector(cx: &mut TestAppContext)
         "ng: app:serve"
     );
 }
+
+#[gpui::test]
+fn editing_angular_json_refreshes_run_choices(cx: &mut TestAppContext) {
+    use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("angular");
+    let package = workspace(&root, "ui");
+    let mut work = open(&root, &dir.path().join("support"), true, cx);
+    show_selector(&mut work);
+    assert!(rows(&work).iter().any(|row| row.title() == LABEL));
+
+    fs::write(
+        package.join("angular.json"),
+        ANGULAR.replacen("\"build\"", "\"bundle\"", 1),
+    )
+    .unwrap();
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.handle_watch_event(
+                Ok(ProjectEvent::Changes(vec![ProjectChange {
+                    path: "apps/ui/angular.json".into(),
+                    kind: ChangeKind::Changed,
+                }])),
+                cx,
+            );
+        });
+    });
+    work.until(
+        "Angular workspace change did not refresh Run choices",
+        |work| work.read(|view, _| !view.run_menu_target),
+    );
+    show_selector(&mut work);
+    let updated = rows(&work);
+    assert!(updated.iter().any(|row| row.title() == "ng: app:bundle"));
+    assert!(!updated.iter().any(|row| row.title() == LABEL));
+}

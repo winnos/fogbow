@@ -317,9 +317,16 @@ fn scan(html: &Tree, buffer: &Buffer, flavour: Flavour) -> (Vec<Block>, Vec<Span
     let mut delimiters = Vec::new();
     let mut open = Vec::new();
     let mut cursor = 0;
-    let mut previous_close = None;
+    let mut previous_boundary = None;
     let mut markup_start = 0;
-    while let Some(tag) = next_tag(&text, &mut cursor, flavour) {
+    while let Some(tag) = next_tag(&text, &mut cursor, flavour, |comment| {
+        if open.is_empty()
+            && (at_boundary(&text, comment.start, previous_boundary)
+                || text[comment.clone()].contains('\n'))
+        {
+            previous_boundary = Some(comment.end);
+        }
+    }) {
         if tag.closing {
             if let Some(index) = open
                 .iter()
@@ -327,15 +334,12 @@ fn scan(html: &Tree, buffer: &Buffer, flavour: Flavour) -> (Vec<Block>, Vec<Span
             {
                 open.truncate(index);
                 if open.is_empty() {
-                    previous_close = Some(tag.end);
+                    previous_boundary = Some(tag.end);
                 }
             }
             continue;
         }
-        let line_start = text[..tag.start].rfind('\n').map_or(0, |index| index + 1);
-        let boundary = open.is_empty()
-            && (text[line_start..tag.start].trim().is_empty()
-                || previous_close.is_some_and(|end| text[end..tag.start].trim().is_empty()));
+        let boundary = open.is_empty() && at_boundary(&text, tag.start, previous_boundary);
         let kind = match tag.name.to_ascii_lowercase().as_str() {
             "script" => Some(Kind::Script),
             "style" => Some(Kind::Style),
@@ -362,7 +366,7 @@ fn scan(html: &Tree, buffer: &Buffer, flavour: Flavour) -> (Vec<Block>, Vec<Span
                 close.map_or(text.len(), |tag| tag.start)
             };
             cursor = close.map_or(content_end, |tag| tag.end);
-            previous_close = Some(cursor);
+            previous_boundary = Some(cursor);
             markup_start = cursor;
             blocks.push(Block {
                 kind,
@@ -390,6 +394,12 @@ fn scan(html: &Tree, buffer: &Buffer, flavour: Flavour) -> (Vec<Block>, Vec<Span
         }
     }
     (blocks, delimiters)
+}
+
+fn at_boundary(text: &str, start: usize, previous: Option<usize>) -> bool {
+    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let boundary = line_start.max(previous.unwrap_or_default());
+    text[boundary..start].trim().is_empty()
 }
 
 fn markup(content: Range<usize>) -> Block {
@@ -478,7 +488,12 @@ fn tag_at(text: &str, start: usize, flavour: Flavour) -> Option<Tag<'_>> {
     None
 }
 
-fn next_tag<'a>(text: &'a str, cursor: &mut usize, flavour: Flavour) -> Option<Tag<'a>> {
+fn next_tag<'a>(
+    text: &'a str,
+    cursor: &mut usize,
+    flavour: Flavour,
+    mut comment: impl FnMut(Range<usize>),
+) -> Option<Tag<'a>> {
     let bytes = text.as_bytes();
     while let Some(&byte) = bytes.get(*cursor) {
         let start = *cursor;
@@ -488,6 +503,7 @@ fn next_tag<'a>(text: &'a str, cursor: &mut usize, flavour: Flavour) -> Option<T
                 *cursor = text[start + 4..]
                     .find("-->")
                     .map_or(text.len(), |end| start + 7 + end);
+                comment(start..*cursor);
             }
             b'<' => {
                 if let Some(tag) = tag_at(text, start, flavour) {
@@ -520,7 +536,7 @@ fn template_close<'a>(
     flavour: Flavour,
 ) -> Option<Tag<'a>> {
     let mut depth = 1;
-    while let Some(tag) = next_tag(text, &mut cursor, flavour) {
+    while let Some(tag) = next_tag(text, &mut cursor, flavour, |_| {}) {
         if tag.name.eq_ignore_ascii_case(name) {
             if tag.closing {
                 depth -= 1;
@@ -869,4 +885,38 @@ fn outline_label(block: &Block, flavour: Flavour) -> String {
         write!(name, " ({language})").unwrap();
     }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SyntaxState;
+
+    fn assert_block_content(source: &str, flavour: Flavour, kind: Kind, expected: &str) {
+        let buffer = Buffer::new(source);
+        let html = SyntaxState::new(language_for_path("fixture.html").unwrap(), &buffer).unwrap();
+        let blocks = split(html.tree(), &buffer, flavour).map();
+        let block = blocks.iter().find(|block| block.kind == kind).unwrap();
+        assert_eq!(&source[block.content.clone()], expected);
+    }
+
+    #[test]
+    fn a_vue_template_after_a_same_line_comment_is_a_top_level_block() {
+        assert_block_content(
+            include_str!("../../../fixtures/vue-sample/src/CommentThenTemplate.vue"),
+            Flavour::Vue,
+            Kind::Template,
+            "<p>Hello</p>",
+        );
+    }
+
+    #[test]
+    fn a_svelte_script_after_a_same_line_comment_is_a_top_level_block() {
+        assert_block_content(
+            include_str!("../../../fixtures/svelte-sample/src/lib/CommentThenScript.svelte"),
+            Flavour::Svelte,
+            Kind::Script,
+            "const count: number = 1;",
+        );
+    }
 }

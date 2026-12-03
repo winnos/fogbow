@@ -1780,6 +1780,7 @@ impl ReferencePeer {
                 commands,
                 finished,
                 shutdown,
+                vue_plugin_status: None,
             },
         )
     }

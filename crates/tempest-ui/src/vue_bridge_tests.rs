@@ -194,7 +194,7 @@ fn a_missing_typescript_session_answers_null(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_reply_after_a_typescript_restart_is_dropped(cx: &mut TestAppContext) {
+fn a_pending_request_gets_a_null_reply_after_a_typescript_restart(cx: &mut TestAppContext) {
     let work = workbench(cx, true, true);
     let id = work.open(APP, cx);
     ready(&work, id, cx);
@@ -218,10 +218,11 @@ fn a_reply_after_a_typescript_restart_is_dropped(cx: &mut TestAppContext) {
             view.typescript_peer().is_some_and(|peer| peer != old) && !view.lsp_restart_running
         })
     });
-    assert!(bridge_reply(&work, 197).is_none());
+    wait(cx, |_| bridge_reply(&work, 197).is_some());
+    assert_eq!(bridge_reply(&work, 197), Some(Value::Null));
     send_fake_request(&work, 198, cx);
     wait(cx, |_| bridge_reply(&work, 198).is_some());
-    assert!(bridge_reply(&work, 197).is_none());
+    assert_eq!(bridge_reply(&work, 197), Some(Value::Null));
     cx.quit();
 }
 
@@ -422,6 +423,36 @@ fn completion_in_a_script_block_goes_to_typescript(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn completion_at_the_script_end_goes_to_typescript(cx: &mut TestAppContext) {
+    completion_at_closing_script_tag("const value = local.", cx);
+    cx.quit();
+}
+
+#[gpui::test]
+fn completion_in_an_empty_script_goes_to_typescript(cx: &mut TestAppContext) {
+    completion_at_closing_script_tag("", cx);
+    cx.quit();
+}
+
+fn completion_at_closing_script_tag(script: &str, cx: &mut TestAppContext) {
+    let work = workbench(cx, true, true);
+    let prefix = format!("<script setup lang=\"ts\">{script}");
+    fs::write(work.fixture.root.join(APP), format!("{prefix}</script>")).unwrap();
+    let id = work.open(APP, cx);
+    ready(&work, id, cx);
+    select(&work, &prefix, cx);
+    work.owner
+        .update(cx, |view, cx| assert!(view.trigger_completion(cx)));
+    let completed = |server| {
+        traffic(&work, server)
+            .iter()
+            .any(|frame| frame["method"] == "textDocument/completion")
+    };
+    wait(cx, |_| completed(TYPESCRIPT) || completed(VUE));
+    assert!(completed(TYPESCRIPT), "completion went to Vue");
+}
+
+#[gpui::test]
 fn completion_in_the_template_goes_to_vue(cx: &mut TestAppContext) {
     let work = workbench(cx, true, true);
     let id = work.open(APP, cx);
@@ -613,6 +644,41 @@ fn a_missing_vue_plugin_shows_the_feature_limitation(cx: &mut TestAppContext) {
         assert!(view.web_lsp.vue_bridge.guests.is_empty());
         assert!(view.menu.as_ref().unwrap().state.levels[0].rows.iter().any(|row| {
             row.label.as_deref() == Some("Completion and diagnostics in .vue files need `@vue/typescript-plugin`")
+        }));
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn the_vue_status_menu_uses_the_plugin_snapshot_from_launch(cx: &mut TestAppContext) {
+    let work = workbench(cx, true, true);
+    let modules = work.fixture.root.join("node_modules");
+    let server = modules.join("@vue/language-server");
+    fs::create_dir_all(&server).unwrap();
+    let command = server.join("vue-language-server");
+    fs::copy(
+        crate::framework_lsp::framework_lsp_tests::fake_server(VUE),
+        &command,
+    )
+    .unwrap();
+    let bin = modules.join(".bin/vue-language-server");
+    fs::remove_file(&bin).unwrap();
+    std::os::unix::fs::symlink(&command, bin).unwrap();
+    fs::write(server.join("package.json"), r#"{"version":"3.3.13"}"#).unwrap();
+    let id = work.open(APP, cx);
+    ready(&work, id, cx);
+    fs::remove_file(server.join("package.json")).unwrap();
+    fs::remove_file(modules.join("@vue/typescript-plugin/package.json")).unwrap();
+    work.show_status_menu(cx);
+    work.owner.read_with(cx, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows.iter().any(|row| {
+            row.label.as_deref() == Some(
+                "Vue language server 3.3.13 and @vue/typescript-plugin 3.3.14 have different versions",
+            )
+        }));
+        assert!(!rows.iter().any(|row| {
+            row.label.as_deref().is_some_and(|label| label.contains("need `@vue/typescript-plugin`"))
         }));
     });
     cx.quit();

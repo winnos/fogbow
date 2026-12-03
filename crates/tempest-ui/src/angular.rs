@@ -72,28 +72,60 @@ impl Foundation {
         self.web_lsp.angular_scan = None;
         cx.subscribe(project, |this, project, _: &PackageManifestChanged, cx| {
             if this.project.as_ref() == Some(&project) {
-                this.invalidate_angular_detection(cx);
+                this.invalidate_angular_detection();
+                this.refresh_angular_run_targets(None, cx);
             }
         })
         .detach();
         cx.subscribe(project, |this, project, event: &ProjectFilesChanged, cx| {
-            if this.project.as_ref() == Some(&project)
-                && event
-                    .0
-                    .iter()
-                    .any(|change| change.path == Path::new(tempest_frameworks::CONFIG_PATH))
-            {
-                this.invalidate_angular_detection(cx);
+            if this.project.as_ref() != Some(&project) {
+                return;
+            }
+            let refresh = event.0.iter().any(|change| {
+                change
+                    .path
+                    .file_name()
+                    .is_some_and(|name| name == "angular.json")
+            });
+            let detection_changed = event
+                .0
+                .iter()
+                .any(|change| change.path == Path::new(tempest_frameworks::CONFIG_PATH));
+            if detection_changed {
+                this.invalidate_angular_detection();
+            }
+            if refresh || detection_changed {
+                this.refresh_angular_run_targets(None, cx);
             }
         })
         .detach();
     }
 
-    fn invalidate_angular_detection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_angular_run_targets(
+        &mut self,
+        packages: Option<Vec<tempest_run::Package>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        let job = cx.background_executor().spawn(async move {
+            let packages = packages.unwrap_or_else(|| tempest_run::discover_scripts(&root));
+            tempest_run::discover_angular_targets(&root, &packages)
+        });
+        self.web_lsp.angular_scan = Some(cx.spawn(async move |this, cx| {
+            let targets = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.web_lsp.angular_scan = None;
+                this.replace_angular_run_targets(targets, cx);
+                this.sync_language_server(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn invalidate_angular_detection(&mut self) {
         self.web_lsp.angular = Detection::default();
-        self.web_lsp.angular_scan = None;
-        self.sync_language_server(cx);
-        cx.notify();
     }
 
     pub(crate) fn sync_angular_detection(&mut self, cx: &mut Context<Self>) {

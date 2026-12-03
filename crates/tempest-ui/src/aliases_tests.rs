@@ -471,7 +471,7 @@ mod usages_and_errors {
         work.owner.read_with(cx, |view, _| {
             let tab = view.find_window.window.active().unwrap();
             match &tab.run.status {
-                Status::Done(summary) => assert_eq!(summary.matches, 1),
+                Status::Done(summary) => assert_eq!(summary.matches, 2),
                 Status::Failed(message) => panic!("{message}"),
                 _ => unreachable!(),
             }
@@ -505,8 +505,11 @@ mod usages_and_errors {
         )
         .unwrap();
         let rows = from_button(&project);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].key.path(), project.work.root.join(MAIN));
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|row| row.key.path() == project.work.root.join(MAIN))
+        );
     }
 
     #[gpui::test]
@@ -531,10 +534,52 @@ mod usages_and_errors {
     }
 
     #[gpui::test]
+    fn alias_usages_follow_the_renamed_binding_and_skip_shadowing(cx: &mut TestAppContext) {
+        let project = Project::new(cx, true, false);
+        let alias = project.work.read(|view, _| view.alias_project().unwrap());
+        let importer = DocumentKey::new(alias.root.join(MAIN)).unwrap();
+        let source = "import { Button as Action } from '@/components/Button';\nAction();\nfunction demo(Action: () => void) { Action(); }\n";
+        let overlay = HashMap::from([(importer.clone(), Buffer::new(source))]);
+        for (origin, symbol, byte) in [
+            (
+                DocumentKey::new(alias.root.join(BUTTON)).unwrap(),
+                "Button",
+                "export function But".len(),
+            ),
+            (
+                importer.clone(),
+                "Action",
+                source.find("\nAction").unwrap() + 3,
+            ),
+        ] {
+            let (targets, _) = alias.usage_targets(
+                &UsageQuery {
+                    origin,
+                    symbol: symbol.into(),
+                    byte,
+                    scope: Scope::Project,
+                },
+                &overlay,
+                Encoding::Utf16,
+                &AtomicBool::new(false),
+            );
+            let mut positions = targets
+                .iter()
+                .map(|target| {
+                    assert_eq!(target.key, importer);
+                    (target.range.start.line, target.range.start.character)
+                })
+                .collect::<Vec<_>>();
+            positions.sort_unstable();
+            assert_eq!(positions, [(0, 9), (1, 0)], "query from {symbol}");
+        }
+    }
+
+    #[gpui::test]
     fn alias_rows_are_not_duplicated_with_server_rows(cx: &mut TestAppContext) {
         let project = Project::new(cx, true, false);
         let rows = from_button(&project);
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
         let server = crate::state::lsp::UsageTarget {
             key: DocumentKey::new(project.work.root.join(MAIN)).unwrap(),
             range: tempest_lsp::sync::Range {
@@ -556,7 +601,7 @@ mod usages_and_errors {
             &project.work.root,
             &AtomicBool::new(false),
         );
-        assert_eq!(combined[0].usages.len(), 1);
+        assert_eq!(combined[0].usages.len(), 2);
         assert_eq!(
             combined[0].usages[0].kind,
             Some(tempest_syntax::UsageKind::Import)
@@ -588,7 +633,7 @@ mod usages_and_errors {
         fs::create_dir_all(&compiler).unwrap();
         fs::write(compiler.join("tsc"), "").unwrap();
         let node = root.join("node");
-        fs::write(&node, "#!/bin/sh\nprintf '%s' \"$6\" > seen-overlay\n").unwrap();
+        fs::write(&node, "#!/bin/sh\n/bin/cat > seen-overlay\n").unwrap();
         fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
         let root = root.clone();
         project.work.update(|view, _, cx| {
@@ -604,17 +649,19 @@ mod usages_and_errors {
             });
         let overlay: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join("seen-overlay")).unwrap()).unwrap();
-        assert_eq!(overlay["@/*"][0], root.join("src/*").to_str().unwrap());
-        assert!(overlay.get("#lib/*").is_none());
+        let paths = &overlay[root.join("tsconfig.json").to_str().unwrap()];
+        assert_eq!(paths["@/*"][0], root.join("src/*").to_str().unwrap());
+        assert!(paths.get("#lib/*").is_none());
     }
 
     #[gpui::test]
     fn the_header_names_unsupported_aliases(cx: &mut TestAppContext) {
         let mut project = Project::new(cx, true, true);
         project.work.update(|view, _, _| {
-            let (_, notice) = crate::aliases::project_alias_overlay(
+            let (_, notice) = crate::aliases::project_alias_overlays(
                 view.alias_project(),
                 Path::new("tsconfig.json"),
+                &AtomicBool::new(false),
             );
             view.code_quality.project.alias_notice = notice;
             let header = view.project_alias_header().unwrap();
@@ -628,9 +675,10 @@ mod usages_and_errors {
         let project = Project::new(cx, false, false);
         project.work.read(|view, _| {
             assert!(view.alias_project().is_none());
-            let (paths, notice) = crate::aliases::project_alias_overlay(
+            let (paths, notice) = crate::aliases::project_alias_overlays(
                 view.alias_project(),
                 Path::new("tsconfig.json"),
+                &AtomicBool::new(false),
             );
             assert!(paths.is_empty() && notice.is_none());
         });

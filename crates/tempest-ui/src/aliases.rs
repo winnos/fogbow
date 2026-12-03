@@ -610,7 +610,7 @@ impl AliasProject {
         if stop() || !query.origin.path().starts_with(&self.root) || !trust.is_trusted(&self.root) {
             return (Vec::new(), false);
         }
-        let Some(origin) = self.usage_declaration(query, open) else {
+        let Some((origin, exported)) = self.usage_declaration(query, open) else {
             return (Vec::new(), false);
         };
 
@@ -702,8 +702,7 @@ impl AliasProject {
             let Some(table) = self.table(directory) else {
                 continue;
             };
-            for (specifier, range) in module_refs::named_import_sites(&tree, &buffer, &query.symbol)
-            {
+            for (specifier, ranges) in module_refs::named_import_sites(&tree, &buffer, &exported) {
                 if table.resolve(&specifier).is_some_and(|resolved| {
                     resolved.path == origin.path()
                         && matches!(
@@ -711,14 +710,16 @@ impl AliasProject {
                             Via::TsconfigPaths { .. } | Via::BundlerAlias { .. }
                         )
                 }) {
-                    targets.push(crate::state::lsp::UsageTarget {
-                        key: importer.clone(),
-                        range: tempest_lsp::sync::Range {
-                            start: encoding.position(&buffer, range.start),
-                            end: encoding.position(&buffer, range.end),
-                        },
-                        encoding,
-                    });
+                    targets.extend(ranges.into_iter().map(|range| {
+                        crate::state::lsp::UsageTarget {
+                            key: importer.clone(),
+                            range: tempest_lsp::sync::Range {
+                                start: encoding.position(&buffer, range.start),
+                                end: encoding.position(&buffer, range.end),
+                            },
+                            encoding,
+                        }
+                    }));
                 }
             }
         }
@@ -729,15 +730,12 @@ impl AliasProject {
         &self,
         query: &UsageQuery,
         open: &std::collections::HashMap<DocumentKey, tempest_text::Buffer>,
-    ) -> Option<DocumentKey> {
+    ) -> Option<(DocumentKey, String)> {
         use tempest_syntax::scope::{free_identifiers, free_type_identifiers};
 
         let source = alias_source(&query.origin, open)?;
         let tree = crate::state::move_symbol::parse(query.origin.path(), &source)?;
         if let Some((name, specifier)) = module_refs::named_import_at(&tree, &source, query.byte) {
-            if name != query.symbol {
-                return None;
-            }
             let importer = query.origin.path();
             let path = if bare(&specifier) {
                 self.table(importer.parent()?)?.resolve(&specifier)?.path
@@ -751,7 +749,7 @@ impl AliasProject {
             let target = alias_source(&key, open)?;
             let syntax = crate::state::move_symbol::parse(key.path(), &target)?;
             module_refs::named_export_at(&syntax, &target, &name)?;
-            return Some(key);
+            return Some((key, name));
         }
 
         let declaration = module_refs::named_export_at(&tree, &source, &query.symbol)?;
@@ -766,7 +764,7 @@ impl AliasProject {
                         .declaration
                         .is_some_and(|binding| binding.start == declaration)
                 }))
-        .then(|| query.origin.clone())
+        .then(|| (query.origin.clone(), query.symbol.clone()))
     }
 }
 
@@ -782,6 +780,7 @@ fn alias_source(
 }
 
 type CompilerPaths = std::collections::BTreeMap<String, Vec<PathBuf>>;
+type ConfigOverlays = std::collections::BTreeMap<PathBuf, CompilerPaths>;
 
 pub(crate) fn project_alias_overlay(
     project: Option<AliasProject>,
@@ -797,15 +796,79 @@ pub(crate) fn project_alias_overlay(
         return (CompilerPaths::new(), None);
     };
     let overlay = tempest_resolve::paths_overlay(&table);
-    let count = overlay.unsupported.len();
-    let message = (count != 0).then(|| {
+    (overlay.paths, alias_notice(overlay.unsupported))
+}
+
+pub(crate) fn project_alias_overlays(
+    project: Option<AliasProject>,
+    tsconfig: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> (ConfigOverlays, Option<String>) {
+    use std::{collections::BTreeSet, sync::atomic::Ordering};
+    use tempest_project::jsonc;
+
+    let mut paths = ConfigOverlays::new();
+    let Some(project) = project else {
+        return (paths, None);
+    };
+    let mut unsupported = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let mut pending = vec![project.root.join(tsconfig)];
+    while let Some(config) = pending.pop() {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(canonical) = config.canonicalize() else {
+            continue;
+        };
+        if !canonical.starts_with(&project.root) || !seen.insert(canonical.clone()) {
+            continue;
+        }
+        let directory = config.parent().unwrap_or(&project.root);
+        if let Some(table) = project.table(directory) {
+            let overlay = tempest_resolve::paths_overlay(&table);
+            if !overlay.paths.is_empty() {
+                paths.insert(canonical.clone(), overlay.paths);
+            }
+            unsupported.extend(overlay.unsupported);
+        }
+        let Ok(source) = tempest_project::read_bounded(&canonical, 1024 * 1024)
+            .and_then(|bytes| String::from_utf8(bytes).map_err(std::io::Error::other))
+        else {
+            continue;
+        };
+        let Ok(value) = jsonc::parse(&config.to_string_lossy(), &source) else {
+            continue;
+        };
+        if let Some(references) = value
+            .as_object()
+            .and_then(|value| value.get_array("references"))
+        {
+            pending.extend(references.elements.iter().filter_map(|reference| {
+                let path = reference.as_object()?.get_string("path")?;
+                let path = directory.join(path.value.as_ref());
+                // TypeScript treats reference paths ending in .json as files.
+                Some(
+                    if path
+                        .extension()
+                        .is_some_and(|extension| extension == "json")
+                    {
+                        path
+                    } else {
+                        path.join("tsconfig.json")
+                    },
+                )
+            }));
+        }
+    }
+    (paths, alias_notice(unsupported))
+}
+
+fn alias_notice(unsupported: std::collections::BTreeSet<String>) -> Option<String> {
+    let count = unsupported.len();
+    (count != 0).then(|| {
         let noun = if count == 1 { "alias" } else { "aliases" };
-        let names = overlay
-            .unsupported
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names = unsupported.into_iter().collect::<Vec<_>>().join(", ");
         format!("{count} {noun} could not be read statically ({names})")
-    });
-    (overlay.paths, message)
+    })
 }

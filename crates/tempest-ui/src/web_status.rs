@@ -168,17 +168,11 @@ impl Foundation {
         }
         if kind == ServerKind::Vue
             && crate::framework_lsp::setting(&self.settings, kind)
-            && let Some(detail) = self.vue_plugin_status_detail()
+            && self.server_trust() == Some(true)
+            && let Some((session, _, _)) = self.web_ready_session(kind)
+            && let Some(detail) = session.vue_plugin_status()
         {
-            rows.push(info_row(detail));
-        }
-        if kind == ServerKind::Vue
-            && crate::framework_lsp::setting(&self.settings, kind)
-            && self.vue_plugin_missing()
-        {
-            rows.push(info_row(
-                "Completion and diagnostics in .vue files need `@vue/typescript-plugin`".into(),
-            ));
+            rows.push(info_row(detail.into()));
         }
         if kind != ServerKind::Tailwind
             && let Some(state) = self.web_server_state(ServerKind::Tailwind)

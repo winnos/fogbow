@@ -18,12 +18,9 @@ pub(crate) fn is_vue(doc: &Document) -> bool {
 }
 
 pub(crate) fn script_position(doc: &Document, byte: usize) -> Option<bool> {
-    Some(
-        doc.syntax
-            .blocks(doc.version)?
-            .iter()
-            .any(|block| block.kind == Kind::Script && block.content.contains(&byte)),
-    )
+    Some(doc.syntax.blocks(doc.version)?.iter().any(|block| {
+        block.kind == Kind::Script && (block.content.start..=block.content.end).contains(&byte)
+    }))
 }
 
 impl Foundation {
@@ -265,9 +262,13 @@ impl Foundation {
                 _ => Value::Null,
             };
             let _ = this.update(cx, |this, _| {
-                if this.lsp_epoch == epoch && this.typescript_peer() == Some(typescript) {
-                    this.answer_vue(id, body);
-                }
+                let body = if this.lsp_epoch == epoch && this.typescript_peer() == Some(typescript)
+                {
+                    body
+                } else {
+                    Value::Null
+                };
+                this.answer_vue(id, body);
             });
         })
         .detach();

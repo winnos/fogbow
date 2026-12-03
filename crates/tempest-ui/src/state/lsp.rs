@@ -702,11 +702,13 @@ pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
     finished: oneshot::Receiver<()>,
     shutdown: oneshot::Sender<()>,
+    vue_plugin_status: Option<Arc<std::sync::OnceLock<String>>>,
 }
 
 enum Launch {
     TypeScript(Option<PathBuf>),
     Web(tempest_lsp::web::ServerKind),
+    Vue(Arc<std::sync::OnceLock<String>>),
 }
 
 impl Session {
@@ -736,6 +738,10 @@ impl Session {
         let (events, incoming) = mpsc::unbounded_channel();
         let (done, finished) = oneshot::channel();
         let (shutdown, quit) = oneshot::channel();
+        let vue_plugin_status = match &launch {
+            Launch::Vue(status) => Some(status.clone()),
+            _ => None,
+        };
         std::thread::spawn(move || {
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -755,6 +761,7 @@ impl Session {
                 commands,
                 finished,
                 shutdown,
+                vue_plugin_status,
             },
             incoming,
         )
@@ -774,7 +781,14 @@ impl Session {
         trusted: bool,
         environment: Environment,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        if kind == tempest_lsp::web::ServerKind::Vue {
+            return Self::spawn(root, trusted, environment, Launch::Vue(Arc::default()));
+        }
         Self::spawn(root, trusted, environment, Launch::Web(kind))
+    }
+
+    pub(crate) fn vue_plugin_status(&self) -> Option<&str> {
+        self.vue_plugin_status.as_ref()?.get().map(String::as_str)
     }
 }
 fn trace(path: Option<PathBuf>) -> std::io::Result<Option<TraceSink>> {
@@ -829,6 +843,19 @@ async fn run(
         }
         Launch::Web(kind) => {
             let discovery = tempest_lsp::web::discover(kind, &root, trusted, &environment.path);
+            let options = tempest_lsp::web::options(kind, root, uri, trusted);
+            let options =
+                tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
+            (discovery, options, None)
+        }
+        Launch::Vue(status) => {
+            let kind = tempest_lsp::web::ServerKind::Vue;
+            let discovery = tempest_lsp::web::discover(kind, &root, trusted, &environment.path);
+            if let tempest_lsp::discovery::Discovery::Found(found) = &discovery
+                && let Some(detail) = vue_plugin_status(&root, &found.command)
+            {
+                let _ = status.set(detail);
+            }
             let options = tempest_lsp::web::options(kind, root, uri, trusted);
             let options =
                 tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
@@ -891,6 +918,20 @@ async fn run(
         let _ = tokio::time::timeout(std::time::Duration::from_millis(250), session).await;
     }
     server.shutdown().await;
+}
+
+fn vue_plugin_status(root: &std::path::Path, command: &std::path::Path) -> Option<String> {
+    use tempest_lsp::framework;
+
+    if framework::vue_typescript_plugin(root, command).is_none() {
+        return Some(
+            "Completion and diagnostics in .vue files need `@vue/typescript-plugin`".into(),
+        );
+    }
+    let (server, plugin) = framework::vue_plugin_version_mismatch(root, command)?;
+    Some(format!(
+        "Vue language server {server} and @vue/typescript-plugin {plugin} have different versions"
+    ))
 }
 
 async fn sync_documents(

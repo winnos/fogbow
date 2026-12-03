@@ -1,5 +1,5 @@
 //! Literal JS/TS module specifiers with source ranges.
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use tempest_text::Buffer;
 use tree_sitter::Node;
@@ -201,14 +201,17 @@ mod tests {
     }
 }
 
-/// Find the exported-name tokens of static imports and re-exports.
+/// Find static import and re-export sites, including uses bound to a local import.
 pub fn named_import_sites(
     tree: &TreeSnapshot,
     buffer: &Buffer,
     exported: &str,
-) -> Vec<(String, Range<usize>)> {
+) -> Vec<(String, Vec<Range<usize>>)> {
+    use crate::scope::{Binding, type_references, value_references};
+
     let root = tree.0.root_node();
     let mut sites = Vec::new();
+    let mut bindings = HashMap::new();
     for statement in root.named_children(&mut root.walk()) {
         if !matches!(statement.kind(), "import_statement" | "export_statement") {
             continue;
@@ -237,7 +240,24 @@ pub fn named_import_sites(
                     .slice(name.byte_range())
                     .is_ok_and(|text| text.to_string() == exported)
             {
-                sites.push((specifier.clone(), name.byte_range()));
+                if item.kind() == "import_specifier" {
+                    let local = item.child_by_field_name("alias").unwrap_or(name);
+                    bindings.insert(local.byte_range(), sites.len());
+                }
+                sites.push((specifier.clone(), vec![name.byte_range()]));
+            }
+        }
+    }
+    if !bindings.is_empty() {
+        let range = root.byte_range();
+        for reference in value_references(tree, buffer, range.clone(), true)
+            .into_iter()
+            .chain(type_references(tree, buffer, range, true))
+        {
+            if reference.binding == Binding::Import
+                && let Some(index) = reference.declaration.and_then(|range| bindings.get(&range))
+            {
+                sites[*index].1.push(reference.range);
             }
         }
     }

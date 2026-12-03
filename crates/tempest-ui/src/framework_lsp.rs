@@ -47,17 +47,49 @@ impl Foundation {
             }
         }
         if changed.into_iter().any(|changed| changed) {
-            if changed[0]
-                && self.lsp_session.is_some()
-                && (self.web_lsp.vue_bridge.plugin_loaded
-                    || (self.settings.vue_language_server
-                        && self.vue_plugin_configured() == Some(true)))
-            {
-                self.lsp_tsdk_restart_pending = true;
-                self.restart_for_pending_tsdk(cx);
+            if changed[0] && self.lsp_session.is_some() {
+                if self.web_lsp.vue_bridge.plugin_loaded {
+                    self.lsp_tsdk_restart_pending = true;
+                    self.restart_for_pending_tsdk(cx);
+                } else if self.settings.vue_language_server {
+                    self.restart_typescript_for_vue_plugin(cx);
+                }
             }
             self.sync_language_server(cx);
         }
+    }
+
+    fn restart_typescript_for_vue_plugin(&self, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        if self.server_trust() != Some(true) || self.web_lsp.seeded_features {
+            return;
+        }
+        let path = self.lsp_environment.path.clone();
+        let epoch = self.lsp_epoch;
+        let job = cx.background_executor().spawn(async move {
+            match web::discover(ServerKind::Vue, &root, true, &path) {
+                Discovery::Found(found) => {
+                    framework::vue_typescript_plugin(&root, &found.command).is_some()
+                }
+                Discovery::NotFound(_) => false,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if job.await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.lsp_epoch == epoch
+                        && this.settings.vue_language_server
+                        && this.server_trust() == Some(true)
+                    {
+                        this.lsp_tsdk_restart_pending = true;
+                        this.restart_for_pending_tsdk(cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn framework_server_detail(&self, kind: ServerKind) -> String {
@@ -78,36 +110,6 @@ impl Foundation {
             None => "Waiting for folder trust".into(),
             Some(true) => "Starts when a matching file opens".into(),
         }
-    }
-
-    pub(crate) fn discovered_vue_server(&self) -> Option<std::path::PathBuf> {
-        let root = self.project_root.as_ref()?;
-        if self.server_trust() != Some(true) || self.web_lsp.seeded_features {
-            return None;
-        }
-        match web::discover(ServerKind::Vue, root, true, &self.lsp_environment.path) {
-            Discovery::Found(found) => Some(found.command),
-            Discovery::NotFound(_) => None,
-        }
-    }
-
-    fn vue_plugin_configured(&self) -> Option<bool> {
-        let command = self.discovered_vue_server()?;
-        let root = self.project_root.as_ref()?;
-        Some(framework::vue_typescript_plugin(root, &command).is_some())
-    }
-
-    pub(crate) fn vue_plugin_missing(&self) -> bool {
-        self.vue_plugin_configured() == Some(false)
-    }
-
-    pub(crate) fn vue_plugin_status_detail(&self) -> Option<String> {
-        let command = self.discovered_vue_server()?;
-        let (server, plugin) =
-            framework::vue_plugin_version_mismatch(self.project_root.as_ref()?, &command)?;
-        Some(format!(
-            "Vue language server {server} and @vue/typescript-plugin {plugin} have different versions"
-        ))
     }
 }
 

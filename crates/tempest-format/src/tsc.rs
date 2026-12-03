@@ -10,6 +10,24 @@ use std::{
 use tempest_process::{Limits, ProcessError, Spec, Termination, collect_cancellable};
 
 const READ_ONLY_TSC: &str = include_str!("tsc-read-only.js");
+type AliasPaths = BTreeMap<String, Vec<PathBuf>>;
+
+pub enum ProjectPaths<'a> {
+    Root(&'a AliasPaths),
+    ByConfig(&'a BTreeMap<PathBuf, AliasPaths>),
+}
+
+impl<'a> From<&'a AliasPaths> for ProjectPaths<'a> {
+    fn from(paths: &'a AliasPaths) -> Self {
+        Self::Root(paths)
+    }
+}
+
+impl<'a> From<&'a BTreeMap<PathBuf, AliasPaths>> for ProjectPaths<'a> {
+    fn from(paths: &'a BTreeMap<PathBuf, AliasPaths>) -> Self {
+        Self::ByConfig(paths)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TscDiagnostic {
@@ -70,7 +88,7 @@ pub fn check_typescript_project(
         path_env,
         timeout,
         cancelled,
-        &BTreeMap::new(),
+        ProjectPaths::Root(&BTreeMap::new()),
     )
 }
 
@@ -82,7 +100,7 @@ fn run_check(
     path_env: &OsStr,
     timeout: Duration,
     cancelled: &AtomicBool,
-    paths: &BTreeMap<String, Vec<PathBuf>>,
+    paths: ProjectPaths<'_>,
 ) -> Result<Vec<TscDiagnostic>, TscError> {
     if !trusted {
         return Err(TscError::Untrusted);
@@ -93,20 +111,25 @@ fn run_check(
     let compiler = typescript_compiler(&cwd, tsconfig, tsdk)?;
     let node = tempest_process::find_executable_in(OsStr::new("node"), path_env, &cwd)
         .ok_or(TscError::MissingNode)?;
-    let mut args = vec![
+    let args = vec![
         "-e".into(),
         READ_ONLY_TSC.into(),
         "--".into(),
         compiler.into_os_string(),
         tsconfig.as_os_str().to_owned(),
     ];
-    if !paths.is_empty() {
-        args.push(
-            serde_json::to_string(paths)
-                .map_err(|error| TscError::Failed(error.to_string()))?
-                .into(),
-        );
+    let input = match paths {
+        ProjectPaths::ByConfig(paths) if !paths.is_empty() => serde_json::to_vec(paths),
+        ProjectPaths::Root(paths) if !paths.is_empty() => {
+            let config = cwd
+                .join(tsconfig)
+                .canonicalize()
+                .map_err(|error| TscError::Failed(error.to_string()))?;
+            serde_json::to_vec(&BTreeMap::from([(config, paths)]))
+        }
+        _ => Ok(Vec::new()),
     }
+    .map_err(|error| TscError::Failed(error.to_string()))?;
     let output = collect_cancellable(
         &Spec {
             program: node,
@@ -115,7 +138,7 @@ fn run_check(
             env: vec![("PATH".into(), path_env.to_owned())],
             env_remove: vec![],
         },
-        &[],
+        &input,
         timeout,
         Limits {
             stdout: 16 * 1024 * 1024,
@@ -254,8 +277,8 @@ pub fn typescript_compiler(
     compiler.ok_or(TscError::MissingCompiler)
 }
 
-/// Run the read-only TypeScript check with absolute fallback alias targets.
-pub fn check_typescript_project_with_paths(
+/// Run the read-only TypeScript check with fallback alias targets per canonical config.
+pub fn check_typescript_project_with_paths<'a>(
     root: &Path,
     tsconfig: &Path,
     tsdk: Option<&Path>,
@@ -263,9 +286,16 @@ pub fn check_typescript_project_with_paths(
     path_env: &OsStr,
     timeout: Duration,
     cancelled: &AtomicBool,
-    paths: &BTreeMap<String, Vec<PathBuf>>,
+    paths: impl Into<ProjectPaths<'a>>,
 ) -> Result<Vec<TscDiagnostic>, TscError> {
     run_check(
-        root, tsconfig, tsdk, trusted, path_env, timeout, cancelled, paths,
+        root,
+        tsconfig,
+        tsdk,
+        trusted,
+        path_env,
+        timeout,
+        cancelled,
+        paths.into(),
     )
 }

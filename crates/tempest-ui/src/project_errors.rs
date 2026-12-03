@@ -226,7 +226,8 @@ impl Foundation {
         let worker = std::thread::Builder::new()
             .name("tempest-tsc".into())
             .spawn(move || {
-                let (paths, notice) = crate::aliases::project_alias_overlay(project, &tsconfig);
+                let (paths, notice) =
+                    crate::aliases::project_alias_overlays(project, &tsconfig, &worker_cancel);
                 let result = check_typescript_project_with_paths(
                     &root,
                     &tsconfig,
