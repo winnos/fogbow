@@ -1088,26 +1088,31 @@ impl DebugController {
     }
 
     pub fn attached(&self) -> bool {
-        self.live() && (self.attach_target().is_some() || self.browser_attach_port().is_some())
+        self.live() && (self.attach_target().is_some() || self.browser_attach_target().is_some())
     }
 
-    fn browser_attach_port(&self) -> Option<u16> {
+    fn browser_attach_target(&self) -> Option<(tempest_dap::BrowserKind, u16)> {
         match &self.launch.as_ref()?.target {
             LaunchKind::Browser(BrowserLaunch {
+                browser,
                 request: BrowserLaunchRequest::Attach { port, .. },
                 ..
-            }) => Some(*port),
+            }) => Some((*browser, *port)),
             _ => None,
         }
     }
 
     fn start_failure(&self, message: String) -> String {
-        if let Some(port) = self.browser_attach_port()
+        if let Some((browser, port)) = self.browser_attach_target()
             && (message.contains("ECONNREFUSED")
                 || message.to_ascii_lowercase().contains("connection refused"))
         {
+            let browser = match browser {
+                tempest_dap::BrowserKind::Chrome => "Chrome",
+                tempest_dap::BrowserKind::Edge => browser.label(),
+            };
             return format!(
-                "No browser is listening on 127.0.0.1:{port}. Start Chrome with --remote-debugging-port={port} and a separate --user-data-dir."
+                "No browser is listening on 127.0.0.1:{port}. Start {browser} with --remote-debugging-port={port} and a separate --user-data-dir."
             );
         }
         message
@@ -1769,6 +1774,29 @@ mod tests {
         assert_eq!(
             controller.failure.as_deref(),
             Some("No Node.js inspector at 127.0.0.1:9330 (connection refused)")
+        );
+    }
+
+    #[test]
+    fn a_refused_edge_attach_names_microsoft_edge_and_the_port() {
+        let mut controller = DebugController::default();
+        controller.launch(LaunchRequest {
+            target: LaunchKind::Browser(BrowserLaunch {
+                browser: tempest_dap::BrowserKind::Edge,
+                request: BrowserLaunchRequest::Attach {
+                    port: 9333,
+                    url: None,
+                },
+                web_root: "/project".into(),
+            }),
+            ..request()
+        });
+        controller.reply(DebugReply::StartFailed("connect ECONNREFUSED".into()));
+        assert_eq!(
+            controller.failure.as_deref(),
+            Some(
+                "No browser is listening on 127.0.0.1:9333. Start Microsoft Edge with --remote-debugging-port=9333 and a separate --user-data-dir."
+            )
         );
     }
 
