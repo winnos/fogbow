@@ -1867,6 +1867,7 @@ impl Foundation {
         context.can_run_tests_in_file = self.test_run_disabled_reason().is_none();
         context.tests_can_rerun = self.tests_can_rerun();
         context.tests_have_failures = context.tests_can_rerun && self.tests_have_failures();
+        context.tests_can_rerun_with_coverage = self.coverage_rerun_disabled_reason().is_none();
         context.can_go_to_test_or_subject = self.can_go_to_test_or_subject();
         context.bottom_dock_visible = self.dock.visible_on(crate::state::dock::Side::Bottom);
         self.dock_action_context(&mut context);

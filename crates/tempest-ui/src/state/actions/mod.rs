@@ -210,6 +210,7 @@ pub struct ActionContext {
     pub stylelint_active: bool,
     pub emmet_document: bool,
     pub run_can_debug_url: bool,
+    pub tests_can_rerun_with_coverage: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -271,6 +272,7 @@ impl ActionSpec {
                         ActionId::NextRecentTab | ActionId::PreviousRecentTab
                     )))
             && handler_present
+            && (self.id != ActionId::RunTestsWithCoverage || context.tests_can_rerun_with_coverage)
             && (self.enabled_rule.is_some_and(|rule| rule(context))
                 || self.id == ActionId::GoToDefinition && context.local_definition)
     }

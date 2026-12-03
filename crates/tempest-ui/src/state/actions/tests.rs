@@ -1047,6 +1047,7 @@ fn enabled_rule_table() {
         (
             ActionContext {
                 tests_can_rerun: true,
+                tests_can_rerun_with_coverage: true,
                 ..ready()
             },
             live.iter()
@@ -1057,6 +1058,7 @@ fn enabled_rule_table() {
         (
             ActionContext {
                 tests_can_rerun: true,
+                tests_can_rerun_with_coverage: true,
                 tests_have_failures: true,
                 ..ready()
             },

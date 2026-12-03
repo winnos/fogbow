@@ -2099,3 +2099,26 @@ fn a_file_saved_during_a_coverage_run_does_not_show_marks(cx: &mut TestAppContex
         );
     });
 }
+
+#[gpui::test]
+fn the_coverage_action_matches_the_run_handlers_eligibility(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+    let (_fixture, _file, view, mut visual) = tests_window_fixture(TESTS_WINDOW_SOURCE, cx);
+    view.update(&mut visual, |view, cx| {
+        let enabled = |view: &Foundation| {
+            ActionId::RunTestsWithCoverage
+                .spec()
+                .enabled(&view.action_context(), true)
+        };
+        assert!(enabled(view));
+        view.rerun_tests_with_coverage(cx);
+        assert!(view.tests.state.running);
+        assert!(
+            !enabled(view),
+            "coverage is enabled while tests are running"
+        );
+        view.stop_tests(cx);
+        view.tests.last_runner = Some(RunnerKind::Playwright);
+        assert!(!enabled(view), "coverage is enabled for Playwright");
+    });
+}
