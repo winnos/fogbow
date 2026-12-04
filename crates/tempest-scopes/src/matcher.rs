@@ -105,14 +105,13 @@ impl Matcher {
             let name_offset = glob_count + scalar_path_count;
             let atom_count = name_offset + self.scalar_names.len();
             self.globs.matches_candidate_into(&candidate, hits);
-            if scalar_path_count != 0
-                && let Some(relative) = path.to_str()
-            {
+            if scalar_path_count != 0 {
+                let relative = path.to_string_lossy();
                 #[cfg(windows)]
-                let relative = &relative.replace('\\', "/");
+                let relative = relative.replace('\\', "/");
                 hits.extend(
                     self.scalar_paths
-                        .matches(relative)
+                        .matches(&relative)
                         .into_iter()
                         .map(|index| glob_count + index),
                 );
@@ -378,6 +377,17 @@ mod tests {
         }
         assert_eq!(matcher.scalar_paths.len(), terms.len());
         assert!(matcher.scalar_names.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn anchored_scalar_globs_match_an_ascii_name_under_a_non_utf8_directory() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let path = Path::new(OsStr::from_bytes(b"src/\xff/a1.md"));
+        for pattern in ["src/**/a?.md", "src/**/a[1-9].md"] {
+            assert!(Matcher::new(pattern).unwrap().is_match(path), "{pattern}");
+        }
     }
 
     #[test]
