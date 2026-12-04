@@ -4,7 +4,8 @@ A scope names a set of project files. Open **Settings → Scopes** to manage the
 list. Choose **Add** or **Duplicate**, edit the name and pattern, then choose
 **Apply** to save. Use **Remove** to delete a user scope. The name and pattern
 fields accept Gõ Nhanh and Telex composition. The preview counts matching
-files from the Quick Open index after a short pause, once the edit commits.
+files after a short pause, once the edit commits. It uses the Quick Open index
+when available and walks the canonical project root otherwise.
 Built-in scopes are read-only.
 
 ## Pattern language
