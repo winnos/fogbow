@@ -1717,6 +1717,177 @@ fn the_detail_is_at_most_half_the_widest_list(cx: &mut TestAppContext) {
     );
     h.shutdown();
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_long_label_is_not_cut_when_a_shorter_row_has_the_widest_detail() {
+    let mut cx = crate::test_support::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    h.items(serde_json::json!([
+        {"label":".instanceof","detail":"d".repeat(27)},
+        {"label":"x","detail":"d".repeat(60)}
+    ]));
+    h.open();
+    crate::completion::ROW_LAYOUTS.with_borrow_mut(Vec::clear);
+    h.frame();
+    assert!(
+        f32::from(h.popup_bounds().size.width)
+            < ThemeAdapter::new(Appearance::Dark)
+                .scales
+                .metric
+                .completion_width_max
+    );
+    let list = h.list().unwrap();
+    let row = list
+        .view
+        .iter()
+        .position(|row| list.payload[row.item as usize].label == ".instanceof")
+        .unwrap();
+    crate::completion::ROW_LAYOUTS.with_borrow(|layouts| {
+        let (_, layout) = layouts
+            .iter()
+            .rev()
+            .find(|(index, _)| *index == row)
+            .unwrap();
+        assert_eq!(layout.text(), ".instanceof");
+    });
+    h.shutdown();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn popup_width_keeps_the_widest_capped_row_label_uncut() {
+    let label = "c".repeat(20);
+    assert_popup_label_uncut(
+        serde_json::json!([
+            {"label":"x","detail":"d".repeat(60)},
+            {"label":"b".repeat(23)},
+            {"label":label,"detail":"e".repeat(25)}
+        ]),
+        &label,
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn popup_width_keeps_instanceof_uncut_with_three_candidates() {
+    assert_popup_label_uncut(
+        serde_json::json!([
+            {"label":".instanceof","detail":"d".repeat(27)},
+            {"label":"x","detail":"d".repeat(38)},
+            {"label":"cccccccccccc"}
+        ]),
+        ".instanceof",
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn assert_popup_label_uncut(items: serde_json::Value, label: &str) {
+    let mut cx = crate::test_support::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    h.items(items);
+    h.open();
+    crate::completion::ROW_LAYOUTS.with_borrow_mut(Vec::clear);
+    h.frame();
+    let list = h.list().unwrap();
+    let row = list
+        .view
+        .iter()
+        .position(|row| list.payload[row.item as usize].label == label)
+        .unwrap();
+    crate::completion::ROW_LAYOUTS.with_borrow(|layouts| {
+        let (_, layout) = layouts
+            .iter()
+            .rev()
+            .find(|(index, _)| *index == row)
+            .unwrap();
+        assert_eq!(layout.text(), label);
+    });
+    h.shutdown();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn popup_width_uses_each_rows_own_label_and_detail() {
+    use crate::theme_adapter::{color, length};
+
+    let mut cx = crate::test_support::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    let long_label = "a".repeat(23);
+    let long_detail = "d".repeat(60);
+    let chrome_width = h.v.update(|window, app| {
+        let editor = h.owner.read(app).hover_editor_area().unwrap();
+        window.viewport_size().width - length(editor.width)
+    });
+    h.v.simulate_resize(gpui::size(chrome_width + length(750.), length(900.)));
+    h.items(serde_json::json!([
+        {"label":"x","detail":long_detail},
+        {"label":long_label}
+    ]));
+    h.open();
+    h.docs("documentation");
+    assert_eq!(h.anchor().1.width, 750.);
+    let list = h.popup_bounds();
+    let panel = h.v.debug_bounds("completion-documentation").unwrap();
+    let expected = h.v.update(|window, app| {
+        let a = app.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let style = &s.typography.code_sm;
+        let measure = |text: &str| {
+            window
+                .text_system()
+                .shape_line(
+                    text.to_owned().into(),
+                    length(style.size),
+                    &[gpui::TextRun {
+                        len: text.len(),
+                        font: a.font(true, style, false),
+                        color: color(a.theme.color.text_primary),
+                        ..Default::default()
+                    }],
+                    None,
+                )
+                .width
+                .as_f32()
+                .ceil()
+        };
+        let capped_detail = measure(&long_detail).min(s.metric.completion_width_max / 2.);
+        let widest_row = (measure("x") + capped_detail).max(measure(&long_label));
+        let ring = a.theme.shadow.popover.ring.width;
+        let chrome = 2. * (s.metric.menu_inset + ring)
+            + s.metric.completion_kind_icon
+            + s.space.step_1_5
+            + s.metric.scrollbar_width;
+        length(
+            (widest_row + s.metric.completion_detail_gap + chrome)
+                .clamp(s.metric.completion_width_min, s.metric.completion_width_max),
+        )
+    });
+    assert_eq!(
+        (list.size.width, panel.left() >= list.right()),
+        (expected, true),
+        "the list fits its widest actual row and leaves room beside it for documentation"
+    );
+    h.shutdown();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn popup_width_leaves_room_for_the_gap_even_without_detail() {
+    let mut cx = crate::test_support::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    let label = "a".repeat(32);
+    h.items(serde_json::json!([{"label":label}]));
+    h.open();
+    crate::completion::ROW_LAYOUTS.with_borrow_mut(Vec::clear);
+    h.frame();
+    crate::completion::ROW_LAYOUTS.with_borrow(|layouts| {
+        let (_, layout) = layouts.iter().rev().find(|(index, _)| *index == 0).unwrap();
+        assert_eq!(layout.text(), label);
+    });
+    h.shutdown();
+}
+
 #[gpui::test]
 fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppContext) {
     let mut h = Harness::with_resolve(cx, "", true, false);
@@ -1734,7 +1905,7 @@ fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppC
         completion::WIDEST_SCANS.with(|count| count.get()),
         before + 2000
     );
-    assert_eq!(h.list().unwrap().widest, Some(1999));
+    assert_eq!(h.list().unwrap().cached_widest(), Some(1999));
     for _ in 0..20 {
         h.frame();
     }
@@ -1756,7 +1927,7 @@ fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppC
         completion::WIDEST_SCANS.with(|count| count.get()),
         before + 3000
     );
-    assert!(h.list().unwrap().widest.unwrap() < 1000);
+    assert!(h.list().unwrap().cached_widest().unwrap() < 1000);
     for _ in 0..20 {
         h.frame();
     }

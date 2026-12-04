@@ -759,11 +759,7 @@ impl Foundation {
             .iter()
             .filter(|spec| self.dock.side_of(spec.id) == side && available(spec.id))
             .map(|spec| {
-                let icon = BUTTONS
-                    .iter()
-                    .find(|button| button.action == spec.action)
-                    .map(|button| button.icon)
-                    .or((spec.id == ToolWindowId::Coverage).then_some("icons/shield-check.svg"));
+                let icon = stripe::tool_window_icon(spec);
                 let icon_width = if icon.is_some() {
                     length(s.metric.icon_sm)
                 } else {

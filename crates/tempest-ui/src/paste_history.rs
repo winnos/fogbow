@@ -492,6 +492,7 @@ impl Foundation {
         let id = session.shown[row];
         let entry = &session.rows[&id];
         let generation = session.generation;
+        let picked = session.picks.contains(id);
         let s = &a.scales;
         let c = &a.theme.color;
         div()
@@ -504,10 +505,8 @@ impl Foundation {
             .flex()
             .items_center()
             .gap(length(s.space.step_2))
-            .hover(|el| el.bg(color(c.fill_hover)))
-            .when(session.picks.contains(id), |el| {
-                el.bg(color(c.fill_selected))
-            })
+            .when(picked, |el| el.bg(color(c.fill_selected)))
+            .when(!picked, |el| el.hover(|el| el.bg(color(c.fill_hover))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -527,6 +526,17 @@ impl Foundation {
                         .flex_shrink_0()
                         .text_color(color(c.text_muted))
                         .child(format!("{} lines", entry.lines)),
+                )
+            })
+            .when(session.picks.cursor_needs_ring(row), |el| {
+                el.relative().child(
+                    div()
+                        .absolute()
+                        .inset(length(s.space.step_0))
+                        .size_full()
+                        .rounded(length(s.radius.sm))
+                        .border(length(s.border.hairline))
+                        .border_color(color(c.focus_ring)),
                 )
             })
             .into_any_element()

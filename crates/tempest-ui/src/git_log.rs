@@ -1054,10 +1054,25 @@ impl Foundation {
         div()
             .id(("git-log-filter", field as usize))
             .debug_selector(move || format!("git-log-filter-{}", field.label()))
+            .flex()
+            .items_center()
+            .gap(length(s.space.step_1))
+            .h(length(s.metric.toolbar_widget_height))
             .px(length(s.space.step_2))
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(c.border_default))
             .cursor_pointer()
             .hover(|style| style.bg(color(c.fill_hover)))
             .child(field.label())
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .debug_selector(move || format!("git-log-filter-chevron-{}", field.label()))
+                    .size(length(s.metric.menu_chevron_size))
+                    .flex_shrink_0()
+                    .text_color(color(c.text_secondary)),
+            )
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_log_filter(field, window, cx)),
             )

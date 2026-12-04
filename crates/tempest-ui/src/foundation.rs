@@ -319,6 +319,15 @@ impl Foundation {
         .detach();
         cx.observe_window_bounds(window, Self::sync_view_mode)
             .detach();
+        let mut settings_viewport_size = window.viewport_size();
+        cx.observe_window_bounds(window, move |this, window, cx| {
+            let size = window.viewport_size();
+            if size != settings_viewport_size {
+                settings_viewport_size = size;
+                this.reveal_settings_page(cx);
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             this.sync_view_mode_menu(window, cx);
         })
@@ -3443,7 +3452,7 @@ impl Render for Foundation {
             .children(self.render_evaluate_panel(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))
-            .children(self.render_settings_dialog(a, cx))
+            .children(self.render_settings_dialog(a, window, cx))
             .children(self.render_menu(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),

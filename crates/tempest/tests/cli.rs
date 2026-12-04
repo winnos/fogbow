@@ -183,6 +183,7 @@ fn scene_inventory_is_available_without_a_folder() {
         "perf-coverage\n",
         "debug-inline-values\n",
         "settings-debugger\n",
+        "settings-debugger-small\n",
         "run-config-javascript-debug\n",
         "debug-browser-paused\n",
         "debug-browser-not-found\n",

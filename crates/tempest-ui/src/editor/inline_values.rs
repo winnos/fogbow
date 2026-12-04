@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, rc::Rc};
 
-use gpui::{App, Bounds, Pixels, SharedString, TextAlign, TextRun, Window, point};
+use gpui::{App, Bounds, Pixels, SharedString, TextRun, Window, point};
 use tempest_syntax::scope::InlineLines;
 use tempest_text::Utf16Point;
 
@@ -191,6 +191,8 @@ impl EditorElement {
         let viewport = self.viewport.borrow();
         let style = &a.scales.typography.code_sm;
         let font = a.font(true, style, false);
+        let zoom = fold_zoom(a);
+        let pad = length(a.scales.metric.inlay_hint_pad_x);
         for row in &layout.rows {
             if !row.ends_line || author_row == Some(row.index) {
                 continue;
@@ -235,27 +237,21 @@ impl EditorElement {
                 .collect();
             let shaped = window.text_system().shape_line(
                 label.text.clone(),
-                length(style.size * fold_zoom(a)),
+                length(style.size * zoom),
                 &runs,
                 None,
             );
-            shaped
-                .paint(
-                    origin,
-                    length(layout.line_height),
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .expect("inline value glyph paint");
+            let _text_origin =
+                inlays::paint_label_pill(&shaped, origin, layout.line_height, pad, a, window, cx)
+                    .expect("inline value glyph paint");
             #[cfg(test)]
             crate::inline_values_tests::observe(
                 row.index,
                 row.display,
                 right,
-                origin.x,
-                &label.text,
+                point(text_bounds.origin.x + length(right - viewport.x), origin.y),
+                _text_origin,
+                &shaped,
                 &runs,
             );
         }

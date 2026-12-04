@@ -1,14 +1,16 @@
 use crate::{
+    clipboard_history,
     commit_panel::{Check, checkbox},
     foundation::Foundation,
     framework_lsp::{KINDS, setting, setting_key},
-    settings_dialog::page_heading,
+    settings_dialog::{page_heading, settings_button},
     state::{dialog::Dialog, settings_write::edit_framework_server},
     theme_adapter::{ThemeAdapter, color, length},
     typescript::SettingWrite,
-    web_status::server_name,
+    web_status::{install_command, server_name},
 };
-use gpui::{AnyElement, Context, div, prelude::*};
+use gpui::{AnyElement, ClipboardItem, Context, Div, div, prelude::*};
+use tempest_lsp::web::ServerKind;
 
 impl Foundation {
     pub(crate) fn frameworks_settings_page(
@@ -95,14 +97,70 @@ impl Foundation {
                                     }
                                 })),
                         )
-                        .child(
-                            div()
-                                .text_color(color(a.theme.color.text_muted))
-                                .child(self.framework_server_detail(kind)),
-                        )
+                        .child(self.framework_server_settings_detail(kind, a, cx))
                 }))
                 .into_any_element(),
         )
+    }
+
+    fn framework_server_settings_detail(
+        &self,
+        kind: ServerKind,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Div {
+        let detail = self.framework_server_detail(kind);
+        let muted = div().text_color(color(a.theme.color.text_muted));
+        let Some((reason, command)) = install_command(&detail) else {
+            return muted.child(detail);
+        };
+        let (chip_id, copy_id) = match kind {
+            ServerKind::Vue => (
+                "framework-install-command-vue",
+                "framework-install-copy-vue",
+            ),
+            ServerKind::Angular => (
+                "framework-install-command-angular",
+                "framework-install-copy-angular",
+            ),
+            ServerKind::Svelte => (
+                "framework-install-command-svelte",
+                "framework-install-copy-svelte",
+            ),
+            _ => unreachable!("only framework servers have a Frameworks settings row"),
+        };
+        let s = &a.scales;
+        let command = command.to_owned();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(length(s.space.step_2))
+            .child(muted.child(format!("{reason}. Run")))
+            .child(
+                div()
+                    .debug_selector(move || chip_id.into())
+                    .font_family(a.code_family())
+                    .text_size(length(s.typography.code_sm.size))
+                    .line_height(length(s.typography.code_sm.line))
+                    .px(length(s.space.step_1))
+                    .rounded(length(s.radius.sm))
+                    .bg(color(a.theme.color.surface_chrome))
+                    .child(command.clone()),
+            )
+            .child(settings_button(
+                copy_id,
+                "Copy",
+                true,
+                a,
+                cx,
+                move |this, window, cx| {
+                    this.commit_composition();
+                    window.notify_text_input_changed(&this.focus_handle);
+                    clipboard_history::write(ClipboardItem::new_string(command.clone()), cx);
+                    cx.notify();
+                },
+            ))
     }
 
     fn alias_settings_section(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {

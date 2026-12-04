@@ -1,6 +1,9 @@
 use std::{cell::RefCell, fs, path::Path};
 
-use gpui::{Entity, EntityInputHandler, Hsla, Pixels, TestAppContext, TextRun, VisualTestContext};
+use gpui::{
+    Bounds, Entity, EntityInputHandler, Hsla, Pixels, Point, ShapedLine, TestAppContext, TextRun,
+    VisualTestContext, point, size,
+};
 use tempest_dap::protocol::{Scope, Variable};
 
 use crate::{
@@ -8,9 +11,10 @@ use crate::{
     foundation::Foundation,
     run_tests::Fixture,
     state::{
-        debug::DebugReply, folds::Fold, settings::Settings, settings_dialog::Page, wrap::Affinity,
+        debug::DebugReply, folds::Fold, settings::Settings, settings_dialog::Page,
+        theme::Appearance, wrap::Affinity,
     },
-    theme_adapter::{ThemeAdapter, color},
+    theme_adapter::{ThemeAdapter, color, length},
 };
 
 const SOURCE: &str =
@@ -20,7 +24,9 @@ struct Painted {
     row: usize,
     display: usize,
     right: f32,
-    x: Pixels,
+    line_end: Point<Pixels>,
+    text_origin: Point<Pixels>,
+    text_width: Pixels,
     text: String,
     colors: Vec<Hsla>,
 }
@@ -33,8 +39,9 @@ pub(crate) fn observe(
     row: usize,
     display: usize,
     right: f32,
-    x: Pixels,
-    text: &str,
+    line_end: Point<Pixels>,
+    text_origin: Point<Pixels>,
+    shaped: &ShapedLine,
     runs: &[TextRun],
 ) {
     PAINT.with_borrow_mut(|paint| {
@@ -43,8 +50,10 @@ pub(crate) fn observe(
                 row,
                 display,
                 right,
-                x,
-                text: text.to_owned(),
+                line_end,
+                text_origin,
+                text_width: shaped.width,
+                text: shaped.text.to_string(),
                 colors: runs.iter().map(|run| run.color).collect(),
             });
         }
@@ -146,8 +155,65 @@ fn values_paint_after_the_lines_of_the_paused_function(cx: &mut TestAppContext) 
     assert!(
         painted
             .iter()
-            .all(|row| row.x > editor.origin.x + crate::theme_adapter::length(row.right))
+            .all(|row| row.text_origin.x > editor.origin.x + length(row.right))
     );
+}
+
+#[gpui::test]
+fn values_paint_in_an_inlay_pill_after_the_hint_gap(cx: &mut TestAppContext) {
+    let (fixture, view, mut visual) = setup(cx, SOURCE);
+    pause_at(
+        &view,
+        &mut visual,
+        &fixture.project,
+        3,
+        &[("a", "1"), ("b", "2"), ("sum", "3")],
+    );
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+        let painted = paint(&mut visual);
+        assert_eq!(painted.len(), 3);
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let line_height = a.scales.typography.code_md.line;
+            let height = a.scales.typography.code_sm.line.min(line_height);
+            let pad = length(a.scales.metric.inlay_hint_pad_x);
+            let gap = length(a.scales.metric.inlay_hint_gap);
+            let background = color(a.theme.color.editor_inlay_hint_background).into();
+            let scale = window.scale_factor();
+            // GPUI snaps each quad edge to a device pixel, with ties toward zero.
+            let snap = |value: Pixels| {
+                let scaled = f32::from(value) * scale;
+                (scaled.abs() - 0.5).ceil().copysign(scaled).into()
+            };
+            let quads = window.painted_quads();
+            for row in painted {
+                let origin = row.line_end + point(gap, length((line_height - height) / 2.));
+                let bounds = Bounds::new(origin, size(row.text_width + pad * 2., length(height)));
+                let expected = Bounds::from_corners(
+                    point(snap(bounds.left()), snap(bounds.top())),
+                    point(snap(bounds.right()), snap(bounds.bottom())),
+                );
+                let matching: Vec<_> = quads
+                    .iter()
+                    .filter(|quad| quad.bounds == expected && quad.background == background)
+                    .collect();
+                assert_eq!(
+                    matching.len(),
+                    1,
+                    "inlay pill for \"{}\" in {appearance:?}",
+                    row.text
+                );
+                let radius = length(a.scales.radius.full)
+                    .min(bounds.size.width.min(bounds.size.height) / 2.);
+                assert_eq!(
+                    matching[0].corner_radii.top_left,
+                    (f32::from(radius) * scale).into()
+                );
+                assert_eq!(row.text_origin.x, origin.x + pad);
+            }
+        });
+    }
 }
 
 #[gpui::test]

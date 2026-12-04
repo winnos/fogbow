@@ -229,6 +229,8 @@ mod refactor_preview;
 mod refactor_scenes;
 #[cfg(test)]
 mod refactor_test_support;
+#[cfg(all(test, target_os = "macos"))]
+mod test_support;
 
 mod intentions;
 #[cfg(test)]

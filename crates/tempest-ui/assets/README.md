@@ -78,7 +78,7 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/minimize-2.svg | https://unpkg.com/lucide-static@1.74.0/icons/minimize-2.svg | lucide-static 1.74.0 | 74db2d848c9888db175ded9838b5062dd14d5ca2be7b382068fb4d0fffb1d7cc | ISC + MIT; stroke-width 2 → 1.5 only |
 | icons/unplug.svg | https://unpkg.com/lucide-static@1.74.0/icons/unplug.svg | lucide-static 1.74.0 | efe058323fbf575c1868941f3a2c012bf32c5e62fe79b7e00183ba2be0bfbb9f | ISC; stroke-width 2 → 1.5 only |
 | icons/network.svg | https://unpkg.com/lucide-static@1.74.0/icons/network.svg | lucide-static 1.74.0 | 7b8964c772ab3256a2cbd11932f1d3ce5e4953ff4ee2af6d5a5137af25c0d977 | ISC + MIT; stroke-width 2 → 1.5 only |
-| icons/bookmark.svg | https://unpkg.com/lucide-static@1.74.0/icons/bookmark.svg | lucide-static 1.74.0 | 3ec2174715a84a7bc751ce908f85b7934fd70f64e07fbb7e4cfed70014fcb22a | ISC; stroke-width 2 → 1.5 only |
+| icons/bookmark.svg | https://unpkg.com/lucide-static@1.74.0/icons/bookmark.svg | lucide-static 1.74.0 | 0d505ff241e6b6d6c4ac674a849832134afe7a87f4abd6bdf1fe1bb0fec279aa | ISC; stroke-width 2 → 1.5 only |
 | icons/highlighting-all.svg | Original drawing for Tempest | 1 | 7ac1706dbe0e6a7e00314b1dadf5e0b8f654bea5e8c4b59d0608ad6152254675 | MIT OR Apache-2.0, 24-unit outline |
 | icons/highlighting-syntax.svg | Original drawing for Tempest | 1 | cfd008013ba8d72f57f918bfee908b16164dcea7e46317fad9d2df7fffd7a96b | MIT OR Apache-2.0, 24-unit outline |
 | icons/highlighting-none.svg | Original drawing for Tempest | 1 | 33e3a7bb4687211c4a9516bf58f3db74f9ae9fe01ed6cf0bc2f573ce3dd704da | MIT OR Apache-2.0, 24-unit outline |

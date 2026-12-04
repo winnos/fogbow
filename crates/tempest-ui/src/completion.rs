@@ -1784,55 +1784,46 @@ impl Foundation {
         let (mut anchor, area) = self.caret_anchor_rect(list.word_start, window, cx)?;
         let s = &a.scales;
         let c = &a.theme.color;
-        let hang = s.metric.menu_inset
-            + s.metric.completion_kind_icon
-            + s.space.step_1_5
-            + a.theme.shadow.popover.ring.width;
+        let ring = a.theme.shadow.popover.ring.width;
+        let hang = s.metric.menu_inset + s.metric.completion_kind_icon + s.space.step_1_5 + ring;
         anchor.x -= hang;
         let count = list.view.len();
         let rows = count.max(1).min(s.metric.completion_max_rows as usize);
-        // The candidate is cached when the ranked view is adopted.
-        let widest = list.widest.map(|item| &list.payload[item as usize]);
-        let width = widest
-            .map_or(s.metric.completion_width_min, |p| {
-                let label = format!(
-                    "{}{}",
-                    p.label,
-                    p.label_detail.as_deref().unwrap_or_default()
-                );
-                let detail = p
+        let measure = |text: &str| {
+            window
+                .text_system()
+                .shape_line(
+                    text.into(),
+                    length(s.typography.code_sm.size),
+                    &[TextRun {
+                        len: text.len(),
+                        font: a.font(true, &s.typography.code_sm, false),
+                        color: color(c.text_primary),
+                        ..Default::default()
+                    }],
+                    None,
+                )
+                .width
+                .as_f32()
+        };
+        let detail_cap = s.metric.completion_width_max / 2.;
+        let detail_cap_chars = detail_cap / measure("0");
+        let width = list
+            .widest(detail_cap_chars)
+            .map_or(s.metric.completion_width_min, |widest| {
+                let measure = |text: &str| measure(text).ceil();
+                let item = &list.payload[widest as usize];
+                let detail_width = item
                     .detail
-                    .as_ref()
-                    .or(p.label_description.as_ref())
-                    .cloned()
-                    .unwrap_or_default();
-                let measure = |text: String| {
-                    f32::from(
-                        window
-                            .text_system()
-                            .shape_line(
-                                text.clone().into(),
-                                length(s.typography.code_sm.size),
-                                &[TextRun {
-                                    len: text.len(),
-                                    font: a.font(true, &s.typography.code_sm, false),
-                                    color: color(c.text_primary),
-                                    ..Default::default()
-                                }],
-                                None,
-                            )
-                            .width,
-                    )
-                };
-                hang + measure(label)
-                    + if detail.is_empty() {
-                        0.
-                    } else {
-                        s.metric.completion_detail_gap
-                            + measure(detail).min(s.metric.completion_width_max / 2.)
-                    }
-                    + s.metric.menu_inset
-                    + s.metric.scrollbar_width
+                    .as_deref()
+                    .or(item.label_description.as_deref())
+                    .filter(|text| !text.is_empty())
+                    .map_or(0., measure);
+                let width = measure(&item.label)
+                    + item.label_detail.as_deref().map_or(0., measure)
+                    + s.metric.completion_detail_gap
+                    + detail_width.min(detail_cap);
+                hang + width + s.metric.menu_inset + s.metric.scrollbar_width + ring
             })
             .clamp(s.metric.completion_width_min, s.metric.completion_width_max);
         let list_body = div()
@@ -1898,7 +1889,7 @@ impl Foundation {
             .max_h_full()
             .overflow_hidden()
             .bg(color(c.surface_raised))
-            .border(length(a.theme.shadow.popover.ring.width))
+            .border(length(ring))
             .border_color(color(a.theme.shadow.popover.ring.color))
             .rounded(length(s.radius.md))
             .shadow(crate::theme_adapter::shadow(a.theme.shadow.popover))

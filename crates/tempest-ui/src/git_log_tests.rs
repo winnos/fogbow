@@ -1,8 +1,8 @@
 use std::{fs, time::Duration};
 
 use gpui::{
-    Entity, EntityInputHandler, Modifiers, MouseButton, ScrollStrategy, TestAppContext,
-    VisualTestContext,
+    Corners, Edges, Entity, EntityInputHandler, Modifiers, MouseButton, ScrollStrategy,
+    TestAppContext, VisualTestContext, size,
 };
 use tempest_git::LogPage;
 
@@ -13,7 +13,9 @@ use crate::{
     state::{
         git_log::{Field, tests::row},
         git_window::Tab,
+        theme::Appearance,
     },
+    theme_adapter::{ThemeAdapter, color, length},
 };
 
 fn workbench(
@@ -534,6 +536,59 @@ fn the_git_log_and_revision_diff_scenes_reach_ready(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn filter_triggers_are_bordered_chips_with_a_caret(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("file.txt", "committed\n");
+    let (_, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        draw(&mut visual);
+        for field in Field::ALL {
+            let label = field.label();
+            let chip = visual
+                .debug_bounds(format!("git-log-filter-{label}").leak())
+                .unwrap_or_else(|| panic!("{label} trigger is missing"));
+            let caret_size = visual.update(|window, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                let scale = window.scale_factor();
+                let bounds = chip.scale(scale);
+                let border = Edges::all(length(a.scales.border.hairline)).scale(scale);
+                let corners = Corners::all(length(a.scales.radius.sm)).scale(scale);
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == bounds
+                            && quad.border_color == color(a.theme.color.border_default)
+                            && quad.border_widths == border
+                            && quad.corner_radii == corners
+                    }),
+                    "{label} trigger must paint the chip border in {appearance:?}"
+                );
+                length(a.scales.metric.menu_chevron_size)
+            });
+            let caret = visual
+                .debug_bounds(format!("git-log-filter-chevron-{label}").leak())
+                .unwrap_or_else(|| panic!("{label} trigger has no caret"));
+            assert!(caret.is_contained_within(&chip) && caret.left() > chip.center().x);
+            assert_eq!(caret.size, size(caret_size, caret_size));
+
+            visual.simulate_mouse_move(chip.center(), None, Modifiers::default());
+            draw(&mut visual);
+            visual.update(|window, cx| {
+                let hover = color(cx.global::<ThemeAdapter>().theme.color.fill_hover);
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == chip.scale(window.scale_factor())
+                            && quad.background == hover.into()
+                    }),
+                    "{label} trigger must carry the hover fill in {appearance:?}"
+                );
+            });
+        }
+    }
+}
+
 fn enter_filter(visual: &mut VisualTestContext, button: &'static str, value: &str) {
     click(visual, button);
     visual.simulate_input(value);
@@ -998,5 +1053,53 @@ fn telex_in_the_author_and_branch_filters_commits_before_applying(cx: &mut TestA
             view.git.log.filters.branch.as_deref(),
             Some("refs/heads/feature")
         );
+    });
+}
+
+#[gpui::test]
+fn telex_in_the_path_filter_commits_before_applying(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.commit_file("other.txt", "other\n");
+    let vietnamese = fixture.commit_file("đề.txt", "nội dung\n");
+    let (owner, mut visual) = workbench(&fixture, cx);
+    show(&mut visual);
+
+    click(&mut visual, "git-log-filter-Path");
+    mark_log_filter(&owner, &mut visual, "đề");
+    visual.simulate_keystrokes("tab");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.input_composition().unwrap().text, "đề");
+        assert!(view.git.log.filters.path.is_none());
+    });
+    visual.update(|window, cx| {
+        assert!(window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+    });
+    visual.run_until_parked();
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.input_composition().is_none());
+        assert!(view.owned_popup().is_some());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "đề");
+        assert!(view.git.log.filters.path.is_none());
+    });
+    mark_log_filter(&owner, &mut visual, "x");
+    visual.simulate_keystrokes("escape");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_some());
+        assert!(view.input_composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "đề");
+    });
+    visual.simulate_input(".txt");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    draw(&mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.owned_popup().is_none());
+        assert_eq!(
+            view.git.log.filters.path.as_deref(),
+            Some(std::path::Path::new("đề.txt"))
+        );
+        assert_eq!(view.git.log.model.rows.len(), 1);
+        assert_eq!(view.git.log.model.rows[0].commit.oid, vietnamese);
     });
 }

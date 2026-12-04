@@ -63,6 +63,12 @@ impl Picks {
         self.ids.contains(&id)
     }
 
+    pub(crate) fn cursor_needs_ring(&self, row: usize) -> bool {
+        self.cursor.is_some_and(|(cursor, id)| {
+            cursor == row && (self.ids.len() > 1 || !self.ids.contains(&id))
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }

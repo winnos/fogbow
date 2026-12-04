@@ -1977,6 +1977,8 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `debug-inline-values` | Squall Light | Paused Node function with inline values and a highlighted change. | pending-manager |
 | `settings-debugger` | Squall Dark | Debugger settings with Inline values enabled. | pending-manager |
 | `settings-debugger` | Squall Light | Debugger settings with Inline values enabled. | pending-manager |
+| `settings-debugger-small` | Squall Dark | At 640×320 points, the sidebar scrolls so the selected Debugger row is fully visible. | pending-manager |
+| `settings-debugger-small` | Squall Light | At 640×320 points, the sidebar scrolls so the selected Debugger row is fully visible. | pending-manager |
 | `run-config-javascript-debug` | Squall Dark | JavaScript Debug configuration with Before launch set to dev. | pending-manager |
 | `run-config-javascript-debug` | Squall Light | JavaScript Debug configuration with Before launch set to dev. | pending-manager |
 | `debug-browser-paused` | Squall Dark | Chrome debugging paused in src/main.ts. | pending-manager |
@@ -2194,7 +2196,8 @@ an inactive icon to see its title.
 In both Squall themes, `settings-version-control`, `settings-todo`, `settings-code-vision` and
 `settings-debugger` show a single selectable row without a chevron for the corresponding page.
 In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server and
-Web Languages. Debugger, TODO and Code Vision remain the final three rows in that order.
+Web Languages. Debugger, TODO and Code Vision keep that order, and Frameworks and then Tools with
+File Watchers follow them as the last rows.
 
 ## M6 frameworks and packages
 

@@ -35,6 +35,7 @@ macro_rules! icons {
 icons!(
     "arrow-left",
     "arrow-right",
+    "bookmark",
     "bug",
     "chevron-down",
     "chevron-right",
@@ -58,6 +59,7 @@ icons!(
     "info",
     "lightbulb",
     "list-tree",
+    "list-todo",
     "loader-circle",
     "lock",
     "panel-left",
@@ -135,11 +137,42 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{dock::TOOL_WINDOWS, stripe::tool_window_icon};
     use sha2::{Digest, Sha256};
+
+    fn manifest_hash(path: &str) -> Option<&'static str> {
+        include_str!("../assets/README.md").lines().find_map(|row| {
+            let mut cells = row.split('|').map(str::trim).skip(1);
+            if cells.next()? == path {
+                cells.nth(2)
+            } else {
+                None
+            }
+        })
+    }
+
+    #[test]
+    fn every_tool_window_icon_is_embedded() {
+        let mut missing = Vec::new();
+        for spec in TOOL_WINDOWS {
+            let path =
+                tool_window_icon(spec).unwrap_or_else(|| panic!("{} has no icon path", spec.title));
+            if Assets.load(path).unwrap().is_none() {
+                missing.push(path);
+            }
+        }
+        assert!(missing.is_empty(), "Assets.load did not find {missing:?}");
+
+        for path in ["icons/bookmark.svg", "icons/list-todo.svg"] {
+            let bytes = Assets.load(path).unwrap().unwrap();
+            let actual = format!("{:x}", Sha256::digest(&bytes));
+            assert_eq!(manifest_hash(path), Some(actual.as_str()), "{path}");
+        }
+    }
 
     #[test]
     fn every_icon_name_in_the_registry_has_an_embedded_svg() {
-        assert_eq!(ICON_NAMES.len(), 73);
+        assert_eq!(ICON_NAMES.len(), 75);
         for name in ICON_NAMES {
             let path = format!("icons/{name}.svg");
             let data = Assets.load(&path).unwrap().unwrap();
@@ -165,7 +198,6 @@ mod tests {
             [SharedString::from(BRAND_MARK_PATH)]
         );
 
-        let manifest = include_str!("../assets/README.md");
         let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         for path in [
             BRAND_MARK_PATH,
@@ -178,16 +210,8 @@ mod tests {
             if path == BRAND_MARK_PATH {
                 assert_eq!(embedded.as_ref(), bytes.as_slice());
             }
-            let expected = manifest.lines().find_map(|row| {
-                let mut cells = row.split('|').map(str::trim).skip(1);
-                if cells.next()? == path {
-                    cells.nth(2)
-                } else {
-                    None
-                }
-            });
             let actual = format!("{:x}", Sha256::digest(bytes));
-            assert_eq!(expected, Some(actual.as_str()), "{path}");
+            assert_eq!(manifest_hash(path), Some(actual.as_str()), "{path}");
         }
     }
 

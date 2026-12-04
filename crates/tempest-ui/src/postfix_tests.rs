@@ -32,6 +32,61 @@ fn wait(h: &mut Harness, label: &str) {
     });
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_longest_postfix_key_is_not_cut() {
+    use crate::{
+        completion::{ROW_LAYOUTS, ROW_RUNS},
+        test_support::native_text_context,
+        theme_adapter::{ThemeAdapter, length},
+    };
+
+    let mut cx = native_text_context();
+    let mut h = setup(&mut cx, "items.for", &["forEach"]);
+    h.open();
+    wait(&mut h, ".forin");
+    ROW_LAYOUTS.with_borrow_mut(Vec::clear);
+    ROW_RUNS.with_borrow_mut(Vec::clear);
+    h.frame();
+
+    let list = h.list().unwrap();
+    let row = labels(&list)
+        .iter()
+        .position(|&label| label == ".forin")
+        .unwrap();
+    let bounds =
+        h.v.debug_bounds(format!("completion-label-{row}").leak())
+            .unwrap();
+    let width = h.v.update(|window, app| {
+        let style = &app.global::<ThemeAdapter>().scales.typography.code_sm;
+        ROW_RUNS.with_borrow(|recorded| {
+            let (_, runs, _) = recorded
+                .iter()
+                .rev()
+                .find(|(index, _, _)| *index == row)
+                .unwrap();
+            window
+                .text_system()
+                .shape_line(".forin".into(), length(style.size), runs, None)
+                .width
+        })
+    });
+    ROW_LAYOUTS.with_borrow(|layouts| {
+        let clipped: Vec<_> = layouts
+            .iter()
+            .map(|(_, layout)| layout.text())
+            .filter(|text| text.ends_with('…'))
+            .collect();
+        assert!(clipped.is_empty(), "clipped labels: {clipped:?}");
+    });
+    assert!(
+        bounds.size.width >= width,
+        ".forin has {} for {width}",
+        bounds.size.width
+    );
+    h.shutdown();
+}
+
 #[gpui::test]
 fn rows_merge_and_share_the_servers_ranking(cx: &mut TestAppContext) {
     for (source, server, postfix, expected) in [

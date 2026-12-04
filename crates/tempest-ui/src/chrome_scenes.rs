@@ -21,8 +21,17 @@ use crate::{
 pub fn scene_capture_size(name: &str) -> Size<Pixels> {
     match name {
         "header-narrow" | "header-overflow-menu" => size(length(640.), length(900.)),
+        "settings-debugger-small" => size(length(640.), length(320.)),
         _ => capture_size(),
     }
+}
+
+#[test]
+fn the_small_settings_scene_is_captured_at_640_by_320() {
+    assert_eq!(
+        scene_capture_size("settings-debugger-small"),
+        size(length(640.), length(320.))
+    );
 }
 
 pub fn seed_chrome_recents(directory: &Path) -> io::Result<()> {
