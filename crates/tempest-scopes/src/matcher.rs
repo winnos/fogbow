@@ -6,6 +6,7 @@ use std::{
 };
 
 use globset::{Candidate, GlobBuilder, GlobSet, GlobSetBuilder};
+use regex::{Regex, RegexBuilder};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{Expr, PatternError, parse};
@@ -13,12 +14,40 @@ use crate::{Expr, PatternError, parse};
 #[derive(Debug)]
 pub struct Matcher {
     globs: GlobSet,
+    scalar_globs: Vec<ScalarGlob>,
     expr: CompiledExpr,
 }
 
 #[derive(Debug)]
+struct ScalarGlob {
+    regex: Regex,
+    file_name_only: bool,
+}
+
+struct AtomBuilder {
+    globs: GlobSetBuilder,
+    glob_count: usize,
+    scalar_globs: Vec<ScalarGlob>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Atom {
+    Glob(usize),
+    Scalar(usize),
+}
+
+impl Atom {
+    fn slot(self, glob_count: usize) -> usize {
+        match self {
+            Self::Glob(index) => index,
+            Self::Scalar(index) => glob_count + index,
+        }
+    }
+}
+
+#[derive(Debug)]
 enum CompiledExpr {
-    Atom(usize),
+    Atom(Atom),
     Not(Box<CompiledExpr>),
     And(Vec<CompiledExpr>),
     Or(Vec<CompiledExpr>),
@@ -39,15 +68,22 @@ thread_local! {
 
 impl Matcher {
     pub fn new(pattern: &str) -> Result<Self, PatternError> {
-        let mut builder = GlobSetBuilder::new();
-        let mut count = 0;
-        let expr = CompiledExpr::compile(parse(pattern)?, &mut builder, &mut count)?;
-        let globs = builder.build().map_err(|error| PatternError {
+        let mut builder = AtomBuilder {
+            globs: GlobSetBuilder::new(),
+            glob_count: 0,
+            scalar_globs: Vec::new(),
+        };
+        let expr = CompiledExpr::compile(parse(pattern)?, &mut builder)?;
+        let globs = builder.globs.build().map_err(|error| PatternError {
             offset: 0,
             len: pattern.chars().count(),
             message: error.to_string(),
         })?;
-        Ok(Self { globs, expr })
+        Ok(Self {
+            globs,
+            scalar_globs: builder.scalar_globs,
+            expr,
+        })
     }
 
     /// Match a project-relative file path.
@@ -57,17 +93,43 @@ impl Matcher {
         let candidate = Candidate::new(path);
 
         SCRATCH.with_borrow_mut(|Scratch { hits, wide }| {
+            let glob_count = self.globs.len();
+            let atom_count = glob_count + self.scalar_globs.len();
             self.globs.matches_candidate_into(&candidate, hits);
-            if self.globs.len() <= u64::BITS as usize {
+            if !self.scalar_globs.is_empty() {
+                let relative = path.to_str();
+                #[cfg(windows)]
+                let normalized_separators = relative.map(|path| path.replace('\\', "/"));
+                #[cfg(windows)]
+                let relative = normalized_separators.as_deref();
+                let file_name = path.file_name().and_then(std::ffi::OsStr::to_str);
+                hits.extend(
+                    self.scalar_globs
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, glob)| {
+                            let input = if glob.file_name_only {
+                                file_name
+                            } else {
+                                relative
+                            };
+                            input
+                                .is_some_and(|path| glob.regex.is_match(path))
+                                .then_some(glob_count + index)
+                        }),
+                );
+            }
+            if atom_count <= u64::BITS as usize {
                 let mask = hits.iter().fold(0_u64, |mask, &index| mask | (1 << index));
-                self.expr.evaluate(&|index| mask & (1 << index) != 0)
+                self.expr
+                    .evaluate(&|atom| mask & (1 << atom.slot(glob_count)) != 0)
             } else {
                 wide.clear();
-                wide.resize(self.globs.len(), false);
+                wide.resize(atom_count, false);
                 for &index in hits.iter() {
                     wide[index] = true;
                 }
-                self.expr.evaluate(&|index| wide[index])
+                self.expr.evaluate(&|atom| wide[atom.slot(glob_count)])
             }
         })
     }
@@ -79,12 +141,43 @@ fn normalized_path(path: &Path) -> Option<String> {
         .map(|path| path.nfc().collect())
 }
 
+// Reuse globset's translation for escapes, braces and recursive stars. Its byte
+// regex escapes each UTF-8 byte, so restore those bytes before enabling Unicode.
+fn scalar_regex(regex: &str) -> Option<String> {
+    let mut bytes = regex.strip_prefix("(?-u)")?.bytes().peekable();
+    let mut unicode = Vec::new();
+    let mut in_class = false;
+    let mut needs_scalars = false;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                let escaped = bytes.next().expect("globset emits complete escapes");
+                if escaped == b'x' {
+                    let digits = [bytes.next().unwrap(), bytes.next().unwrap()];
+                    let hex = std::str::from_utf8(&digits).unwrap();
+                    unicode.push(u8::from_str_radix(hex, 16).unwrap());
+                } else {
+                    unicode.extend([byte, escaped]);
+                }
+            }
+            b'[' => {
+                in_class = true;
+                unicode.extend_from_slice(b"[[");
+            }
+            b']' if in_class => {
+                in_class = false;
+                // The only quantified class globset emits is `[^/]*` for `*`.
+                needs_scalars |= bytes.peek() != Some(&b'*');
+                unicode.extend_from_slice(b"]&&[^/]]");
+            }
+            _ => unicode.push(byte),
+        }
+    }
+    needs_scalars.then(|| String::from_utf8(unicode).expect("globset encodes UTF-8 literals"))
+}
+
 impl CompiledExpr {
-    fn compile(
-        expr: Expr,
-        builder: &mut GlobSetBuilder,
-        count: &mut usize,
-    ) -> Result<Self, PatternError> {
+    fn compile(expr: Expr, builder: &mut AtomBuilder) -> Result<Self, PatternError> {
         let compiled = match expr {
             Expr::Glob {
                 pattern,
@@ -92,7 +185,8 @@ impl CompiledExpr {
                 len,
             } => {
                 let mut normalized = String::new();
-                if !pattern.contains('/') {
+                let file_name_only = !pattern.contains('/');
+                if file_name_only {
                     normalized.push_str("**/");
                 }
                 normalized.extend(pattern.strip_prefix('/').unwrap_or(&pattern).nfc());
@@ -107,30 +201,48 @@ impl CompiledExpr {
                         len,
                         message: error.to_string(),
                     })?;
-                builder.add(glob);
-                let index = *count;
-                *count += 1;
-                Self::Atom(index)
+                if pattern.contains(['?', '['])
+                    && let Some(regex) = scalar_regex(glob.regex())
+                {
+                    let regex = RegexBuilder::new(&regex)
+                        .dot_matches_new_line(true)
+                        .build()
+                        .map_err(|error| PatternError {
+                            offset,
+                            len,
+                            message: error.to_string(),
+                        })?;
+                    let index = builder.scalar_globs.len();
+                    builder.scalar_globs.push(ScalarGlob {
+                        regex,
+                        file_name_only,
+                    });
+                    Self::Atom(Atom::Scalar(index))
+                } else {
+                    builder.globs.add(glob);
+                    let index = builder.glob_count;
+                    builder.glob_count += 1;
+                    Self::Atom(Atom::Glob(index))
+                }
             }
-            Expr::Not(expr) => Self::Not(Box::new(Self::compile(*expr, builder, count)?)),
-            Expr::And(terms) => Self::And(Self::compile_terms(terms, builder, count)?),
-            Expr::Or(terms) => Self::Or(Self::compile_terms(terms, builder, count)?),
+            Expr::Not(expr) => Self::Not(Box::new(Self::compile(*expr, builder)?)),
+            Expr::And(terms) => Self::And(Self::compile_terms(terms, builder)?),
+            Expr::Or(terms) => Self::Or(Self::compile_terms(terms, builder)?),
         };
         Ok(compiled)
     }
 
     fn compile_terms(
         terms: Vec<Expr>,
-        builder: &mut GlobSetBuilder,
-        count: &mut usize,
+        builder: &mut AtomBuilder,
     ) -> Result<Vec<Self>, PatternError> {
         terms
             .into_iter()
-            .map(|term| Self::compile(term, builder, count))
+            .map(|term| Self::compile(term, builder))
             .collect()
     }
 
-    fn evaluate(&self, matched: &impl Fn(usize) -> bool) -> bool {
+    fn evaluate(&self, matched: &impl Fn(Atom) -> bool) -> bool {
         match self {
             Self::Atom(index) => matched(*index),
             Self::Not(expr) => !expr.evaluate(matched),

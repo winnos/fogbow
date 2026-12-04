@@ -250,7 +250,6 @@ fn a_star_matches_composed_and_decomposed_vietnamese_characters() {
 }
 
 #[test]
-#[ignore = "bug: ? and character classes match one byte, so they never match a Vietnamese character"]
 fn a_question_mark_and_a_class_match_one_vietnamese_character() {
     for (pattern, path) in [
         ("ti?ng.md", "tiếng.md".to_owned()),
@@ -258,12 +257,38 @@ fn a_question_mark_and_a_class_match_one_vietnamese_character() {
         ("t?i.md", "tài.md".to_owned()),
         ("[ếệ]-*.md", "ế-a.md".to_owned()),
         ("[ếệ]-*.md", nfd("ệ-a.md")),
+        ("[ế-ệ].md", "docs/ề.md".to_owned()),
+        ("docs/**/{?.md,[ếệ].txt}", "docs/deep/ệ.txt".to_owned()),
+        ("docs/?-chú.md", "docs/ệ-chú.md".to_owned()),
     ] {
         assert!(
             matcher(pattern).is_match(Path::new(&path)),
             "{pattern} {path}"
         );
     }
+    for (pattern, path) in [
+        ("?.md", "ếệ.md"),
+        ("docs/?é.md", "docs//é.md"),
+        ("docs/[!a]é.md", "docs//é.md"),
+        ("docs/[/ế]é.md", "docs//é.md"),
+        ("[ếệ].md", "e.md"),
+        ("[!ế].md", "ế.md"),
+        ("docs/?.md", "other/docs/ế.md"),
+    ] {
+        assert!(
+            !matcher(pattern).is_match(Path::new(path)),
+            "{pattern} {path}"
+        );
+    }
+}
+
+#[test]
+fn unicode_and_ordinary_globs_share_the_wide_match_mask() {
+    let ordinary: Vec<_> = (0..64).map(|index| format!("file-{index}.ts")).collect();
+    let matcher = matcher(&format!("([ếệ].md || {}) && !?.txt", ordinary.join(" || ")));
+    assert!(matcher.is_match(Path::new(&nfd("notes/ệ.md"))));
+    assert!(matcher.is_match(Path::new("src/file-63.ts")));
+    assert!(!matcher.is_match(Path::new("notes/e.md")));
 }
 
 #[test]

@@ -7253,6 +7253,7 @@ name = "tempest-scopes"
 version = "0.1.0"
 dependencies = [
  "globset",
+ "regex",
  "serde_json",
  "tempest-project",
  "tempfile",
