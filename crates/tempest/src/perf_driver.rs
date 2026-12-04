@@ -480,7 +480,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         .unwrap_or(false)
                     {
                         if Instant::now() >= deadline {
-                            fail("language server synced the memory-scenario documents");
+                            fail("LSP document sync before closing memory-scenario tabs");
                         }
                         cx.background_executor()
                             .timer(Duration::from_millis(5))

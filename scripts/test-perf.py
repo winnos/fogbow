@@ -947,6 +947,7 @@ class GuardTests(unittest.TestCase):
         driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
         self.assertRegex(driver, r'(?s)if large \{\s*while !cx\s*'
                                  r'\.update\(\|_, cx\| view\.read\(cx\)\.language_server_documents_synced\(\)\)'
+                                 r'.*?fail\("LSP document sync before closing memory-scenario tabs"\);'
                                  r'.*?\}\s*cx\.update\(\|_, cx\| \{\s*view\.update\(cx, \|view, cx\| \{\s*'
                                  r'for id in view\.open_document_ids\(\) \{\s*view\.close_document\(id, cx\);')
 
