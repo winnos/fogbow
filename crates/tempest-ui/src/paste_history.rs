@@ -20,7 +20,7 @@ use crate::{
         actions::{ActionContext, ActionId},
         clipboard_history::{Entry, Model, join, join_preview},
         documents::DocumentId,
-        paste_history::{Picks, SearchEntry, matching_cancellable},
+        paste_history::{Picks, SearchEntry, matching_cancellable, matching_warm},
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -239,6 +239,17 @@ impl Foundation {
             session.filtering_new_query = false;
             session.accept_when_filtered = None;
             session.show(session.entries.iter().map(|entry| entry.id).collect());
+            self.update_paste_history_preview(cx);
+            return;
+        }
+        if query_changed
+            && !history_changed
+            && input.composition().is_none()
+            && let Some(shown) = matching_warm(&session.entries, &query)
+        {
+            session.filtering = false;
+            session.filtering_new_query = false;
+            session.show(shown);
             self.update_paste_history_preview(cx);
             return;
         }
@@ -617,6 +628,12 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let session = self.paste_history()?;
+        let history_filter =
+            crate::measurement::record(|m| m.edit_assist.as_ref()?.expected_history_match())
+                .flatten()
+                .filter(|&has_match| {
+                    !session.filtering && self.perf_history_filter_ready(has_match)
+                });
         let size = window.viewport_size();
         let s = &a.scales;
         let c = &a.theme.color;
@@ -706,7 +723,22 @@ impl Foundation {
             }))
             .when(lines > 0, |el| {
                 el.child(self.paste_history_preview(&session.preview, lines, a))
-            });
+            })
+            .children(history_filter.map(|has_match| {
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, _, _| {
+                        let at = crate::measurement::now();
+                        crate::measurement::record(|m| {
+                            if let Some(readings) = &mut m.edit_assist {
+                                readings.history_filter_painted(has_match, at);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full()
+            }));
         Some(
             div()
                 .id("paste-history-overlay")

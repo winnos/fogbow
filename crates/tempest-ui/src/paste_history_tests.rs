@@ -663,9 +663,36 @@ fn shift_cmd_v_in_the_terminal_or_tree_does_not_open_the_popup(cx: &mut TestAppC
 fn enter_during_filtering_waits_for_the_latest_committed_query(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &["matching", "wrong"]);
     work.open();
-    work.press("w backspace m enter");
+    // Dispatch all keys before the first background filter can warm the keys.
+    work.visual.update(|window, cx| {
+        for key in ["w", "backspace", "m", "enter"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+        assert!(work.owner.read(cx).paste_history().is_some());
+    });
+    work.visual.run_until_parked();
     work.assert_closed();
     work.assert_text("matching");
+}
+
+#[gpui::test]
+fn warm_keys_show_the_new_query_results_in_the_first_draw(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["matching", "wrong"]);
+    work.open();
+    work.press("w");
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 1));
+    work.press("backspace");
+    work.session(|session| assert_eq!(session.shown.len(), 2));
+
+    work.visual.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("m").unwrap(), cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let session = work.owner.read(cx).paste_history().unwrap();
+        assert_eq!(session.shown.len(), 1);
+        assert_eq!(session.preview.serialize(), "matching");
+    });
 }
 
 #[gpui::test]
@@ -870,7 +897,12 @@ fn shrinking_capacity_updates_open_rows_and_drops_evicted_picks(cx: &mut TestApp
 fn delete_during_filtering_does_not_remove_a_stale_pick(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &["matching", "wrong"]);
     work.open();
-    work.press("m delete");
+    work.visual.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("m").unwrap(), cx);
+        assert_eq!(work.owner.read(cx).paste_history().unwrap().shown.len(), 2);
+        window.dispatch_keystroke(gpui::Keystroke::parse("delete").unwrap(), cx);
+    });
+    work.visual.run_until_parked();
     work.assert_entries(&["wrong", "matching"]);
     work.session(|session| assert_eq!(session.shown.len(), 1));
     work.press("delete");

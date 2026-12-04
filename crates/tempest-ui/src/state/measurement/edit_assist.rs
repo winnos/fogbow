@@ -13,7 +13,16 @@ pub enum EditAssistSample {
 struct FrameRequest {
     sample: EditAssistSample,
     requested: f64,
-    ready: f64,
+    readiness: FrameReadiness,
+}
+
+#[derive(Debug)]
+enum FrameReadiness {
+    BeforeDraw(f64),
+    HistoryPaint {
+        has_match: bool,
+        painted: Option<f64>,
+    },
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -44,8 +53,44 @@ impl EditAssistReadings {
         self.frame = Some(FrameRequest {
             sample,
             requested,
-            ready,
+            readiness: FrameReadiness::BeforeDraw(ready),
         });
+    }
+
+    pub fn expect_history_filter(&mut self, has_match: bool, requested: f64) {
+        assert!(self.frame.is_none());
+        self.frame = Some(FrameRequest {
+            sample: EditAssistSample::HistoryFilter,
+            requested,
+            readiness: FrameReadiness::HistoryPaint {
+                has_match,
+                painted: None,
+            },
+        });
+    }
+
+    pub(crate) fn expected_history_match(&self) -> Option<bool> {
+        match self.frame.as_ref()?.readiness {
+            FrameReadiness::HistoryPaint { has_match, .. } => Some(has_match),
+            FrameReadiness::BeforeDraw(_) => None,
+        }
+    }
+
+    pub(crate) fn history_filter_painted(&mut self, has_match: bool, at: f64) {
+        if let Some(FrameRequest {
+            requested,
+            readiness:
+                FrameReadiness::HistoryPaint {
+                    has_match: expected,
+                    painted,
+                },
+            ..
+        }) = &mut self.frame
+            && *expected == has_match
+            && at >= *requested
+        {
+            *painted = Some(at);
+        }
     }
 
     pub fn sample_count(&self, sample: EditAssistSample) -> usize {
@@ -61,7 +106,12 @@ impl EditAssistReadings {
         if !self
             .frame
             .as_ref()
-            .is_some_and(|frame| frame.ready <= draw_start && draw_start <= submitted)
+            .is_some_and(|frame| match frame.readiness {
+                FrameReadiness::BeforeDraw(ready) => ready <= draw_start && draw_start <= submitted,
+                FrameReadiness::HistoryPaint { painted, .. } => {
+                    painted.is_some_and(|at| draw_start <= at && at <= submitted)
+                }
+            })
         {
             return;
         }
@@ -112,25 +162,43 @@ mod tests {
         };
         m.submitted(2., 3., None, None);
         let readings = m.edit_assist.as_mut().unwrap();
-        assert!(readings.paste_history_filter_ms.is_empty());
-        readings.expect_frame(EditAssistSample::HistoryFilter, 4., 8.);
+        assert!(readings.word_expansion_press_ms.is_empty());
+        readings.expect_frame(EditAssistSample::WordExpansion, 4., 8.);
         m.submitted(7., 9., None, None);
         assert!(
             m.edit_assist
                 .as_ref()
                 .unwrap()
-                .paste_history_filter_ms
+                .word_expansion_press_ms
                 .is_empty()
         );
         m.submitted(9., 11., None, None);
         m.submitted(12., 13., None, None);
         let readings = m.edit_assist.as_mut().unwrap();
-        assert_eq!(readings.paste_history_filter_ms, [7.]);
+        assert_eq!(readings.word_expansion_press_ms, [7.]);
         readings.expect_frame(EditAssistSample::HistoryScroll, 14., 14.);
         m.submitted(18., 19., None, None);
         assert_eq!(
             m.edit_assist.as_ref().unwrap().paste_history_scroll_ms,
             [1.]
         );
+    }
+
+    #[test]
+    fn history_filter_counts_only_a_submission_with_the_current_results_painted() {
+        let mut readings = EditAssistReadings::default();
+        readings.expect_history_filter(false, 4.);
+        readings.history_filter_painted(false, 3.);
+        readings.history_filter_painted(true, 6.);
+        readings.submitted(5., 7.);
+        assert!(readings.paste_history_filter_ms.is_empty());
+
+        readings.history_filter_painted(false, 9.);
+        readings.submitted(10., 11.);
+        assert!(readings.paste_history_filter_ms.is_empty());
+        readings.history_filter_painted(false, 13.);
+        readings.submitted(12., 14.);
+        readings.submitted(15., 16.);
+        assert_eq!(readings.paste_history_filter_ms, [10.]);
     }
 }

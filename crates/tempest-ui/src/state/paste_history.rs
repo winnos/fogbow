@@ -47,6 +47,20 @@ pub fn matching_cancellable(
     Some(shown)
 }
 
+pub(crate) fn matching_warm(entries: &[Arc<SearchEntry>], query: &str) -> Option<Vec<u64>> {
+    if !entries.iter().all(|entry| entry.folded.get().is_some()) {
+        return None;
+    }
+    let query = fold_text(query).to_lowercase();
+    Some(
+        entries
+            .iter()
+            .filter(|entry| entry.folded.get().is_some_and(|key| key.contains(&query)))
+            .map(|entry| entry.id)
+            .collect(),
+    )
+}
+
 #[derive(Default)]
 pub struct Picks {
     anchor: Option<(usize, u64)>,
