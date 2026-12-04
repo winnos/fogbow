@@ -3593,9 +3593,9 @@ async fn run_search_everywhere(view: &Entity<Foundation>, cx: &mut gpui::AsyncWi
                         measurement::record(|m| {
                             let search = m.search.as_ref().unwrap();
                             let samples = if tab == Tab::All {
-                                &search.everywhere_all_ms
+                                &search.everywhere_all_results_ms
                             } else {
-                                &search.everywhere_files_ms
+                                &search.everywhere_files_results_ms
                             };
                             samples.len() == expected
                         })

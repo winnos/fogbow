@@ -1406,17 +1406,22 @@ Run `scripts/perf.sh <label> perf-search-everywhere` with the frozen
 binary, pinned TypeScript v5.9.3 fixture and a main display with a known
 refresh rate. The driver dispatches Search Everywhere, then types
 `checke` one keystroke at a time in Files and All, clearing the query
-between tabs. Three rounds produce 18 samples per tab. A valid run
-requires a non-empty file index and a submitted frame for each result.
-The All sample includes the project text search once its section is eligible.
+between tabs. Three rounds produce 18 keystroke and 18 results samples per
+tab. A keystroke sample ends at the first submitted frame that shows the new
+query in the same popup and tab, even while results are loading. The driver
+waits for each query's settled results to reach submission with a non-empty
+file index before typing the next key. The All results sample includes project
+text search once its section is eligible.
 
 | Reading | Measurement | Report above |
 |---|---|---|
 | `search_everywhere_open_ms` | Action dispatch to the first submitted popup frame | 100 ms |
-| `search_everywhere_files_keystroke_p95` | Keystroke to the submitted Files results, p95 | 16 ms |
-| `search_everywhere_all_keystroke_p95` | Keystroke to the submitted All results, p95 | 16 ms |
+| `search_everywhere_files_keystroke_p95` | Keystroke to the first submitted frame showing the new Files query, p95 | 16 ms |
+| `search_everywhere_all_keystroke_p95` | Keystroke to the first submitted frame showing the new All query, p95 | 16 ms |
+| `search_everywhere_files_results_p95` | Keystroke to the submitted settled Files results, p95 | 150 ms |
+| `search_everywhere_all_results_p95` | Keystroke to the submitted settled All results, p95 | — |
 
-All three readings are informational.
+All five readings are informational.
 
 ## Debug variables tree
 

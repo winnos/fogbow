@@ -1056,6 +1056,8 @@ pub struct SearchReadings {
     pub everywhere_open_ms: Option<f64>,
     pub everywhere_files_ms: Vec<f64>,
     pub everywhere_all_ms: Vec<f64>,
+    pub everywhere_files_results_ms: Vec<f64>,
+    pub everywhere_all_results_ms: Vec<f64>,
     pub everywhere_index_files: usize,
     #[serde(skip)]
     query_at: f64,
@@ -1076,7 +1078,16 @@ pub struct SearchReadings {
 #[derive(Debug, Default)]
 struct EverywhereRun {
     painted: Vec<EverywherePaint>,
-    pending: Option<(u64, u64, super::search_everywhere::Tab, f64)>,
+    pending: Option<EverywhereKey>,
+}
+
+#[derive(Debug)]
+struct EverywhereKey {
+    popup: u64,
+    generation: u64,
+    tab: super::search_everywhere::Tab,
+    at: f64,
+    query_submitted: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1152,7 +1163,13 @@ impl SearchReadings {
         if run.pending.is_some() || !matches!(tab, Tab::Files | Tab::All) {
             return false;
         }
-        run.pending = Some((popup, generation, tab, at));
+        run.pending = Some(EverywhereKey {
+            popup,
+            generation,
+            tab,
+            at,
+            query_submitted: false,
+        });
         true
     }
 
@@ -1174,21 +1191,32 @@ impl SearchReadings {
                 .get_or_insert(submitted - self.query_at);
         }
         self.everywhere_index_files = self.everywhere_index_files.max(frame.index_files);
-        if let Some((popup, generation, tab, at)) = run.pending
-            && draw_start >= at
-            && frame.popup == popup
-            && frame.generation > generation
-            && frame.tab == tab
-            && frame.index_files > 0
-            && frame.settled
+        if let Some(key) = &mut run.pending
+            && draw_start >= key.at
+            && frame.popup == key.popup
+            && frame.generation > key.generation
+            && frame.tab == key.tab
         {
-            let samples = if tab == Tab::All {
-                &mut self.everywhere_all_ms
+            let (keystrokes, results) = if key.tab == Tab::All {
+                (
+                    &mut self.everywhere_all_ms,
+                    &mut self.everywhere_all_results_ms,
+                )
             } else {
-                &mut self.everywhere_files_ms
+                (
+                    &mut self.everywhere_files_ms,
+                    &mut self.everywhere_files_results_ms,
+                )
             };
-            samples.push(submitted - at);
-            run.pending = None;
+            let latency = submitted - key.at;
+            if !key.query_submitted {
+                keystrokes.push(latency);
+                key.query_submitted = true;
+            }
+            if frame.index_files > 0 && frame.settled {
+                results.push(latency);
+                run.pending = None;
+            }
         }
     }
 
@@ -1285,6 +1313,41 @@ impl SearchReadings {
 
 #[cfg(test)]
 #[test]
+fn search_everywhere_records_the_first_submitted_query_while_results_load() {
+    use super::search_everywhere::Tab;
+    let mut search = SearchReadings::begin_everywhere(2.);
+    assert!(search.start_everywhere_key(4, 0, Tab::All, 6.));
+    let loading = EverywherePaint {
+        at: 7.,
+        popup: 4,
+        generation: 1,
+        tab: Tab::All,
+        index_files: 0,
+        settled: false,
+    };
+    search.everywhere_paint(loading);
+    search.submitted(6., 8.);
+    assert_eq!(search.everywhere_all_ms, [2.]);
+    assert!(search.everywhere_all_results_ms.is_empty());
+    assert!(!search.start_everywhere_key(4, 1, Tab::All, 8.));
+
+    let settled = EverywherePaint {
+        at: 11.,
+        index_files: 200,
+        settled: true,
+        ..loading
+    };
+    search.everywhere_paint(settled);
+    search.submitted(10., 12.);
+    search.everywhere_paint(EverywherePaint { at: 13., ..settled });
+    search.submitted(12., 14.);
+    assert_eq!(search.everywhere_all_ms, [2.]);
+    assert_eq!(search.everywhere_all_results_ms, [6.]);
+    assert!(search.start_everywhere_key(4, 1, Tab::All, 15.));
+}
+
+#[cfg(test)]
+#[test]
 fn search_everywhere_measures_only_a_submitted_current_answer_with_a_file_index() {
     use super::search_everywhere::Tab;
     let mut search = SearchReadings::begin_everywhere(2.);
@@ -1329,11 +1392,12 @@ fn search_everywhere_measures_only_a_submitted_current_answer_with_a_file_index(
     ] {
         search.everywhere_paint(stale);
         search.submitted(6., 8.);
-        assert!(search.everywhere_files_ms.is_empty());
+        assert!(search.everywhere_files_results_ms.is_empty());
     }
     search.everywhere_paint(ready);
     search.submitted(6., 9.);
-    assert_eq!(search.everywhere_files_ms, [3.]);
+    assert_eq!(search.everywhere_files_ms, [2.]);
+    assert_eq!(search.everywhere_files_results_ms, [3.]);
     assert!(search.start_everywhere_key(4, 1, Tab::All, 10.));
     search.everywhere_paint(EverywherePaint {
         at: 11.,
@@ -1343,6 +1407,7 @@ fn search_everywhere_measures_only_a_submitted_current_answer_with_a_file_index(
     });
     search.submitted(10., 13.);
     assert_eq!(search.everywhere_all_ms, [3.]);
+    assert_eq!(search.everywhere_all_results_ms, [3.]);
     assert_eq!(search.everywhere_index_files, 200);
 }
 

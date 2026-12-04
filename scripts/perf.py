@@ -855,6 +855,8 @@ SEARCH_INFORMATIONAL_ROWS = {
     'search_everywhere_open_ms': 100,
     'search_everywhere_files_keystroke_p95': 16,
     'search_everywhere_all_keystroke_p95': 16,
+    'search_everywhere_files_results_p95': 150,
+    'search_everywhere_all_results_p95': None,
 }
 DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
 TEST_TREE_INFORMATIONAL_ROWS = {'test_tree_scroll_frame_p95': 10, 'test_tree_apply_p95': None}
@@ -1182,10 +1184,15 @@ def usages_readings(record):
 
 
 def search_everywhere_readings(record):
-    names = ('search_everywhere_open_ms', 'search_everywhere_files_keystroke_p95',
-             'search_everywhere_all_keystroke_p95')
+    open_row = 'search_everywhere_open_ms'
+    sample_rows = {
+        'search_everywhere_files_keystroke_p95': 'everywhere_files_ms',
+        'search_everywhere_all_keystroke_p95': 'everywhere_all_ms',
+        'search_everywhere_files_results_p95': 'everywhere_files_results_ms',
+        'search_everywhere_all_results_p95': 'everywhere_all_results_ms',
+    }
     if record is None:
-        return dict.fromkeys(names)
+        return dict.fromkeys((open_row, *sample_rows))
     search = record.get('search')
     if not isinstance(search, dict) or search.get('complete') is not True:
         raise RuntimeError('perf-search-everywhere requires a completed workload')
@@ -1195,8 +1202,8 @@ def search_everywhere_readings(record):
     opened = search.get('everywhere_open_ms')
     if not search_timing(opened):
         raise RuntimeError('perf-search-everywhere requires a valid open time')
-    values = {names[0]: opened}
-    for name, field in zip(names[1:], ('everywhere_files_ms', 'everywhere_all_ms')):
+    values = {open_row: opened}
+    for name, field in sample_rows.items():
         samples = search.get(field)
         if not isinstance(samples, list) or len(samples) < 18 or not all(map(search_timing, samples)):
             raise RuntimeError(f'perf-search-everywhere requires at least 18 valid {field} samples')
