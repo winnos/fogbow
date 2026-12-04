@@ -655,6 +655,9 @@ mod settings_watchers_tests;
 mod scopes;
 #[cfg(test)]
 mod scopes_tests;
+mod settings_scopes;
+#[cfg(test)]
+mod settings_scopes_tests;
 
 mod file_watchers_status;
 #[cfg(test)]

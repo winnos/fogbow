@@ -280,6 +280,7 @@ pub struct Foundation {
     pub(crate) alias_settings_scroll: gpui::ScrollHandle,
     pub(crate) file_watchers: crate::file_watchers::FileWatchers,
     pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
+    pub(crate) scope_settings_scroll: gpui::UniformListScrollHandle,
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) npm_hints: crate::npm_hints::Host,
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
@@ -558,6 +559,7 @@ impl Foundation {
             alias_settings_scroll: Default::default(),
             file_watchers: Default::default(),
             watcher_settings_scroll: Default::default(),
+            scope_settings_scroll: gpui::UniformListScrollHandle::new(),
             angular_targets: Vec::new(),
             npm_hints: Default::default(),
             angular_run_refresh: Default::default(),
@@ -1468,6 +1470,9 @@ impl Foundation {
                 return (dialog.alias_manual && self.server_trust() == Some(true))
                     .then_some(&dialog.alias_path);
             }
+            if dialog.page == crate::state::settings_dialog::Page::Scopes {
+                return self.scope_settings()?.input();
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1538,6 +1543,14 @@ impl Foundation {
             }
             if dialog.page == crate::state::settings_dialog::Page::Frameworks {
                 return (dialog.alias_manual && alias_trusted).then_some(&mut dialog.alias_path);
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Scopes {
+                return self
+                    .scopes
+                    .file_error
+                    .is_none()
+                    .then(|| dialog.scopes.as_mut()?.input_mut())
+                    .flatten();
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
@@ -4212,6 +4225,12 @@ impl Foundation {
         .detach();
         self.scopes = Default::default();
         self.scope_host = Default::default();
+        if let Some(dialog) = &mut self.settings_dialog {
+            dialog.scopes = None;
+            if dialog.page == crate::state::settings_dialog::Page::Scopes {
+                self.input.line_bounds = None;
+            }
+        }
         self.load_scopes(cx);
         self.refresh_project_scratches(cx);
         self.reset_code_vision();
