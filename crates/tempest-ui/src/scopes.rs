@@ -81,11 +81,12 @@ impl Foundation {
     pub(crate) fn scopes_changed(
         &mut self,
         renames: &[(String, String)],
-        _affected: &HashSet<String>,
+        affected: &HashSet<String>,
         cx: &mut Context<Self>,
     ) {
         self.scope_host.generation += 1;
         self.todo_scopes_changed(renames, cx);
+        self.find_scopes_changed(renames, affected);
         cx.notify();
     }
 

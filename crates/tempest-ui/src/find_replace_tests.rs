@@ -38,6 +38,33 @@ impl Workbench {
 }
 
 #[gpui::test]
+fn replace_in_project_does_not_run_when_its_scope_is_deleted(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.replace_search("needle", "new", false, "");
+    work.choose_scope("Source");
+    work.finished();
+    work.install_scopes(&[], &[]);
+    work.scope_error("Scope 'Source' no longer exists");
+    work.read(|view, _| assert!(!view.find_replace_all_ready()));
+    assert_eq!(
+        fs::read_to_string(work.root.path().join("src/a.ts")).unwrap(),
+        "needle"
+    );
+}
+
+#[gpui::test]
+fn replace_in_project_previews_only_files_in_the_scope(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle"), ("lib/b.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.replace_search("needle", "new", false, "");
+    work.choose_scope("Source");
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+    assert_eq!(work.replacements(), ["new"]);
+}
+
+#[gpui::test]
 fn visual_review_replace_preview_selection_fills_the_tree_width(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
     work.replace_search("needle", "replacement", false, "");

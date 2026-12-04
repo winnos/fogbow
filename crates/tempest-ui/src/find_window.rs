@@ -3,6 +3,7 @@ use crate::{
     actions,
     find_usages::UsageDelivery,
     foundation::Foundation,
+    scope_picker::{Site, scope_name},
     state::{
         actions::{ActionContext, ActionId},
         dock::{Side, ToolWindowId},
@@ -16,6 +17,7 @@ use crate::{
         find_usages::usage_matches,
         line_input::LineInput,
         measurement::Target,
+        scopes::{PickerChoice, rename},
         tooltip::Content,
         tree::{FileTint, file_glyph},
     },
@@ -24,9 +26,10 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -34,6 +37,7 @@ use std::{
     time::Duration,
 };
 use tempest_project::{FileMatches, SearchRequest, SearchSummary, search_project_within};
+use tempest_scopes::{BuiltIn, Membership, ScopeRef};
 use tempest_text::{Buffer, EditKind, Selection, SelectionSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,6 +154,7 @@ impl Host {
                 options: query.options,
                 masks: header.masks.text(),
                 directory: header.directory_shown.then(|| header.directory.text()),
+                scope: header.scope.clone(),
                 replace: header.replace_shown.then(|| header.replace.text()),
             },
         ))
@@ -656,6 +661,69 @@ impl Foundation {
         }));
     }
 
+    pub(crate) fn find_scopes_changed(
+        &mut self,
+        renames: &[(String, String)],
+        affected: &HashSet<String>,
+    ) {
+        let host = &mut self.find_window;
+        for session in &mut host.window.sessions {
+            let Source::Text(query) = &mut session.source else {
+                continue;
+            };
+            if let Some(scope) = &mut query.scope {
+                rename(scope, renames);
+            }
+            if let Some(scope) = host
+                .wanted
+                .get_mut(&session.id)
+                .and_then(|query| query.scope.as_mut())
+            {
+                rename(scope, renames);
+            }
+            if let Some(scope) = &mut session.header.scope {
+                rename(scope, renames);
+                if matches!(scope, ScopeRef::User(name) if affected.contains(name)) {
+                    host.wanted.remove(&session.id);
+                    host.live.remove(&session.id);
+                    session.cancel();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_find_scope(
+        &mut self,
+        scope: Option<ScopeRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = &mut self.find_window;
+        let Some(session) = host.window.active() else {
+            return;
+        };
+        if session.pinned
+            || host.replacing(session.id)
+            || !matches!(session.source, Source::Text(_))
+        {
+            return;
+        }
+        let session = host.window.active_mut().unwrap();
+        let directory = scope.is_none();
+        session.header.directory_shown = directory;
+        session.header.scope = scope;
+        self.focus_find_window(
+            if directory {
+                Focus::Directory
+            } else {
+                Focus::Query
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(crate) fn start_text_find(&mut self, cx: &mut Context<Self>) {
         let Some((id, query)) = self.find_window.text_query() else {
             return;
@@ -665,6 +733,10 @@ impl Foundation {
         }
         let Some(root) = self.canonical_file_operation_root.clone() else {
             return;
+        };
+        let membership = match &query.scope {
+            Some(scope) => self.scope_membership(scope),
+            None => Ok(Membership::All),
         };
         let host = &mut self.find_window;
         host.pending.take();
@@ -679,6 +751,16 @@ impl Foundation {
             if query.changed_only_replacement(previous));
         session.source = Source::Text(query.clone());
         let epoch = session.restart();
+        let membership = match membership {
+            Ok(membership) => membership,
+            Err(error) => {
+                let error = error.to_string();
+                session.header.error = Some(error.clone());
+                session.run.status = Status::Failed(error);
+                cx.notify();
+                return;
+            }
+        };
         let masks =
             match find_masks::scoped(find_masks::parse(&query.masks), query.directory.as_deref()) {
                 Ok(masks) => masks,
@@ -736,7 +818,7 @@ impl Foundation {
                 let finished = search_project_within(
                     &request,
                     masks.directory.as_deref(),
-                    &|_| true,
+                    &|path| membership.contains(path),
                     &|path| overlays.get(path).map(Buffer::snapshot),
                     &cancel,
                     &|file| {
@@ -1815,6 +1897,13 @@ impl Foundation {
                 a,
             ));
         }
+        let bounds = Rc::new(Cell::<Bounds<Pixels>>::default());
+        let anchor = bounds.clone();
+        let scope_label = if session.header.directory_shown {
+            "Directory"
+        } else {
+            session.header.scope.as_ref().map_or("Project", scope_name)
+        };
         let scope = div()
             .id("find-scope")
             .debug_selector(|| "find-scope".into())
@@ -1830,24 +1919,37 @@ impl Foundation {
             .when(editable, |el| {
                 el.cursor_pointer().hover(|el| el.bg(color(c.fill_hover)))
             })
-            .child(if session.header.directory_shown {
-                "Directory"
-            } else {
-                "Project"
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.commit_composition();
-                let session = this.find_window.window.active_mut().unwrap();
-                if editable && !session.pinned {
-                    session.header.directory_shown ^= true;
-                    let focus = if session.header.directory_shown {
-                        Focus::Directory
+            .child(
+                div()
+                    .max_w(length(s.metric.breadcrumbs_crumb_max_width))
+                    .truncate()
+                    .child(scope_label.to_owned()),
+            )
+            .child(
+                canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .top(length(s.space.step_0))
+                    .left(length(s.space.step_0))
+                    .size_full(),
+            )
+            .when(editable, |el| {
+                el.on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_composition();
+                    let session = this.find_window.window.active().unwrap();
+                    let selected = if session.header.directory_shown {
+                        PickerChoice::Extra(())
                     } else {
-                        Focus::Query
+                        PickerChoice::Scope(
+                            session
+                                .header
+                                .scope
+                                .clone()
+                                .unwrap_or(ScopeRef::BuiltIn(BuiltIn::ProjectFiles)),
+                        )
                     };
-                    this.focus_find_window(focus, window, cx);
-                }
-            }));
+                    this.open_scope_picker(Site::Find, anchor.get(), selected, window, cx);
+                }))
+            });
         header
             .child(
                 self.find_header_field(Focus::Masks, "File masks", session, a, cx)

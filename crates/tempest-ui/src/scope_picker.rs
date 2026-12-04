@@ -19,13 +19,27 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Site {
     Todo,
+    Find,
+}
+
+impl From<ScopeRef> for PickerChoice<()> {
+    fn from(scope: ScopeRef) -> Self {
+        Self::Scope(scope)
+    }
+}
+
+pub(crate) fn scope_name(scope: &ScopeRef) -> &str {
+    match scope {
+        ScopeRef::BuiltIn(scope) => scope.label(),
+        ScopeRef::User(name) => name,
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Picker {
     pub(crate) site: Site,
     anchor: Bounds<Pixels>,
-    selected: ScopeRef,
+    selected: PickerChoice<()>,
     pub(crate) rows: Vec<PickerRow<()>>,
     #[cfg(test)]
     pub(crate) rows_built: std::cell::Cell<usize>,
@@ -36,7 +50,7 @@ impl Foundation {
         &mut self,
         site: Site,
         anchor: Bounds<Pixels>,
-        selected: ScopeRef,
+        selected: impl Into<PickerChoice<()>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -48,12 +62,12 @@ impl Foundation {
             changed,
             ..Dynamic::default()
         };
-        let rows = picker_rows(
-            &self.scopes,
-            &dynamic,
-            &[],
-            Some(&PickerChoice::Scope(selected.clone())),
-        );
+        let selected = selected.into();
+        let extras: &[((), &str)] = match site {
+            Site::Todo => &[],
+            Site::Find => &[((), "Directory…")],
+        };
+        let rows = picker_rows(&self.scopes, &dynamic, extras, Some(&selected));
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let mut state = Popup::new(
             rows.iter()
@@ -104,7 +118,10 @@ impl Foundation {
             Site::Todo if self.dock.showing(ToolWindowId::Todo) => {
                 self.focus_tool_window(ToolWindowId::Todo, window, cx);
             }
-            Site::Todo => self.focus_editor(window, cx),
+            Site::Find if self.dock.showing(ToolWindowId::Find) => {
+                self.focus_find_window(self.find_window.focus, window, cx);
+            }
+            _ => self.focus_editor(window, cx),
         }
     }
 
@@ -183,7 +200,7 @@ impl Foundation {
         match choice {
             PickerChoice::EditScopes => {
                 self.open_settings_dialog(Page::Scopes, window, cx);
-                if let Some(ScopeRef::User(name)) = selected
+                if let Some(PickerChoice::Scope(ScopeRef::User(name))) = selected
                     && let Some(settings) = self.scope_settings()
                     && let Some(index) = settings
                         .drafts
@@ -195,8 +212,12 @@ impl Foundation {
             }
             PickerChoice::Scope(scope) => match site {
                 Site::Todo => self.set_todo_scope(scope, cx),
+                Site::Find => self.set_find_scope(Some(scope), window, cx),
             },
-            PickerChoice::Extra(()) => {}
+            PickerChoice::Extra(()) => match site {
+                Site::Find => self.set_find_scope(None, window, cx),
+                Site::Todo => {}
+            },
         }
     }
 

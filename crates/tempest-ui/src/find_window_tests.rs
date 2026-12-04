@@ -15,6 +15,7 @@ use std::{
     fs,
     time::{Duration, Instant},
 };
+use tempest_scopes::{BuiltIn, CONFIG_PATH, ScopeFile, ScopeRef};
 
 #[path = "find_replace_tests.rs"]
 mod find_replace;
@@ -331,6 +332,47 @@ impl Workbench {
         self.visual
             .simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
         self.visual.run_until_parked();
+    }
+
+    fn choose_scope(&mut self, label: &str) {
+        self.click("find-scope");
+        self.input(label);
+        self.keys("enter");
+        assert!(self.read(|view, _| view.scope_picker().is_none()));
+    }
+
+    fn install_scopes(&mut self, scopes: &[(&str, &str)], renames: &[(String, String)]) {
+        let root = self.root.path();
+        let config = root.join(CONFIG_PATH);
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let scopes: Vec<_> = scopes
+            .iter()
+            .map(|(name, pattern)| serde_json::json!({ "name": name, "pattern": pattern }))
+            .collect();
+        fs::write(config, serde_json::json!({ "scopes": scopes }).to_string()).unwrap();
+        let file = ScopeFile::load(root);
+        self.update(move |view, _, cx| view.install_scopes(file, renames, cx));
+    }
+
+    fn scope(&self) -> Option<ScopeRef> {
+        self.read(|view, _| {
+            view.find_window
+                .window
+                .active()
+                .unwrap()
+                .header
+                .scope
+                .clone()
+        })
+    }
+
+    fn scope_error(&mut self, expected: &str) {
+        self.until(|view| {
+            let session = view.find_window.window.active().unwrap();
+            session.header.error.as_deref() == Some(expected)
+                && matches!(&session.run.status, Status::Failed(message) if message == expected)
+                && !view.find_window.live.contains_key(&session.id)
+        });
     }
 }
 
@@ -1134,10 +1176,172 @@ fn a_directory_scope_limits_results_and_keeps_parent_gitignore_rules(cx: &mut Te
     work.input("*.ts");
     work.finished();
     assert_eq!(work.paths(), ["a.ts", "src/a.ts"]);
-    work.click("find-scope");
+    work.choose_scope("Directory");
     work.input("src");
     work.finished();
     assert_eq!(work.paths(), ["src/a.ts"]);
+}
+
+#[gpui::test]
+fn the_scope_button_opens_the_picker_with_directory_first(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-shift-f");
+    let trigger = work.visual.debug_bounds("find-scope").unwrap();
+    work.click("find-scope");
+    work.read(|view, _| {
+        let picker = view.scope_picker().unwrap();
+        assert_eq!(picker.site, crate::scope_picker::Site::Find);
+        assert_eq!(picker.rows[0].label, "Directory…");
+        assert_eq!(picker.rows[1].label, "Project Files");
+        assert!(picker.rows[1].checked);
+    });
+    let picker = work.visual.debug_bounds("scope-picker").unwrap();
+    let border = length(ThemeAdapter::new(Appearance::Dark).scales.border.hairline);
+    let below = picker.top() - trigger.bottom();
+    let above = trigger.top() - picker.bottom();
+    assert!(
+        (-border..=border).contains(&below) || (-border..=border).contains(&above),
+        "picker {picker:?} must meet its trigger {trigger:?}"
+    );
+}
+
+#[gpui::test]
+fn a_user_scope_limits_results_and_combines_with_file_masks(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(
+        cx,
+        &[
+            ("src/a.ts", "needle"),
+            ("src/a.spec.ts", "needle"),
+            ("src/a.js", "needle"),
+            ("lib/b.ts", "needle"),
+        ],
+    );
+    work.install_scopes(&[("Source", "src/** && !**/*.spec.ts")], &[]);
+    work.search("needle");
+    work.keys("tab");
+    work.input("*.ts");
+    work.finished();
+    work.choose_scope("Source");
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+}
+
+#[gpui::test]
+fn choosing_directory_shows_the_directory_field_and_clears_the_scope(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.keys("cmd-shift-f");
+    work.choose_scope("Source");
+    assert_eq!(work.scope(), Some(ScopeRef::User("Source".into())));
+    assert!(work.visual.debug_bounds("find-directory").is_none());
+    work.choose_scope("Directory");
+    assert_eq!(work.scope(), None);
+    assert!(work.visual.debug_bounds("find-directory").is_some());
+    work.choose_scope("Source");
+    assert!(work.visual.debug_bounds("find-directory").is_none());
+}
+
+#[gpui::test]
+fn choosing_directory_focuses_the_directory_field(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-shift-f");
+    work.choose_scope("Directory");
+    work.input("src");
+    work.read(|view, _| {
+        assert!(view.find_window_focused());
+        assert_eq!(view.find_window.focus, Focus::Directory);
+        assert_eq!(view.text_target().unwrap().text(), "src");
+    });
+}
+
+#[gpui::test]
+fn open_files_are_snapshotted_when_the_search_starts(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle"), ("b.ts", "needle")]);
+    work.search("needle");
+    work.open_file("a.ts");
+    work.choose_scope("Open Files");
+    assert_eq!(work.scope(), Some(ScopeRef::BuiltIn(BuiltIn::OpenFiles)));
+    work.update(|view, _, cx| view.start_text_find(cx));
+    work.open_file("b.ts");
+    work.finished();
+    assert_eq!(work.paths(), ["a.ts"]);
+    work.update(|view, _, cx| view.start_text_find(cx));
+    work.finished();
+    assert_eq!(work.paths(), ["a.ts", "b.ts"]);
+}
+
+#[gpui::test]
+fn a_deleted_scope_stops_the_search_with_an_error(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.search("needle");
+    work.choose_scope("Source");
+    work.finished();
+    work.install_scopes(&[], &[]);
+    work.scope_error("Scope 'Source' no longer exists");
+}
+
+#[gpui::test]
+fn an_invalid_scope_stops_the_search_with_an_error(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.search("needle");
+    work.choose_scope("Source");
+    work.finished();
+    work.install_scopes(&[("Source", "src/** &&")], &[]);
+    work.scope_error("Scope 'Source' has an invalid pattern");
+}
+
+#[gpui::test]
+fn editing_the_selected_scopes_pattern_reruns_find(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle"), ("lib/b.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.search("needle");
+    work.choose_scope("Source");
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+    work.install_scopes(&[("Source", "lib/**")], &[]);
+    work.finished();
+    assert_eq!(work.paths(), ["lib/b.ts"]);
+}
+
+#[gpui::test]
+fn a_renamed_scope_keeps_the_find_selection(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.search("needle");
+    work.choose_scope("Source");
+    work.finished();
+    work.install_scopes(&[("Code", "src/**")], &[("Source".into(), "Code".into())]);
+    assert_eq!(work.scope(), Some(ScopeRef::User("Code".into())));
+    work.update(|view, _, cx| view.start_text_find(cx));
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+}
+
+#[gpui::test]
+fn a_pinned_session_does_not_open_the_picker(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("needle");
+    work.click("find-pin");
+    work.click("find-scope");
+    assert!(work.read(|view, _| view.find_window.window.active().unwrap().pinned));
+    assert!(work.visual.debug_bounds("scope-picker").is_none());
+}
+
+#[gpui::test]
+fn closing_the_picker_returns_focus_to_the_find_header(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[]);
+    work.keys("cmd-shift-f tab");
+    work.click("find-scope");
+    assert!(work.visual.debug_bounds("scope-picker").is_some());
+    work.keys("escape");
+    work.input("*.ts");
+    work.read(|view, _| {
+        assert!(view.find_window_focused());
+        assert_eq!(view.find_window.focus, Focus::Masks);
+        assert_eq!(view.text_target().unwrap().text(), "*.ts");
+    });
 }
 
 #[gpui::test]
@@ -1406,7 +1610,7 @@ fn tab_cycles_the_header_fields_and_the_tree_and_escape_focuses_the_editor(
     let mut work = Workbench::open(cx, &[]);
     work.keys("cmd-shift-f tab");
     work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Masks));
-    work.click("find-scope");
+    work.choose_scope("Directory");
     work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Directory));
     work.keys("tab");
     work.read(|view, _| assert_eq!(view.find_window.focus, Focus::Tree));
@@ -1443,7 +1647,7 @@ fn telex_field(cx: &mut TestAppContext, focus: Focus) -> Workbench {
         work.search("needle");
         match focus {
             Focus::Masks => work.keys("tab"),
-            Focus::Directory => work.click("find-scope"),
+            Focus::Directory => work.choose_scope("Directory"),
             _ => unreachable!(),
         }
     }
