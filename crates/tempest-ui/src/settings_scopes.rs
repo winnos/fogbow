@@ -401,7 +401,7 @@ impl Foundation {
                 .gap(length(s.space.step_3))
                 .child(
                     div()
-                        .w(length(s.metric.settings_postfix_key_width + s.space.step_5))
+                        .w(length(s.metric.settings_dialog_page_list_width))
                         .flex_shrink_0()
                         .flex()
                         .flex_col()
@@ -500,15 +500,20 @@ impl Foundation {
             })
             .child(
                 div()
-                    .flex_1()
-                    .min_w(length(s.space.step_0))
-                    .text_ellipsis()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .truncate()
+                    .debug_selector(|| format!("scope-row-{row}-name-{label}"))
                     .child(label),
             )
             .when(invalid, |el| {
                 el.child(
                     div()
                         .debug_selector(move || format!("scope-row-pattern-error-{row}"))
+                        .flex_1()
+                        .min_w(length(s.space.step_0))
+                        .truncate()
+                        .text_right()
                         .text_color(color(c.diag_error))
                         .child("Invalid pattern"),
                 )

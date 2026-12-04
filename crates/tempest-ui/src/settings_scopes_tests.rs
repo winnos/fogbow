@@ -13,6 +13,7 @@ use crate::{
         scopes::{Field, Focus, ScopeSettings},
         settings_dialog::Page,
     },
+    theme_adapter::{ThemeAdapter, length},
 };
 
 const RULES: &str =
@@ -159,6 +160,32 @@ fn adding_to_a_thousand_scopes_scrolls_the_new_row_into_view(cx: &mut TestAppCon
     project.work.click("scope-row-1005");
     project.work.keys("up");
     assert!(project.work.bounds("scope-row-1004").is_some());
+}
+
+#[gpui::test]
+fn an_invalid_scope_row_keeps_its_name_visible(cx: &mut TestAppContext) {
+    let mut project = Project::scopes(cx, r#"{"scopes":[{"name":"Broken","pattern":"src/**"}]}"#);
+    let work = &mut project.work;
+    work.click("scope-row-5");
+    let valid_name = work.bounds("scope-row-5-name-Broken").unwrap();
+    edit(work, "scope-pattern", "src/** && (");
+    let invalid_name = work.bounds("scope-row-5-name-Broken").unwrap();
+    let error = work.bounds("scope-row-pattern-error-5").unwrap();
+    assert_eq!(
+        invalid_name.size.width, valid_name.size.width,
+        "the invalid pattern must leave the full scope name visible"
+    );
+    assert!(invalid_name.right() <= error.left());
+}
+
+#[gpui::test]
+fn the_scopes_list_matches_the_settings_page_list_width(cx: &mut TestAppContext) {
+    let mut project = Project::scopes(cx, RULES);
+    let work = &mut project.work;
+    let row = work.bounds("scope-row-0").unwrap();
+    let sidebar = work.bounds("settings-page-list").unwrap();
+    let border = work.read(|_, cx| length(cx.global::<ThemeAdapter>().scales.border.hairline));
+    assert_eq!(row.size.width + border * 2., sidebar.size.width);
 }
 
 #[gpui::test]
