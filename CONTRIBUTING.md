@@ -57,6 +57,7 @@ pass a capture label and the scene names to `scripts/shots.sh`. This
 example captures the `main` and `completion-doc` scenes in both themes.
 
 ```sh
+fixtures/ts-sample/prepare.sh
 cargo build --release -p tempest
 scripts/shots.sh my-change main completion-doc
 ```

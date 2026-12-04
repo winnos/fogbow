@@ -86,7 +86,7 @@ Bạn có thể chạy script của dự án, gỡ lỗi JavaScript và xem kế
 
 - **Chỉnh sửa** với các tab, khung chia, nhiều con trỏ, vùng chọn hình chữ nhật và thao tác hoàn tác theo nhóm.
 - **Hiển thị mã** với tính năng tự ngắt dòng khi hiển thị, thu gọn mã, đường chỉ dẫn thụt lề và ghim dòng khi cuộn.
-- **Lưu tệp** bằng Save All, với lời nhắc khi có thay đổi chưa lưu và cơ chế xử lý xung đột với bản trên đĩa. Khi lưu, kiểu xuống dòng của tệp (LF hoặc CRLF) được giữ nguyên.
+- **Lưu tệp** bằng Save All, với lời nhắc khi có thay đổi chưa lưu và cơ chế xử lý xung đột với bản trên đĩa. Khi lưu, Tempest dùng kiểu xuống dòng LF hoặc CRLF xác định từ dấu xuống dòng đầu tiên của tệp; tệp lẫn hai kiểu sẽ được chuẩn hóa về một kiểu.
 - **Tệp lớn** hơn 20.000.000 byte vẫn có thể chỉnh sửa ở chế độ riêng, tối đa 256.000.000 byte.
 
 [Thiết lập trình soạn thảo](docs/settings.md) · [Thu gọn mã](docs/code-folding.md) · [Lưu tệp](docs/file-saving.md)
@@ -122,7 +122,7 @@ Bạn có thể chạy script của dự án, gỡ lỗi JavaScript và xem kế
 
 - **Chạy script** và cấu hình đã lưu trong dự án đáng tin cậy. Kết quả đầu ra hiển thị ngay khi có và bạn có thể dừng hoặc chạy lại.
 - **Gỡ lỗi JavaScript** bằng js-debug cho Node.js và những cách khởi chạy Chrome, Edge được hỗ trợ. Xem điểm ngắt, các khung trong ngăn xếp lời gọi, biến, biểu thức theo dõi và giá trị hiển thị ngay trong mã.
-- **Chạy kiểm thử** cho Jest, Vitest, Mocha và Playwright bằng các nút ở lề trình soạn thảo. Chạy các bộ kiểm thử Karma và Cypress từ Tests window mà không cần gỡ lỗi, rồi xem kết quả và dữ liệu đầu ra ngay tại đó.
+- **Chạy kiểm thử** từ lề trình soạn thảo trong các tệp kiểm thử mà Tempest nhận diện được, rồi xem kết quả và đầu ra, cũng như chạy lại kiểm thử trong cửa sổ Tests. Tempest hỗ trợ gỡ lỗi với Jest, Vitest, Mocha và Playwright; các lượt chạy Karma và Cypress chưa hỗ trợ gỡ lỗi.
 - **Xem độ phủ mã** của Jest, Vitest và Mocha trong cửa sổ Coverage và ở lề trình soạn thảo.
 
 [Chạy script](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Kiểm thử và độ phủ mã](docs/test-runner.md)
@@ -154,7 +154,7 @@ Bạn có thể chạy script của dự án, gỡ lỗi JavaScript và xem kế
 
 ### Gõ tiếng Việt và Telex
 
-- **Gõ trực tiếp trong trình soạn thảo** bằng bộ gõ tích hợp của macOS, có hỗ trợ cập nhật và chốt văn bản đang gõ.
+- **Gõ trực tiếp trong trình soạn thảo** qua cơ chế nhập liệu (input method) của macOS, có hỗ trợ cập nhật và chốt văn bản đang soạn.
 - **Dùng các ô nhập hỗ trợ bộ gõ** như Quick Switch, ô tìm kiếm trong Tests và Debug console. Các bài kiểm tra mô phỏng văn bản đang gõ cũng bao gồm hộp gợi ý mã.
 - **Kiểm tra khả năng nhập liệu** bằng kiểm thử đơn vị và các tình huống mô phỏng văn bản đang gõ. Việc kiểm tra thao tác gõ bằng bàn phím thật và cửa sổ chọn gợi ý với Telex và Gõ Nhanh vẫn đang chờ thực hiện.
 
@@ -246,7 +246,6 @@ Tempest được cấp phép theo [MIT License](LICENSE-MIT) hoặc [Apache Lice
 [Thông báo về bên thứ ba](THIRD-PARTY-NOTICES.md) ghi lại giấy phép của các thành phần phụ thuộc và tài nguyên đi kèm.
 
 Trừ khi bạn nêu rõ điều khác, mọi đóng góp mà bạn chủ ý gửi để đưa vào Tempest, theo định nghĩa trong giấy phép Apache-2.0, sẽ được cấp phép theo cả hai giấy phép nêu trên mà không kèm bất kỳ điều khoản hay điều kiện bổ sung nào.
-Nếu có khác biệt, README tiếng Anh và các tệp giấy phép được ưu tiên áp dụng.
 
 ## Lời cảm ơn
 

@@ -86,7 +86,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 
 - **Editing** with tabs, split panes, multiple carets, rectangular selection and grouped undo.
 - **Code layout** with soft wrap, folding, indent guides and sticky lines.
-- **Saving** with Save All, unsaved-change prompts and disk conflict handling. Saves preserve the file's line endings (LF or CRLF).
+- **Saving** with Save All, unsaved-change prompts and disk conflict handling. Saves use the LF or CRLF format detected from the file's first newline; mixed line endings become uniform on save.
 - **Large files** remain editable in a dedicated mode above 20,000,000 bytes, up to 256,000,000 bytes.
 
 [Editor settings](docs/settings.md) · [Code folding](docs/code-folding.md) · [File saving](docs/file-saving.md)
@@ -122,7 +122,7 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 
 - **Run scripts** and saved configurations in trusted projects with streamed output and controls to stop or rerun.
 - **Debug JavaScript** with js-debug for Node.js and supported Chrome and Edge launches. Inspect breakpoints, stack frames, variables, watches and inline values.
-- **Run tests** with gutter actions for Jest, Vitest, Mocha and Playwright. Run Karma and Cypress suites from the Tests window without debugging and browse results and output there.
+- **Run tests** from the gutter in recognized test files, then browse results and output and rerun tests in the Tests window. Debugging works with Jest, Vitest, Mocha and Playwright; Karma and Cypress runs have no debugger support.
 - **Inspect coverage** for Jest, Vitest and Mocha in the Coverage window and editor gutter.
 
 [Run scripts](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)

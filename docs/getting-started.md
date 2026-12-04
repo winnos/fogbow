@@ -192,10 +192,10 @@ font and icon provenance and [the contribution guide](../CONTRIBUTING.md#screens
 for scene and input checks.
 
 After a release build, `scripts/shots.sh my-change main completion-doc`
-captures those scenes in Squall Dark and Squall Light under
-`target/shots/my-change/`. Use a fresh label for each run. See the
-[visual review](visual-review.md) for full-set captures and the separate live
-menu, input method, tooltip and scrolling checks.
+uses the prepared `fixtures/ts-sample` fixture to capture those scenes in
+Squall Dark and Squall Light under `target/shots/my-change/`. Use a fresh
+label for each run. See the [visual review](visual-review.md) for full-set
+captures and the separate live menu, input method, tooltip and scrolling checks.
 
 | Environment variable | Effect |
 | --- | --- |
