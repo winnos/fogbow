@@ -1462,8 +1462,8 @@ text search once its section is eligible.
 | `search_everywhere_open_ms` | Action dispatch to the first submitted popup frame | 100 ms |
 | `search_everywhere_files_keystroke_p95` | Keystroke to the first submitted frame showing the new Files query, p95 | 16 ms |
 | `search_everywhere_all_keystroke_p95` | Keystroke to the first submitted frame showing the new All query, p95 | 16 ms |
-| `search_everywhere_files_results_p95` | Keystroke to the submitted settled Files results, p95 | 150 ms |
-| `search_everywhere_all_results_p95` | Keystroke to the submitted settled All results, p95 | — |
+| `search_everywhere_files_results_p95` | Keystroke to the submitted settled Files results, p95 | 16 ms |
+| `search_everywhere_all_results_p95` | Keystroke to the submitted settled All results, p95 | 16 ms |
 
 All five readings are informational.
 

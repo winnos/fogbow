@@ -857,8 +857,8 @@ SEARCH_INFORMATIONAL_ROWS = {
     'search_everywhere_open_ms': 100,
     'search_everywhere_files_keystroke_p95': 16,
     'search_everywhere_all_keystroke_p95': 16,
-    'search_everywhere_files_results_p95': 150,
-    'search_everywhere_all_results_p95': None,
+    'search_everywhere_files_results_p95': 16,
+    'search_everywhere_all_results_p95': 16,
 }
 DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
 TEST_TREE_INFORMATIONAL_ROWS = {'test_tree_scroll_frame_p95': 10, 'test_tree_apply_p95': None}

@@ -1835,9 +1835,9 @@ class SearchTests(unittest.TestCase):
         self.assertIn('search_everywhere_files_keystroke_p95 | informational | 19.000 ms | '
                       'informational; above report threshold 16 ms', rows)
         self.assertIn('search_everywhere_files_results_p95 | informational | 159.000 ms | '
-                      'informational; above report threshold 150 ms', rows)
+                      'informational; above report threshold 16 ms', rows)
         self.assertIn('search_everywhere_all_results_p95 | informational | 319.000 ms | '
-                      'informational', rows)
+                      'informational; above report threshold 16 ms', rows)
 
     def test_search_everywhere_with_too_few_samples_is_invalid(self):
         for field, value in [('everywhere_files_ms', [2] * 17),
