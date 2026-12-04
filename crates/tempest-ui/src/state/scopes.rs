@@ -3,7 +3,10 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     path::PathBuf,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use tempest_scopes::{
@@ -445,6 +448,111 @@ fn name_error(names: &HashMap<String, usize>, name: &str) -> Option<&'static str
         Some("A scope already uses this name")
     } else {
         None
+    }
+}
+
+#[derive(Default)]
+pub struct Preview {
+    generation: u64,
+    counting: bool,
+    count: Option<(usize, usize)>,
+}
+
+impl Preview {
+    pub fn start(&mut self) -> u64 {
+        self.generation += 1;
+        self.counting = true;
+        self.count = None;
+        self.generation
+    }
+
+    pub fn is_counting(&self) -> bool {
+        self.counting
+    }
+
+    pub fn finish(&mut self, generation: u64, count: Option<(usize, usize)>) -> bool {
+        if self.generation != generation || !self.counting {
+            return false;
+        }
+        self.counting = false;
+        self.count = count;
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.counting = false;
+        self.count = None;
+    }
+
+    pub fn message(&self) -> Option<String> {
+        if self.counting {
+            Some("Counting…".into())
+        } else {
+            let (matching, total) = self.count?;
+            Some(format!(
+                "Matches {} of {} project files",
+                grouped_digits(matching),
+                grouped_digits(total),
+            ))
+        }
+    }
+}
+
+fn grouped_digits(count: usize) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+pub fn count_matches(
+    membership: &Membership,
+    files: &[PathBuf],
+    cancelled: &AtomicBool,
+) -> Option<(usize, usize)> {
+    let mut matching = 0;
+    for path in files {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        matching += usize::from(membership.contains(path));
+    }
+    (!cancelled.load(Ordering::Relaxed)).then_some((matching, files.len()))
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn count_matches_stops_when_cancelled() {
+        let membership = Membership::Pattern(Arc::new(Matcher::new("*.ts").unwrap()));
+        let paths = ["src/main.ts".into(), "README.md".into()];
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(count_matches(&membership, &paths, &cancelled), None);
+        assert_eq!(count_matches(&membership, &[], &cancelled), None);
+        cancelled.store(false, Ordering::Relaxed);
+        assert_eq!(count_matches(&membership, &paths, &cancelled), Some((1, 2)));
+    }
+
+    #[test]
+    fn the_preview_generation_discards_an_older_result() {
+        let mut preview = Preview::default();
+        let old = preview.start();
+        let latest = preview.start();
+        assert!(!preview.finish(old, Some((1, 4))));
+        assert!(preview.is_counting());
+        assert!(preview.finish(latest, Some((1234, 5678))));
+        assert!(!preview.finish(old, Some((1, 4))));
+        assert_eq!(
+            preview.message().as_deref(),
+            Some("Matches 1,234 of 5,678 project files")
+        );
     }
 }
 

@@ -10,6 +10,7 @@ use tempest_scopes::{BuiltIn, CONFIG_PATH, Membership, ScopeFile, ScopeRef, Scop
 
 use crate::{
     foundation::Foundation,
+    settings_scopes::ScopePreview,
     state::{
         git::{Repo, changed_files},
         scopes::{Dynamic, Registry, Unavailable, resolve},
@@ -20,6 +21,7 @@ use crate::{
 pub(crate) struct Host {
     pub(crate) file: Option<Arc<ScopeFile>>,
     pub(crate) generation: u64,
+    pub(crate) preview: ScopePreview,
     load: Option<Task<()>>,
 }
 

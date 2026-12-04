@@ -224,6 +224,7 @@ impl Foundation {
             self.close_settings_dialog(window, cx);
         }
         self.load_scope_settings();
+        self.sync_scope_preview(cx);
     }
 
     pub(crate) fn settings_dialog_key(

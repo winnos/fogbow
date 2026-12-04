@@ -1,6 +1,7 @@
-use std::fs;
+use std::{fs, os::unix::fs::symlink, time::Duration};
 
 use gpui::{EntityInputHandler, TestAppContext};
+use tempest_git::{Entry, Head, Sequence};
 use tempest_scopes::{BuiltIn, CONFIG_PATH, Scope, ScopeFile, TESTS_PATTERN};
 
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
     refactor_test_support::Workbench,
     settings_scopes::built_in_description,
     state::{
+        git::Ready,
         scopes::{Field, Focus, ScopeSettings},
         settings_dialog::Page,
     },
@@ -356,4 +358,159 @@ fn up_and_down_while_composing_keep_the_scope(cx: &mut TestAppContext) {
             assert!(view.text_target().unwrap().composition().is_some());
         });
     }
+}
+
+fn preview_project(cx: &mut TestAppContext) -> Project {
+    let project = Project::new(cx, RULES);
+    fs::create_dir(project.work.root.join("src")).unwrap();
+    for path in ["src/main.ts", "src/main.test.ts", "README.md"] {
+        project.work.write(path, "");
+    }
+    project
+}
+
+fn advance_preview(work: &mut Workbench, ms: u64) {
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(ms));
+    work.settle();
+}
+
+fn preview_message(work: &Workbench) -> Option<String> {
+    work.read(|view, _| view.scope_host.preview.state.message())
+}
+
+fn assert_count(work: &mut Workbench, expected: &str) {
+    assert_eq!(preview_message(work).as_deref(), Some(expected));
+    assert!(work.bounds("scope-preview").is_some());
+    assert!(!work.read(|view, _| view.scope_host.preview.task_pending()));
+}
+
+#[gpui::test]
+fn the_count_appears_after_the_debounce_and_names_the_project_total(cx: &mut TestAppContext) {
+    let mut project = preview_project(cx);
+    project.open(Page::Scopes);
+    let work = &mut project.work;
+    work.click("scope-row-5");
+    advance_preview(work, 150);
+    edit(work, "scope-pattern", "*.md");
+    assert_eq!(preview_message(work).as_deref(), Some("Counting…"));
+    advance_preview(work, 149);
+    assert_eq!(preview_message(work).as_deref(), Some("Counting…"));
+    advance_preview(work, 1);
+    assert_count(work, "Matches 1 of 4 project files");
+}
+
+#[gpui::test]
+fn marked_text_does_not_start_a_count(cx: &mut TestAppContext) {
+    let mut project = preview_project(cx);
+    project.open(Page::Scopes);
+    let work = &mut project.work;
+    work.click("scope-row-5");
+    advance_preview(work, 150);
+    for field in ["scope-name", "scope-pattern"] {
+        work.click(field);
+        work.keys("home shift-end");
+        work.mark("tie");
+        work.mark("tiếng");
+        advance_preview(work, 150);
+        assert_count(work, "Matches 2 of 4 project files");
+        assert!(work.read(|view, _| view.text_target().unwrap().composition().is_some()));
+        work.keys("escape");
+    }
+    work.keys("home shift-end");
+    work.mark("*.md");
+    work.keys("tab");
+    assert_eq!(preview_message(work).as_deref(), Some("Counting…"));
+    advance_preview(work, 150);
+    assert_count(work, "Matches 1 of 4 project files");
+}
+
+#[gpui::test]
+fn a_newer_edit_discards_the_older_count(cx: &mut TestAppContext) {
+    let mut project = preview_project(cx);
+    project.open(Page::Scopes);
+    let work = &mut project.work;
+    work.click("scope-row-5");
+    edit(work, "scope-pattern", "*.md");
+    advance_preview(work, 75);
+    edit(work, "scope-pattern", "**");
+    advance_preview(work, 75);
+    assert_eq!(preview_message(work).as_deref(), Some("Counting…"));
+    advance_preview(work, 75);
+    assert_count(work, "Matches 4 of 4 project files");
+}
+
+#[gpui::test]
+fn an_invalid_pattern_shows_no_count(cx: &mut TestAppContext) {
+    let mut project = preview_project(cx);
+    project.open(Page::Scopes);
+    let work = &mut project.work;
+    work.click("scope-row-5");
+    advance_preview(work, 150);
+    assert_count(work, "Matches 2 of 4 project files");
+    edit(work, "scope-pattern", "!");
+    advance_preview(work, 150);
+    assert!(work.bounds("scope-pattern-error").is_some());
+    assert!(work.bounds("scope-preview").is_none());
+    assert_eq!(preview_message(work), None);
+    assert!(!work.read(|view, _| view.scope_host.preview.task_pending()));
+}
+
+#[gpui::test]
+fn built_ins_show_their_counts(cx: &mut TestAppContext) {
+    let mut project = preview_project(cx);
+    for file in ["src/main.ts", "src/main.test.ts"] {
+        project.work.open(&project.work.root.join(file));
+    }
+    let root = project.work.root.clone();
+    project.work.update(|view, _, _| {
+        assert!(view.apply_git_snapshot(Ok(Ready {
+            worktree: root,
+            head: Head {
+                branch: None,
+                oid: None
+            },
+            entries: vec![Entry::Untracked {
+                path: "README.md".into()
+            }],
+            sequence: Sequence::None,
+        })));
+    });
+    project.open(Page::Scopes);
+    let work = &mut project.work;
+    for (selector, expected) in [
+        ("scope-row-0", "Matches 4 of 4 project files"),
+        ("scope-row-1", "Matches 2 of 4 project files"),
+        ("scope-row-2", "Matches 1 of 4 project files"),
+        ("scope-row-3", "Matches 1 of 4 project files"),
+        ("scope-row-4", "Matches 1 of 4 project files"),
+    ] {
+        work.click(selector);
+        advance_preview(work, 150);
+        assert_count(work, expected);
+    }
+}
+
+#[gpui::test]
+fn the_count_waits_for_the_file_index_then_settles(cx: &mut TestAppContext) {
+    let mut project = preview_project(cx);
+    let work = &mut project.work;
+    let alias = tempfile::tempdir().unwrap();
+    let link = alias.path().join("project");
+    symlink(&work.root, &link).unwrap();
+    work.update(|view, _, cx| view.open_project(link, cx));
+    work.settle();
+    work.update(|view, window, cx| {
+        assert!(view.quick_open_index.is_none());
+        view.open_settings_dialog(Page::Scopes, window, cx);
+        view.sync_scope_preview(cx);
+        assert!(view.quick_open_index.is_none());
+        assert!(view.scope_host.preview.state.is_counting());
+        assert!(!view.scope_host.preview.task_pending());
+    });
+    work.settle();
+    assert!(work.read(|view, _| view.quick_open_index.is_some()));
+    advance_preview(work, 150);
+    assert_count(work, "Matches 4 of 4 project files");
 }

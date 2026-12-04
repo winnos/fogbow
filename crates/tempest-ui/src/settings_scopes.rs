@@ -1,6 +1,14 @@
 //! The Scopes settings page uses the shared line editor for both fields.
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
 use gpui::{prelude::*, *};
-use tempest_scopes::{BuiltIn, TESTS_PATTERN, save_scopes};
+use tempest_scopes::{BuiltIn, Membership, ScopeRef, TESTS_PATTERN, save_scopes};
 
 use crate::{
     foundation::Foundation,
@@ -8,13 +16,76 @@ use crate::{
     settings_dialog::{page_heading, settings_button},
     state::{
         measurement::Target,
-        scopes::{Field, Focus, ScopeSettings},
+        popup::Files,
+        scopes::{Field, Focus, Preview, ScopeSettings, count_matches},
         settings_dialog::Page,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 
 const EMPTY: &str = "No scopes yet. Add one to name a set of files.";
+
+const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(150);
+
+struct PreviewSubject {
+    row: usize,
+    name_revision: u64,
+    membership: Membership,
+}
+
+impl PreviewSubject {
+    fn same_as(&self, other: &Self) -> bool {
+        self.row == other.row
+            && self.name_revision == other.name_revision
+            && match (&self.membership, &other.membership) {
+                (Membership::All, Membership::All) => true,
+                (Membership::Pattern(left), Membership::Pattern(right)) => Arc::ptr_eq(left, right),
+                (Membership::Paths(left), Membership::Paths(right)) => {
+                    Arc::ptr_eq(left, right) || left == right
+                }
+                _ => false,
+            }
+    }
+}
+
+struct PreviewRequest {
+    subject: PreviewSubject,
+    index: Option<Arc<Files>>,
+    generation: u64,
+    after: Duration,
+}
+
+#[derive(Default)]
+pub(crate) struct ScopePreview {
+    pub(crate) state: Preview,
+    request: Option<PreviewRequest>,
+    job: Option<(Arc<AtomicBool>, Task<()>)>,
+}
+
+impl ScopePreview {
+    fn cancel(&mut self) {
+        if let Some((cancelled, _task)) = self.job.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.cancel();
+        self.request = None;
+        self.state.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn task_pending(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
+impl Drop for ScopePreview {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
 
 impl Foundation {
     pub(crate) fn load_scope_settings(&mut self) {
@@ -29,6 +100,7 @@ impl Foundation {
             let mut settings = ScopeSettings::new(file);
             settings.select(0);
             dialog.scopes = Some(settings);
+            self.scope_host.preview.clear();
             self.scope_settings_scroll = UniformListScrollHandle::new();
         }
     }
@@ -42,6 +114,109 @@ impl Foundation {
 
     fn scope_settings_mut(&mut self) -> Option<&mut ScopeSettings> {
         self.settings_dialog.as_mut()?.scopes.as_mut()
+    }
+
+    fn scope_preview_subject(&self) -> Option<PreviewSubject> {
+        let settings = self.scope_settings()?;
+        let row = settings.selected?;
+        if let Some(scope) = BuiltIn::ALL.get(row) {
+            let membership = self.scope_membership(&ScopeRef::BuiltIn(*scope)).ok()?;
+            return Some(PreviewSubject {
+                row,
+                name_revision: 0,
+                membership,
+            });
+        }
+        let draft = settings.selected_user()?;
+        Some(PreviewSubject {
+            row,
+            name_revision: draft.input(Field::Name).revision,
+            membership: Membership::Pattern(draft.matcher().ok()?),
+        })
+    }
+
+    pub(crate) fn sync_scope_preview(&mut self, cx: &mut Context<Self>) {
+        if self.scope_settings().is_some()
+            && self
+                .text_target()
+                .is_some_and(|input| input.composition().is_some())
+        {
+            return;
+        }
+        let (Some(root), Some(subject)) = (self.project_root.clone(), self.scope_preview_subject())
+        else {
+            self.scope_host.preview.clear();
+            return;
+        };
+        let index = self
+            .quick_open_index
+            .as_ref()
+            .filter(|index| index.root == root);
+        let now = self.executor_now(cx);
+        let preview = &mut self.scope_host.preview;
+        if preview.request.as_ref().is_none_or(|request| {
+            !request.subject.same_as(&subject)
+                || request.index.as_ref().is_some_and(|previous| {
+                    index.is_none_or(|current| !Arc::ptr_eq(previous, current))
+                })
+        }) {
+            preview.cancel();
+            preview.request = Some(PreviewRequest {
+                subject,
+                index: index.cloned(),
+                generation: preview.state.start(),
+                after: now + PREVIEW_DEBOUNCE,
+            });
+            if index.is_none() {
+                self.ensure_quick_open_index(root, None, cx);
+                return;
+            }
+        }
+        let request = preview.request.as_mut().unwrap();
+        if !preview.state.is_counting() || preview.job.is_some() {
+            return;
+        }
+        let Some(index) = index else {
+            return;
+        };
+        request.index = Some(Arc::clone(index));
+        let index = Arc::clone(index);
+        let delay = request.after.saturating_sub(now);
+        let generation = request.generation;
+        let membership = request.subject.membership.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let task = cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor();
+            if !delay.is_zero() {
+                executor.timer(delay).await;
+            }
+            let count = executor
+                .spawn(async move { count_matches(&membership, &index.paths, &worker_cancelled) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let preview = &mut this.scope_host.preview;
+                if preview.state.finish(generation, count) {
+                    preview.job = None;
+                    cx.notify();
+                }
+            });
+        });
+        preview.job = Some((cancelled, task));
+    }
+
+    pub(crate) fn scope_preview_index_failed(&mut self) {
+        let preview = &mut self.scope_host.preview;
+        if let Some(request) = &preview.request
+            && request.index.is_none()
+        {
+            preview.state.finish(request.generation, None);
+        }
+    }
+
+    fn scope_preview_line(&self, a: &ThemeAdapter) -> Option<Stateful<Div>> {
+        let message = self.scope_host.preview.state.message()?;
+        Some(detail("scope-preview", &message, a))
     }
 
     pub(crate) fn scope_settings_list_key(
@@ -289,7 +464,8 @@ impl Foundation {
                                         settings,
                                         a,
                                         cx,
-                                    )),
+                                    ))
+                                    .children(self.scope_preview_line(a)),
                             )
                         }),
                 ),
@@ -353,6 +529,7 @@ impl Foundation {
                 .whitespace_nowrap()
                 .overflow_x_scroll(),
             )
+            .children(self.scope_preview_line(a))
     }
 
     fn scope_settings_field(
