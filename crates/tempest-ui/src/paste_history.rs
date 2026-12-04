@@ -135,9 +135,11 @@ impl Session {
             // When the query itself was edited, the visible rows still belong
             // to the previous query. Use the new results once they are ready.
             let entries: Option<Vec<_>> = match deferred {
-                Some(accept) if !accept.use_filtered_picks => {
-                    accept.ids.iter().copied().map(lookup).collect()
-                }
+                Some(accept) if !accept.use_filtered_picks => accept
+                    .ids
+                    .iter()
+                    .map(|id| lookup(*id).filter(|_| self.shown.contains(id)))
+                    .collect(),
                 _ => self.picks.picked(&self.shown).map(lookup).collect(),
             };
             entries
