@@ -2196,7 +2196,8 @@ an inactive icon to see its title.
 In both Squall themes, `settings-version-control`, `settings-todo`, `settings-code-vision` and
 `settings-debugger` show a single selectable row without a chevron for the corresponding page.
 In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server and
-Web Languages. Debugger, TODO and Code Vision remain the final three rows in that order.
+Web Languages. Debugger, TODO and Code Vision keep that order, and Frameworks and then Tools with
+File Watchers follow them as the last rows.
 
 ## M6 frameworks and packages
 
