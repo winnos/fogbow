@@ -110,6 +110,33 @@ fn a_change_to_the_scopes_file_reloads_the_registry(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn saving_a_gitignored_scopes_document_reloads_the_registry(cx: &mut TestAppContext) {
+    use tempest_text::{Change, EditKind, SelectionSet, Transaction};
+
+    let mut work = crate::bookmarks_tests::Workbench::new(cx);
+    fs::write(work.root.join(".gitignore"), format!("/{CONFIG_PATH}\n")).unwrap();
+    write(&work.root, TWO_SCOPES);
+    let path = work.root.join(CONFIG_PATH);
+    work.update(|view, _, cx| view.load_scopes(cx));
+    work.read(|view, _| assert_eq!(names(view), ["Source", "Notes"]));
+    work.open(&path);
+    let id = work.id();
+    work.update(|view, _, _| {
+        let doc = view.documents.get_mut(id).unwrap();
+        let tx = Transaction::new(
+            vec![Change::new(0..TWO_SCOPES.len(), SCRIPTS)],
+            doc.selections.clone(),
+            SelectionSet::caret(0),
+        );
+        doc.apply(&tx, EditKind::Isolated, std::time::Duration::ZERO)
+            .unwrap();
+    });
+    work.keys("cmd-s");
+    assert_eq!(fs::read_to_string(path).unwrap().trim(), SCRIPTS);
+    work.read(|view, _| assert_eq!(names(view), ["Scripts"]));
+}
+
+#[gpui::test]
 fn a_rescan_reloads_the_registry(cx: &mut TestAppContext) {
     let project = tempfile::tempdir().unwrap();
     let owner = open_project(project.path(), cx);

@@ -55,6 +55,16 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn scopes_document_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self
+            .canonical_file_operation_root
+            .as_ref()
+            .is_some_and(|root| path.strip_prefix(root).ok() == Some(Path::new(CONFIG_PATH)))
+        {
+            self.load_scopes(cx);
+        }
+    }
+
     pub(crate) fn install_scopes(
         &mut self,
         file: Result<ScopeFile, ScopesError>,

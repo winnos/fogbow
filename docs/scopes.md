@@ -67,7 +67,9 @@ reload if the file changed on disk during editing.
 
 Commit the file to share every scope in it with your project. To keep your
 scopes uncommitted, add `/.tempest/scopes.json` to the project root's `.gitignore`
-before tracking the scopes file.
+before tracking the scopes file. Saving that file in Tempest reloads the scopes.
+External edits to the ignored file are picked up on the next project rescan or
+when you reopen the project.
 
 ## Where to choose a scope
 
