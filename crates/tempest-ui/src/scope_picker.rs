@@ -22,6 +22,7 @@ pub(crate) enum Site {
     Todo,
     Find,
     Usages,
+    Problems,
 }
 
 impl From<ScopeRef> for PickerChoice<()> {
@@ -66,7 +67,7 @@ impl Foundation {
         };
         let selected = selected.into();
         let extras: &[((), &str)] = match site {
-            Site::Todo => &[],
+            Site::Todo | Site::Problems => &[],
             Site::Find => &[((), "Directory…")],
             Site::Usages => &[((), "All places")],
         };
@@ -123,6 +124,9 @@ impl Foundation {
             }
             Site::Find | Site::Usages if self.dock.showing(ToolWindowId::Find) => {
                 self.focus_find_window(self.find_window.focus, window, cx);
+            }
+            Site::Problems if self.dock.showing(ToolWindowId::Problems) => {
+                self.focus_tool_window(ToolWindowId::Problems, window, cx);
             }
             _ => self.focus_editor(window, cx),
         }
@@ -217,11 +221,12 @@ impl Foundation {
                 Site::Todo => self.set_todo_scope(scope, cx),
                 Site::Find => self.set_find_scope(Some(scope), window, cx),
                 Site::Usages => self.set_find_usage_scope(Scope::Named(scope), cx),
+                Site::Problems => self.set_problems_scope(scope, cx),
             },
             PickerChoice::Extra(()) => match site {
                 Site::Find => self.set_find_scope(None, window, cx),
                 Site::Usages => self.set_find_usage_scope(Scope::AllPlaces, cx),
-                Site::Todo => {}
+                Site::Todo | Site::Problems => {}
             },
         }
     }

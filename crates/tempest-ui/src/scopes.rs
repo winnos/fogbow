@@ -89,6 +89,7 @@ impl Foundation {
         self.find_scopes_changed(renames, affected);
         self.find_usage_scopes_changed(renames, affected, cx);
         self.popup_usage_scopes_changed(renames, affected, cx);
+        self.problems_scopes_changed(renames);
         cx.notify();
     }
 

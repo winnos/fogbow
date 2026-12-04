@@ -1,5 +1,7 @@
 use super::*;
+use std::sync::Arc;
 use tempest_lsp::lifecycle::ServerId;
+use tempest_scopes::Matcher;
 
 fn diagnostic(byte: usize, severity: Severity) -> Diagnostic {
     Diagnostic {
@@ -36,6 +38,7 @@ fn inputs<'a>(documents: &'a [DocumentInput<'a>]) -> Inputs<'a> {
         active: Some(1),
         documents,
         project: EMPTY_PROJECT.get_or_init(ProjectProblems::default),
+        scope: None,
     }
 }
 
@@ -257,6 +260,179 @@ fn compiler_count(model: &Model) -> usize {
         .count()
 }
 
+fn pattern(pattern: &str) -> Membership {
+    Membership::Pattern(Arc::new(Matcher::new(pattern).unwrap()))
+}
+
+fn scoped<'a>(selection: &'a ScopeRef, membership: &'a Membership) -> ProjectScope<'a> {
+    ProjectScope {
+        selection,
+        membership,
+        registry_generation: 0,
+        git_status_generation: None,
+    }
+}
+
+#[test]
+fn the_project_tab_drops_groups_outside_the_scope() {
+    let entries = [diagnostic(1, Severity::Warning)];
+    let documents = [
+        document(1, "/project/src/open.ts", &entries),
+        document(2, "/project/lib/open.ts", &entries),
+    ];
+    let mut project = ProjectProblems::default();
+    project.replace(vec![
+        compiler_row(Some(Path::new("/project/src/closed.ts"))),
+        compiler_row(Some(Path::new("/project/lib/closed.ts"))),
+    ]);
+    let mut model = project_model();
+    let selection = ScopeRef::User("Source".into());
+    model.rebuild(&Inputs {
+        project: &project,
+        scope: Some(scoped(&selection, &pattern("src/**"))),
+        ..inputs(&documents)
+    });
+    assert_eq!(labels(&model), ["src/closed.ts", "src/open.ts"]);
+    assert_eq!(positions(&model), [(1, 1)]);
+    assert_eq!(compiler_count(&model), 1);
+}
+
+#[test]
+fn diagnostics_without_a_file_are_always_kept() {
+    let mut project = ProjectProblems::default();
+    project.replace(vec![
+        compiler_row(None),
+        compiler_row(Some(Path::new("/project/lib/closed.ts"))),
+    ]);
+    let mut model = project_model();
+    let selection = ScopeRef::User("Source".into());
+    model.rebuild(&Inputs {
+        project: &project,
+        scope: Some(scoped(&selection, &pattern("src/**"))),
+        ..inputs(&[])
+    });
+    assert_eq!(labels(&model), ["Project"]);
+    assert_eq!(compiler_count(&model), 1);
+    assert_eq!(model.counts.get(Filter::Errors), 1);
+}
+
+#[test]
+fn the_file_tab_ignores_the_scope() {
+    let entries = [diagnostic(1, Severity::Warning)];
+    let documents = [document(1, "/project/lib/open.ts", &entries)];
+    let mut project = ProjectProblems::default();
+    project.replace(vec![compiler_row(Some(Path::new("/project/lib/open.ts")))]);
+    let mut model = Model::default();
+    let selection = ScopeRef::User("Source".into());
+    model.rebuild(&Inputs {
+        project: &project,
+        scope: Some(scoped(&selection, &pattern("src/**"))),
+        ..inputs(&documents)
+    });
+    assert_eq!(positions(&model), [(1, 1)]);
+    assert_eq!(compiler_count(&model), 1);
+}
+
+#[test]
+fn counts_follow_the_scope() {
+    let warnings = [diagnostic(1, Severity::Warning)];
+    let errors = [
+        diagnostic(1, Severity::Error),
+        diagnostic(2, Severity::Info),
+    ];
+    let documents = [
+        document(1, "/project/src/open.ts", &warnings),
+        document(2, "/project/lib/open.ts", &errors),
+    ];
+    let mut project = ProjectProblems::default();
+    project.replace(vec![
+        compiler_row(Some(Path::new("/project/src/closed.ts"))),
+        compiler_row(Some(Path::new("/project/lib/closed.ts"))),
+    ]);
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        project: &project,
+        ..inputs(&documents)
+    });
+    assert_eq!(model.counts, Counts([3, 1, 1]));
+    let selection = ScopeRef::User("Source".into());
+    model.rebuild(&Inputs {
+        project: &project,
+        scope: Some(scoped(&selection, &pattern("src/**"))),
+        ..inputs(&documents)
+    });
+    assert_eq!(model.counts, Counts([1, 1, 0]));
+}
+
+#[test]
+fn changing_the_scope_rebuilds_although_the_documents_did_not_change() {
+    let entries = [diagnostic(1, Severity::Warning)];
+    let documents = [
+        document(1, "/project/src/open.ts", &entries),
+        document(2, "/project/lib/open.ts", &entries),
+    ];
+    let selection = ScopeRef::User("Source".into());
+    let other = ScopeRef::User("Library".into());
+    let source = pattern("src/**");
+    let library = pattern("lib/**");
+    let mut input = inputs(&documents);
+    let mut model = project_model();
+    input.scope = Some(scoped(&selection, &source));
+    assert!(model.rebuild(&input));
+    assert_eq!(labels(&model), ["src/open.ts"]);
+    assert!(!model.rebuild(&input));
+    input.scope = Some(scoped(&other, &library));
+    assert!(model.rebuild(&input));
+    assert_eq!(labels(&model), ["lib/open.ts"]);
+    input.scope = Some(ProjectScope {
+        registry_generation: 1,
+        ..scoped(&other, &source)
+    });
+    assert!(model.rebuild(&input));
+    assert_eq!(labels(&model), ["src/open.ts"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_project_tab_scope_matches_under_a_tmp_symlink_root() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = temp.path().join("real");
+    let alias = temp.path().join("alias");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    for path in ["src/open.ts", "src/closed.ts", "lib/other.ts"] {
+        std::fs::write(root.join(path), "").unwrap();
+    }
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let canonical = alias.canonicalize().unwrap();
+    let opened = alias.join("src/open.ts");
+    let key = opened.canonicalize().unwrap();
+    let entries = [diagnostic(1, Severity::Warning)];
+    let documents = [DocumentInput {
+        canonical_path: Some(&key),
+        path: &opened,
+        ..document(1, "", &entries)
+    }];
+    let output = format!(
+        "{}(1,1): error TS2322: Incompatible type\n{}(1,1): error TS2322: Incompatible type",
+        alias.join("src/closed.ts").display(),
+        alias.join("lib/other.ts").display(),
+    );
+    let mut project = ProjectProblems::default();
+    project.replace(tempest_format::parse_tsc_output(&canonical, &output));
+    let selection = ScopeRef::User("Source".into());
+    let mut model = project_model();
+    model.rebuild(&Inputs {
+        canonical_root: Some(&canonical),
+        project: &project,
+        scope: Some(scoped(&selection, &pattern("src/**"))),
+        ..inputs(&documents)
+    });
+    assert_eq!(labels(&model), ["src/closed.ts", "src/open.ts"]);
+    assert_eq!(positions(&model), [(1, 1)]);
+    assert_eq!(compiler_count(&model), 1);
+}
+
 #[test]
 fn live_diagnostics_hide_tsc_rows_for_an_open_file() {
     let mut project = ProjectProblems::default();
@@ -466,6 +642,7 @@ fn an_empty_project_has_no_rows_and_zero_counts_on_both_tabs() {
                 active: None,
                 documents: &[],
                 project: &project,
+                scope: None,
             }));
             assert!(model.tree().is_empty());
             for filter in Filter::ALL {
