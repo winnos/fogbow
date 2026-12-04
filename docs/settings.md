@@ -675,10 +675,11 @@ preview stays open.
 
 Use ⌘6 or the Problems stripe button to toggle the Problems tool window.
 **File** shows diagnostics for the active document. **Project Errors** groups
-diagnostics from open documents by file. The severity toggles keep their total
-counts while hiding matching rows. With Problems focused, ↑ and ↓ select a row,
-← and → collapse and expand a file group, and Enter, F4, or double-click opens
-the selected diagnostic in the editor.
+diagnostics from open documents and project checks by file. The scope picker
+filters the Project Errors display. The severity toggles keep their total
+counts for the selected scope while hiding matching rows. With Problems focused,
+↑ and ↓ select a row, ← and → collapse and expand a file group, and Enter, F4,
+or double-click opens the selected diagnostic in the editor. [Named scopes](scopes.md#where-to-choose-a-scope)
 
 ## Search bindings
 
@@ -690,7 +691,7 @@ the selected diagnostic in the editor.
 - With focus in Find, ⌘R reruns the active search and ⌘W closes its tab. These shortcuts shadow Rerun and Close Tab inside the Find dock.
 - ⌥F7 opens Find Usages for the symbol at the caret when the language server supports references.
 - ⌘⌥F7 opens Show Usages at the caret.
-- In Show Usages, ⌘⌥F7 changes scope and ⌥F7 opens the results in Find.
+- In Show Usages, ⌘⌥F7 switches between Project Files and All places on a fresh popup. ⌥F7 opens the results in Find, where the scope picker offers the full list. [Named scopes](scopes.md#where-to-choose-a-scope)
 - Tap Shift twice within one second with no intervening key to open Search Everywhere. In the terminal the gesture has no effect. To remove it, add `{"key":"shift shift","action":null}` to `keymap.json`.
 
 ## Debugger and test bindings
@@ -1188,3 +1189,9 @@ its watcher rules from this page. [File Watchers settings](file-watchers.md#sett
 In **Frameworks → Import aliases**, choose Automatic discovery or select one
 project-relative bundler config in Manual mode. The selection is stored in
 `.tempest/resolve.json`. [Import alias resolution](alias-resolution.md)
+
+## Scopes
+
+Open **Scopes** in the Settings sidebar to add, duplicate, edit or remove named
+sets of project files. A live count previews the selected pattern. Apply saves
+the list to the project's configuration. [Named scopes](scopes.md)
