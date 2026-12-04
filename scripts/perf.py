@@ -17,6 +17,7 @@ import select
 import signal
 import stat
 from contextlib import contextmanager
+from statistics import median
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
@@ -1896,6 +1897,32 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
             if find.get(name) is None:
                 raise RuntimeError('missing huge-file reading: ' + name)
             values[name] = find[name]
+        scope = find.get('scope_match')
+        if not isinstance(scope, dict):
+            raise RuntimeError('missing scope match record')
+        if scope.get('complete') is not True:
+            raise RuntimeError('scope match requires a complete record')
+        paths = scope.get('paths')
+        if type(paths) is not int or paths != 100_000:
+            raise RuntimeError('scope match requires exactly 100000 paths')
+        compile_ms = scope.get('compile_ms')
+        if not search_timing(compile_ms):
+            raise RuntimeError('scope match requires a valid compile time')
+        patterns = scope.get('patterns')
+        if not isinstance(patterns, list) or len(patterns) != 3:
+            raise RuntimeError('scope match requires three pattern readings')
+        medians = []
+        for pattern in patterns:
+            if not isinstance(pattern, dict):
+                raise RuntimeError('invalid scope match pattern reading')
+            matches, expected = pattern.get('matches'), pattern.get('expected')
+            if type(matches) is not int or type(expected) is not int or not 0 <= matches == expected <= paths:
+                raise RuntimeError('scope match count differs from expected or is invalid')
+            samples = pattern.get('samples_ms')
+            if not isinstance(samples, list) or len(samples) < 5 or not all(map(search_timing, samples)):
+                raise RuntimeError('scope match requires at least five valid samples per pattern')
+            medians.append(median(samples))
+        values.update(scope_match_100k_ms=max(medians), scope_compile_ms=compile_ms)
         for name in ['replace_all', 'replace_all_line_start']:
             reading = find.get(name)
             if reading is not None:
@@ -2070,6 +2097,7 @@ def compare(limits, values, snippet=None):
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
             rows.append(f'{name} | informational | {values[name]:.3f} ms | {note}')
     for name, threshold, unit in [
+            ('scope_compile_ms', None, 'ms'),
             ('find_open_editor_keystroke_p95', 10, 'ms'),
             ('find_results_huge_p95', 500, 'ms'),
             ('find_next_sync_huge_ms', 250, 'ms'),

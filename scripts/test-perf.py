@@ -373,7 +373,10 @@ class ComparatorTests(unittest.TestCase):
                     {'match_count': 20000, 'keystroke_samples': [4] * 100, 'result_samples': []}],
                 'find_huge_results_samples': [5] * 100, 'find_huge_match_count': 20000,
                 'find_next_sync_huge_ms': 6, 'find_huge_resident_before_mb': 7,
-                'find_huge_resident_after_mb': 8}
+                'find_huge_resident_after_mb': 8,
+                'scope_match': {'complete': True, 'paths': 100_000, 'compile_ms': 1,
+                                'patterns': [{'matches': count, 'expected': count, 'samples_ms': [10] * 5}
+                                             for count in [16_667, 5_000, 42_666]]}}
 
     def test_find_keystroke_p95_uses_the_gated_phase_samples(self):
         record = self.find_record()
@@ -422,6 +425,65 @@ class ComparatorTests(unittest.TestCase):
         self.assertFalse(missed, rows)
         for name in ['find_open_editor_keystroke_p95', 'find_results_huge_p95', 'find_next_sync_huge_ms']:
             self.assertTrue(any(row.startswith(name + ' | informational | 999.000 ms') and 'above report threshold' in row for row in rows))
+
+    def test_scope_match_uses_the_median_of_the_slowest_pattern(self):
+        record = self.find_record()
+        for pattern, samples in zip(record['scope_match']['patterns'],
+                                    [[8, 3, 2, 1, 4], [11, 4, 9, 3, 7], [80, 1, 2, 3, 6]]):
+            pattern['samples_ms'] = samples
+        values = perf.readings(None, None, None, find=record)
+        self.assertEqual(values['scope_match_100k_ms'], 7)
+
+    def test_scope_match_requires_a_record(self):
+        record = self.find_record()
+        del record['scope_match']
+        with self.assertRaisesRegex(RuntimeError, 'missing scope match record'):
+            perf.readings(None, None, None, find=record)
+
+    def test_scope_match_requires_a_complete_record(self):
+        record = self.find_record()
+        record['scope_match']['complete'] = False
+        with self.assertRaisesRegex(RuntimeError, 'requires a complete record'):
+            perf.readings(None, None, None, find=record)
+
+    def test_scope_match_requires_exactly_100000_paths(self):
+        record = self.find_record()
+        for count in [99_999, 100_001, 100_000.0]:
+            record['scope_match']['paths'] = count
+            with self.subTest(count=count), self.assertRaisesRegex(RuntimeError, 'exactly 100000 paths'):
+                perf.readings(None, None, None, find=record)
+
+    def test_scope_match_requires_five_valid_samples(self):
+        record = self.find_record()
+        for samples in [[1] * 4, *([1] * 4 + [invalid] for invalid in [None, True, -1, float('nan'), float('inf')])]:
+            record['scope_match']['patterns'][-1]['samples_ms'] = samples
+            with self.subTest(samples=samples), self.assertRaisesRegex(RuntimeError, 'five valid samples'):
+                perf.readings(None, None, None, find=record)
+
+    def test_scope_match_rejects_a_match_count_mismatch(self):
+        record = self.find_record()
+        record['scope_match']['patterns'][-1]['matches'] -= 1
+        with self.assertRaisesRegex(RuntimeError, 'count differs from expected'):
+            perf.readings(None, None, None, find=record)
+
+    def test_scope_match_miss_fails_the_comparison(self):
+        limits = {name: (float(value), unit) for name, value, unit in
+                  (line.split() for line in (perf.ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
+        name = 'scope_match_100k_ms'
+        self.assertEqual(limits[name], (50, 'ms'))
+        record = self.find_record()
+        record['scope_match']['patterns'][-1]['samples_ms'] = [50.001] * 5
+        rows, missed = perf.compare({name: limits[name]}, perf.readings(None, None, None, find=record))
+        self.assertTrue(missed, rows)
+        self.assertIn(f'{name} | 50 ms | 50.001 ms | missed', rows)
+
+    def test_scope_compile_is_informational(self):
+        record = self.find_record()
+        record['scope_match']['compile_ms'] = 999
+        values = perf.readings(None, None, None, find=record)
+        rows, missed = perf.compare({'scope_match_100k_ms': (50, 'ms')}, values)
+        self.assertFalse(missed, rows)
+        self.assertIn('scope_compile_ms | informational | 999.000 ms | informational', rows)
 
     def test_huge_file_readings_are_printed_and_not_gated(self):
         values = perf.readings(None, None, None, find=self.find_record())
