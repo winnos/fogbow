@@ -6,7 +6,7 @@ use std::{
 };
 
 use globset::{Candidate, GlobBuilder, GlobSet, GlobSetBuilder};
-use regex::{Regex, RegexBuilder};
+use regex::{RegexBuilder, RegexSet, RegexSetBuilder};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{Expr, PatternError, parse};
@@ -14,33 +14,38 @@ use crate::{Expr, PatternError, parse};
 #[derive(Debug)]
 pub struct Matcher {
     globs: GlobSet,
-    scalar_globs: Vec<ScalarGlob>,
+    scalar_paths: RegexSet,
+    scalar_names: RegexSet,
     expr: CompiledExpr,
 }
 
 #[derive(Debug)]
-struct ScalarGlob {
-    regex: Regex,
-    file_name_only: bool,
+struct ScalarPattern {
+    regex: String,
+    offset: usize,
+    len: usize,
 }
 
 struct AtomBuilder {
     globs: GlobSetBuilder,
     glob_count: usize,
-    scalar_globs: Vec<ScalarGlob>,
+    scalar_paths: Vec<ScalarPattern>,
+    scalar_names: Vec<ScalarPattern>,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Atom {
     Glob(usize),
-    Scalar(usize),
+    ScalarPath(usize),
+    ScalarName(usize),
 }
 
 impl Atom {
-    fn slot(self, glob_count: usize) -> usize {
+    fn slot(self, glob_count: usize, scalar_path_count: usize) -> usize {
         match self {
             Self::Glob(index) => index,
-            Self::Scalar(index) => glob_count + index,
+            Self::ScalarPath(index) => glob_count + index,
+            Self::ScalarName(index) => glob_count + scalar_path_count + index,
         }
     }
 }
@@ -60,7 +65,7 @@ struct Scratch {
 }
 
 thread_local! {
-    // GlobSet reports hits into a Vec. Reuse its capacity across paths.
+    // Reuse match storage across paths.
     static SCRATCH: RefCell<Scratch> = const {
         RefCell::new(Scratch { hits: Vec::new(), wide: Vec::new() })
     };
@@ -71,7 +76,8 @@ impl Matcher {
         let mut builder = AtomBuilder {
             globs: GlobSetBuilder::new(),
             glob_count: 0,
-            scalar_globs: Vec::new(),
+            scalar_paths: Vec::new(),
+            scalar_names: Vec::new(),
         };
         let expr = CompiledExpr::compile(parse(pattern)?, &mut builder)?;
         let globs = builder.globs.build().map_err(|error| PatternError {
@@ -81,7 +87,8 @@ impl Matcher {
         })?;
         Ok(Self {
             globs,
-            scalar_globs: builder.scalar_globs,
+            scalar_paths: build_scalar_set(&builder.scalar_paths, pattern)?,
+            scalar_names: build_scalar_set(&builder.scalar_names, pattern)?,
             expr,
         })
     }
@@ -94,45 +101,76 @@ impl Matcher {
 
         SCRATCH.with_borrow_mut(|Scratch { hits, wide }| {
             let glob_count = self.globs.len();
-            let atom_count = glob_count + self.scalar_globs.len();
+            let scalar_path_count = self.scalar_paths.len();
+            let name_offset = glob_count + scalar_path_count;
+            let atom_count = name_offset + self.scalar_names.len();
             self.globs.matches_candidate_into(&candidate, hits);
-            if !self.scalar_globs.is_empty() {
-                let relative = path.to_str();
+            if scalar_path_count != 0
+                && let Some(relative) = path.to_str()
+            {
                 #[cfg(windows)]
-                let normalized_separators = relative.map(|path| path.replace('\\', "/"));
-                #[cfg(windows)]
-                let relative = normalized_separators.as_deref();
-                let file_name = path.file_name().and_then(std::ffi::OsStr::to_str);
+                let relative = &relative.replace('\\', "/");
                 hits.extend(
-                    self.scalar_globs
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, glob)| {
-                            let input = if glob.file_name_only {
-                                file_name
-                            } else {
-                                relative
-                            };
-                            input
-                                .is_some_and(|path| glob.regex.is_match(path))
-                                .then_some(glob_count + index)
-                        }),
+                    self.scalar_paths
+                        .matches(relative)
+                        .into_iter()
+                        .map(|index| glob_count + index),
+                );
+            }
+            if !self.scalar_names.is_empty()
+                && let Some(file_name) = path.file_name().and_then(std::ffi::OsStr::to_str)
+            {
+                hits.extend(
+                    self.scalar_names
+                        .matches(file_name)
+                        .into_iter()
+                        .map(|index| name_offset + index),
                 );
             }
             if atom_count <= u64::BITS as usize {
                 let mask = hits.iter().fold(0_u64, |mask, &index| mask | (1 << index));
                 self.expr
-                    .evaluate(&|atom| mask & (1 << atom.slot(glob_count)) != 0)
+                    .evaluate(&|atom| mask & (1 << atom.slot(glob_count, scalar_path_count)) != 0)
             } else {
                 wide.clear();
                 wide.resize(atom_count, false);
                 for &index in hits.iter() {
                     wide[index] = true;
                 }
-                self.expr.evaluate(&|atom| wide[atom.slot(glob_count)])
+                self.expr
+                    .evaluate(&|atom| wide[atom.slot(glob_count, scalar_path_count)])
             }
         })
     }
+}
+
+fn build_scalar_set(atoms: &[ScalarPattern], pattern: &str) -> Result<RegexSet, PatternError> {
+    if atoms.is_empty() {
+        return Ok(RegexSet::empty());
+    }
+    RegexSetBuilder::new(atoms.iter().map(|atom| &atom.regex))
+        .dot_matches_new_line(true)
+        .build()
+        .map_err(|error| {
+            // Keep atom-local diagnostics when an individual regex is invalid.
+            for atom in atoms {
+                if let Err(error) = RegexBuilder::new(&atom.regex)
+                    .dot_matches_new_line(true)
+                    .build()
+                {
+                    return PatternError {
+                        offset: atom.offset,
+                        len: atom.len,
+                        message: error.to_string(),
+                    };
+                }
+            }
+            PatternError {
+                offset: 0,
+                len: pattern.chars().count(),
+                message: error.to_string(),
+            }
+        })
 }
 
 fn normalized_path(path: &Path) -> Option<String> {
@@ -204,20 +242,16 @@ impl CompiledExpr {
                 if pattern.contains(['?', '['])
                     && let Some(regex) = scalar_regex(glob.regex())
                 {
-                    let regex = RegexBuilder::new(&regex)
-                        .dot_matches_new_line(true)
-                        .build()
-                        .map_err(|error| PatternError {
-                            offset,
-                            len,
-                            message: error.to_string(),
-                        })?;
-                    let index = builder.scalar_globs.len();
-                    builder.scalar_globs.push(ScalarGlob {
-                        regex,
-                        file_name_only,
-                    });
-                    Self::Atom(Atom::Scalar(index))
+                    let atom = ScalarPattern { regex, offset, len };
+                    if file_name_only {
+                        let index = builder.scalar_names.len();
+                        builder.scalar_names.push(atom);
+                        Self::Atom(Atom::ScalarName(index))
+                    } else {
+                        let index = builder.scalar_paths.len();
+                        builder.scalar_paths.push(atom);
+                        Self::Atom(Atom::ScalarPath(index))
+                    }
                 } else {
                     builder.globs.add(glob);
                     let index = builder.glob_count;
@@ -317,6 +351,33 @@ mod tests {
 
     fn matches(matcher: &Matcher, path: &str) -> bool {
         matcher.is_match(Path::new(path))
+    }
+
+    #[test]
+    fn a_scalar_union_matches_each_atom_with_one_compiled_set() {
+        let terms: Vec<_> = (0..32)
+            .map(|index| format!("src/**/[a-z]ile-?.ext{index}"))
+            .collect();
+        let matcher = Matcher::new(&terms.join(" || ")).unwrap();
+        let reference: Vec<_> = terms
+            .iter()
+            .map(|term| Matcher::new(term).unwrap())
+            .collect();
+        for index in 0..33 {
+            for path in [
+                format!("src/pkg/file-ế.ext{index}"),
+                format!("src/pkg/File-1.ext{index}"),
+                format!("lib/pkg/file-1.ext{index}"),
+            ] {
+                assert_eq!(
+                    matches(&matcher, &path),
+                    reference.iter().any(|atom| matches(atom, &path)),
+                    "{path}",
+                );
+            }
+        }
+        assert_eq!(matcher.scalar_paths.len(), terms.len());
+        assert!(matcher.scalar_names.is_empty());
     }
 
     #[test]
