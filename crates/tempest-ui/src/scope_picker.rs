@@ -251,15 +251,18 @@ impl Foundation {
         let rows = count.clamp(1, s.metric.picker_max_rows as usize);
         let list_height = row_height * rows as f32;
         let below = size.height - picker.anchor.bottom();
-        let (top, list_height) = if below < chrome + list_height {
-            let above = picker.anchor.top();
+        let above = picker.anchor.top();
+        let (top, list_height) = if below < chrome + list_height && above > below {
             let list_height = list_height.min((above - chrome).max(Pixels::ZERO));
             (
                 (above - chrome - list_height).max(Pixels::ZERO),
                 list_height,
             )
         } else {
-            (picker.anchor.bottom(), list_height)
+            (
+                picker.anchor.bottom(),
+                list_height.min((below - chrome).max(Pixels::ZERO)),
+            )
         };
 
         #[cfg(test)]

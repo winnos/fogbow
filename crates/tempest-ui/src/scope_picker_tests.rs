@@ -82,6 +82,18 @@ fn the_picker_opens_above_a_trigger_near_the_window_bottom(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_picker_uses_the_larger_side_when_neither_side_fits(cx: &mut TestAppContext) {
+    let mut work = workbench(cx, &[("Source", "src/**"), ("Notes", "*.md")]);
+    work.visual
+        .simulate_resize(size(length(800.), length(180.)));
+    let anchor = open(&mut work, length(20.));
+    let popup = work.visual.debug_bounds("scope-picker").unwrap();
+    assert_eq!(popup.top(), anchor.bottom());
+    assert!(popup.bottom() <= length(180.));
+    assert!(work.visual.debug_bounds("scope-picker-row-0").is_some());
+}
+
+#[gpui::test]
 fn a_thousand_scopes_build_only_visible_rows(cx: &mut TestAppContext) {
     let names: Vec<_> = (0..1000).map(|index| format!("Scope {index:04}")).collect();
     let scopes: Vec<_> = names.iter().map(|name| (name.as_str(), "src/**")).collect();
