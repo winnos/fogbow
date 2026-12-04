@@ -1282,6 +1282,27 @@ fn a_deleted_scope_stops_the_search_with_an_error(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn recreating_the_selected_scope_reruns_find(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle"), ("lib/b.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.search("needle");
+    work.choose_scope("Source");
+    work.finished();
+    work.install_scopes(&[], &[]);
+    work.scope_error("Scope 'Source' no longer exists");
+    work.install_scopes(&[("Source", "lib/**")], &[]);
+    work.read(|view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert_eq!(
+            session.header.error, None,
+            "recreating the scope must clear the error"
+        );
+    });
+    work.finished();
+    assert_eq!(work.paths(), ["lib/b.ts"]);
+}
+
+#[gpui::test]
 fn an_invalid_scope_stops_the_search_with_an_error(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("src/a.ts", "needle")]);
     work.install_scopes(&[("Source", "src/**")], &[]);

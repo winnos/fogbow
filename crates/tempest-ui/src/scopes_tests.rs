@@ -242,7 +242,13 @@ fn scope_changes_report_removed_and_edited_names_even_when_an_edit_renames_a_sco
     let renames = [("Source".into(), "Renamed".into())];
     assert_eq!(
         changed_scope_names(&before, &after, &renames),
-        ["Source".into(), "Renamed".into(), "Notes".into()].into()
+        [
+            "Source".into(),
+            "Renamed".into(),
+            "Notes".into(),
+            "New".into()
+        ]
+        .into()
     );
     assert!(changed_scope_names(&after, &after, &[]).is_empty());
 }
