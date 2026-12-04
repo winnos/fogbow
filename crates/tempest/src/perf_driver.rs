@@ -475,6 +475,17 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     measurement::memory("performance-tabs");
                 }
                 if large {
+                    while !cx
+                        .update(|_, cx| view.read(cx).language_server_documents_synced())
+                        .unwrap_or(false)
+                    {
+                        if Instant::now() >= deadline {
+                            fail("language server synced the memory-scenario documents");
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(5))
+                            .await;
+                    }
                     cx.update(|_, cx| {
                         view.update(cx, |view, cx| {
                             for id in view.open_document_ids() {

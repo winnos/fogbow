@@ -306,8 +306,15 @@ informational. `structure_open_ms` and `workspace_symbol_results_p95` report
 above 1,000 ms; server response time does not change comparator exit status.
 
 `perf-memory` records the large fixture with the reference directory expanded
-and ten real compiler source files open, then after all tabs close. On a sample
-copy it opens `typescript.js`, `min.js`, and `huge.js`. Its closed-tab row,
+and ten real compiler source files open, then after all tabs close. Before
+closing, the driver waits until the language server is ready and has
+acknowledged the current version of all ten documents, so no `didOpen` or
+start-up replay is in flight when the tabs close. This is a wait for a state,
+not a longer timer. The closed-tab mark is still taken 200 ms after the close.
+Without the wait the close could land while the server's ready-time replay
+still held the documents. The row would then time that replay, about 85 MB
+returned 0.3–0.4 s later, instead of what closing retains. On a sample copy
+it opens `typescript.js`, `min.js`, and `huge.js`. Its closed-tab row,
 `closed_tabs_footprint_over_idle`, is the app's physical footprint after all
 tabs close minus that same process's physical footprint at interactive, in
 decimal MB. It is read with `proc_pid_rusage` (`ri_phys_footprint`), the figure
@@ -562,6 +569,15 @@ MALLOC_SMALL stayed resident but not dirty (`target/perf/dbgt-mem1`,
 `dbgt-ctl1`). The new row has no M1 baseline and is gated from its first formal
 batch. Earlier records of `closed_tabs_resident_over_idle` are RSS readings and
 stay as written.
+
+Scenario change (perf-fixes, 2026-12-05): the large memory scenario now waits
+for the language server to acknowledge all ten documents before closing
+them. Limit, comparator and the 200 ms close delay are unchanged. At the old
+precondition the 200 ms mark read 116–127 MB over interactive. About 34 MB of
+that was the expanded tree, about 14 MB was live LSP replay data for the
+closed documents, and about 70 MB was freed malloc pages those blocks kept
+dirty. All of it except the tree was returned 300–375 ms after the close
+(`reports/debug-261205-0210-perf-memory2.md`).
 
 Physical-key p95/PT8, real scrolling feel, Gõ Nhanh/Telex and user visual verdicts
 remain unmeasured here. [The visual record](visual-review.md) tracks the final

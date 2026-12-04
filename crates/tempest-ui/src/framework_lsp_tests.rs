@@ -192,6 +192,63 @@ pub(crate) fn wait(
 }
 
 #[gpui::test]
+fn language_server_documents_synced_requires_ready_and_current_versions(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, &["typescript-language-server"]);
+    let id = work.open(TS, cx);
+    fs::write(
+        work.fixture.root.join("other.ts"),
+        "export const other = 2;\n",
+    )
+    .unwrap();
+    let other = work.open("other.ts", cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.language_server_ready()
+                && view.lsp_status.server.is_some_and(|server| {
+                    [id, other].into_iter().all(|id| {
+                        view.lsp_attached.get(&id).is_some_and(|key| {
+                            view.lsp_versions.get(&(server, key.clone())).is_some_and(
+                                |&(local, _)| local == view.documents.get(id).unwrap().version,
+                            )
+                        })
+                    })
+                })
+        })
+    });
+
+    work.owner.update(cx, |view, _| {
+        let connection = view.lsp_status.connection.take();
+        assert!(!view.language_server_documents_synced());
+        view.lsp_status.connection = connection;
+        assert!(view.language_server_documents_synced());
+
+        let key = view.lsp_attached.remove(&other).unwrap();
+        assert!(
+            !view.language_server_documents_synced(),
+            "an unattached tab is not synced"
+        );
+        view.lsp_attached.insert(other, key.clone());
+
+        let version_key = (view.lsp_status.server.unwrap(), key);
+        let version = view.lsp_versions.remove(&version_key).unwrap();
+        assert!(
+            !view.language_server_documents_synced(),
+            "a tab needs an acknowledgement"
+        );
+        view.lsp_versions.insert(version_key, version);
+
+        view.documents.get_mut(other).unwrap().version += 1;
+        assert!(
+            !view.language_server_documents_synced(),
+            "an old acknowledgement is insufficient"
+        );
+        view.documents.get_mut(other).unwrap().version -= 1;
+        assert!(view.language_server_documents_synced());
+    });
+    cx.quit();
+}
+
+#[gpui::test]
 fn a_svelte_document_attaches_and_its_diagnostics_reach_problems(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true, &["svelteserver"]);
     let id = work.open(SVELTE, cx);
