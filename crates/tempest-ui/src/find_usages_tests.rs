@@ -274,6 +274,27 @@ fn usages_fall_back_to_project_files_when_the_scope_is_deleted(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn changed_files_usages_without_git_fall_back_to_project_files(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.update(|view, _, cx| {
+        view.set_find_usage_scope(
+            Scope::Named(ScopeRef::BuiltIn(tempest_scopes::BuiltIn::ChangedFiles)),
+            cx,
+        );
+    });
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        let Source::Usages(query) = &tab.source else {
+            panic!("expected usages")
+        };
+        assert_eq!(query.scope, Scope::PROJECT_FILES);
+        assert_eq!(tab.tree.counts(), (2, 2));
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
 fn usages_fall_back_to_project_files_when_the_scope_becomes_invalid(cx: &mut TestAppContext) {
     let mut work = work_with_two_usages(cx);
     work.choose_origin_scope();

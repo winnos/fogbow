@@ -112,7 +112,7 @@ impl Foundation {
 
     pub(crate) fn begin_usages_popup(
         &mut self,
-        query: UsageQuery,
+        mut query: UsageQuery,
         pending_origin: Option<(DocumentId, u64)>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -120,11 +120,11 @@ impl Foundation {
         self.close_completion();
         self.close_signature();
         self.stop_hover_documentation();
+        let membership = self.usage_membership(&mut query.scope);
         let last_named_scope = match &query.scope {
             Scope::Named(scope) => scope.clone(),
             Scope::AllPlaces => ScopeRef::BuiltIn(BuiltIn::ProjectFiles),
         };
-        let membership = self.usage_membership(&query.scope);
         self.begin_popup(false, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(crate::popup::Session {
@@ -365,8 +365,8 @@ impl Foundation {
         self.regroup_find_usages(id, None, cx);
     }
 
-    fn set_popup_usage_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        let membership = self.usage_membership(&scope);
+    fn set_popup_usage_scope(&mut self, mut scope: Scope, cx: &mut Context<Self>) {
+        let membership = self.usage_membership(&mut scope);
         let popup = self.popup.as_mut().unwrap();
         let session = popup.usages.as_mut().unwrap();
         session.model.query.scope = scope;

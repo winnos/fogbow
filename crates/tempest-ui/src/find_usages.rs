@@ -148,10 +148,16 @@ pub(crate) fn refresh_usage_scope(
 }
 
 impl Foundation {
-    pub(crate) fn usage_membership(&self, scope: &Scope) -> Option<Membership> {
+    pub(crate) fn usage_membership(&self, scope: &mut Scope) -> Option<Membership> {
         match scope {
             Scope::AllPlaces => None,
-            Scope::Named(scope) => Some(self.scope_membership(scope).unwrap_or(Membership::All)),
+            Scope::Named(selection) => match self.scope_membership(selection) {
+                Ok(membership) => Some(membership),
+                Err(_) => {
+                    *scope = Scope::PROJECT_FILES;
+                    Some(Membership::All)
+                }
+            },
         }
     }
 
@@ -216,8 +222,10 @@ impl Foundation {
         else {
             return;
         };
-        let membership = self.usage_membership(&query.scope);
+        let mut query = query.clone();
+        let membership = self.usage_membership(&mut query.scope);
         let (files, capped) = (files.clone(), *capped);
+        self.find_window.window.session_mut(id).unwrap().source = Source::Usages(query);
         let (inbox, _) = self.attach_usage_drain(id, cx);
         let task = cx.background_executor().spawn(async move {
             let (groups, summary) = grouped_usages(&files, membership.as_ref(), capped);
