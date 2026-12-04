@@ -72,6 +72,43 @@ fn connect_reports_ssh_missing_from_the_supplied_path() {
 }
 
 #[test]
+fn connect_rejects_an_invalid_ssh_interpreter_before_looking_up_ssh() {
+    let fake = FakeRemote::new(true);
+    let cli = Cli::new(true);
+    let invalid = |change: fn(&mut Interpreter)| {
+        let mut interpreter = fake.interpreter();
+        change(&mut interpreter);
+        interpreter
+    };
+    for interpreter in [
+        invalid(|interpreter| {
+            let Interpreter::Ssh { node, .. } = interpreter else {
+                unreachable!()
+            };
+            *node = "-e".into();
+        }),
+        invalid(|interpreter| {
+            let Interpreter::Ssh { destination, .. } = interpreter else {
+                unreachable!()
+            };
+            destination.host = "-oProxyCommand=x".into();
+        }),
+    ] {
+        for env in [fake.env(), cli.env()] {
+            assert!(
+                matches!(
+                    Remote::connect(&interpreter, &env),
+                    Err(InterpreterError::Invalid(_))
+                ),
+                "{interpreter:?}"
+            );
+        }
+    }
+    assert!(fake.cli.children.pids().is_empty());
+    assert!(cli.children.pids().is_empty());
+}
+
+#[test]
 fn spawn_streams_stdout_and_stderr_separately_and_returns_the_remote_exit_code() {
     let fake = FakeRemote::new(true);
     fake.workload("printf out; printf err >&2; exit 7");

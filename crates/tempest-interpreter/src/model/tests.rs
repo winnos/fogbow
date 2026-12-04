@@ -169,3 +169,73 @@ fn refuses_invalid_ssh_urls() {
         },
     );
 }
+
+#[test]
+fn refuses_urls_that_are_not_ssh() {
+    for url in [
+        "tcp://localhost",
+        "tcp://localhost:2375",
+        "unix:///var/run/docker.sock",
+        "http://host",
+        "SSH://host",
+        "ssh:host",
+        "ssh:/host",
+        "host",
+        "",
+    ] {
+        assert!(
+            matches!(Endpoint::parse(url), Err(InterpreterError::Invalid(_))),
+            "{url:?}"
+        );
+    }
+}
+
+#[test]
+fn refuses_ssh_urls_with_bad_user_host_port_or_suffix() {
+    for url in [
+        "ssh://de!v@host",
+        "ssh://.dev@host",
+        "ssh://_host",
+        "ssh://ho!st",
+        "ssh://::1",
+        "ssh://[::1",
+        "ssh://host:65536",
+        "ssh://host?",
+        "ssh://host#",
+        "ssh://host//",
+        "ssh://ho\tst",
+        "ssh://ho\u{7f}st",
+        "ssh://host\0",
+        "ssh://dev\r@host",
+    ] {
+        assert!(
+            matches!(Endpoint::parse(url), Err(InterpreterError::Invalid(_))),
+            "{url:?}"
+        );
+    }
+}
+
+#[test]
+fn accepts_ssh_urls_with_and_without_user_and_port() {
+    let endpoint = |user: Option<&str>, host: &str, port| Endpoint {
+        user: user.map(Into::into),
+        host: host.into(),
+        port,
+    };
+    for (url, expected) in [
+        ("ssh://host", endpoint(None, "host", None)),
+        ("ssh://host/", endpoint(None, "host", None)),
+        ("ssh://9@host", endpoint(Some("9"), "host", None)),
+        (
+            "ssh://_dev.x-1@h_o.st-1:22",
+            endpoint(Some("_dev.x-1"), "h_o.st-1", Some(22)),
+        ),
+        (
+            "ssh://127.0.0.1:65535",
+            endpoint(None, "127.0.0.1", Some(65535)),
+        ),
+        ("ssh://[::1]", endpoint(None, "::1", None)),
+    ] {
+        assert_eq!(Endpoint::parse(url).unwrap(), expected, "{url:?}");
+    }
+}
