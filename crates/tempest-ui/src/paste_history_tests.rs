@@ -696,6 +696,29 @@ fn warm_keys_show_the_new_query_results_in_the_first_draw(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_long_committed_query_uses_the_worker_even_with_warm_keys(cx: &mut TestAppContext) {
+    use crate::state::clipboard_history::FILTER_PREFIX_BYTES;
+
+    let mut work = Work::new(cx, "", &["matching", "wrong"]);
+    work.open();
+    work.press("w");
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 1));
+    work.press("backspace");
+
+    let query = "é".repeat(FILTER_PREFIX_BYTES / 2 + 1);
+    work.visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(None, &query, window, cx);
+            view.sync_paste_history(cx);
+        });
+        assert_eq!(work.owner.read(cx).paste_history().unwrap().shown.len(), 2);
+    });
+    work.visual.run_until_parked();
+    work.session(|session| assert!(session.shown.is_empty()));
+}
+
+#[gpui::test]
 fn a_marked_update_waits_for_the_background_filter_even_with_warm_keys(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &["bộ nhớ", "ba", "other"]);
     work.open();
