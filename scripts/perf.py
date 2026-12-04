@@ -960,7 +960,7 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'alias_table_build_ms', 'alias_completion_enumerate_ms',
     'alias_reverse_usages_ms',
     'npm_hints_cacache_cold_ms', 'npm_hints_warm_recompute_ms',
-    'npm_hints_keystroke_p95',
+    'npm_hints_keystroke_p95', 'npm_hints_ready_p95',
 ))
 
 
@@ -980,7 +980,11 @@ def frameworks_readings(record):
         ('sfc_vue_keystroke_template_p95', 'template_keys', 100),
         ('watchers_console_stream_frame_p95', 'watchers_frames', 300),
         ('npm_hints_keystroke_p95', 'npm_keys', 100),
+        ('npm_hints_ready_p95', 'npm_ready', 100),
     ):
+        if phase == 'npm_ready' and phase not in workload:
+            readings[name] = None
+            continue
         samples = workload.get(phase)
         if (not isinstance(samples, list) or len(samples) < minimum
                 or not all(map(search_timing, samples))):

@@ -2006,3 +2006,4 @@ The workload generates a 20,000-line Vue component in a temporary project. A rec
 | `npm_hints_cacache_cold_ms` | Cold lookup of 100 metadata entries in a generated npm cache with one 5 MiB packument. |
 | `npm_hints_warm_recompute_ms` | Recompute the same 100 declarations after a buffer edit using the parsed cache summaries. |
 | `npm_hints_keystroke_p95` | Nearest-rank p95 of 100 submitted keystrokes in the generated manifest with version pills visible. |
+| `npm_hints_ready_p95` | Nearest-rank p95 from dispatch until the same 100 edits have a new document version, a submitted keystroke sample and npm readiness. |

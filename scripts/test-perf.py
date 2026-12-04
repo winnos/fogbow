@@ -3718,7 +3718,7 @@ class FrameworksTests(unittest.TestCase):
             'alias_table_build_ms': None, 'alias_completion_enumerate_ms': None,
             'alias_reverse_usages_ms': None,
             'npm_hints_cacache_cold_ms': None, 'npm_hints_warm_recompute_ms': None,
-            'npm_hints_keystroke_p95': None,
+            'npm_hints_keystroke_p95': None, 'npm_hints_ready_p95': None,
         })
 
     def test_frameworks_requires_all_submitted_phases(self):
@@ -3732,6 +3732,7 @@ class FrameworksTests(unittest.TestCase):
             'alias_table_ms': 3, 'alias_enumerate_ms': 4,
             'alias_reverse_ms': 5,
             'npm_cold_ms': 15, 'npm_warm_ms': 2, 'npm_keys': list(range(1, 101)),
+            'npm_ready': list(range(101, 201)),
         }}
         values = perf.frameworks_readings(record)
         self.assertEqual(values, {
@@ -3742,10 +3743,11 @@ class FrameworksTests(unittest.TestCase):
             'alias_table_build_ms': 3, 'alias_completion_enumerate_ms': 4,
             'alias_reverse_usages_ms': 5,
             'npm_hints_cacache_cold_ms': 15, 'npm_hints_warm_recompute_ms': 2,
-            'npm_hints_keystroke_p95': 95,
+            'npm_hints_keystroke_p95': 95, 'npm_hints_ready_p95': 195,
         })
         rows, missed = perf.compare({}, values)
         self.assertIn('sfc_vue_keystroke_template_p95 | informational | 195.000 ms | informational', rows)
+        self.assertIn('npm_hints_ready_p95 | informational | 195.000 ms | informational', rows)
         self.assertFalse(missed)
         record['frameworks']['template_keys'].pop()
         with self.assertRaisesRegex(RuntimeError, 'sfc_vue_keystroke_template_p95.*100'):
@@ -3775,27 +3777,33 @@ class FrameworksTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'npm_hints_keystroke_p95.*100'):
             perf.frameworks_readings(record)
         record['frameworks']['npm_keys'].append(100)
+        record['frameworks']['npm_ready'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'npm_hints_ready_p95.*100'):
+            perf.frameworks_readings(record)
+        del record['frameworks']['npm_ready']
+        self.assertIsNone(perf.frameworks_readings(record)['npm_hints_ready_p95'])
         del record['frameworks']['npm_warm_ms']
         with self.assertRaisesRegex(RuntimeError, 'npm_hints_warm_recompute_ms'):
             perf.frameworks_readings(record)
 
-    def test_frameworks_uses_the_submission_clock_only_for_npm(self):
+    def test_frameworks_keeps_both_npm_clocks_and_uses_readiness_for_sfc(self):
         import re
 
         driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
         self.assertTrue(re.search(
-            r'let npm_keys = frameworks_typing\([^)]*'
-            r'Foundation::perf_npm_ready,\s*FrameworksTypingClock::Submitted,', driver
+            r'let npm_typing = frameworks_typing\([^)]*Foundation::perf_npm_ready,', driver
         ), 'npm must use the submitted keystroke clock')
         self.assertTrue(re.search(
-            r'Foundation::perf_sfc_ready,\s*FrameworksTypingClock::Ready,', driver
+            r'Foundation::perf_sfc_ready,\s*\)\s*\.await\s*\.ready', driver
         ), 'Vue SFC must keep the readiness clock')
         self.assertTrue(re.search(
-            r'samples\.push\(match clock \{\s*'
-            r'FrameworksTypingClock::Ready => started\.elapsed\(\)[^\n]+\n\s*'
-            r'FrameworksTypingClock::Submitted =>\s*\{\s*'
+            r'samples\.ready\.push\(started\.elapsed\(\)\.as_secs_f64\(\) \* 1_000\.\);\s*'
+            r'samples\s*\.submitted\s*\.push\(\s*'
             r'measurement::record\(\|record\| record\.keystroke_samples\[prior_keys\]\)', driver
-        ), 'the submission clock must use the sample for the dispatched key')
+        ), 'both clocks must sample the same dispatched key after the readiness wait')
+        frameworks = (perf.ROOT / 'crates/tempest-ui/src/frameworks_perf.rs').read_text()
+        self.assertIn('"npm_keys": npm_typing.submitted', frameworks)
+        self.assertIn('"npm_ready": npm_typing.ready', frameworks)
 
 
 if __name__ == '__main__':

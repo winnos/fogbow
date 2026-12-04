@@ -85,6 +85,11 @@ impl Foundation {
     }
 }
 
+pub struct TypingSamples {
+    pub ready: Vec<f64>,
+    pub submitted: Vec<f64>,
+}
+
 pub fn finish_sfc_perf(
     workload: SfcWorkload,
     script: Vec<f64>,
@@ -92,12 +97,12 @@ pub fn finish_sfc_perf(
     watchers_save_ms: f64,
     watchers_frames: Vec<f64>,
     npm: NpmWorkload,
-    npm_keys: Vec<f64>,
+    npm_typing: TypingSamples,
 ) {
     let scroll = measurement::record(|record| record.scroll_samples.clone()).unwrap();
     assert!(scroll.len() >= 300 && script.len() >= 100 && template.len() >= 100);
     assert!(watchers_frames.len() >= 300);
-    assert!(npm_keys.len() >= 100);
+    assert!(npm_typing.submitted.len() >= 100 && npm_typing.ready.len() >= 100);
     eprintln!(
         "tempest-perf-frameworks-json {}",
         serde_json::json!({
@@ -115,7 +120,8 @@ pub fn finish_sfc_perf(
             "alias_reverse_ms": workload.aliases.reverse,
             "npm_cold_ms": npm.cold_ms,
             "npm_warm_ms": npm.warm_ms,
-            "npm_keys": npm_keys,
+            "npm_keys": npm_typing.submitted,
+            "npm_ready": npm_typing.ready,
         })
     );
 }

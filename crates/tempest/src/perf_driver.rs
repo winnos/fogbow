@@ -5995,13 +5995,12 @@ fn run_frameworks<'a>(
             "the npm manifest and version pills",
         )
         .await;
-        let npm_keys = frameworks_typing(
+        let npm_typing = frameworks_typing(
             view,
             cx,
             npm.position,
             Foundation::perf_npm_version,
             Foundation::perf_npm_ready,
-            FrameworksTypingClock::Submitted,
         )
         .await;
         tempest_ui::frameworks_perf::finish_sfc_perf(
@@ -6011,7 +6010,7 @@ fn run_frameworks<'a>(
             watchers_save_ms,
             watchers_frames,
             npm,
-            npm_keys,
+            npm_typing,
         );
         cx.update(|_, cx| cx.quit())
             .expect("frameworks perf shutdown");
@@ -6029,14 +6028,9 @@ async fn sfc_typing(
         position,
         Foundation::perf_sfc_version,
         Foundation::perf_sfc_ready,
-        FrameworksTypingClock::Ready,
     )
     .await
-}
-
-enum FrameworksTypingClock {
-    Ready,
-    Submitted,
+    .ready
 }
 
 async fn frameworks_typing(
@@ -6045,8 +6039,7 @@ async fn frameworks_typing(
     position: usize,
     version: fn(&Foundation) -> Option<u64>,
     ready: fn(&Foundation) -> bool,
-    clock: FrameworksTypingClock,
-) -> Vec<f64> {
+) -> tempest_ui::frameworks_perf::TypingSamples {
     cx.update(|_, cx| view.update(cx, |view, cx| view.select_at(position, false, false, cx)))
         .expect("frameworks typing position");
     language_wait(
@@ -6057,7 +6050,10 @@ async fn frameworks_typing(
         "a highlighted viewport at the typing position",
     )
     .await;
-    let mut samples = Vec::with_capacity(100);
+    let mut samples = tempest_ui::frameworks_perf::TypingSamples {
+        ready: Vec::with_capacity(100),
+        submitted: Vec::with_capacity(100),
+    };
     for index in 0..100 {
         let (started, prior_version, prior_keys) = cx
             .update(|window, cx| {
@@ -6084,12 +6080,10 @@ async fn frameworks_typing(
             "a submitted frameworks keystroke",
         )
         .await;
-        samples.push(match clock {
-            FrameworksTypingClock::Ready => started.elapsed().as_secs_f64() * 1_000.,
-            FrameworksTypingClock::Submitted => {
-                measurement::record(|record| record.keystroke_samples[prior_keys]).unwrap()
-            }
-        });
+        samples.ready.push(started.elapsed().as_secs_f64() * 1_000.);
+        samples
+            .submitted
+            .push(measurement::record(|record| record.keystroke_samples[prior_keys]).unwrap());
     }
     samples
 }
