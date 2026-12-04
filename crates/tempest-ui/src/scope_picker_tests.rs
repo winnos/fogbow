@@ -9,7 +9,7 @@ use crate::{
     foundation::Foundation,
     popup::STATE_ROW,
     scope_picker::Site,
-    state::{dock::ToolWindowId, settings_dialog::Page},
+    state::{dock::ToolWindowId, problems_window::Tab, settings_dialog::Page},
     theme_adapter::{ThemeAdapter, length},
 };
 
@@ -145,6 +145,59 @@ fn an_open_picker_refreshes_scopes_without_losing_filter_or_selection(cx: &mut T
             state.selected.map(|row| filtered_labels(view)[row]),
             Some("Notes B")
         );
+    });
+}
+
+#[gpui::test]
+fn the_picker_checks_project_files_after_problems_falls_back(cx: &mut TestAppContext) {
+    let mut work = workbench(cx, &[("Source", "src/**")]);
+    let anchor = Bounds::new(
+        point(length(32.), length(72.)),
+        size(length(100.), length(26.)),
+    );
+    work.update(|view, window, cx| {
+        view.show_tool_window(ToolWindowId::Problems, window, cx);
+        view.problems_window.model.tab = Tab::Project;
+        view.set_problems_scope(ScopeRef::User("Source".into()), cx);
+        view.open_scope_picker(
+            Site::Problems,
+            anchor,
+            view.problems_window.scope.clone(),
+            window,
+            cx,
+        );
+    });
+    let checked = |view: &Foundation| {
+        view.scope_picker()
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|row| row.checked)
+            .map(|row| row.label.clone())
+            .collect::<Vec<_>>()
+    };
+    work.read(|view, _| assert_eq!(checked(view), ["Source"]));
+
+    fs::write(
+        work.root.join(CONFIG_PATH),
+        r#"{"scopes":[{"name":"Source","pattern":"("}]}"#,
+    )
+    .unwrap();
+    work.update(|view, _, cx| view.load_scopes(cx));
+    work.read(|view, _| {
+        assert_eq!(
+            view.problems_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        );
+        let source = view
+            .scope_picker()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.label == "Source")
+            .unwrap();
+        assert!(!source.enabled);
+        assert_eq!(checked(view), ["Project Files"]);
     });
 }
 

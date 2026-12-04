@@ -9,6 +9,7 @@ use crate::{
     popup::{highlight, state_text},
     state::{
         dock::ToolWindowId,
+        find_results::Source,
         find_usages::Scope,
         git::Repo,
         popup::{Effect, Item, Popup},
@@ -117,12 +118,34 @@ impl Foundation {
         let mut highlighted = state
             .selected
             .map(|row| picker.rows[state.filtered[row].index].choice.clone());
-        let mut selected = picker.selected.clone();
-        for choice in highlighted.iter_mut().chain(std::iter::once(&mut selected)) {
-            if let PickerChoice::Scope(scope) = choice {
-                rename(scope, renames);
-            }
+        if let Some(PickerChoice::Scope(scope)) = &mut highlighted {
+            rename(scope, renames);
         }
+        let selected = match picker.site {
+            Site::Todo => self.todo_window.scope.clone().into(),
+            Site::Problems => self.problems_window.scope.clone().into(),
+            Site::Find | Site::Usages => {
+                let Some(session) = self.find_window.window.active() else {
+                    return;
+                };
+                match (picker.site, &session.source) {
+                    (Site::Find, Source::Text(_)) if session.header.directory_shown => {
+                        PickerChoice::Extra(())
+                    }
+                    (Site::Find, Source::Text(_)) => session
+                        .header
+                        .scope
+                        .clone()
+                        .unwrap_or(ScopeRef::BuiltIn(BuiltIn::ProjectFiles))
+                        .into(),
+                    (Site::Usages, Source::Usages(query)) => match &query.scope {
+                        Scope::AllPlaces => PickerChoice::Extra(()),
+                        Scope::Named(scope) => scope.clone().into(),
+                    },
+                    _ => return,
+                }
+            }
+        };
         let rows = self.scope_picker_rows(picker.site, &selected);
         let changed_files_ready = self.picker_changed_files_ready();
         let Some((_, Owned::ScopePicker(picker))) = self.diff.owned_popup.as_mut() else {
