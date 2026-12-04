@@ -6,8 +6,15 @@ use tempest_ui::{
     measurement::{self, RefactorSampleKind},
 };
 
+// Give the window monitor time to observe activation before the scene quits.
+const MONITOR_QUIT_HOLD: Duration = Duration::from_millis(250);
+
 fn trust_folder_for_scene(scene: &str) -> bool {
     matches!(scene, "perf-completion" | "perf-git-log" | "perf-postfix")
+}
+
+fn code_vision_off_for(scene: &str) -> bool {
+    matches!(scene, "perf-fold" | "perf-editor-view" | "perf-postfix")
 }
 
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
@@ -17,6 +24,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
             view.disable_inlay_hints_for_driver();
             view.hide_highlighting_widget_for_driver();
         });
+    }
+    if code_vision_off_for(scene) {
+        view.update(cx, |view, _| view.disable_code_vision_for_driver());
     }
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
@@ -465,6 +475,17 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     measurement::memory("performance-tabs");
                 }
                 if large {
+                    while !cx
+                        .update(|_, cx| view.read(cx).language_server_documents_synced())
+                        .unwrap_or(false)
+                    {
+                        if Instant::now() >= deadline {
+                            fail("LSP document sync before closing memory-scenario tabs");
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(5))
+                            .await;
+                    }
                     cx.update(|_, cx| {
                         view.update(cx, |view, cx| {
                             for id in view.open_document_ids() {
@@ -548,9 +569,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     .await;
                 measurement::memory("tree-scrolled");
             }
-            cx.background_executor()
-                .timer(Duration::from_millis(20))
-                .await;
+            cx.background_executor().timer(MONITOR_QUIT_HOLD).await;
             cx.update(|_, cx| cx.quit()).ok();
         })
         .detach();
@@ -1621,6 +1640,16 @@ fn picker_result_frame(window: &mut Window, key: usize) {
 #[cfg(test)]
 mod tests {
     use super::{CompletionWait, find_result_stroke, picker_result_stroke, trust_folder_for_scene};
+
+    #[test]
+    fn only_fold_editor_view_and_postfix_disable_code_vision() {
+        let disabled: Vec<_> = tempest_ui::state::scenes::SCENES
+            .iter()
+            .map(|scene| scene.name)
+            .filter(|scene| super::code_vision_off_for(scene))
+            .collect();
+        assert_eq!(disabled, ["perf-fold", "perf-editor-view", "perf-postfix"]);
+    }
 
     #[test]
     fn large_untracked_edit_latency_includes_pre_frame_stall() {
@@ -3598,9 +3627,9 @@ async fn run_search_everywhere(view: &Entity<Foundation>, cx: &mut gpui::AsyncWi
                         measurement::record(|m| {
                             let search = m.search.as_ref().unwrap();
                             let samples = if tab == Tab::All {
-                                &search.everywhere_all_ms
+                                &search.everywhere_all_results_ms
                             } else {
-                                &search.everywhere_files_ms
+                                &search.everywhere_files_results_ms
                             };
                             samples.len() == expected
                         })
@@ -5966,7 +5995,7 @@ fn run_frameworks<'a>(
             "the npm manifest and version pills",
         )
         .await;
-        let npm_keys = frameworks_typing(
+        let npm_typing = frameworks_typing(
             view,
             cx,
             npm.position,
@@ -5981,7 +6010,7 @@ fn run_frameworks<'a>(
             watchers_save_ms,
             watchers_frames,
             npm,
-            npm_keys,
+            npm_typing,
         );
         cx.update(|_, cx| cx.quit())
             .expect("frameworks perf shutdown");
@@ -6001,6 +6030,7 @@ async fn sfc_typing(
         Foundation::perf_sfc_ready,
     )
     .await
+    .ready
 }
 
 async fn frameworks_typing(
@@ -6009,7 +6039,7 @@ async fn frameworks_typing(
     position: usize,
     version: fn(&Foundation) -> Option<u64>,
     ready: fn(&Foundation) -> bool,
-) -> Vec<f64> {
+) -> tempest_ui::frameworks_perf::TypingSamples {
     cx.update(|_, cx| view.update(cx, |view, cx| view.select_at(position, false, false, cx)))
         .expect("frameworks typing position");
     language_wait(
@@ -6020,7 +6050,10 @@ async fn frameworks_typing(
         "a highlighted viewport at the typing position",
     )
     .await;
-    let mut samples = Vec::with_capacity(100);
+    let mut samples = tempest_ui::frameworks_perf::TypingSamples {
+        ready: Vec::with_capacity(100),
+        submitted: Vec::with_capacity(100),
+    };
     for index in 0..100 {
         let (started, prior_version, prior_keys) = cx
             .update(|window, cx| {
@@ -6047,7 +6080,10 @@ async fn frameworks_typing(
             "a submitted frameworks keystroke",
         )
         .await;
-        samples.push(started.elapsed().as_secs_f64() * 1_000.);
+        samples.ready.push(started.elapsed().as_secs_f64() * 1_000.);
+        samples
+            .submitted
+            .push(measurement::record(|record| record.keystroke_samples[prior_keys]).unwrap());
     }
     samples
 }

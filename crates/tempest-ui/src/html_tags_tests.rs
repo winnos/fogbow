@@ -373,6 +373,48 @@ fn tag_mirror_and_emmet_tab_do_bounded_work_with_a_stale_tree(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn tag_edits_do_bounded_work_after_an_error_tree_is_published(cx: &mut TestAppContext) {
+    let mut text = String::from("<!doctype html>\n<html><body>\n");
+    let first = text.len();
+    for index in 0..20_000 {
+        text.push_str(&format!("<div class=\"item-{index}\">Item {index}</div>\n"));
+    }
+    text.push_str("</body></html>\n");
+    let marked = format!("{}|{}", &text[..first], &text[first..]);
+    let (_root, owner, mut v) = setup(cx, "a.html", &marked);
+
+    input(&owner, &mut v, "<section");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert!(doc.syntax.tree(doc.version).is_some());
+    });
+
+    input(&owner, &mut v, ">");
+    let second = state(&owner, &v).0.find("<div class=\"item-60\"").unwrap();
+    owner.update(&mut v, |view, cx| view.select_at(second, false, false, cx));
+    input(&owner, &mut v, "<section");
+    let before = tempest_syntax::parser_bytes_read();
+    input(&owner, &mut v, ">");
+    let auto_close = tempest_syntax::parser_bytes_read() - before;
+    assert!(state(&owner, &v).0[second..].starts_with("<section></section><div"));
+
+    owner.update(&mut v, |view, cx| {
+        view.select_at(second + "<section".len(), false, false, cx)
+    });
+    let before = tempest_syntax::parser_bytes_read();
+    input(&owner, &mut v, "x");
+    let mirror = tempest_syntax::parser_bytes_read() - before;
+    assert!(state(&owner, &v).0[second..].starts_with("<sectionx></sectionx><div"));
+
+    let bound = text.len() / 10;
+    assert!(
+        auto_close < bound && mirror < bound,
+        "auto_close={auto_close} mirror={mirror} bound={bound}"
+    );
+}
+
+#[gpui::test]
 fn auto_close_does_bounded_work_with_a_stale_tree(cx: &mut TestAppContext) {
     let lines: Vec<_> = (0..4_000)
         .map(|index| format!("<div class=\"item-{index}\">Item {index}</div>\n"))

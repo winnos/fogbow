@@ -24,6 +24,7 @@ struct RuntimeTrust {
 impl gpui::Global for RuntimeTrust {}
 
 fn main() {
+    tempest_project::set_current_thread_user_interactive_qos();
     tempest_ui::measurement::init(std::time::Instant::now());
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--list-scenes")) {
         println!("{}", tempest_ui::state::scenes::names().join("\n"));

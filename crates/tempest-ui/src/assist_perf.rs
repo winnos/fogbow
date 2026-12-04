@@ -232,15 +232,32 @@ mod tests {
         });
         visual.run_until_parked();
         assert!(owner.read_with(&visual, |view, _| view.perf_history_filter_ready(true)));
-        visual.update(|window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("z").unwrap(), cx);
-            assert!(!owner.read(cx).perf_history_filter_ready(false));
-        });
-        visual.run_until_parked();
-        assert!(owner.read_with(&visual, |view, _| view.perf_history_filter_ready(false)));
-
-        visual.simulate_keystrokes("backspace");
-        assert!(owner.read_with(&visual, |view, _| view.perf_history_filter_ready(true)));
+        let sample = crate::state::measurement::EditAssistSample::HistoryFilter;
+        for (index, (key, has_match)) in [("z", false), ("backspace", true)].into_iter().enumerate()
+        {
+            visual.update(|window, cx| {
+                let requested = measurement::now();
+                measurement::record(|m| {
+                    m.edit_assist
+                        .as_mut()
+                        .unwrap()
+                        .expect_history_filter(has_match, requested);
+                });
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                assert!(!owner.read(cx).perf_history_filter_ready(has_match));
+                window.refresh();
+                let draw_start = measurement::now();
+                window.draw(cx).clear(cx);
+                assert!(owner.read(cx).perf_history_filter_ready(has_match));
+                measurement::record(|m| {
+                    m.submitted(draw_start, measurement::now(), None, None);
+                    assert_eq!(
+                        m.edit_assist.as_ref().unwrap().sample_count(sample),
+                        index + 1
+                    );
+                });
+            });
+        }
         assert!(!directory.path().join("clipboard-history.json").exists());
     }
 

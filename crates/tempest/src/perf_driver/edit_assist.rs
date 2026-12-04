@@ -145,12 +145,21 @@ async fn paste_history(view: &Entity<Foundation>, cx: &mut AsyncWindowContext) {
     for index in 0..Readings::KEY_SAMPLES {
         let has_match = index % 2 != 0;
         let key = if has_match { "backspace" } else { "z" };
-        press(
+        let count = sample_count(Sample::HistoryFilter);
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                let requested = measurement::now();
+                update_readings(|run| run.expect_history_filter(has_match, requested));
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            });
+        })
+        .expect("schedule history filter key");
+        wait(
             view,
             cx,
-            Sample::HistoryFilter,
-            Keystroke::parse(key).unwrap(),
-            move |view| view.perf_history_filter_ready(has_match),
+            |_| sample_count(Sample::HistoryFilter) > count,
+            "submitted history filter key",
         )
         .await;
     }

@@ -264,12 +264,16 @@ pub fn root_rows() {
     });
 }
 pub fn memory(name: &str) {
+    memory_with_footprint(name, physical_footprint_mb);
+}
+fn memory_with_footprint(name: &str, read_footprint: impl FnOnce() -> std::io::Result<(f64, f64)>) {
     if !enabled() {
         return;
     }
     let (mb, peak) = resident_mb().expect("Mach resident memory reading");
+    let footprint = read_footprint().ok().map(|(current, _)| current);
     record(|m| {
-        m.memory(name.into(), mb);
+        m.memory(name.into(), mb, footprint);
         m.peak_resident_mb = m.peak_resident_mb.max(peak);
     });
 }
@@ -440,7 +444,7 @@ pub fn report() {
     }
     memory("exit");
     if with_session(|session| session.large_untracked).unwrap_or(false) {
-        let peak = peak_footprint_mb().expect("macOS peak physical footprint reading");
+        let (_, peak) = physical_footprint_mb().expect("macOS peak physical footprint reading");
         record(|m| m.large_untracked.as_mut().unwrap().peak_footprint_mb = Some(peak));
     }
     record(|m| {
@@ -500,7 +504,7 @@ pub fn report() {
 }
 
 #[cfg(target_os = "macos")]
-fn peak_footprint_mb() -> std::io::Result<f64> {
+fn physical_footprint_mb() -> std::io::Result<(f64, f64)> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
     // libproc fills the V4 record on success, including the kernel's lifetime peak.
     let result = unsafe {
@@ -513,12 +517,15 @@ fn peak_footprint_mb() -> std::io::Result<f64> {
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let peak = unsafe { info.assume_init() }.ri_lifetime_max_phys_footprint;
-    Ok(peak as f64 / 1_000_000.)
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.ri_phys_footprint as f64 / 1_000_000.,
+        info.ri_lifetime_max_phys_footprint as f64 / 1_000_000.,
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn peak_footprint_mb() -> std::io::Result<f64> {
+fn physical_footprint_mb() -> std::io::Result<(f64, f64)> {
     Err(std::io::Error::other("physical footprint requires macOS"))
 }
 
@@ -1272,6 +1279,32 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_marks_record_the_physical_footprint_for_the_perf_rows() {
+        let _session = SessionGuard::new();
+        super::memory("closed-tabs");
+        let mark = record(|m| serde_json::to_value(&m.memory[0]).unwrap()).unwrap();
+        assert_eq!(mark["name"], "closed-tabs");
+        // perf.py reads this key for closed_tabs_footprint_over_idle.
+        let footprint = mark["footprint_mb"].as_f64().unwrap();
+        assert!(footprint > 0., "footprint={footprint}");
+        assert!(mark["resident_mb"].as_f64().unwrap() > 0.);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_marks_keep_rss_when_footprint_is_unavailable() {
+        let _session = SessionGuard::new();
+        super::memory_with_footprint("interactive", || {
+            Err(std::io::Error::other("libproc reading unavailable"))
+        });
+        let mark = record(|m| serde_json::to_value(&m.memory[0]).unwrap()).unwrap();
+        assert_eq!(mark["name"], "interactive");
+        assert!(mark["resident_mb"].as_f64().unwrap() > 0.);
+        assert!(mark["footprint_mb"].is_null());
     }
 
     #[gpui::test]

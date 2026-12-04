@@ -316,10 +316,25 @@ informational. `structure_open_ms` and `workspace_symbol_results_p95` report
 above 1,000 ms; server response time does not change comparator exit status.
 
 `perf-memory` records the large fixture with the reference directory expanded
-and ten real compiler source files open, then after all tabs close. On a sample
-copy it opens `typescript.js`, `min.js`, and `huge.js`. Its closed-tab delta uses
-that same process's initial interactive RSS. Each memory scenario is warmed and
-read on the second run like the other scenarios.
+and ten real compiler source files open, then after all tabs close. Before
+closing, the driver waits until the language server is ready and has
+acknowledged the current version of all ten documents, so no `didOpen` or
+start-up replay is in flight when the tabs close. This is a wait for a state,
+not a longer timer. The closed-tab mark is still taken 200 ms after the close.
+Without the wait the close could land while the server's ready-time replay
+still held the documents. The row would then time that replay, about 85 MB
+returned 0.3–0.4 s later, instead of what closing retains. On a sample copy
+it opens `typescript.js`, `min.js`, and `huge.js`. Its closed-tab row,
+`closed_tabs_footprint_over_idle`, is the app's physical footprint after all
+tabs close minus that same process's physical footprint at interactive, in
+decimal MB. It is read with `proc_pid_rusage` (`ri_phys_footprint`), the figure
+Activity Monitor shows as Memory. Footprint counts every dirty, compressed and
+swapped page the app owns, so memory that a cache or leak keeps after close
+still counts. It leaves out clean pages: macOS malloc marks freed pages reusable,
+and they stay in Mach RSS until the kernel needs them. The same delta on Mach
+RSS is reported as `closed_tabs_resident_over_idle`, informational, with no
+limit. Each memory scenario is warmed and read on the second run like the other
+scenarios.
 
 The file policy uses decimal bytes: large-file mode above 20,000,000; refusal
 above 256,000,000; segmented lines above 10,000. The background reader checks
@@ -555,6 +570,24 @@ trees/buffers while their allocator pages remained resident; there was no live
 syntax-owner leak in the close regression checks. Diagnostic pressure relief
 after close returned zero; a Nano-off control also failed to remove retention.
 No ineffective allocator workaround, measurement delay or changed limit shipped.
+
+Definition change (perf-fixes, 2026-12-04): the closed-tab row moved from Mach
+RSS to physical footprint with the same 100 MB limit. No product memory change
+was made. After close, live malloc was 44.2 MB against 42.6 MB in the no-tabs
+control, footprint was 105.3 MB against 103.0 MB, and about 103 MB of
+MALLOC_SMALL stayed resident but not dirty (`target/perf/dbgt-mem1`,
+`dbgt-ctl1`). The new row has no M1 baseline and is gated from its first formal
+batch. Earlier records of `closed_tabs_resident_over_idle` are RSS readings and
+stay as written.
+
+Scenario change (perf-fixes, 2026-12-05): the large memory scenario now waits
+for the language server to acknowledge all ten documents before closing
+them. Limit, comparator and the 200 ms close delay are unchanged. At the old
+precondition the 200 ms mark read 116–127 MB over interactive. About 34 MB of
+that was the expanded tree, about 14 MB was live LSP replay data for the
+closed documents, and about 70 MB was freed malloc pages those blocks kept
+dirty. All of it except the tree was returned 300–375 ms after the close
+(`reports/debug-261205-0210-perf-memory2.md`).
 
 Physical-key p95/PT8, real scrolling feel, Gõ Nhanh/Telex and user visual verdicts
 remain unmeasured here. [The visual record](visual-review.md) tracks the final
@@ -1417,17 +1450,22 @@ Run `scripts/perf.sh <label> perf-search-everywhere` with the frozen
 binary, pinned TypeScript v5.9.3 fixture and a main display with a known
 refresh rate. The driver dispatches Search Everywhere, then types
 `checke` one keystroke at a time in Files and All, clearing the query
-between tabs. Three rounds produce 18 samples per tab. A valid run
-requires a non-empty file index and a submitted frame for each result.
-The All sample includes the project text search once its section is eligible.
+between tabs. Three rounds produce 18 keystroke and 18 results samples per
+tab. A keystroke sample ends at the first submitted frame that shows the new
+query in the same popup and tab, even while results are loading. The driver
+waits for each query's settled results to reach submission with a non-empty
+file index before typing the next key. The All results sample includes project
+text search once its section is eligible.
 
 | Reading | Measurement | Report above |
 |---|---|---|
 | `search_everywhere_open_ms` | Action dispatch to the first submitted popup frame | 100 ms |
-| `search_everywhere_files_keystroke_p95` | Keystroke to the submitted Files results, p95 | 16 ms |
-| `search_everywhere_all_keystroke_p95` | Keystroke to the submitted All results, p95 | 16 ms |
+| `search_everywhere_files_keystroke_p95` | Keystroke to the first submitted frame showing the new Files query, p95 | 16 ms |
+| `search_everywhere_all_keystroke_p95` | Keystroke to the first submitted frame showing the new All query, p95 | 16 ms |
+| `search_everywhere_files_results_p95` | Keystroke to the submitted settled Files results, p95 | 16 ms |
+| `search_everywhere_all_results_p95` | Keystroke to the submitted settled All results, p95 | 16 ms |
 
-All three readings are informational.
+All five readings are informational.
 
 ## Debug variables tree
 
@@ -1920,6 +1958,14 @@ are informational and show `NOT MEASURED` when the scenario is omitted.
 
 ## Code Vision
 
+The perf driver disables Code Vision, which is on by default, for
+`perf-fold`, `perf-editor-view`, and `perf-postfix`. When the TypeScript
+server returns the document outline, late lens rows rebuild the display map
+and re-anchor the viewport to its top text line. This can change the fold
+generation during `perf-fold`, shift the expected scroll offset in
+`perf-editor-view`, and move the caret outside the viewport before the
+`perf-postfix` completion popup is submitted.
+
 Run `scripts/perf.sh <label> perf-code-vision` on the frozen release. The driver
 writes a 5,000-line TypeScript fixture with 800 declarations into a fresh temporary
 project and seeds the real Code Vision cache. It measures the same sequence of
@@ -1968,3 +2014,4 @@ The workload generates a 20,000-line Vue component in a temporary project. A rec
 | `npm_hints_cacache_cold_ms` | Cold lookup of 100 metadata entries in a generated npm cache with one 5 MiB packument. |
 | `npm_hints_warm_recompute_ms` | Recompute the same 100 declarations after a buffer edit using the parsed cache summaries. |
 | `npm_hints_keystroke_p95` | Nearest-rank p95 of 100 submitted keystrokes in the generated manifest with version pills visible. |
+| `npm_hints_ready_p95` | Nearest-rank p95 from dispatch until the same 100 edits have a new document version, a submitted keystroke sample and npm readiness. |

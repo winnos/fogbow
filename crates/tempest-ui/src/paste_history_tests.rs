@@ -663,9 +663,125 @@ fn shift_cmd_v_in_the_terminal_or_tree_does_not_open_the_popup(cx: &mut TestAppC
 fn enter_during_filtering_waits_for_the_latest_committed_query(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &["matching", "wrong"]);
     work.open();
-    work.press("w backspace m enter");
+    // Dispatch all keys before the first background filter can warm the keys.
+    work.visual.update(|window, cx| {
+        for key in ["w", "backspace", "m", "enter"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+        assert!(work.owner.read(cx).paste_history().is_some());
+    });
+    work.visual.run_until_parked();
     work.assert_closed();
     work.assert_text("matching");
+}
+
+#[gpui::test]
+fn warm_keys_show_the_new_query_results_in_the_first_draw(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["matching", "wrong"]);
+    work.open();
+    work.press("w");
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 1));
+    work.press("backspace");
+    work.session(|session| assert_eq!(session.shown.len(), 2));
+
+    work.visual.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("m").unwrap(), cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let session = work.owner.read(cx).paste_history().unwrap();
+        assert_eq!(session.shown.len(), 1);
+        assert_eq!(session.preview.serialize(), "matching");
+    });
+}
+
+#[gpui::test]
+fn a_long_committed_query_uses_the_worker_even_with_warm_keys(cx: &mut TestAppContext) {
+    use crate::state::clipboard_history::FILTER_PREFIX_BYTES;
+
+    let mut work = Work::new(cx, "", &["matching", "wrong"]);
+    work.open();
+    work.press("w");
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 1));
+    work.press("backspace");
+
+    let query = "é".repeat(FILTER_PREFIX_BYTES / 2 + 1);
+    work.visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(None, &query, window, cx);
+            view.sync_paste_history(cx);
+        });
+        assert_eq!(work.owner.read(cx).paste_history().unwrap().shown.len(), 2);
+    });
+    work.visual.run_until_parked();
+    work.session(|session| assert!(session.shown.is_empty()));
+}
+
+#[gpui::test]
+fn paste_history_rejects_a_pick_excluded_by_the_pending_query(cx: &mut TestAppContext) {
+    use crate::state::clipboard_history::FILTER_PREFIX_BYTES;
+
+    let mut work = Work::new(cx, "", &["matching", "wrong"]);
+    work.open();
+    work.press("w");
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 1));
+    work.press("backspace");
+    work.session(|session| {
+        assert_eq!(session.shown.len(), 2);
+        assert_eq!(session.preview.serialize(), "wrong");
+    });
+
+    let query = "é".repeat(FILTER_PREFIX_BYTES / 2 + 1);
+    work.visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(None, &query, window, cx);
+            view.sync_paste_history(cx);
+        });
+        for key in ["down", "enter"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+    });
+    work.visual.run_until_parked();
+    assert_eq!(state(&work.owner, &work.visual).0, "");
+    work.session(|session| assert!(session.shown.is_empty()));
+}
+
+#[gpui::test]
+fn a_marked_update_waits_for_the_background_filter_even_with_warm_keys(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["bộ nhớ", "ba", "other"]);
+    work.open();
+    work.press("x");
+    work.visual.run_until_parked();
+    work.press("backspace");
+    work.session(|session| assert_eq!(session.shown.len(), 3));
+
+    // Telex: a committed letter and the next mark arrive before one frame.
+    work.visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "b", window, cx);
+            view.replace_and_mark_text_in_range(None, "ộ", None, window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let view = work.owner.read(cx);
+        assert_eq!(view.paste_history().unwrap().shown.len(), 3);
+        assert!(view.line_input.as_ref().unwrap().text() == "bộ");
+    });
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 2));
+
+    work.press("enter");
+    work.owner.read_with(&work.visual, |view, _| {
+        assert_eq!(view.paste_history().unwrap().shown.len(), 1);
+        let input = view.line_input.as_ref().unwrap();
+        assert!(input.buffer.serialize() == "bộ");
+        assert!(input.composition().is_none());
+    });
+    work.press("enter");
+    work.assert_closed();
+    work.assert_text("bộ nhớ");
 }
 
 #[gpui::test]
@@ -870,7 +986,12 @@ fn shrinking_capacity_updates_open_rows_and_drops_evicted_picks(cx: &mut TestApp
 fn delete_during_filtering_does_not_remove_a_stale_pick(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &["matching", "wrong"]);
     work.open();
-    work.press("m delete");
+    work.visual.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("m").unwrap(), cx);
+        assert_eq!(work.owner.read(cx).paste_history().unwrap().shown.len(), 2);
+        window.dispatch_keystroke(gpui::Keystroke::parse("delete").unwrap(), cx);
+    });
+    work.visual.run_until_parked();
     work.assert_entries(&["wrong", "matching"]);
     work.session(|session| assert_eq!(session.shown.len(), 1));
     work.press("delete");

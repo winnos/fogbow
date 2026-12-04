@@ -27,6 +27,12 @@ pub struct TreeSnapshot(
 );
 
 impl TreeSnapshot {
+    /// Whether the published HTML tree can supply unchanged tag context.
+    pub fn has_stable_tag_context(&self) -> bool {
+        self.2.as_ref().and_then(|context| context.get()) == Some(&true)
+            && !self.0.root_node().has_error()
+    }
+
     /// Map the published node ranges through edits without reparsing.
     /// The resulting tree is usable only as context for the changed text.
     pub fn edited(&self, records: &[AppliedTransaction]) -> Self {

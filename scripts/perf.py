@@ -29,6 +29,7 @@ LARGE_LOG = ROOT / 'fixtures/large-log'
 LARGE_LOG_PIN = '7fa20df5d4cf0c127525d3d75a09d072587cf60b'
 LARGE_LOG_ROWS = 100_000
 LARGE_LOG_PAGES = 50
+MONITOR_INTERVAL_MS = 200
 
 
 def binary_digest(path):
@@ -287,7 +288,7 @@ def guarded_wait(process, log, before, window, timeout, pauses=None):
             log.with_suffix('.monitor.jsonl').open('x') as trace:
         try:
             probe = subprocess.Popen([str(ROOT / 'target/perf-window-state'), '--watch',
-                                      str(process.pid), '200'], stdout=subprocess.PIPE,
+                                      str(process.pid), str(MONITOR_INTERVAL_MS)], stdout=subprocess.PIPE,
                                      stderr=errors, start_new_session=True)
         except OSError as error:
             raise Interrupted('monitor') from error
@@ -856,6 +857,8 @@ SEARCH_INFORMATIONAL_ROWS = {
     'search_everywhere_open_ms': 100,
     'search_everywhere_files_keystroke_p95': 16,
     'search_everywhere_all_keystroke_p95': 16,
+    'search_everywhere_files_results_p95': 16,
+    'search_everywhere_all_results_p95': 16,
 }
 DEBUG_VARS_INFORMATIONAL_ROWS = {'debug_vars_scroll_frame_p95': 10, 'debug_vars_expand_p95': 16}
 TEST_TREE_INFORMATIONAL_ROWS = {'test_tree_scroll_frame_p95': 10, 'test_tree_apply_p95': None}
@@ -957,7 +960,7 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'alias_table_build_ms', 'alias_completion_enumerate_ms',
     'alias_reverse_usages_ms',
     'npm_hints_cacache_cold_ms', 'npm_hints_warm_recompute_ms',
-    'npm_hints_keystroke_p95',
+    'npm_hints_keystroke_p95', 'npm_hints_ready_p95',
 ))
 
 
@@ -977,7 +980,11 @@ def frameworks_readings(record):
         ('sfc_vue_keystroke_template_p95', 'template_keys', 100),
         ('watchers_console_stream_frame_p95', 'watchers_frames', 300),
         ('npm_hints_keystroke_p95', 'npm_keys', 100),
+        ('npm_hints_ready_p95', 'npm_ready', 100),
     ):
+        if phase == 'npm_ready' and phase not in workload:
+            readings[name] = None
+            continue
         samples = workload.get(phase)
         if (not isinstance(samples, list) or len(samples) < minimum
                 or not all(map(search_timing, samples))):
@@ -1183,10 +1190,15 @@ def usages_readings(record):
 
 
 def search_everywhere_readings(record):
-    names = ('search_everywhere_open_ms', 'search_everywhere_files_keystroke_p95',
-             'search_everywhere_all_keystroke_p95')
+    open_row = 'search_everywhere_open_ms'
+    sample_rows = {
+        'search_everywhere_files_keystroke_p95': 'everywhere_files_ms',
+        'search_everywhere_all_keystroke_p95': 'everywhere_all_ms',
+        'search_everywhere_files_results_p95': 'everywhere_files_results_ms',
+        'search_everywhere_all_results_p95': 'everywhere_all_results_ms',
+    }
     if record is None:
-        return dict.fromkeys(names)
+        return dict.fromkeys((open_row, *sample_rows))
     search = record.get('search')
     if not isinstance(search, dict) or search.get('complete') is not True:
         raise RuntimeError('perf-search-everywhere requires a completed workload')
@@ -1196,8 +1208,8 @@ def search_everywhere_readings(record):
     opened = search.get('everywhere_open_ms')
     if not search_timing(opened):
         raise RuntimeError('perf-search-everywhere requires a valid open time')
-    values = {names[0]: opened}
-    for name, field in zip(names[1:], ('everywhere_files_ms', 'everywhere_all_ms')):
+    values = {open_row: opened}
+    for name, field in sample_rows.items():
         samples = search.get(field)
         if not isinstance(samples, list) or len(samples) < 18 or not all(map(search_timing, samples)):
             raise RuntimeError(f'perf-search-everywhere requires at least 18 valid {field} samples')
@@ -1857,14 +1869,19 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
         values['input_frame_max'] = max(max(v['input_samples']) for v in scrolls)
     if memory:
         source, performance = memory
-        def mark(value, name):
-            matches = [m['resident_mb'] for m in value['memory'] if m['name'] == name]
+        def mark(value, name, field='resident_mb'):
+            matches = [m for m in value['memory'] if m['name'] == name]
             if len(matches) != 1:
                 raise RuntimeError('memory mark missing or duplicated: ' + name)
-            return matches[0]
+            reading = matches[0].get(field)
+            if reading is None:
+                raise RuntimeError(f'memory mark missing {field}: {name}')
+            return reading
         values.update(source_tabs_resident=mark(source, 'source-tabs'),
                       performance_tabs_resident=mark(performance, 'performance-tabs'),
-                      closed_tabs_resident_over_idle=mark(source, 'closed-tabs') - mark(source, 'interactive'))
+                      closed_tabs_resident_over_idle=mark(source, 'closed-tabs') - mark(source, 'interactive'),
+                      closed_tabs_footprint_over_idle=mark(source, 'closed-tabs', 'footprint_mb')
+                      - mark(source, 'interactive', 'footprint_mb'))
     if palette is not None:
         for phase in ['palette', 'quick_open']:
             samples = sorted(palette.get(phase + '_keystroke_samples', []))
@@ -2021,6 +2038,9 @@ def compare(limits, values, snippet=None):
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
         rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+    if 'closed_tabs_resident_over_idle' in values:
+        rows.append(f'closed_tabs_resident_over_idle | informational | {values["closed_tabs_resident_over_idle"]:.3f} MB | '
+                    'informational; Mach RSS, includes clean reusable malloc pages')
     for name, threshold in [('usage_kept_keystroke_p95', None), ('signature_show_ms', 16),
                             ('usage_apply_ms', 16), ('usage_response_ms', 500),
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),

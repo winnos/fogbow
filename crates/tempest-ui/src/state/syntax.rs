@@ -11,7 +11,8 @@ use std::{
     time::Duration,
 };
 use tempest_syntax::{
-    FoldCandidate, Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans,
+    FoldCandidate, Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot,
+    html_tags::edited_ranges, shift_spans,
 };
 use tempest_text::{AppliedTransaction, Buffer};
 
@@ -105,6 +106,8 @@ pub struct DocumentSyntax {
     pub(crate) candidates: Arc<Vec<FoldCandidate>>,
     validation: Option<Vec<Fold>>,
     published: Option<(u64, TreeSnapshot)>,
+    /// The last stable tag tree and its edits, retained across unstable publications.
+    stable_tag_base: Option<(TreeSnapshot, Vec<AppliedTransaction>)>,
     /// Every record applied after the published tree's version, in order.
     unpublished: Vec<AppliedTransaction>,
     /// How many of `unpublished` the in-flight job covers.
@@ -187,6 +190,7 @@ impl DocumentSyntax {
             self.candidates_completed = None;
             self.candidates = Arc::default();
             self.published = None;
+            self.stable_tag_base = None;
             self.unpublished.clear();
             self.in_job = 0;
             self.expansion.clear();
@@ -213,15 +217,21 @@ impl DocumentSyntax {
             .map(|(_, blocks)| blocks.as_ref())
     }
 
-    /// The newest published tree, brought to `buffer` by the records since it.
+    /// A published tree brought to `buffer` by the records since it.
     pub(crate) fn caught_up_tree(
         &self,
         language: &LanguageConfig,
         buffer: &Buffer,
     ) -> Option<TreeSnapshot> {
         let (_, tree) = self.published.as_ref()?;
+        let (tree, edits) = self
+            .stable_tag_base
+            .as_ref()
+            .map_or((tree, self.unpublished.as_slice()), |(tree, edits)| {
+                (tree, edits.as_slice())
+            });
         tree.clone()
-            .reparse_after_edits(language, buffer, &self.unpublished)
+            .reparse_after_edits(language, buffer, edits)
             .ok()
     }
 
@@ -229,14 +239,18 @@ impl DocumentSyntax {
         &self,
         preview: &AppliedTransaction,
     ) -> Option<(TreeSnapshot, Vec<Range<usize>>)> {
+        let edit = |tree: &TreeSnapshot, records: &[AppliedTransaction]| {
+            let ranges = edited_ranges(records.iter().chain(std::iter::once(preview)))?;
+            let tree = tree.edited(records).edited(std::slice::from_ref(preview));
+            Some((tree, ranges))
+        };
+        if let Some((tree, records)) = &self.stable_tag_base
+            && let Some(edited) = edit(tree, records)
+        {
+            return Some(edited);
+        }
         let (_, tree) = self.published.as_ref()?;
-        let ranges = tempest_syntax::html_tags::edited_ranges(
-            self.unpublished.iter().chain(std::iter::once(preview)),
-        )?;
-        let tree = tree
-            .edited(&self.unpublished)
-            .edited(std::slice::from_ref(preview));
-        Some((tree, ranges))
+        edit(tree, &self.unpublished)
     }
 
     pub(crate) fn request_swatches(&mut self, buffer: &Buffer, version: u64) -> Option<ScanJob> {
@@ -277,6 +291,18 @@ impl DocumentSyntax {
     }
 
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
+        if let Some((_, edits)) = &mut self.stable_tag_base {
+            if edited_ranges(edits.iter().chain(records)).is_some() {
+                edits.extend(
+                    records
+                        .iter()
+                        .filter(|record| !record.edits.is_empty())
+                        .cloned(),
+                );
+            } else {
+                self.stable_tag_base = None;
+            }
+        }
         for record in records.iter().filter(|record| !record.edits.is_empty()) {
             shift_spans(Arc::make_mut(&mut self.spans), record);
             self.swatches.snapshot = self.swatches.snapshot.shifted(record);
@@ -348,7 +374,19 @@ impl DocumentSyntax {
         self.validation = None;
         match result.result {
             Ok(result) => {
-                self.published = Some((result.version, result.worker.state.snapshot()));
+                let tree = result.worker.state.snapshot();
+                let stable = tree.has_stable_tag_context();
+                let previous = self.published.replace((result.version, tree));
+                if stable {
+                    self.stable_tag_base = None;
+                } else if let Some((_, tree)) = previous
+                    && tree.has_stable_tag_context()
+                    && edited_ranges(&self.unpublished).is_some()
+                {
+                    // Keep all records since the old publication, including
+                    // those covered by the job that just returned.
+                    self.stable_tag_base = Some((tree, self.unpublished.clone()));
+                }
                 self.unpublished.drain(..self.in_job);
                 self.in_job = 0;
                 self.worker = Some(result.worker);
@@ -729,6 +767,223 @@ mod snapshot_tests {
             syntax.take_pending(7, Duration::from_millis(100), false),
             Some(SyntaxCommand::DuplicateLine)
         );
+    }
+}
+
+#[cfg(test)]
+mod stable_tag_base_tests {
+    use super::*;
+    use tempest_syntax::{LanguageConfig, emmet_context, html_tags, language_for_path};
+    use tempest_text::{Change, SelectionSet, Transaction};
+
+    fn html() -> (&'static LanguageConfig, Buffer, usize) {
+        let mut text = String::from("<!doctype html>\n<html><body>\n");
+        let first = text.len();
+        for index in 0..2_000 {
+            text.push_str(&format!("<div class=\"item-{index}\">Item {index}</div>\n"));
+        }
+        text.push_str("</body></html>\n");
+        assert!(text.len() > html_tags::TAG_WINDOW_BYTES);
+        (
+            language_for_path("a.html").unwrap(),
+            Buffer::new(&text),
+            first,
+        )
+    }
+
+    fn insert(buffer: &mut Buffer, inserts: &[(usize, &str)]) -> AppliedTransaction {
+        let mut selections = SelectionSet::caret(inserts[0].0);
+        let changes = inserts
+            .iter()
+            .map(|&(at, text)| Change::new(at..at, text))
+            .collect();
+        Transaction::new(changes, selections.clone(), selections.clone())
+            .apply(buffer, &mut selections)
+            .unwrap()
+    }
+
+    fn publish(
+        syntax: &mut DocumentSyntax,
+        language: &'static LanguageConfig,
+        buffer: &Buffer,
+        version: u64,
+    ) {
+        let job = syntax
+            .request(language, buffer.snapshot(), version, vec![0..64])
+            .unwrap();
+        syntax.finish(job.run(), version);
+    }
+
+    /// An unfinished tag publishes an error tree while one more edit is pending,
+    /// so later tag work starts from the retained stable tree.
+    fn with_stable_base() -> (DocumentSyntax, &'static LanguageConfig, Buffer, usize) {
+        let (language, mut buffer, first) = html();
+        let mut syntax = DocumentSyntax::default();
+        publish(&mut syntax, language, &buffer, 0);
+        assert!(syntax.tree(0).unwrap().has_stable_tag_context());
+
+        syntax.edited(&[insert(&mut buffer, &[(first, "<section")])]);
+        let job = syntax
+            .request(language, buffer.snapshot(), 1, vec![0..64])
+            .unwrap();
+        let close = first + "<section".len();
+        syntax.edited(&[insert(&mut buffer, &[(close, "></section>")])]);
+        syntax.finish(job.run(), 2);
+        let (version, published) = syntax.published.as_ref().unwrap();
+        assert_eq!(*version, 1);
+        assert!(!published.has_stable_tag_context());
+        assert_eq!(syntax.stable_tag_base.as_ref().unwrap().1.len(), 2);
+
+        // A mirrored rename after the error tree was published.
+        let partner = close + "></".len() + "section".len();
+        syntax.edited(&[insert(&mut buffer, &[(close, "x"), (partner, "x")])]);
+        assert!(buffer.serialize()[first..].starts_with("<sectionx></sectionx><div"));
+        assert_eq!(syntax.stable_tag_base.as_ref().unwrap().1.len(), 3);
+        (syntax, language, buffer, first)
+    }
+
+    #[test]
+    fn tag_mirror_and_emmet_on_the_retained_stable_tree_match_a_fresh_parse() {
+        let (syntax, language, buffer, first) = with_stable_base();
+        let caught_up = syntax.caught_up_tree(language, &buffer).unwrap();
+        let fresh = SyntaxState::new(language, &buffer).unwrap().snapshot();
+        let text = buffer.serialize();
+        let mut paired = 0;
+        for name in ["sectionx", "div", "body", "html"] {
+            for (at, _) in text.match_indices(name).take(3) {
+                let selection = at + 1..at + 1;
+                let mirrored = html_tags::matching_names(&caught_up, &buffer, selection.clone());
+                assert_eq!(
+                    mirrored,
+                    html_tags::matching_names(&fresh, &buffer, selection),
+                    "tag mirror at {at}"
+                );
+                paired += usize::from(mirrored.is_some());
+            }
+        }
+        assert!(paired >= 6, "the probes must reach real tag pairs");
+        let item = text[first..].find("Item 3").unwrap() + first;
+        for range in [first + 1..first + 4, item..item + 4, item + 5..item + 6] {
+            assert_eq!(
+                emmet_context::html(&caught_up, &buffer, range.clone()),
+                emmet_context::html(&fresh, &buffer, range.clone()),
+                "emmet context at {range:?}"
+            );
+        }
+        assert!(emmet_context::html(&fresh, &buffer, item..item + 4));
+    }
+
+    #[test]
+    fn tag_mirror_and_emmet_match_a_fresh_parse_with_an_unfinished_tag() {
+        for unfinished in ["<span", "<span class=\""] {
+            let (mut syntax, language, mut buffer, first) = with_stable_base();
+            let at = first
+                + buffer.serialize()[first..]
+                    .find("<div class=\"item-3\"")
+                    .unwrap();
+            syntax.edited(&[insert(&mut buffer, &[(at, unfinished)])]);
+            assert!(syntax.stable_tag_base.is_some());
+
+            let caught_up = syntax.caught_up_tree(language, &buffer).unwrap();
+            let parsed = SyntaxState::new(language, &buffer).unwrap();
+            assert!(parsed.tree().root_node().has_error());
+            let fresh = parsed.snapshot();
+            let text = buffer.serialize();
+            let item = text.find("Item 1<").unwrap();
+            assert!(emmet_context::html(&fresh, &buffer, item..item + 4));
+
+            let mut pairs = 0;
+            for (start, _) in text[..text.find("Item 8<").unwrap()].match_indices('<') {
+                let caret = start + 2..start + 2;
+                let expected = html_tags::matching_names(&fresh, &buffer, caret.clone());
+                assert_eq!(
+                    html_tags::matching_names(&caught_up, &buffer, caret),
+                    expected,
+                    "tag mirror at {start} with {unfinished:?}"
+                );
+                pairs += usize::from(expected.is_some());
+            }
+            assert!(pairs > 0, "the probes must reach real tag pairs");
+            for (start, _) in text[..text.find("Item 8<").unwrap()].match_indices("Item ") {
+                let range = start..start + 4;
+                assert_eq!(
+                    emmet_context::html(&caught_up, &buffer, range.clone()),
+                    emmet_context::html(&fresh, &buffer, range.clone()),
+                    "Emmet at {range:?} with {unfinished:?}"
+                );
+            }
+            let name = at + 1..at + "<span".len();
+            assert_eq!(
+                emmet_context::html(&caught_up, &buffer, name.clone()),
+                emmet_context::html(&fresh, &buffer, name),
+                "Emmet inside {unfinished:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_close_on_the_retained_stable_tree_matches_a_fresh_parse() {
+        let (mut syntax, language, mut buffer, first) = with_stable_base();
+        let at = buffer.serialize()[first..]
+            .find("<div class=\"item-40\"")
+            .unwrap()
+            + first;
+        syntax.edited(&[insert(&mut buffer, &[(at, "<span")])]);
+        let mut preview = buffer.snapshot();
+        let typed = insert(&mut preview, &[(at + "<span".len(), ">")]);
+        let caret = at + "<span>".len();
+        let (context, edits) = syntax.edited_tree(&typed).unwrap();
+        let nearby = html_tags::after_opening_tag_near(
+            &context,
+            &preview,
+            caret,
+            &edits,
+            html_tags::TAG_WINDOW_BYTES,
+        )
+        .expect("the stable base answers without a full parse");
+        let fresh = SyntaxState::new(language, &preview).unwrap().snapshot();
+        assert_eq!(
+            nearby,
+            html_tags::after_opening_tag(&fresh, &preview, caret)
+        );
+        assert_eq!(nearby.as_deref(), Some("</span>"));
+    }
+
+    #[test]
+    fn edits_past_the_tag_window_budget_drop_the_stable_base() {
+        let budgets: [&dyn Fn(&mut Buffer, usize) -> Vec<AppliedTransaction>; 2] = [
+            &|buffer, at| {
+                let bytes = "a".repeat(html_tags::TAG_WINDOW_BYTES + 1);
+                vec![insert(buffer, &[(at, bytes.as_str())])]
+            },
+            &|buffer, at| {
+                (0..64)
+                    .map(|index| insert(buffer, &[(at + index * 2, "b")]))
+                    .collect()
+            },
+        ];
+        for budget in budgets {
+            let (mut syntax, language, mut buffer, first) = with_stable_base();
+            let records = budget(&mut buffer, first);
+            syntax.edited(&records);
+            assert!(syntax.stable_tag_base.is_none());
+            assert!(syntax.caught_up_tree(language, &buffer).is_some());
+        }
+    }
+
+    #[test]
+    fn a_stable_publication_replaces_the_retained_base() {
+        let (mut syntax, language, buffer, _) = with_stable_base();
+        publish(&mut syntax, language, &buffer, 3);
+        assert!(
+            syntax
+                .published
+                .as_ref()
+                .unwrap()
+                .1
+                .has_stable_tag_context()
+        );
+        assert!(syntax.stable_tag_base.is_none());
     }
 }
 

@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use super::{clipboard_history::prefix, fuzzy::fold_text};
+use super::{
+    clipboard_history::{FILTER_PREFIX_BYTES, prefix},
+    fuzzy::fold_text,
+};
 
 pub struct SearchEntry {
     pub id: u64,
@@ -24,6 +27,9 @@ impl SearchEntry {
     }
 
     fn key(&self) -> &str {
+        if let Some(key) = self.folded.get() {
+            return key;
+        }
         self.folded
             .get_or_init(|| fold_text(prefix(&self.text)).to_lowercase())
     }
@@ -45,6 +51,15 @@ pub fn matching_cancellable(
         }
     }
     Some(shown)
+}
+
+pub(crate) fn matching_warm(entries: &[Arc<SearchEntry>], query: &str) -> Option<Vec<u64>> {
+    if query.len() > FILTER_PREFIX_BYTES
+        || !entries.iter().all(|entry| entry.folded.get().is_some())
+    {
+        return None;
+    }
+    matching_cancellable(entries, query, || false)
 }
 
 #[derive(Default)]
@@ -124,7 +139,6 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-    use crate::state::clipboard_history::FILTER_PREFIX_BYTES;
 
     const SHOWN: [u64; 4] = [4, 8, 2, 9];
 

@@ -309,14 +309,32 @@ class ComparatorTests(unittest.TestCase):
                 perf.readings(None, None, None, palette=record)
 
     def test_memory_marks_require_all_real_scenario_points(self):
-        source = {'memory': [{'name': 'interactive', 'resident_mb': 110},
-                              {'name': 'source-tabs', 'resident_mb': 210},
-                              {'name': 'closed-tabs', 'resident_mb': 120}]}
-        performance = {'memory': [{'name': 'performance-tabs', 'resident_mb': 300}]}
+        source = {'memory': [{'name': 'interactive', 'resident_mb': 110, 'footprint_mb': 50},
+                              {'name': 'source-tabs', 'resident_mb': 210, 'footprint_mb': 180},
+                              {'name': 'closed-tabs', 'resident_mb': 260, 'footprint_mb': 85}]}
+        performance = {'memory': [{'name': 'performance-tabs', 'resident_mb': 300, 'footprint_mb': 220}]}
         values = perf.readings(None, None, None, memory=(source, performance))
         self.assertEqual(values['source_tabs_resident'], 210)
         self.assertEqual(values['performance_tabs_resident'], 300)
-        self.assertEqual(values['closed_tabs_resident_over_idle'], 10)
+        self.assertEqual(values['closed_tabs_footprint_over_idle'], 35)
+        self.assertEqual(values['closed_tabs_resident_over_idle'], 150)
+        limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed)
+        self.assertIn('closed_tabs_footprint_over_idle | 100 MB | 35.000 MB | met', rows)
+        self.assertIn('closed_tabs_resident_over_idle | informational | 150.000 MB | '
+                      'informational; Mach RSS, includes clean reusable malloc pages', rows)
+        for name in ['interactive', 'closed-tabs']:
+            for missing in [False, True]:
+                with self.subTest(name=name, missing=missing):
+                    incomplete = copy.deepcopy(source)
+                    mark = next(mark for mark in incomplete['memory'] if mark['name'] == name)
+                    if missing:
+                        del mark['footprint_mb']
+                    else:
+                        mark['footprint_mb'] = None
+                    with self.assertRaisesRegex(RuntimeError, 'memory mark missing footprint_mb: ' + name):
+                        perf.readings(None, None, None, memory=(incomplete, performance))
         with self.assertRaisesRegex(RuntimeError, 'memory mark missing'):
             perf.readings(None, None, None, memory=(source, {'memory': []}))
 
@@ -897,6 +915,53 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
 
 
 class GuardTests(unittest.TestCase):
+    def test_scene_quit_hold_covers_monitor_interval(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        hold = re.search(
+            r'^const MONITOR_QUIT_HOLD: Duration = Duration::from_millis\((\d+)\);$',
+            driver, re.MULTILINE,
+        )
+        self.assertIsNotNone(hold, 'perf driver must declare MONITOR_QUIT_HOLD')
+        self.assertGreaterEqual(int(hold[1]), perf.MONITOR_INTERVAL_MS + 50)
+        self.assertRegex(driver, r'cx\.background_executor\(\)\.timer\(MONITOR_QUIT_HOLD\)\.await;\s*'
+                                 r'cx\.update\(\|_, cx\| cx\.quit\(\)\)',
+                         'the scene must hold for the monitor right before it quits')
+
+    def test_main_thread_runs_at_user_interactive_qos_first(self):
+        main = (perf.ROOT / 'crates/tempest/src/main.rs').read_text()
+        self.assertRegex(main, r'\nfn main\(\) \{\n\s*tempest_project::set_current_thread_user_interactive_qos\(\);\n',
+                         'main must raise its thread QoS before anything else runs')
+
+    def test_driver_disables_code_vision_through_the_scene_predicate(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        start = re.search(r'\npub fn start\(scene: &\'static str.*?\n\}\n', driver, re.DOTALL)
+        self.assertIsNotNone(start, 'perf driver must define start')
+        self.assertRegex(start[0], r'if code_vision_off_for\(scene\) \{\s*'
+                                   r'view\.update\(cx, \|view, _\| view\.disable_code_vision_for_driver\(\)\);\s*\}')
+
+    def test_memory_scenario_settles_language_sync_before_closing_tabs(self):
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        self.assertRegex(driver, r'(?s)if large \{\s*while !cx\s*'
+                                 r'\.update\(\|_, cx\| view\.read\(cx\)\.language_server_documents_synced\(\)\)'
+                                 r'.*?fail\("LSP document sync before closing memory-scenario tabs"\);'
+                                 r'.*?\}\s*cx\.update\(\|_, cx\| \{\s*view\.update\(cx, \|view, cx\| \{\s*'
+                                 r'for id in view\.open_document_ids\(\) \{\s*view\.close_document\(id, cx\);')
+
+    def test_search_everywhere_driver_waits_for_results_samples(self):
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        self.assertRegex(driver, r'let samples = if tab == Tab::All \{\s*&search\.everywhere_all_results_ms\s*'
+                                 r'\} else \{\s*&search\.everywhere_files_results_ms\s*\};\s*'
+                                 r'samples\.len\(\) == expected')
+
+    def test_paste_history_driver_expects_the_painted_filter_before_its_key(self):
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver/edit_assist.rs').read_text()
+        self.assertRegex(driver, r'update_readings\(\|run\| run\.expect_history_filter\(has_match, requested\)\);\s*'
+                                 r'window\.dispatch_keystroke\(Keystroke::parse\(key\)\.unwrap\(\), cx\);')
+
     def test_group_cleanup_waits_for_a_leader_still_exiting(self):
         import errno
         import os
@@ -1753,23 +1818,33 @@ class SearchTests(unittest.TestCase):
         values = perf.search_everywhere_readings({'search': {
             'complete': True, 'everywhere_index_files': 700,
             'everywhere_open_ms': 105, 'everywhere_files_ms': list(reversed(range(1, 21))),
-            'everywhere_all_ms': list(range(301, 321)),
+            'everywhere_all_ms': [8] * 18,
+            'everywhere_files_results_ms': list(range(141, 161)),
+            'everywhere_all_results_ms': list(range(301, 321)),
         }})
         self.assertEqual(values, {
             'search_everywhere_open_ms': 105,
             'search_everywhere_files_keystroke_p95': 19,
-            'search_everywhere_all_keystroke_p95': 319,
+            'search_everywhere_all_keystroke_p95': 8,
+            'search_everywhere_files_results_p95': 159,
+            'search_everywhere_all_results_p95': 319,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
         self.assertIn('search_everywhere_open_ms | informational | 105.000 ms | '
                       'informational; above report threshold 100 ms', rows)
-        self.assertIn('search_everywhere_all_keystroke_p95 | informational | 319.000 ms | '
+        self.assertIn('search_everywhere_files_keystroke_p95 | informational | 19.000 ms | '
+                      'informational; above report threshold 16 ms', rows)
+        self.assertIn('search_everywhere_files_results_p95 | informational | 159.000 ms | '
+                      'informational; above report threshold 16 ms', rows)
+        self.assertIn('search_everywhere_all_results_p95 | informational | 319.000 ms | '
                       'informational; above report threshold 16 ms', rows)
 
     def test_search_everywhere_with_too_few_samples_is_invalid(self):
         for field, value in [('everywhere_files_ms', [2] * 17),
                              ('everywhere_all_ms', [2] * 17),
+                             ('everywhere_files_results_ms', [2] * 17),
+                             ('everywhere_all_results_ms', [2] * 17),
                              ('everywhere_files_ms', [2] * 17 + [float('inf')]),
                              ('everywhere_open_ms', -1),
                              ('everywhere_index_files', 0),
@@ -1780,6 +1855,8 @@ class SearchTests(unittest.TestCase):
                     'complete': True, 'everywhere_index_files': 700,
                     'everywhere_open_ms': 10, 'everywhere_files_ms': [3] * 18,
                     'everywhere_all_ms': [50] * 18,
+                    'everywhere_files_results_ms': [50] * 18,
+                    'everywhere_all_results_ms': [300] * 18,
                 }
                 search[field] = value
                 with self.assertRaisesRegex(RuntimeError, 'perf-search-everywhere'):
@@ -3642,7 +3719,7 @@ class FrameworksTests(unittest.TestCase):
             'alias_table_build_ms': None, 'alias_completion_enumerate_ms': None,
             'alias_reverse_usages_ms': None,
             'npm_hints_cacache_cold_ms': None, 'npm_hints_warm_recompute_ms': None,
-            'npm_hints_keystroke_p95': None,
+            'npm_hints_keystroke_p95': None, 'npm_hints_ready_p95': None,
         })
 
     def test_frameworks_requires_all_submitted_phases(self):
@@ -3656,6 +3733,7 @@ class FrameworksTests(unittest.TestCase):
             'alias_table_ms': 3, 'alias_enumerate_ms': 4,
             'alias_reverse_ms': 5,
             'npm_cold_ms': 15, 'npm_warm_ms': 2, 'npm_keys': list(range(1, 101)),
+            'npm_ready': list(range(101, 201)),
         }}
         values = perf.frameworks_readings(record)
         self.assertEqual(values, {
@@ -3666,10 +3744,11 @@ class FrameworksTests(unittest.TestCase):
             'alias_table_build_ms': 3, 'alias_completion_enumerate_ms': 4,
             'alias_reverse_usages_ms': 5,
             'npm_hints_cacache_cold_ms': 15, 'npm_hints_warm_recompute_ms': 2,
-            'npm_hints_keystroke_p95': 95,
+            'npm_hints_keystroke_p95': 95, 'npm_hints_ready_p95': 195,
         })
         rows, missed = perf.compare({}, values)
         self.assertIn('sfc_vue_keystroke_template_p95 | informational | 195.000 ms | informational', rows)
+        self.assertIn('npm_hints_ready_p95 | informational | 195.000 ms | informational', rows)
         self.assertFalse(missed)
         record['frameworks']['template_keys'].pop()
         with self.assertRaisesRegex(RuntimeError, 'sfc_vue_keystroke_template_p95.*100'):
@@ -3699,9 +3778,33 @@ class FrameworksTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'npm_hints_keystroke_p95.*100'):
             perf.frameworks_readings(record)
         record['frameworks']['npm_keys'].append(100)
+        record['frameworks']['npm_ready'].pop()
+        with self.assertRaisesRegex(RuntimeError, 'npm_hints_ready_p95.*100'):
+            perf.frameworks_readings(record)
+        del record['frameworks']['npm_ready']
+        self.assertIsNone(perf.frameworks_readings(record)['npm_hints_ready_p95'])
         del record['frameworks']['npm_warm_ms']
         with self.assertRaisesRegex(RuntimeError, 'npm_hints_warm_recompute_ms'):
             perf.frameworks_readings(record)
+
+    def test_frameworks_keeps_both_npm_clocks_and_uses_readiness_for_sfc(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        self.assertTrue(re.search(
+            r'let npm_typing = frameworks_typing\([^)]*Foundation::perf_npm_ready,', driver
+        ), 'npm must use the submitted keystroke clock')
+        self.assertTrue(re.search(
+            r'Foundation::perf_sfc_ready,\s*\)\s*\.await\s*\.ready', driver
+        ), 'Vue SFC must keep the readiness clock')
+        self.assertTrue(re.search(
+            r'samples\.ready\.push\(started\.elapsed\(\)\.as_secs_f64\(\) \* 1_000\.\);\s*'
+            r'samples\s*\.submitted\s*\.push\(\s*'
+            r'measurement::record\(\|record\| record\.keystroke_samples\[prior_keys\]\)', driver
+        ), 'both clocks must sample the same dispatched key after the readiness wait')
+        frameworks = (perf.ROOT / 'crates/tempest-ui/src/frameworks_perf.rs').read_text()
+        self.assertIn('"npm_keys": npm_typing.submitted', frameworks)
+        self.assertIn('"npm_ready": npm_typing.ready', frameworks)
 
 
 if __name__ == '__main__':

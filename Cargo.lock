@@ -6894,6 +6894,7 @@ dependencies = [
  "gpui-pre-platform",
  "libc",
  "signal-hook",
+ "tempest-project",
  "tempest-ui",
  "tempfile",
 ]
