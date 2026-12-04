@@ -6,7 +6,6 @@
   <img src="https://img.shields.io/badge/status-pre--release-yellow?style=flat" alt="Status pre-release">
 </p>
 <!-- Add stars, downloads and community badges after launch. -->
-<p align="center">English · <a href="README.vi.md">Tiếng Việt</a></p>
 <p align="center">A native macOS editor for TypeScript and JavaScript web projects, built in Rust.</p>
 <p align="center">
   <a href="#features">Features</a> ·
