@@ -1101,6 +1101,88 @@ class GuardTests(unittest.TestCase):
                     self.assertEqual(log.with_suffix('.monitor.jsonl').read_text(), first + final)
                     process.poll.assert_called_once()
 
+    def guard_verdict(self, live, at_exit=b'', *, close=False, alive=True):
+        """Feed monitor bytes through guarded_wait; return (trip reason or None, trace)."""
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, live)
+        with tempfile.TemporaryDirectory() as root, os.fdopen(read_fd, 'rb') as reader, \
+                os.fdopen(write_fd, 'wb') as writer:
+            process = MagicMock(pid=42)
+
+            def poll():
+                if alive:
+                    return None
+                if not writer.closed:
+                    writer.write(at_exit)
+                    writer.flush()
+                    if close:
+                        writer.close()
+                return 0
+
+            process.poll.side_effect = poll
+            log = Path(root) / 'attempt.log'
+            with patch.object(perf.subprocess, 'Popen', return_value=MagicMock(stdout=reader)), \
+                    patch.object(perf, 'terminate_group'):
+                try:
+                    perf.guarded_wait(process, log, {'monitor': self.tick()}, MagicMock(), 45)
+                    reason = None
+                except perf.Interrupted as error:
+                    reason = str(error)
+            return reason, log.with_suffix('.monitor.jsonl').read_text()
+
+    @staticmethod
+    def lines(*ticks):
+        return ''.join(json.dumps(tick) + '\n' for tick in ticks).encode()
+
+    def test_live_guard_still_trips_on_focus_steal_occlusion_and_hid(self):
+        cases = {
+            'focus': self.lines(self.tick(front=42), self.tick(front=7)),
+            'occlusion': self.lines(self.tick(front=42), self.tick(front=42, overlap=10)),
+            'hid': self.lines(self.tick(front=7), self.tick(idle=1_000_000_000, front=7)),
+        }
+        for expected, live in cases.items():
+            with self.subTest(expected=expected):
+                reason, _ = self.guard_verdict(live)
+                self.assertEqual(reason, f'INVALID ({expected})')
+
+    def test_drained_ticks_still_trip_on_hid_and_occlusion(self):
+        cases = {
+            'hid': self.tick(idle=1_000_000_000, front=42),
+            'occlusion': self.tick(front=42, onscreen=False),
+        }
+        for expected, tick in cases.items():
+            with self.subTest(expected=expected):
+                reason, _ = self.guard_verdict(self.lines(self.tick(front=7)), self.lines(tick),
+                                               alive=False)
+                self.assertEqual(reason, f'INVALID ({expected})')
+
+    def test_partial_tick_at_exit_never_counts_as_activation(self):
+        partial = self.lines(self.tick(front=42))[:-10]
+        reason, trace = self.guard_verdict(self.lines(self.tick(front=7)), partial, alive=False)
+        self.assertEqual(reason, 'INVALID (monitor)')
+        self.assertEqual(trace, self.lines(self.tick(front=7)).decode())
+
+    def test_monitor_eof_at_exit_rules_on_the_drained_ticks(self):
+        for drained, expected in ((self.lines(self.tick(front=42)), None),
+                                  (b'', 'INVALID (monitor)')):
+            with self.subTest(expected=expected):
+                reason, trace = self.guard_verdict(self.lines(self.tick(front=7)), drained,
+                                                   close=True, alive=False)
+                self.assertEqual(reason, expected)
+                self.assertEqual(trace, (self.lines(self.tick(front=7)) + drained).decode())
+
+    def test_malformed_drained_tick_is_a_monitor_failure_even_after_activation(self):
+        for drained in (b'{"frontmost_pid": \n', self.lines(self.tick(front=42)) + b'not json\n',
+                        self.lines({'frontmost_pid': 42})):
+            with self.subTest(drained=drained):
+                reason, _ = self.guard_verdict(self.lines(self.tick(front=7)), drained,
+                                               alive=False)
+                self.assertEqual(reason, 'INVALID (monitor)')
+
     def test_tripped_attempt_is_invalid_and_kept(self):
         import os
         import tempfile
