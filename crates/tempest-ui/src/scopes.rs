@@ -176,7 +176,10 @@ pub(crate) fn changed_scope_names(
     affected.extend(
         new_patterns
             .keys()
-            .filter(|&&name| !old_patterns.contains_key(name))
+            .filter(|&&name| {
+                !old_patterns.contains_key(name)
+                    && !renames.iter().any(|(_, target)| target == name)
+            })
             .map(|&name| name.clone()),
     );
     for (old, new) in renames {

@@ -1333,10 +1333,27 @@ fn a_renamed_scope_keeps_the_find_selection(cx: &mut TestAppContext) {
     work.search("needle");
     work.choose_scope("Source");
     work.finished();
-    work.install_scopes(&[("Code", "src/**")], &[("Source".into(), "Code".into())]);
+    let epoch = work.read(|view, _| view.find_window.window.active().unwrap().run.epoch);
+    assert_eq!(work.paths(), ["src/a.ts"]);
+    fs::write(
+        work.root.path().join(CONFIG_PATH),
+        r#"{"scopes":[{"name":"Code","pattern":"src/**"}]}"#,
+    )
+    .unwrap();
+    let file = ScopeFile::load(work.root.path());
+    work.update(|view, _, cx| {
+        view.install_scopes(file, &[("Source".into(), "Code".into())], cx);
+        let session = view.find_window.window.active().unwrap();
+        let wanted = view.find_window.wanted.get(&session.id);
+        assert_eq!(
+            wanted.and_then(|query| query.scope.as_ref()),
+            Some(&ScopeRef::User("Code".into())),
+        );
+        assert_eq!(session.run.epoch, epoch, "the search restarted");
+        assert!(matches!(session.run.status, Status::Done(_)));
+    });
     assert_eq!(work.scope(), Some(ScopeRef::User("Code".into())));
-    work.update(|view, _, cx| view.start_text_find(cx));
-    work.finished();
+    work.read(|view, _| assert!(view.find_window.pending.is_none()));
     assert_eq!(work.paths(), ["src/a.ts"]);
 }
 
