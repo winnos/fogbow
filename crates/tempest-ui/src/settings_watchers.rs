@@ -1,5 +1,6 @@
 //! File Watchers Settings uses the same text input path as the other Settings pages.
 use gpui::{prelude::*, *};
+use std::cell::Cell;
 
 use crate::{
     commit_panel::{Check, checkbox},
@@ -18,6 +19,7 @@ pub(crate) struct WatcherSettingsScroll {
     list: UniformListScrollHandle,
     form: ScrollHandle,
     pub(crate) sidebar: ScrollHandle,
+    pub(crate) sidebar_reveal_pending: Cell<bool>,
 }
 
 impl Foundation {

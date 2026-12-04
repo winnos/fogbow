@@ -46,6 +46,47 @@ fn code_style_fits_at_desktop_size_and_the_dialog_resizes_with_the_window(cx: &m
 }
 
 #[gpui::test]
+fn opening_a_page_low_in_the_sidebar_scrolls_its_row_into_view(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    let small = size(length(640.), length(320.));
+    let assert_visible = |work: &mut Workbench, selector| {
+        work.visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        work.settle();
+        let list = work.bounds("settings-page-list").unwrap();
+        let row = work.bounds(selector).unwrap();
+        assert!(
+            row.top() >= list.top() && row.bottom() <= list.bottom(),
+            "{selector} {row:?} is outside the sidebar {list:?}"
+        );
+    };
+
+    work.visual.simulate_resize(small);
+    work.update(|view, window, cx| view.open_settings_dialog(Page::Debugger, window, cx));
+    work.settle();
+    assert_visible(&mut work, "settings-debugger");
+    work.keys("escape");
+
+    work.update(|view, window, cx| view.open_settings_dialog(Page::FileWatchers, window, cx));
+    work.settle();
+    assert_visible(&mut work, "settings-file-watchers");
+    work.keys("escape");
+    open_code_style(&mut work);
+    assert_visible(&mut work, "settings-code-style");
+    work.keys("escape");
+
+    work.visual
+        .simulate_resize(size(length(1440.), length(900.)));
+    open_code_style(&mut work);
+    work.click("settings-debugger");
+    work.visual.simulate_resize(small);
+    work.settle();
+    assert_visible(&mut work, "settings-debugger");
+}
+
+#[gpui::test]
 fn the_page_list_switches_pages_and_escape_closes(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);

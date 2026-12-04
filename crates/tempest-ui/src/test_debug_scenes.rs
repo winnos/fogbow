@@ -562,6 +562,7 @@ impl Foundation {
                         .settings_dialog
                         .as_ref()
                         .is_some_and(|dialog| dialog.page == Page::Debugger)
+                    && self.settings_sidebar_revealed()
             }
             BrowserConfiguration | BrowserConfigurationTelex => {
                 self.run_dialog

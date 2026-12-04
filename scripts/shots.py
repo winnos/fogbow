@@ -72,6 +72,8 @@ def scene_project(scene, directory):
 
 
 def scene_capture_size(scene):
+    if scene == 'settings-debugger-small':
+        return (640, 320)
     if scene in ('header-narrow', 'header-overflow-menu'):
         return (640, 900)
     return (1440, 900)

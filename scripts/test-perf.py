@@ -701,6 +701,7 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
 
         with self.patch.dict(sys.modules, {'perf': perf}):
             import shots
+        self.assertEqual(shots.scene_capture_size('settings-debugger-small'), (640, 320))
         self.env['TEMPEST_SHOTS_BINARY'] = '/bin/sh'
         fixture = self.root / 'fixtures/ts-sample'
         fixture.mkdir(parents=True)

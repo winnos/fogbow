@@ -4012,6 +4012,15 @@ pub const SCENES: &[Scene] = &[
         ],
     },
     Scene {
+        name: "settings-debugger-small",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::TestDebug(super::test_debug_scenes::TestDebugScene::SettingsDebugger),
+        ],
+    },
+    Scene {
         name: "run-config-javascript-debug",
         tree_required: false,
         tooltip_required: false,
@@ -5693,6 +5702,7 @@ fn test_debug_scenes_are_registered() {
     let names = [
         "debug-inline-values",
         "settings-debugger",
+        "settings-debugger-small",
         "run-config-javascript-debug",
         "debug-browser-paused",
         "debug-browser-not-found",
@@ -5703,10 +5713,17 @@ fn test_debug_scenes_are_registered() {
         "coverage-window-empty",
         "run-config-javascript-debug-telex",
     ];
-    for (name, kind) in names
+    use super::test_debug_scenes::TestDebugScene;
+    let kinds = TestDebugScene::ALL
         .into_iter()
-        .zip(super::test_debug_scenes::TestDebugScene::ALL)
-    {
+        .flat_map(|kind| {
+            [
+                Some(kind),
+                (kind == TestDebugScene::SettingsDebugger).then_some(kind),
+            ]
+        })
+        .flatten();
+    for (name, kind) in names.into_iter().zip(kinds) {
         let scene = find(name).unwrap();
         assert!(!scene.tree_required && !scene.tooltip_required, "{name}");
         assert_eq!(
@@ -5719,7 +5736,7 @@ fn test_debug_scenes_are_registered() {
         .iter()
         .filter(|scene| matches!(scene.steps, [Step::ShowShell, Step::TestDebug(_)]))
         .count();
-    assert_eq!(count, 11);
+    assert_eq!(count, 12);
     let all = self::names();
     assert_eq!(
         all.len(),

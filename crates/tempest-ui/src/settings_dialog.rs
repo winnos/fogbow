@@ -17,6 +17,21 @@ use crate::{
 use gpui::{prelude::*, *};
 use tempest_lsp::lifecycle::State;
 
+const SIDEBAR: &[(Group, &[Page])] = &[
+    (Group::Editor, &[Page::CodeStyle]),
+    (
+        Group::Languages,
+        &[Page::TypeScriptServer, Page::WebLanguages],
+    ),
+    (Group::VersionControl, &[Page::VersionControl]),
+    (Group::Completion, &[Page::PostfixTemplates]),
+    (Group::Debugger, &[Page::Debugger]),
+    (Group::Todo, &[Page::Todo]),
+    (Group::CodeVision, &[Page::CodeVision]),
+    (Group::Frameworks, &[Page::Frameworks]),
+    (Group::Tools, &[Page::FileWatchers]),
+];
+
 #[derive(IntoElement)]
 struct SettingsDialogFrame {
     dialog: Stateful<Div>,
@@ -165,6 +180,33 @@ impl Foundation {
             self.reset_caret(cx);
         }
         window.notify_text_input_changed(&self.focus_handle);
+        self.reveal_settings_page(cx);
+    }
+
+    pub(crate) fn reveal_settings_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.settings_sidebar_index() {
+            self.watcher_settings_scroll.sidebar.scroll_to_item(index);
+            self.watcher_settings_scroll
+                .sidebar_reveal_pending
+                .set(true);
+            cx.notify();
+        }
+    }
+
+    fn settings_sidebar_index(&self) -> Option<usize> {
+        let page = self.settings_dialog.as_ref()?.page;
+        SIDEBAR.iter().position(|(_, pages)| pages.contains(&page))
+    }
+
+    pub(crate) fn settings_sidebar_revealed(&self) -> bool {
+        let sidebar = &self.watcher_settings_scroll.sidebar;
+        let viewport = sidebar.bounds();
+        self.settings_sidebar_index()
+            .and_then(|index| sidebar.bounds_for_item(index))
+            .is_some_and(|row| {
+                let offset = sidebar.offset().y;
+                row.top() + offset >= viewport.top() && row.bottom() + offset <= viewport.bottom()
+            })
     }
 
     fn close_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,9 +315,27 @@ impl Foundation {
     pub(crate) fn render_settings_dialog(
         &self,
         a: &ThemeAdapter,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.settings_dialog.as_ref()?;
+        if self
+            .watcher_settings_scroll
+            .sidebar_reveal_pending
+            .replace(false)
+        {
+            // The next-frame callback runs before drawing. Schedule it from render
+            // so the sidebar has already completed a layout at this size when it fires.
+            cx.on_next_frame(window, |this, _, cx| {
+                let scroll = &this.watcher_settings_scroll;
+                if !scroll.sidebar_reveal_pending.get()
+                    && let Some(index) = this.settings_sidebar_index()
+                {
+                    scroll.sidebar.scroll_to_item(index);
+                    cx.notify();
+                }
+            });
+        }
         let s = &a.scales;
         let c = &a.theme.color;
         let page = match dialog.page {
@@ -333,6 +393,7 @@ impl Foundation {
                                 .child(
                                     div()
                                         .id("settings-page-list")
+                                        .debug_selector(|| "settings-page-list".into())
                                         .w(length(s.metric.settings_dialog_page_list_width))
                                         .flex_shrink_0()
                                         .p(length(s.space.step_1))
@@ -341,78 +402,10 @@ impl Foundation {
                                         .border(length(s.border.hairline))
                                         .border_color(color(c.border_subtle))
                                         .overflow_y_scroll()
-                                        .when(
-                                            dialog.watchers.is_some()
-                                                || dialog.page == Page::FileWatchers,
-                                            |list| {
-                                                list.track_scroll(
-                                                    &self.watcher_settings_scroll.sidebar,
-                                                )
-                                            },
-                                        )
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::Editor,
-                                            &[Page::CodeStyle],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::Languages,
-                                            &[Page::TypeScriptServer, Page::WebLanguages],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::VersionControl,
-                                            &[Page::VersionControl],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::Completion,
-                                            &[Page::PostfixTemplates],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::Debugger,
-                                            &[Page::Debugger],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::Todo,
-                                            &[Page::Todo],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::CodeVision,
-                                            &[Page::CodeVision],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::Frameworks,
-                                            &[Page::Frameworks],
-                                            a,
-                                            cx,
-                                        ))
-                                        .child(settings_group(
-                                            dialog,
-                                            Group::Tools,
-                                            &[Page::FileWatchers],
-                                            a,
-                                            cx,
-                                        )),
+                                        .track_scroll(&self.watcher_settings_scroll.sidebar)
+                                        .children(SIDEBAR.iter().map(|&(group, pages)| {
+                                            settings_group(dialog, group, pages, a, cx)
+                                        })),
                                 )
                                 .child(
                                     div()
@@ -1042,6 +1035,7 @@ fn settings_page_row(
             this.input.line_bounds = None;
             this.reset_caret(cx);
             window.notify_text_input_changed(&this.focus_handle);
+            this.reveal_settings_page(cx);
         }))
         .child(title)
 }
