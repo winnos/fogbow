@@ -1790,9 +1790,9 @@ impl Foundation {
         let count = list.view.len();
         let rows = count.max(1).min(s.metric.completion_max_rows as usize);
         // The width candidates are cached when the ranked view is adopted.
-        let widest = list.widest.map(|item| &list.payload[item as usize]);
-        let width = widest
-            .map_or(s.metric.completion_width_min, |p| {
+        let width = list
+            .widest
+            .map_or(s.metric.completion_width_min, |widest| {
                 let measure = |text: &str| {
                     f32::from(
                         window
@@ -1813,26 +1813,25 @@ impl Foundation {
                     .ceil()
                 };
                 let detail_cap = s.metric.completion_width_max / 2.;
-                let detail_width = p
-                    .detail
-                    .as_deref()
-                    .or(p.label_description.as_deref())
-                    .filter(|text| !text.is_empty())
-                    .map(measure);
-                let label = if detail_width.is_some_and(|width| width > detail_cap) {
-                    list.longest_label
-                        .map_or(p, |item| &list.payload[item as usize])
-                } else {
-                    p
+                let row_width = |index: u32| {
+                    let item = &list.payload[index as usize];
+                    let detail_width = item
+                        .detail
+                        .as_deref()
+                        .or(item.label_description.as_deref())
+                        .filter(|text| !text.is_empty())
+                        .map_or(0., measure);
+                    measure(&item.label)
+                        + item.label_detail.as_deref().map_or(0., measure)
+                        + s.metric.completion_detail_gap
+                        + detail_width.min(detail_cap)
                 };
-                hang + measure(&label.label)
-                    + label.label_detail.as_deref().map_or(0., measure)
-                    + detail_width.map_or(0., |width| {
-                        s.metric.completion_detail_gap + width.min(detail_cap)
-                    })
-                    + s.metric.menu_inset
-                    + s.metric.scrollbar_width
-                    + ring
+                let widest_width = row_width(widest);
+                let width = list
+                    .longest_label
+                    .filter(|&index| index != widest)
+                    .map_or(widest_width, |index| widest_width.max(row_width(index)));
+                hang + width + s.metric.menu_inset + s.metric.scrollbar_width + ring
             })
             .clamp(s.metric.completion_width_min, s.metric.completion_width_max);
         let list_body = div()

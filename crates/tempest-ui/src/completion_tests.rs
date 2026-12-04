@@ -1754,6 +1754,88 @@ fn a_long_label_is_not_cut_when_a_shorter_row_has_the_widest_detail() {
     h.shutdown();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn popup_width_uses_each_rows_own_label_and_detail() {
+    use crate::theme_adapter::{color, length};
+
+    let mut cx = crate::coverage_window_tests::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    let long_label = "a".repeat(23);
+    let long_detail = "d".repeat(60);
+    let chrome_width = h.v.update(|window, app| {
+        let editor = h.owner.read(app).hover_editor_area().unwrap();
+        window.viewport_size().width - length(editor.width)
+    });
+    h.v.simulate_resize(gpui::size(chrome_width + length(750.), length(900.)));
+    h.items(serde_json::json!([
+        {"label":"x","detail":long_detail},
+        {"label":long_label}
+    ]));
+    h.open();
+    h.docs("documentation");
+    assert_eq!(h.anchor().1.width, 750.);
+    let list = h.popup_bounds();
+    let panel = h.v.debug_bounds("completion-documentation").unwrap();
+    let expected = h.v.update(|window, app| {
+        let a = app.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let style = &s.typography.code_sm;
+        let measure = |text: &str| {
+            window
+                .text_system()
+                .shape_line(
+                    text.to_owned().into(),
+                    length(style.size),
+                    &[gpui::TextRun {
+                        len: text.len(),
+                        font: a.font(true, style, false),
+                        color: color(a.theme.color.text_primary),
+                        ..Default::default()
+                    }],
+                    None,
+                )
+                .width
+                .as_f32()
+                .ceil()
+        };
+        let capped_detail = measure(&long_detail).min(s.metric.completion_width_max / 2.);
+        let widest_row = (measure("x") + capped_detail).max(measure(&long_label));
+        let ring = a.theme.shadow.popover.ring.width;
+        let chrome = 2. * (s.metric.menu_inset + ring)
+            + s.metric.completion_kind_icon
+            + s.space.step_1_5
+            + s.metric.scrollbar_width;
+        length(
+            (widest_row + s.metric.completion_detail_gap + chrome)
+                .clamp(s.metric.completion_width_min, s.metric.completion_width_max),
+        )
+    });
+    assert_eq!(
+        (list.size.width, panel.left() >= list.right()),
+        (expected, true),
+        "the list fits its widest actual row and leaves room beside it for documentation"
+    );
+    h.shutdown();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn popup_width_leaves_room_for_the_gap_even_without_detail() {
+    let mut cx = crate::coverage_window_tests::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    let label = "a".repeat(32);
+    h.items(serde_json::json!([{"label":label}]));
+    h.open();
+    crate::completion::ROW_LAYOUTS.with_borrow_mut(Vec::clear);
+    h.frame();
+    crate::completion::ROW_LAYOUTS.with_borrow(|layouts| {
+        let (_, layout) = layouts.iter().rev().find(|(index, _)| *index == 0).unwrap();
+        assert_eq!(layout.text(), label);
+    });
+    h.shutdown();
+}
+
 #[gpui::test]
 fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppContext) {
     let mut h = Harness::with_resolve(cx, "", true, false);
