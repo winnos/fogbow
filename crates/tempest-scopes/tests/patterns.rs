@@ -50,15 +50,15 @@ fn a_missing_operand_is_an_error_at_the_gap() {
 }
 
 #[test]
-#[ignore = "bug: an empty quoted glob is accepted and matches every project file"]
 fn an_empty_quoted_glob_is_rejected_or_matches_no_file() {
-    let paths = ["a.ts", "src/a.ts", "src/deep/a.ts"];
-    if let Ok(matcher) = Matcher::new(r#""""#) {
-        let matched: Vec<_> = paths
-            .iter()
-            .filter(|path| matcher.is_match(Path::new(path)))
-            .collect();
-        assert!(matched.is_empty(), "{matched:?}");
+    for (pattern, column) in [(r#""""#, 1), (r#"tiếng.md || """#, 13)] {
+        let Err(error) = Matcher::new(pattern) else {
+            panic!("an empty glob must be rejected at column {column}");
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("Column {column}: Expected a pattern")
+        );
     }
 }
 

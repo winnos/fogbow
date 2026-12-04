@@ -114,6 +114,13 @@ impl Parser<'_> {
                         message: "Unclosed quote".into(),
                     });
                 };
+                if end == 0 {
+                    return Err(PatternError {
+                        offset,
+                        len: 2,
+                        message: "Expected a pattern".into(),
+                    });
+                }
                 let pattern = &start[..end];
                 self.rest = &start[end + 1..];
                 self.offset += pattern.chars().count() + 1;
