@@ -1,14 +1,14 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fs,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
-use tempest_docker::{DiscoveryEnv, Docker, DockerError, RemoveOptions, default_endpoint};
-use tempest_interpreter::{DockerEnv, Endpoint, Interpreter, Remote, RemoteCommand, RemoteRunning};
+use tempest_interpreter::{
+    Endpoint, Interpreter, InterpreterEnv, Remote, RemoteCommand, RemoteRunning,
+};
 use tempest_process::{
     Collected, Event, ExitStatus, Limits, ProcessError, Spec, Termination, collect,
     find_executable, spawn,
@@ -19,10 +19,8 @@ use crate::support::{
     remote::wait_until,
 };
 
-const IMAGE: &str = "node:22-alpine";
 const WAIT: Duration = Duration::from_secs(10);
 const WORKLOAD_WAIT: Duration = Duration::from_secs(5);
-const SLEEP: &str = "printf '%s\\n' \"$$\"; exec /bin/sleep 600";
 
 struct LiveRun(RemoteRunning);
 
@@ -124,203 +122,6 @@ fn assert_local_clients_gone(cli: &Cli) {
     }
 }
 
-struct LiveDocker {
-    docker: Docker,
-    cli: Cli,
-    path: OsString,
-    config: PathBuf,
-    endpoint: Endpoint,
-    image_name: PathBuf,
-}
-
-impl LiveDocker {
-    fn start() -> Option<Self> {
-        if env::var("TEMPEST_DOCKER_LIVE").as_deref() != Ok("1") {
-            eprintln!("skipped: set TEMPEST_DOCKER_LIVE=1 with {IMAGE} present locally");
-            return None;
-        }
-        let home = PathBuf::from(env::var_os("HOME").expect("HOME for Docker configuration"));
-        let config =
-            env::var_os("DOCKER_CONFIG").map_or_else(|| home.join(".docker"), PathBuf::from);
-        let path = env::var_os("PATH").unwrap_or_default();
-        let real = find_executable(OsStr::new("docker"), &path).expect("Docker CLI on PATH");
-        let cli = Cli::new(true);
-        let image_name = cli.path().join("image-name");
-        // Rotate each original word to the end of argv. On the image launch
-        // shape, record the exact disposable name and forbid registry pulls.
-        cli.install(
-            "docker",
-            &format!(
-                r#"
-            remaining=$#
-            while [ "$remaining" -gt 0 ]; do
-                word=$1
-                shift
-                remaining=$((remaining - 1))
-                if [ "$word" = run ] && [ "${{1-}}" = --rm ] &&
-                   [ "${{2-}}" = --init ] && [ "${{3-}}" = --name ]; then
-                    printf '%s\n' "$4" > {} || exit 125
-                    set -- "$@" run --pull=never
-                else
-                    set -- "$@" "$word"
-                fi
-            done
-            exec {} "$@"
-        "#,
-                quote(&image_name),
-                quote(&real)
-            ),
-        );
-        let path = child_path(&cli, &path);
-        let docker_env = DockerEnv {
-            path_env: &path,
-            config_dir: &config,
-            ..cli.env()
-        };
-        let host = env::var("DOCKER_HOST").ok();
-        let context = env::var("DOCKER_CONTEXT").ok();
-        let tls_verify = env::var_os("DOCKER_TLS_VERIFY");
-        let cert_path = env::var_os("DOCKER_CERT_PATH").map(PathBuf::from);
-        let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-        let discovery = DiscoveryEnv {
-            docker_host: host.as_deref(),
-            docker_context: context.as_deref(),
-            docker_tls_verify: tls_verify.as_deref(),
-            docker_cert_path: cert_path.as_deref(),
-            xdg_runtime_dir: runtime.as_deref(),
-            ..DiscoveryEnv::new(&home)
-        };
-        let endpoint = default_endpoint(&discovery, &docker_env).unwrap();
-        let docker = Docker::connect(&endpoint, &docker_env).unwrap();
-        Some(Self {
-            docker,
-            cli,
-            path,
-            config,
-            endpoint,
-            image_name,
-        })
-    }
-
-    fn spec(&self, args: &[&str]) -> Spec {
-        self.docker
-            .cli_spec(args.iter().map(OsString::from).collect())
-            .unwrap()
-    }
-
-    fn container(&self) -> Container<'_> {
-        let suffix = self.cli.path().file_name().unwrap().to_str().unwrap();
-        let name = format!("tempest-live-{}-{suffix}", std::process::id());
-        let guard = Container {
-            live: self,
-            fixed_name: Some(name),
-        };
-        let name = guard.fixed_name.as_deref().unwrap();
-        checked(invoke(&self.spec(&[
-            "create",
-            "--pull=never",
-            "--init",
-            "--name",
-            name,
-            IMAGE,
-            "/bin/sleep",
-            "600",
-        ])));
-        self.docker.start(name).unwrap();
-        guard
-    }
-
-    fn remote(&self, container: Option<String>) -> Remote {
-        let interpreter = match container {
-            Some(container) => Interpreter::Container {
-                endpoint: self.endpoint.clone(),
-                container,
-                remote_root: "/tmp".into(),
-                node: "node".into(),
-            },
-            None => Interpreter::Image {
-                endpoint: self.endpoint.clone(),
-                image: IMAGE.into(),
-                remote_root: "/work".into(),
-            },
-        };
-        Remote::connect(
-            &interpreter,
-            &DockerEnv {
-                path_env: &self.path,
-                config_dir: &self.config,
-                ..self.cli.env()
-            },
-        )
-        .unwrap()
-    }
-}
-
-struct Container<'a> {
-    live: &'a LiveDocker,
-    fixed_name: Option<String>,
-}
-
-impl Container<'_> {
-    fn name(&self) -> Option<String> {
-        self.fixed_name.clone().or_else(|| {
-            let name = fs::read_to_string(&self.live.image_name).ok()?;
-            let name = name.trim();
-            let token = name.strip_prefix("tempest-")?;
-            (token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                .then(|| name.to_owned())
-        })
-    }
-
-    fn exists(&self) -> bool {
-        let name = self
-            .name()
-            .expect("disposable container name was not recorded");
-        let name = format!("/{name}");
-        self.live
-            .docker
-            .containers()
-            .unwrap()
-            .iter()
-            .any(|container| container.names.contains(&name))
-    }
-
-    fn process_exists(&self, pid: u32) -> bool {
-        let name = self.fixed_name.as_deref().unwrap();
-        let line = format!("if [ -d /proc/{pid} ]; then printf present; else printf gone; fi");
-        match checked(invoke(
-            &self.live.spec(&["exec", name, "/bin/sh", "-c", &line]),
-        ))
-        .as_slice()
-        {
-            b"present" => true,
-            b"gone" => false,
-            unexpected => panic!("unexpected process probe output: {unexpected:?}"),
-        }
-    }
-}
-
-impl Drop for Container<'_> {
-    fn drop(&mut self) {
-        if let Some(name) = self.name() {
-            let result = self.live.docker.remove(
-                &name,
-                RemoveOptions {
-                    force: true,
-                    volumes: false,
-                },
-            );
-            if !thread::panicking() {
-                assert!(
-                    matches!(result, Ok(()) | Err(DockerError::NotFound(_))),
-                    "remove disposable container: {result:?}"
-                );
-                assert!(!self.exists());
-            }
-        }
-    }
-}
-
 fn shell(remote: &Remote, line: &str, args: &[&str], env: Vec<(OsString, OsString)>) -> LiveRun {
     let command = RemoteCommand {
         program: "/bin/sh".into(),
@@ -333,111 +134,6 @@ fn shell(remote: &Remote, line: &str, args: &[&str], env: Vec<(OsString, OsStrin
         env,
     };
     LiveRun(remote.spawn(&command).unwrap())
-}
-
-#[test]
-#[ignore = "requires TEMPEST_DOCKER_LIVE=1 and a real daemon"]
-fn live_killing_only_the_docker_exec_client_leaves_the_container_process() {
-    let Some(live) = LiveDocker::start() else {
-        return;
-    };
-    let container = live.container();
-    let name = container.fixed_name.as_deref().unwrap();
-    let running = LiveRun(
-        spawn(&live.spec(&["exec", name, "/bin/sh", "-c", SLEEP]))
-            .unwrap()
-            .into(),
-    );
-    let pid = running.pid();
-    assert!(container.process_exists(pid));
-    running.kill();
-    running.output();
-    assert!(container.process_exists(pid));
-    checked(invoke(&live.spec(&[
-        "exec",
-        name,
-        "/bin/kill",
-        "-KILL",
-        &pid.to_string(),
-    ])));
-    wait_until(WORKLOAD_WAIT, || !container.process_exists(pid));
-    assert_local_clients_gone(&live.cli);
-}
-
-#[test]
-#[ignore = "requires TEMPEST_DOCKER_LIVE=1 and a real daemon"]
-fn live_container_cancel_stops_the_process_inside_the_container() {
-    let Some(live) = LiveDocker::start() else {
-        return;
-    };
-    let container = live.container();
-    let remote = live.remote(container.fixed_name.clone());
-    let running = shell(&remote, SLEEP, &[], vec![]);
-    let pid = running.pid();
-    assert!(container.process_exists(pid));
-    let started = Instant::now();
-    running.kill();
-    wait_until(WORKLOAD_WAIT, || !container.process_exists(pid));
-    assert!(started.elapsed() <= WORKLOAD_WAIT);
-    assert!(running.0.wait_remote_kill(WAIT));
-    running.output();
-    assert_local_clients_gone(&live.cli);
-}
-
-#[test]
-#[ignore = "requires TEMPEST_DOCKER_LIVE=1 and a real daemon"]
-fn live_image_cancel_removes_the_named_container() {
-    let Some(live) = LiveDocker::start() else {
-        return;
-    };
-    let container = Container {
-        live: &live,
-        fixed_name: None,
-    };
-    let remote = live.remote(None);
-    let running = shell(&remote, SLEEP, &[], vec![]);
-    running.pid();
-    assert!(container.exists());
-    let started = Instant::now();
-    running.kill();
-    wait_until(WAIT, || !container.exists());
-    assert!(started.elapsed() <= WAIT);
-    assert!(running.0.wait_remote_kill(WAIT));
-    running.output();
-    assert_local_clients_gone(&live.cli);
-}
-
-#[test]
-#[ignore = "requires TEMPEST_DOCKER_LIVE=1 and a real daemon"]
-fn live_exec_passes_environment_by_name_and_forwards_the_exit_code() {
-    let Some(live) = LiveDocker::start() else {
-        return;
-    };
-    let container = live.container();
-    let image = Container {
-        live: &live,
-        fixed_name: None,
-    };
-    for name in [container.fixed_name.clone(), None] {
-        let remote = live.remote(name);
-        let value = "value ' set by the CLI";
-        let running = shell(
-            &remote,
-            r#"printf '%s' "$TEMPEST_LIVE_MARK"; printf err >&2; exit 7"#,
-            &[],
-            vec![("TEMPEST_LIVE_MARK".into(), value.into())],
-        );
-        assert_eq!(
-            running.output(),
-            (
-                value.as_bytes().to_vec(),
-                b"err".to_vec(),
-                ExitStatus::Code(7)
-            )
-        );
-    }
-    wait_until(WAIT, || !image.exists());
-    assert_local_clients_gone(&live.cli);
 }
 
 const SSH_WORKLOAD: &str = r#"
@@ -529,9 +225,7 @@ impl LiveSsh {
             return None;
         };
         let destination = Endpoint::parse(&url).expect("valid SSH endpoint");
-        let Endpoint::Ssh { user, host, port } = &destination else {
-            panic!("TEMPEST_SSH_LIVE must be an ssh:// URL");
-        };
+        let Endpoint { user, host, port } = &destination;
         let path = env::var_os("PATH").unwrap_or_default();
         let real = find_executable(OsStr::new("ssh"), &path).expect("SSH client on PATH");
         let cli = Cli::new(true);
@@ -582,7 +276,7 @@ impl LiveSsh {
         };
         Remote::connect(
             &interpreter,
-            &DockerEnv {
+            &InterpreterEnv {
                 path_env: &self.path,
                 ..self.cli.env()
             },

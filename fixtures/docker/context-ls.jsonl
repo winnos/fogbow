@@ -1,2 +1,0 @@
-{"Name":"desk","Description":"Example desktop","DockerEndpoint":"unix:///example/docker.sock","Current":true,"Error":""}
-{"Name":"secure","Description":"Example remote daemon","DockerEndpoint":"tcp://127.0.0.1:2376","Current":false,"Error":""}

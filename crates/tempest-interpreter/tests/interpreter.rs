@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use tempest_interpreter::{DockerEnv, Endpoint, TlsFiles};
+use tempest_interpreter::{Endpoint, InterpreterEnv};
 
 #[path = "interpreter/cancel.rs"]
 mod cancel;

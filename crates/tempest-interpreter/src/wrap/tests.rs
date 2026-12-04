@@ -16,74 +16,6 @@ fn command() -> RemoteCommand {
 }
 
 #[test]
-fn builds_the_exec_launch_and_kill_tails_for_a_container() {
-    let wrapped = container(
-        "web",
-        Path::new("/usr/bin/node"),
-        TOKEN,
-        &command(),
-        Path::new("/app/member"),
-    );
-    assert_eq!(
-        wrapped.launch,
-        [
-            "exec",
-            "-w",
-            "/app/member",
-            "-e",
-            "MARK",
-            "web",
-            "/usr/bin/node",
-            "-e",
-            LAUNCHER,
-            "--",
-            TOKEN,
-            "npm",
-            "run",
-            "build"
-        ]
-    );
-    assert_eq!(
-        wrapped.kill,
-        ["exec", "web", "/usr/bin/node", "-e", KILLER, "--", TOKEN]
-    );
-}
-
-#[test]
-fn builds_the_run_tail_for_an_image_with_a_quoted_bind_mount() {
-    let wrapped = image(
-        "node:22",
-        Path::new("/work/a,b"),
-        Path::new("/app"),
-        TOKEN,
-        &command(),
-        Path::new("/app/member"),
-    );
-    let name = format!("tempest-{TOKEN}");
-    assert_eq!(
-        wrapped.launch,
-        [
-            "run",
-            "--rm",
-            "--init",
-            "--name",
-            &name,
-            "--mount",
-            "type=bind,\"source=/work/a,b\",\"target=/app\"",
-            "-w",
-            "/app/member",
-            "-e",
-            "MARK",
-            "node:22",
-            "npm",
-            "run",
-            "build"
-        ]
-    );
-    assert_eq!(wrapped.kill, ["rm", "-f", &name]);
-}
-
-#[test]
 fn builds_the_ssh_argv_with_port_user_and_option_terminator() {
     let launch = format!(
         "cd -- '/app/member' && exec env 'MARK=value with spaces' 'node' '-e' '{}' '--' '{TOKEN}' 'npm' 'run' 'build'",
@@ -126,47 +58,6 @@ fn builds_the_ssh_argv_with_port_user_and_option_terminator() {
         assert_eq!(wrapped.launch, [prefix.as_slice(), &[&launch]].concat());
         assert_eq!(wrapped.kill, [prefix.as_slice(), &[&kill]].concat());
     }
-}
-
-#[test]
-fn passes_docker_environment_by_name_and_keeps_values_off_the_argv() {
-    let command = command();
-    for wrapped in [
-        container("web", Path::new("node"), TOKEN, &command, &command.cwd),
-        image(
-            "node",
-            Path::new("/local"),
-            Path::new("/app"),
-            TOKEN,
-            &command,
-            &command.cwd,
-        ),
-    ] {
-        assert_eq!(wrapped.env, command.env);
-        assert!(wrapped.launch.windows(2).any(|pair| pair == ["-e", "MARK"]));
-        assert!(
-            !wrapped
-                .launch
-                .iter()
-                .chain(&wrapped.kill)
-                .any(|arg| arg.to_string_lossy().contains("value with spaces"))
-        );
-    }
-    let ssh = ssh(
-        &Endpoint::parse("ssh://example.invalid").unwrap(),
-        Path::new("node"),
-        TOKEN,
-        &command,
-        &command.cwd,
-    );
-    assert!(
-        ssh.launch
-            .last()
-            .unwrap()
-            .to_string_lossy()
-            .contains("'MARK=value with spaces'")
-    );
-    assert!(ssh.env.is_empty());
 }
 
 #[test]

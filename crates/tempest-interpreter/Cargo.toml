@@ -8,18 +8,9 @@ license.workspace = true
 [dependencies]
 tempest-process = { path = "../tempest-process" }
 tempest-project = { path = "../tempest-project" }
-tempest-docker = { path = "../tempest-docker" }
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 libc.workspace = true
 serde_json.workspace = true
-bytes.workspace = true
-http-body-util.workspace = true
-hyper = { workspace = true, features = ["server"] }
-hyper-util.workspace = true
-rcgen.workspace = true
-rustls.workspace = true
-rustls-pki-types = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["net"] }
-tokio-rustls.workspace = true

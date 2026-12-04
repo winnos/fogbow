@@ -209,9 +209,8 @@ See [Getting started](docs/getting-started.md) for bundle launch commands, proje
 | Backend libraries | [JavaScript language level](docs/language-level.md) | Project defaults and folder overrides |
 | Backend libraries | [Database tools](docs/database-tools.md) | Drivers, queries and data transfer |
 | Backend libraries | [HTTP client](docs/http-client.md) | Request files, environments and transport |
-| Backend libraries | [Docker](docs/docker.md) | Engine connections and resource operations |
 | Backend libraries | [Plugins](docs/plugins.md) | Manifests, capabilities and process supervision |
-| Backend libraries | [Remote interpreters](docs/remote-interpreters.md) | Node execution over Docker or SSH |
+| Backend libraries | [Remote interpreters](docs/remote-interpreters.md) | Node execution over SSH |
 | Backend libraries | [Preview server](docs/preview-server.md) | Local file serving and live reload |
 | Backend libraries | [Project scaffold](docs/project-scaffold.md) | npm templates and project generation |
 
@@ -230,7 +229,7 @@ See [Getting started](docs/getting-started.md) for bundle launch commands, proje
 
 Tempest 0.1.0 is a macOS-only pre-release. It is built from source. Binary releases are unavailable.
 
-CSS Modules, JavaScript language level, database tools, the HTTP client, Docker, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
+CSS Modules, JavaScript language level, database tools, the HTTP client, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
 
 Documented follow-ups include rename and form checks for Angular templates and refactoring and formatting for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
 

@@ -20,12 +20,3 @@ tempest-interpreter = { path = "../tempest-interpreter" }
 [dev-dependencies]
 tempfile.workspace = true
 libc.workspace = true
-bytes.workspace = true
-http-body-util.workspace = true
-hyper = { workspace = true, features = ["server"] }
-hyper-util.workspace = true
-rcgen.workspace = true
-rustls.workspace = true
-rustls-pki-types = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["net"] }
-tokio-rustls.workspace = true

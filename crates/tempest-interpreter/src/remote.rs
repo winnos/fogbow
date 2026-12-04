@@ -7,17 +7,20 @@ use std::{
     sync::Arc,
 };
 
-use tempest_docker::{Docker, DockerError};
 use tempest_process::{Spec, find_executable, spawn};
 use tempest_project::TrustStore;
 
 use crate::{
-    DockerEnv, Endpoint, Interpreter, InterpreterError, PathError, PathMap, RemoteCommand,
-    RemoteRunning,
-    model::{validate_container, validate_mount_path},
+    Endpoint, Interpreter, InterpreterError, PathError, PathMap, RemoteCommand, RemoteRunning,
     path_map::normalize,
     wrap::{self, Wrapped},
 };
+
+pub struct InterpreterEnv<'a> {
+    pub project_root: &'a Path,
+    pub trust: &'a TrustStore,
+    pub path_env: &'a OsStr,
+}
 
 #[derive(Clone)]
 pub struct Remote {
@@ -27,28 +30,16 @@ pub struct Remote {
 struct Connection {
     paths: PathMap,
     trust_directory: PathBuf,
-    target: Target,
-}
-
-enum Target {
-    Docker(Docker, DockerTarget),
-    Ssh {
-        destination: Endpoint,
-        node: PathBuf,
-        ssh: PathBuf,
-        path_env: OsString,
-    },
-}
-
-enum DockerTarget {
-    Container { name: String, node: PathBuf },
-    Image(String),
+    destination: Endpoint,
+    node: PathBuf,
+    ssh: PathBuf,
+    path_env: OsString,
 }
 
 impl Remote {
     pub fn connect(
         interpreter: &Interpreter,
-        env: &DockerEnv<'_>,
+        env: &InterpreterEnv<'_>,
     ) -> Result<Self, InterpreterError> {
         let root = env
             .project_root
@@ -57,48 +48,8 @@ impl Remote {
         let trust_directory = env.trust.directory();
         require_trust(trust_directory, &root)?;
         interpreter.validate()?;
-        let (remote_root, target) = match interpreter {
-            Interpreter::Local => return Ok(Self { connection: None }),
-            Interpreter::Container {
-                endpoint,
-                container,
-                remote_root,
-                node,
-            } => {
-                let docker = Docker::connect(endpoint, env).map_err(docker_error)?;
-                let container = DockerTarget::Container {
-                    name: container.clone(),
-                    node: node.clone(),
-                };
-                (remote_root, Target::Docker(docker, container))
-            }
-            Interpreter::Image {
-                endpoint,
-                image,
-                remote_root,
-            } => {
-                validate_mount_path(&root)?;
-                let docker = Docker::connect(endpoint, env).map_err(docker_error)?;
-                (
-                    remote_root,
-                    Target::Docker(docker, DockerTarget::Image(image.clone())),
-                )
-            }
-            Interpreter::Compose {
-                endpoint,
-                project,
-                service,
-                remote_root,
-                node,
-            } => {
-                let docker = Docker::connect(endpoint, env).map_err(docker_error)?;
-                let name = compose_container(&docker, project, service)?;
-                let container = DockerTarget::Container {
-                    name,
-                    node: node.clone(),
-                };
-                (remote_root, Target::Docker(docker, container))
-            }
+        match interpreter {
+            Interpreter::Local => Ok(Self { connection: None }),
             Interpreter::Ssh {
                 destination,
                 remote_root,
@@ -106,24 +57,18 @@ impl Remote {
             } => {
                 let ssh = find_executable(OsStr::new("ssh"), env.path_env)
                     .ok_or(InterpreterError::SshNotFound)?;
-                (
-                    remote_root,
-                    Target::Ssh {
+                Ok(Self {
+                    connection: Some(Arc::new(Connection {
+                        paths: PathMap::new(&root, remote_root).map_err(InterpreterError::Path)?,
+                        trust_directory: trust_directory.into(),
                         destination: destination.clone(),
                         node: node.clone(),
                         ssh,
                         path_env: env.path_env.into(),
-                    },
-                )
+                    })),
+                })
             }
-        };
-        Ok(Self {
-            connection: Some(Arc::new(Connection {
-                paths: PathMap::new(&root, remote_root).map_err(InterpreterError::Path)?,
-                trust_directory: trust_directory.into(),
-                target,
-            })),
-        })
+        }
     }
 
     pub fn is_local(&self) -> bool {
@@ -158,103 +103,34 @@ impl Remote {
             )));
         }
         let token = token().map_err(InterpreterError::Io)?;
-        let Wrapped { launch, kill, env } = match &connection.target {
-            Target::Docker(_, DockerTarget::Container { name, node }) => {
-                wrap::container(name, node, &token, command, &cwd)
-            }
-            Target::Docker(_, DockerTarget::Image(name)) => wrap::image(
-                name,
-                paths.local_root(),
-                paths.remote_root(),
-                &token,
-                command,
-                &cwd,
-            ),
-            Target::Ssh {
-                destination, node, ..
-            } => wrap::ssh(destination, node, &token, command, &cwd),
-        };
-        let launch = connection.spec(launch, env)?;
-        let kill = connection.spec(kill, Vec::new())?;
-        let image_run = matches!(connection.target, Target::Docker(_, DockerTarget::Image(_)));
+        let Wrapped { launch, kill } = wrap::ssh(
+            &connection.destination,
+            &connection.node,
+            &token,
+            command,
+            &cwd,
+        );
+        let launch = connection.spec(launch);
+        let kill = connection.spec(kill);
         #[cfg(test)]
         before_spawn();
         require_trust(&connection.trust_directory, paths.local_root())?;
         spawn(&launch)
-            .map(|running| RemoteRunning::with_remote(running, kill, image_run))
+            .map(|running| RemoteRunning::with_remote(running, kill))
             .map_err(InterpreterError::Process)
     }
 }
 
 impl Connection {
-    fn spec(
-        &self,
-        args: Vec<OsString>,
-        env: Vec<(OsString, OsString)>,
-    ) -> Result<Spec, InterpreterError> {
-        match &self.target {
-            Target::Docker(docker, _) => {
-                let mut spec = docker.cli_spec(args).map_err(docker_error)?;
-                spec.env.extend(env);
-                Ok(spec)
-            }
-            Target::Ssh { ssh, path_env, .. } => Ok(Spec {
-                program: ssh.clone(),
-                args,
-                cwd: self.paths.local_root().into(),
-                env: vec![("PATH".into(), path_env.clone())],
-                env_remove: Vec::new(),
-            }),
+    fn spec(&self, args: Vec<OsString>) -> Spec {
+        Spec {
+            program: self.ssh.clone(),
+            args,
+            cwd: self.paths.local_root().into(),
+            env: vec![("PATH".into(), self.path_env.clone())],
+            env_remove: Vec::new(),
         }
     }
-}
-
-fn compose_container(
-    docker: &Docker,
-    project: &str,
-    service: &str,
-) -> Result<String, InterpreterError> {
-    let containers = docker.containers().map_err(docker_error)?;
-    let mut running = containers.into_iter().filter(|container| {
-        let labels = &container.labels;
-        container.state == "running"
-            && labels
-                .get("com.docker.compose.project")
-                .is_some_and(|value| value == project)
-            && labels
-                .get("com.docker.compose.service")
-                .is_some_and(|value| value == service)
-    });
-    let first = running
-        .next()
-        .ok_or_else(|| InterpreterError::ServiceNotRunning {
-            project: project.into(),
-            service: service.into(),
-        })?;
-    let replica_one = |container: &tempest_docker::Container| {
-        container
-            .labels
-            .get("com.docker.compose.container-number")
-            .is_some_and(|value| value == "1")
-    };
-    let container = if replica_one(&first) {
-        first
-    } else if let Some(second) = running.next() {
-        if replica_one(&second) {
-            second
-        } else {
-            running
-                .find(replica_one)
-                .ok_or_else(|| InterpreterError::AmbiguousService {
-                    project: project.into(),
-                    service: service.into(),
-                })?
-        }
-    } else {
-        first
-    };
-    validate_container(&container.id)?;
-    Ok(container.id)
 }
 
 fn require_trust(directory: &Path, root: &Path) -> Result<(), InterpreterError> {
@@ -262,13 +138,6 @@ fn require_trust(directory: &Path, root: &Path) -> Result<(), InterpreterError> 
         Ok(())
     } else {
         Err(InterpreterError::Untrusted)
-    }
-}
-
-fn docker_error(error: DockerError) -> InterpreterError {
-    match error {
-        DockerError::Untrusted => InterpreterError::Untrusted,
-        other => InterpreterError::Docker(other),
     }
 }
 

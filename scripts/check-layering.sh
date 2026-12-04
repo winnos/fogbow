@@ -16,7 +16,7 @@ for package in [
     'tempest-emmet', 'tempest-bookmarks', 'tempest-todo',
     'tempest-resolve', 'tempest-npm', 'tempest-watchers', 'tempest-frameworks', 'tempest-scaffold',
     'tempest-cssmodules', 'tempest-langlevel',
-    'tempest-docker', 'tempest-interpreter', 'tempest-preview', 'tempest-runany', 'tempest-db',
+    'tempest-interpreter', 'tempest-preview', 'tempest-runany', 'tempest-db',
     'tempest-plugins', 'tempest-json',
 ]:
     tree = subprocess.check_output(['cargo', 'tree', '--locked', '--target', 'all', '--prefix', 'none', '--edges', 'normal,build,dev', '-p', package], text=True)

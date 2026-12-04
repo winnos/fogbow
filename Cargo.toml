@@ -26,7 +26,6 @@ members = [
     "crates/tempest-scaffold",
     "crates/tempest-cssmodules",
     "crates/tempest-langlevel",
-    "crates/tempest-docker",
     "crates/tempest-interpreter",
     "crates/tempest-preview",
     "crates/tempest-runany",
