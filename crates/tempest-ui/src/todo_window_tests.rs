@@ -1,6 +1,7 @@
 use std::{fs, path::Path, time::Duration};
 
-use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext};
+use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, TextLayout};
+use serde_json::json;
 use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
 use tempest_scopes::{BuiltIn, CONFIG_PATH, Scope, ScopeFile, ScopeRef, save_scopes};
 
@@ -14,7 +15,16 @@ use crate::{
         dock::{Side, ToolWindowId},
         todo::Row,
     },
+    theme_adapter::{ThemeAdapter, color, length},
 };
+
+thread_local! {
+    static SCOPE_LABEL: std::cell::RefCell<Option<TextLayout>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn observe_scope_label(layout: TextLayout) {
+    SCOPE_LABEL.with(|label| *label.borrow_mut() = Some(layout));
+}
 
 fn show(work: &mut Workbench) {
     work.update(|_, window, cx| window.dispatch_action(Box::new(actions::TodoWindow), cx));
@@ -414,6 +424,175 @@ fn todo_window_open_files_tracks_new_tabs(cx: &mut TestAppContext) {
     assert_eq!(visible_files(&work), ["a.ts"]);
     work.open(&work.root.join("a.test.ts"));
     assert_eq!(visible_files(&work), ["a.test.ts", "a.ts"]);
+}
+
+fn click_scope_button(work: &mut Workbench) {
+    let trigger = work.visual.debug_bounds("todo-scope").unwrap().center();
+    click(&mut work.visual, trigger);
+    work.update(|_, _, _| {});
+}
+
+fn choose_scope(work: &mut Workbench, filter: &str) {
+    click_scope_button(work);
+    work.visual.simulate_input(filter);
+    work.keys("enter");
+    work.read(|view, _| assert!(view.scope_picker().is_none()));
+}
+
+fn scope_label() -> String {
+    SCOPE_LABEL.with(|label| label.borrow().as_ref().unwrap().text())
+}
+
+fn scope_button_is_selected(work: &mut Workbench, id: &'static str) -> bool {
+    let bounds = work.visual.debug_bounds(id).unwrap();
+    work.visual.update(|window, cx| {
+        let bounds = bounds.scale(window.scale_factor());
+        let fill = color(cx.global::<ThemeAdapter>().theme.color.fill_active).into();
+        window
+            .painted_quads()
+            .iter()
+            .any(|quad| quad.bounds == bounds && quad.background == fill)
+    })
+}
+
+#[gpui::test]
+fn the_scope_button_opens_the_picker_under_itself(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    let trigger = work.visual.debug_bounds("todo-scope").unwrap();
+    assert!(
+        trigger.left()
+            >= work
+                .visual
+                .debug_bounds("todo-current-file")
+                .unwrap()
+                .right()
+    );
+    click_scope_button(&mut work);
+    let picker = work.visual.debug_bounds("scope-picker").unwrap();
+    let width = work.visual.update(|window, _| window.viewport_size().width);
+    assert_eq!(picker.top(), trigger.bottom());
+    assert_eq!(picker.left(), trigger.left().min(width - picker.size.width));
+    accept_source_row(&mut work, "Source");
+    assert_eq!(visible_files(&work), ["a.ts"]);
+}
+
+fn accept_source_row(work: &mut Workbench, name: &str) {
+    let source = work
+        .visual
+        .debug_bounds("scope-picker-row-5")
+        .unwrap()
+        .center();
+    click(&mut work.visual, source);
+    work.update(|_, _, _| {});
+    work.read(|view, _| {
+        assert!(view.scope_picker().is_none());
+        assert_eq!(view.todo_window.scope, ScopeRef::User(name.into()));
+        assert!(view.tool_window_focused(ToolWindowId::Todo));
+    });
+}
+
+#[gpui::test]
+fn the_scope_button_shows_the_chosen_scope_name(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    assert_eq!(scope_label(), "Scope…");
+    choose_scope(&mut work, "Source");
+    assert_eq!(scope_label(), "Source");
+    assert!(scope_button_is_selected(&mut work, "todo-scope"));
+
+    let long = "Very long scope name ".repeat(12).trim_end().to_owned();
+    fs::write(
+        work.root.join(CONFIG_PATH),
+        json!({"scopes":[{"name": long, "pattern":"*.test.ts"}]}).to_string(),
+    )
+    .unwrap();
+    watch(&mut work, change(CONFIG_PATH, ChangeKind::Changed));
+    choose_scope(&mut work, "Very long");
+    assert_eq!(visible_files(&work), ["a.test.ts"]);
+    let label = scope_label();
+    assert!(label.starts_with("Very long"));
+    assert!(label.ends_with('…'));
+    let cap = work.read(|_, cx| {
+        length(
+            cx.global::<ThemeAdapter>()
+                .scales
+                .metric
+                .breadcrumbs_crumb_max_width,
+        )
+    });
+    assert!(
+        work.visual
+            .debug_bounds("todo-scope-label")
+            .unwrap()
+            .size
+            .width
+            <= cap
+    );
+}
+
+#[gpui::test]
+fn picking_a_built_in_that_has_a_button_selects_that_button(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    work.open(&work.root.join("a.test.ts"));
+    choose_scope(&mut work, "Source");
+    choose_scope(&mut work, "Current File");
+    work.read(|view, _| {
+        assert_eq!(
+            view.todo_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::CurrentFile)
+        );
+    });
+    assert_eq!(scope_label(), "Scope…");
+    assert!(scope_button_is_selected(&mut work, "todo-current-file"));
+    assert!(!scope_button_is_selected(&mut work, "todo-scope"));
+    assert_eq!(visible_files(&work), ["a.test.ts"]);
+    choose_scope(&mut work, "Project Files");
+    assert_eq!(scope_label(), "Scope…");
+    assert!(scope_button_is_selected(&mut work, "todo-project"));
+    assert_eq!(visible_files(&work), ["a.test.ts", "a.ts"]);
+}
+
+#[gpui::test]
+fn changed_files_is_disabled_in_the_picker_without_git(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    assert!(work.visual.debug_bounds("todo-changed-files").is_none());
+    click_scope_button(&mut work);
+    work.visual.simulate_input("Changed Files");
+    work.keys("enter");
+    assert!(work.visual.debug_bounds("scope-picker-reason-3").is_some());
+    work.read(|view, _| {
+        let picker = view.scope_picker().unwrap();
+        assert_eq!(picker.rows[3].reason, Some("No Git repository"));
+        assert_eq!(
+            view.todo_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        );
+    });
+}
+
+#[gpui::test]
+fn the_scope_picker_lists_user_scopes_in_an_untrusted_project(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    let support = tempfile::tempdir().unwrap();
+    work.update(|view, _, cx| view.begin_folder_trust(support.path().to_owned(), cx));
+    work.update(|view, _, cx| {
+        assert!(view.trust_dialog_visible());
+        view.answer_folder_trust(false, cx);
+    });
+    fs::write(
+        work.root.join(CONFIG_PATH),
+        r#"{"scopes":[{"name":"Untrusted source","pattern":"*.ts && !*.test.ts"}]}"#,
+    )
+    .unwrap();
+    watch(&mut work, change(CONFIG_PATH, ChangeKind::Changed));
+    click_scope_button(&mut work);
+    work.read(|view, _| {
+        assert_eq!(view.server_trust(), Some(false));
+        let picker = view.scope_picker().unwrap();
+        assert_eq!(picker.rows[5].label, "Untrusted source");
+        assert!(picker.rows[5].enabled);
+    });
+    accept_source_row(&mut work, "Untrusted source");
+    assert_eq!(visible_files(&work), ["a.ts"]);
 }
 
 #[gpui::test]

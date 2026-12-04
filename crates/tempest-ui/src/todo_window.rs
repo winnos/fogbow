@@ -1,8 +1,10 @@
 use std::{
+    cell::Cell,
     collections::HashSet,
     io,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -15,6 +17,7 @@ use tempest_todo::{TodoIndex, TodoItem};
 
 use crate::{
     foundation::Foundation,
+    scope_picker::Site,
     state::{
         analysis::Passive,
         dialog::Dialog,
@@ -491,6 +494,46 @@ impl Foundation {
         }
     }
 
+    fn todo_scope_button(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let name = match &self.todo_window.scope {
+            ScopeRef::User(name) => Some(name.as_str()),
+            ScopeRef::BuiltIn(
+                BuiltIn::ProjectFiles | BuiltIn::CurrentFile | BuiltIn::ChangedFiles,
+            ) => None,
+            ScopeRef::BuiltIn(scope) => Some(scope.label()),
+        };
+        let bounds = Rc::new(Cell::<Bounds<Pixels>>::default());
+        let anchor = bounds.clone();
+        let label = StyledText::new(name.unwrap_or("Scope…").to_owned());
+        #[cfg(test)]
+        crate::todo_window_tests::observe_scope_label(label.layout().clone());
+        crate::problems_window::header_button("todo-scope", name.is_some(), a)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus_tool_window(ToolWindowId::Todo, window, cx);
+                this.open_scope_picker(
+                    Site::Todo,
+                    anchor.get(),
+                    this.todo_window.scope.clone(),
+                    window,
+                    cx,
+                );
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "todo-scope-label".into())
+                    .max_w(length(a.scales.metric.breadcrumbs_crumb_max_width))
+                    .truncate()
+                    .child(label),
+            )
+            .child(
+                canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .top(length(a.scales.space.step_0))
+                    .left(length(a.scales.space.step_0))
+                    .size_full(),
+            )
+    }
+
     pub(crate) fn todo_window_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let c = &a.theme.color;
         let s = &a.scales;
@@ -537,6 +580,7 @@ impl Foundation {
                                 }))
                         }),
                     )
+                    .child(self.todo_scope_button(a, cx))
                     .when(paused, |header| {
                         header.child(
                             div()
