@@ -2,7 +2,7 @@
 
 Tempest uses a TypeScript language server for JavaScript and TypeScript
 intelligence. Install and trust a server as described in
-[folder trust and the language server](../README.md#folder-trust-and-the-language-server).
+[folder trust and the language server](getting-started.md#folder-trust-and-the-language-server).
 Editing remains available when language support is off.
 
 ## Commands and keys
@@ -272,7 +272,7 @@ or deeply nested server documentation responsive.
 Usage answers keep at most 20,000 ranges. File Structure keeps at most 50,000
 symbols and adds the disabled row `First 50000 symbols` if truncated.
 Workspace search keeps at most 500 results in server order. Large-file mode
-starts above 20,000,000 bytes; see [large files](../README.md#large-projects-and-measurements).
+starts above 20,000,000 bytes; see [large files](getting-started.md#large-projects-and-measurements).
 
 ## Optimize Imports
 
@@ -741,7 +741,7 @@ for the matching server, then checks the app's PATH. In an untrusted folder,
 it uses a PATH executable and Node.js from outside the project. It also
 removes project directories from PATH and clears `NODE_OPTIONS` and
 `NODE_PATH` before launching the server. Finder and Dock launches have a
-shorter PATH. See the [Tempest.app setup note](../README.md#tempestapp) for
+shorter PATH. See the [Tempest.app setup note](getting-started.md#tempestapp) for
 launching with your terminal's PATH.
 
 Syntax highlighting and editing work without a server, including the line
