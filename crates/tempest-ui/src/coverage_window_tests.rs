@@ -301,14 +301,33 @@ fn the_name_column_gets_the_remaining_width_at_the_default_dock_width() {
         );
     });
     #[cfg(target_os = "macos")]
-    visual.update(|window, cx| {
+    {
         use crate::theme_adapter::length;
 
-        let a = cx.global::<ThemeAdapter>();
-        assert!(
-            ui_text_width("100%", window, a) <= length(a.scales.metric.coverage_lines_column_width)
-        );
-    });
+        let headers = [
+            ("Lines", "coverage-lines-header"),
+            ("Branches", "coverage-branches-header"),
+        ]
+        .map(|(label, selector)| (label, visual.debug_bounds(selector).unwrap().size.width));
+        visual.update(|window, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            assert!(
+                ui_text_width("100%", window, a)
+                    <= length(a.scales.metric.coverage_lines_column_width)
+            );
+            let clipped: Vec<_> = headers
+                .into_iter()
+                .filter_map(|(label, available)| {
+                    let needed = ui_text_width(label, window, a);
+                    (needed > available).then_some((label, needed, available))
+                })
+                .collect();
+            assert!(
+                clipped.is_empty(),
+                "coverage metric headers are clipped: {clipped:?}"
+            );
+        });
+    }
 }
 
 #[gpui::test]
