@@ -15,13 +15,19 @@ pub struct Registry {
     pub file_error: Option<String>,
 }
 
+impl From<&ScopeFile> for Registry {
+    fn from(file: &ScopeFile) -> Self {
+        Self {
+            users: file.scopes().to_vec(),
+            file_error: None,
+        }
+    }
+}
+
 impl From<Result<ScopeFile, ScopesError>> for Registry {
     fn from(file: Result<ScopeFile, ScopesError>) -> Self {
         match file {
-            Ok(file) => Self {
-                users: file.scopes().to_vec(),
-                file_error: None,
-            },
+            Ok(file) => Self::from(&file),
             Err(error) => Self {
                 users: Vec::new(),
                 file_error: Some(error.to_string()),
