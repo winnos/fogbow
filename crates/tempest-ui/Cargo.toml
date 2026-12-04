@@ -42,6 +42,7 @@ tempest-bookmarks = { path = "../tempest-bookmarks" }
 tempest-todo = { path = "../tempest-todo" }
 tempest-frameworks = { path = "../tempest-frameworks" }
 tempest-watchers = { path = "../tempest-watchers" }
+tempest-scopes = { path = "../tempest-scopes" }
 tempest-npm = { path = "../tempest-npm" }
 nodejs-semver.workspace = true
 tempest-audit = { path = "../tempest-audit" }

@@ -7351,6 +7351,7 @@ dependencies = [
  "tempest-resolve",
  "tempest-run",
  "tempest-runany",
+ "tempest-scopes",
  "tempest-syntax",
  "tempest-test",
  "tempest-text",
