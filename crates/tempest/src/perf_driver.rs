@@ -10,6 +10,10 @@ fn trust_folder_for_scene(scene: &str) -> bool {
     matches!(scene, "perf-completion" | "perf-git-log" | "perf-postfix")
 }
 
+fn code_vision_off_for(scene: &str) -> bool {
+    matches!(scene, "perf-fold" | "perf-editor-view" | "perf-postfix")
+}
+
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
     view.update(cx, |view, _| view.freeze_server_memory_for_driver());
     if scene != "perf-power-save" {
@@ -17,6 +21,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
             view.disable_inlay_hints_for_driver();
             view.hide_highlighting_widget_for_driver();
         });
+    }
+    if code_vision_off_for(scene) {
+        view.update(cx, |view, _| view.disable_code_vision_for_driver());
     }
     view.update(cx, |view, cx| {
         view.set_editor_aids_enabled(scene == "perf-editor-view", cx);
@@ -1621,6 +1628,16 @@ fn picker_result_frame(window: &mut Window, key: usize) {
 #[cfg(test)]
 mod tests {
     use super::{CompletionWait, find_result_stroke, picker_result_stroke, trust_folder_for_scene};
+
+    #[test]
+    fn only_fold_editor_view_and_postfix_disable_code_vision() {
+        let disabled: Vec<_> = tempest_ui::state::scenes::SCENES
+            .iter()
+            .map(|scene| scene.name)
+            .filter(|scene| super::code_vision_off_for(scene))
+            .collect();
+        assert_eq!(disabled, ["perf-fold", "perf-editor-view", "perf-postfix"]);
+    }
 
     #[test]
     fn large_untracked_edit_latency_includes_pre_frame_stall() {
