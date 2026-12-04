@@ -8,7 +8,8 @@ use crate::{
     aliases::completion_rows,
     framework_lsp::framework_lsp_tests::{Workbench as ServerWorkbench, wait},
     refactor_test_support::Workbench,
-    state::{settings_dialog::Page, trust::FolderTrust},
+    state::{settings_dialog::Page, theme::Appearance, trust::FolderTrust},
+    theme_adapter::{ThemeAdapter, color, length},
     vue_bridge::vue_bridge_tests::{select, traffic},
 };
 
@@ -343,6 +344,64 @@ fn paths_are_relative_under_a_symlinked_root(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_selected_mode_uses_the_segment_fill_and_apply_keeps_its_own_width(cx: &mut TestAppContext) {
+    let mut project = Project::new(cx, true, false);
+    project.settings();
+    let work = &mut project.work;
+    let mut failures = Vec::new();
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        work.update(|_, _, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        work.settle();
+        for (selected, unselected) in [
+            ("alias-automatic", "alias-manual"),
+            ("alias-manual", "alias-automatic"),
+        ] {
+            work.click(selected);
+            let selected_bounds = work.bounds(selected).unwrap();
+            let unselected_bounds = work.bounds(unselected).unwrap();
+            let track = work.bounds("alias-mode-track");
+            let apply = work.bounds("alias-apply").unwrap();
+            let pane = work.bounds("settings-page-content").unwrap();
+            work.visual.update(|window, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                let c = &a.theme.color;
+                let scale = window.scale_factor();
+                let quads = window.painted_quads();
+                let selected_bounds = selected_bounds.scale(scale);
+                let paints = |bounds, fill| {
+                    quads
+                        .iter()
+                        .any(|quad| quad.bounds == bounds && quad.background == color(fill).into())
+                };
+                if !paints(selected_bounds, c.fill_active)
+                    || paints(selected_bounds, c.fill_selected)
+                    || paints(unselected_bounds.scale(scale), c.fill_active)
+                {
+                    failures.push(format!(
+                        "{appearance:?} {selected} has incorrect segment fill"
+                    ));
+                }
+                if !track.is_some_and(|track| {
+                    let track = track.scale(scale);
+                    paints(track, c.surface_chrome) && selected_bounds.is_contained_within(&track)
+                }) {
+                    failures.push(format!("{appearance:?} {selected} lacks a chrome track"));
+                }
+                if apply.size.width >= pane.size.width / 2.
+                    || apply.size.width < length(a.scales.metric.button_min_width)
+                {
+                    failures.push(format!(
+                        "{appearance:?} {selected} Apply width {} for pane width {}",
+                        apply.size.width, pane.size.width
+                    ));
+                }
+            });
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[gpui::test]
 fn manual_path_field_telex_enter_escape_tab(cx: &mut TestAppContext) {
     let mut project = Project::new(cx, true, false);
     project.settings();
@@ -406,6 +465,13 @@ fn applying_a_bad_path_shows_the_error_and_writes_nothing(cx: &mut TestAppContex
             .as_ref()
             .is_some_and(|error| error.contains("config/missing.ts"))
     }));
+    let error = project
+        .work
+        .read(|view, _| view.settings_dialog.as_ref().unwrap().alias_error.clone());
+    project.work.click("alias-manual");
+    project.work.read(|view, _| {
+        assert_eq!(view.settings_dialog.as_ref().unwrap().alias_error, error);
+    });
     assert!(!project.work.root.join(".tempest/resolve.json").exists());
 }
 

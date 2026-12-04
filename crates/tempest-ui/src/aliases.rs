@@ -422,6 +422,7 @@ impl Foundation {
     ) -> gpui::AnyElement {
         use crate::{
             popup::{QueryPaint, paint_query},
+            problems_window::header_button,
             settings_dialog::{page_heading, settings_button},
             state::measurement::Target,
             theme_adapter::{color, length},
@@ -444,35 +445,40 @@ impl Foundation {
             })
             .when(trusted, |el| {
                 el.child(
-                    div().flex().gap(length(s.space.step_1)).children(
-                        [
-                            (false, "Automatic", "alias-automatic"),
-                            (true, "Manual", "alias-manual"),
-                        ]
-                        .map(|(mode, title, id)| {
-                            settings_button(
-                                id,
-                                title,
-                                manual != mode,
-                                a,
-                                cx,
-                                move |this, window, cx| {
-                                    this.commit_composition();
-                                    let dialog = this.settings_dialog.as_mut().unwrap();
-                                    dialog.alias_manual = mode;
-                                    dialog.alias_error = None;
-                                    this.input.line_bounds = None;
-                                    if mode {
-                                        this.alias_settings_scroll.scroll_to_bottom();
-                                    }
-                                    this.reset_caret(cx);
-                                    window.notify_text_input_changed(&this.focus_handle);
-                                    cx.notify();
-                                },
-                            )
-                            .when(manual == mode, |el| el.bg(color(c.fill_selected)))
-                        }),
-                    ),
+                    div()
+                        .debug_selector(|| "alias-mode-track".into())
+                        .flex()
+                        .self_start()
+                        .gap(length(s.space.step_1))
+                        .p(length(s.space.step_0_5))
+                        .rounded(length(s.radius.sm))
+                        .bg(color(c.surface_chrome))
+                        .children(
+                            [
+                                (false, "Automatic", "alias-automatic"),
+                                (true, "Manual", "alias-manual"),
+                            ]
+                            .map(|(mode, title, id)| {
+                                header_button(id, manual == mode, a).child(title).when(
+                                    manual != mode,
+                                    |button| {
+                                        button.on_click(cx.listener(move |this, _, window, cx| {
+                                            this.commit_composition();
+                                            let dialog = this.settings_dialog.as_mut().unwrap();
+                                            dialog.alias_manual = mode;
+                                            dialog.alias_error = None;
+                                            this.input.line_bounds = None;
+                                            if mode {
+                                                this.alias_settings_scroll.scroll_to_bottom();
+                                            }
+                                            this.reset_caret(cx);
+                                            window.notify_text_input_changed(&this.focus_handle);
+                                            cx.notify();
+                                        }))
+                                    },
+                                )
+                            }),
+                        ),
                 )
                 .when(manual, |el| {
                     el.child(
@@ -547,7 +553,7 @@ impl Foundation {
                             ),
                     )
                 })
-                .child(settings_button(
+                .child(div().flex().child(settings_button(
                     "alias-apply",
                     "Apply",
                     true,
@@ -557,7 +563,7 @@ impl Foundation {
                         this.commit_composition();
                         this.apply_alias_settings(window, cx);
                     },
-                ))
+                )))
                 .when_some(
                     state
                         .alias_error
