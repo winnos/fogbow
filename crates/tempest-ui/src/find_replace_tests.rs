@@ -54,6 +54,63 @@ fn replace_in_project_does_not_run_when_its_scope_is_deleted(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn replace_in_project_does_not_run_when_its_scope_becomes_invalid(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle")]);
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.replace_search("needle", "new", false, "");
+    work.choose_scope("Source");
+    work.finished();
+    work.install_scopes(&[("Source", "src/** && (")], &[]);
+    work.scope_error("Scope 'Source' has an invalid pattern");
+    work.read(|view, _| assert!(!view.find_replace_all_ready()));
+    assert_eq!(work.disk("src/a.ts"), "needle");
+}
+
+#[gpui::test]
+fn replace_all_writes_only_files_in_the_scope(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(
+        cx,
+        &[
+            ("src/a.ts", "needle"),
+            ("src/a.spec.ts", "needle"),
+            ("lib/b.ts", "needle"),
+        ],
+    );
+    let _history = work.with_history();
+    work.install_scopes(&[("Source", "src/** && !*.spec.ts")], &[]);
+    work.replace_search("needle", "new", false, "");
+    work.choose_scope("Source");
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("src/a.ts"), "new");
+    assert_eq!(work.disk("src/a.spec.ts"), "needle");
+    assert_eq!(work.disk("lib/b.ts"), "needle");
+}
+
+#[gpui::test]
+fn replace_all_after_a_scope_rename_uses_the_renamed_scope(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("src/a.ts", "needle"), ("lib/b.ts", "needle")]);
+    let _history = work.with_history();
+    work.install_scopes(&[("Source", "src/**")], &[]);
+    work.replace_search("needle", "new", false, "");
+    work.choose_scope("Source");
+    work.finished();
+    work.install_scopes(&[("Code", "src/**")], &[("Source".into(), "Code".into())]);
+    assert_eq!(work.scope(), Some(ScopeRef::User("Code".into())));
+    work.update(|view, _, cx| view.start_text_find(cx));
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+    work.click("find-replace-all");
+    work.confirm_replace();
+    work.replaced();
+    assert_eq!(work.disk("src/a.ts"), "new");
+    assert_eq!(work.disk("lib/b.ts"), "needle");
+}
+
+#[gpui::test]
 fn replace_in_project_previews_only_files_in_the_scope(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("src/a.ts", "needle"), ("lib/b.ts", "needle")]);
     work.install_scopes(&[("Source", "src/**")], &[]);

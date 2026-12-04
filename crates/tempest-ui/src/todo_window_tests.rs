@@ -416,6 +416,51 @@ fn todo_window_falls_back_to_project_when_its_scope_is_deleted(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn todo_window_falls_back_to_project_when_its_scope_becomes_invalid(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    work.update(|view, _, cx| view.set_todo_scope(ScopeRef::User("Source".into()), cx));
+    assert_eq!(visible_files(&work), ["a.ts"]);
+    fs::write(
+        work.root.join(CONFIG_PATH),
+        r#"{"scopes":[{"name":"Source","pattern":"*.ts && ("}]}"#,
+    )
+    .unwrap();
+    watch(&mut work, change(CONFIG_PATH, ChangeKind::Changed));
+    work.update(|_, _, _| {});
+    work.read(|view, _| {
+        assert_eq!(
+            view.todo_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        )
+    });
+    assert_eq!(visible_files(&work), ["a.test.ts", "a.ts"]);
+}
+
+#[gpui::test]
+fn todo_window_scope_matches_vietnamese_paths_stored_decomposed(cx: &mut TestAppContext) {
+    use unicode_normalization::UnicodeNormalization;
+
+    let mut work = Workbench::new(cx);
+    let folder: String = "tài-liệu".nfd().collect();
+    fs::create_dir_all(work.root.join(&folder)).unwrap();
+    fs::write(work.root.join(&folder).join("ghi.ts"), "// TODO notes").unwrap();
+    fs::write(work.root.join("a.ts"), "// TODO source").unwrap();
+    fs::create_dir_all(work.root.join(CONFIG_PATH).parent().unwrap()).unwrap();
+    fs::write(
+        work.root.join(CONFIG_PATH),
+        r#"{"scopes":[{"name":"Notes","pattern":"tài-liệu/"}]}"#,
+    )
+    .unwrap();
+    watch(&mut work, change(CONFIG_PATH, ChangeKind::Changed));
+    show(&mut work);
+    assert_eq!(visible_files(&work).len(), 2);
+    work.update(|view, _, cx| view.set_todo_scope(ScopeRef::User("Notes".into()), cx));
+    let files = visible_files(&work);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("ghi.ts"), "{files:?}");
+}
+
+#[gpui::test]
 fn todo_window_open_files_tracks_new_tabs(cx: &mut TestAppContext) {
     let mut work = named_todo_scope(cx);
     work.update(|view, _, cx| view.set_todo_scope(ScopeRef::BuiltIn(BuiltIn::OpenFiles), cx));

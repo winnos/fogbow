@@ -1320,6 +1320,65 @@ fn a_renamed_scope_keeps_the_find_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn changed_files_without_git_is_disabled_and_stops_find_with_an_error(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
+    work.search("needle");
+    work.click("find-scope");
+    work.read(|view, _| {
+        let picker = view.scope_picker().unwrap();
+        let row = picker
+            .rows
+            .iter()
+            .find(|row| row.label == "Changed Files")
+            .unwrap();
+        assert!(!row.enabled);
+        assert_eq!(row.reason, Some("No Git repository"));
+    });
+    work.keys("escape");
+    work.update(|view, window, cx| {
+        view.set_find_scope(Some(ScopeRef::BuiltIn(BuiltIn::ChangedFiles)), window, cx);
+        view.start_text_find(cx);
+    });
+    work.scope_error("No Git repository");
+}
+
+#[gpui::test]
+fn the_tests_and_current_file_built_ins_limit_find(cx: &mut TestAppContext) {
+    let mut work = Workbench::open(
+        cx,
+        &[
+            ("src/a.ts", "needle"),
+            ("src/a.test.ts", "needle"),
+            ("src/__tests__/b.ts", "needle"),
+        ],
+    );
+    work.search("needle");
+    work.choose_scope("Tests");
+    work.finished();
+    assert_eq!(work.paths(), ["src/__tests__/b.ts", "src/a.test.ts"]);
+    work.open_file("src/a.ts");
+    work.choose_scope("Current File");
+    work.update(|view, _, cx| view.start_text_find(cx));
+    work.finished();
+    assert_eq!(work.paths(), ["src/a.ts"]);
+}
+
+#[gpui::test]
+fn a_vietnamese_scope_finds_files_stored_decomposed(cx: &mut TestAppContext) {
+    use unicode_normalization::UnicodeNormalization;
+
+    let decomposed: String = "tài-liệu/ghi-chú.md".nfd().collect();
+    let mut work = Workbench::open(cx, &[(&decomposed, "needle"), ("docs/a.md", "needle")]);
+    work.install_scopes(&[("Ghi chú", "tài-liệu/ || ghi-chú.md")], &[]);
+    work.search("needle");
+    work.choose_scope("Ghi");
+    work.finished();
+    let paths = work.paths();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(paths[0].nfc().collect::<String>(), "tài-liệu/ghi-chú.md");
+}
+
+#[gpui::test]
 fn a_pinned_session_does_not_open_the_picker(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
     work.search("needle");

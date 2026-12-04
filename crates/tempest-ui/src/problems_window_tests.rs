@@ -209,6 +209,77 @@ fn problems_fall_back_to_project_files_when_the_scope_is_deleted(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn problems_fall_back_to_project_files_when_the_scope_becomes_invalid(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE);
+    owner.update(&mut visual, |view, _| {
+        view.canonical_file_operation_root = Some(temp.path().canonicalize().unwrap());
+    });
+    publish(&owner, &mut visual, [(1, 1)]);
+    load_scopes(
+        &owner,
+        &mut visual,
+        temp.path(),
+        serde_json::json!([
+            {"name": "Library", "pattern": "lib/**"}
+        ]),
+    );
+    press(&mut visual, "cmd-6");
+    click(&mut visual, "problems-project", 1);
+    choose_scope(&mut visual, "Library");
+    assert!(visual.debug_bounds("problems-project-empty").is_some());
+    load_scopes(
+        &owner,
+        &mut visual,
+        temp.path(),
+        serde_json::json!([
+            {"name": "Library", "pattern": "lib/** && ("}
+        ]),
+    );
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.problems_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        );
+    });
+    assert!(visual.debug_bounds("problems-row-0").is_some());
+}
+
+#[gpui::test]
+fn a_changed_files_scope_without_git_falls_back_to_project_files(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE);
+    owner.update(&mut visual, |view, _| {
+        view.canonical_file_operation_root = Some(temp.path().canonicalize().unwrap());
+    });
+    publish(&owner, &mut visual, [(1, 1)]);
+    press(&mut visual, "cmd-6");
+    click(&mut visual, "problems-project", 1);
+    click(&mut visual, "problems-scope", 1);
+    owner.read_with(&visual, |view, _| {
+        let picker = view.scope_picker().unwrap();
+        let row = picker
+            .rows
+            .iter()
+            .find(|row| row.label == "Changed Files")
+            .unwrap();
+        assert!(!row.enabled);
+        assert_eq!(row.reason, Some("No Git repository"));
+    });
+    press(&mut visual, "escape");
+    owner.update(&mut visual, |view, cx| {
+        view.set_problems_scope(ScopeRef::BuiltIn(BuiltIn::ChangedFiles), cx);
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.problems_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        );
+    });
+    assert!(visual.debug_bounds("problems-row-0").is_some());
+    assert!(visual.debug_bounds("problems-project-empty").is_none());
+}
+
+#[gpui::test]
 fn a_changed_files_scope_refilters_after_git_status_changes(cx: &mut TestAppContext) {
     use crate::state::{git::Ready, problems_window::ProblemNode};
     use tempest_git::{Entry, Head, Sequence};

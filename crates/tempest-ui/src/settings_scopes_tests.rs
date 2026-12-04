@@ -143,6 +143,25 @@ fn a_thousand_scopes_render_only_visible_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn adding_to_a_thousand_scopes_scrolls_the_new_row_into_view(cx: &mut TestAppContext) {
+    let scopes: Vec<_> = (0..1000)
+        .map(|index| serde_json::json!({"name": format!("Scope {index}"), "pattern": "src/**"}))
+        .collect();
+    let mut project = Project::scopes(cx, &serde_json::json!({"scopes": scopes}).to_string());
+    assert!(project.work.bounds("scope-row-1005").is_none());
+    project.work.click("scope-add");
+    project.work.read(|view, _| {
+        assert_eq!(model(view).selected, Some(FIRST_USER + 1000));
+        assert_eq!(model(view).selected_user().unwrap().name(), "New scope");
+    });
+    assert!(project.work.bounds("scope-row-1005").is_some());
+    assert!(project.work.bounds("scope-row-5").is_none());
+    project.work.click("scope-row-1005");
+    project.work.keys("up");
+    assert!(project.work.bounds("scope-row-1004").is_some());
+}
+
+#[gpui::test]
 fn an_invalid_pattern_shows_column_n_and_blocks_apply(cx: &mut TestAppContext) {
     let mut project = Project::scopes(cx, RULES);
     project.work.click("scope-row-5");

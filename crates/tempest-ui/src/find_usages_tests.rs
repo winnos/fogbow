@@ -273,6 +273,63 @@ fn usages_fall_back_to_project_files_when_the_scope_is_deleted(cx: &mut TestAppC
     assert_eq!(work.requests().len(), 1);
 }
 
+#[gpui::test]
+fn usages_fall_back_to_project_files_when_the_scope_becomes_invalid(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    work.install_scopes(r#"{"scopes":[{"name":"Origin only","pattern":"origin.ts && ("}]}"#);
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(
+            matches!(&tab.source, Source::Usages(query) if query.scope == Scope::PROJECT_FILES)
+        );
+        assert_eq!(tab.tree.counts(), (2, 2));
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
+fn usages_follow_a_renamed_scope_and_keep_its_filter(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    let config = work.fixture.root.join(CONFIG_PATH);
+    std::fs::write(
+        &config,
+        r#"{"scopes":[{"name":"Origin file","pattern":"origin.ts"}]}"#,
+    )
+    .unwrap();
+    let file = ScopeFile::load(&work.fixture.root);
+    let renames = [("Origin only".to_owned(), "Origin file".to_owned())];
+    work.update(|view, _, cx| view.install_scopes(file, &renames, cx));
+    work.visual.run_until_parked();
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(matches!(&tab.source, Source::Usages(query)
+            if query.scope == Scope::Named(ScopeRef::User("Origin file".into()))));
+        assert_eq!(tab.tree.counts(), (1, 1));
+        assert_eq!(tab.tree.files().next().unwrap().label.as_ref(), "origin.ts");
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
+fn usages_refilter_when_the_selected_scopes_pattern_changes(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    work.install_scopes(r#"{"scopes":[{"name":"Origin only","pattern":"other.ts"}]}"#);
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(matches!(&tab.source, Source::Usages(query)
+            if query.scope == Scope::Named(ScopeRef::User("Origin only".into()))));
+        assert_eq!(tab.tree.counts(), (1, 1));
+        assert_eq!(tab.tree.files().next().unwrap().label.as_ref(), "other.ts");
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
 impl Drop for Workbench {
     fn drop(&mut self) {
         if let Some(session) = self.owner.update(&mut self.visual, |view, _| {
