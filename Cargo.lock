@@ -7251,6 +7251,10 @@ dependencies = [
 [[package]]
 name = "tempest-scopes"
 version = "0.1.0"
+dependencies = [
+ "globset",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "tempest-syntax"
