@@ -383,6 +383,55 @@ fn every_picked_row_keeps_the_selection_fill_under_the_pointer(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn an_unpicked_row_keeps_the_hover_tint_in_both_themes(cx: &mut TestAppContext) {
+    use crate::state::theme::Appearance;
+
+    let mut work = Work::new(cx, "", &["third", "second", "first"]);
+    work.open();
+    work.press("shift-down");
+    let rows = [
+        "paste-history-row-0",
+        "paste-history-row-1",
+        "paste-history-row-2",
+    ]
+    .map(|selector| work.visual.debug_bounds(selector).unwrap());
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        work.visual
+            .update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        work.visual
+            .simulate_mouse_move(rows[2].center(), None, Modifiers::default());
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let theme = cx.global::<ThemeAdapter>();
+            let selected = color(theme.theme.color.fill_selected).into();
+            let hover = color(theme.theme.color.fill_hover).into();
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            let paints = |row: Bounds<Pixels>, fill| {
+                quads
+                    .iter()
+                    .any(|quad| quad.background == fill && quad.bounds == row.scale(scale))
+            };
+            for (index, row) in rows[..2].iter().enumerate() {
+                assert!(
+                    paints(*row, selected),
+                    "picked row {index} must carry the selection fill in {appearance:?}"
+                );
+            }
+            assert!(
+                paints(rows[2], hover),
+                "the hovered unpicked row must carry the hover tint in {appearance:?}"
+            );
+            assert!(
+                !paints(rows[2], selected),
+                "the hovered unpicked row must not look picked in {appearance:?}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn shift_and_command_click_change_the_preview_in_list_order(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &["third", "second", "first"]);
     work.open();

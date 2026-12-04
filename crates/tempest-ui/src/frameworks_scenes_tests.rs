@@ -255,3 +255,78 @@ fn the_install_command_is_a_chip_with_a_copy_action() {
     assert_clipboard(&mut work, command);
     assert!(!root.path().join(".tempest/resolve.json").exists());
 }
+
+#[gpui::test]
+fn the_install_command_chip_uses_the_chrome_fill_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{
+        state::{frameworks_scenes::FrameworksScene, theme::Appearance, trust::FolderTrust},
+        theme_adapter::{ThemeAdapter, capture_size, color, length},
+    };
+    use gpui::Corners;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.visual.simulate_resize(capture_size());
+    work.update(|view, window, _| {
+        window.activate_window();
+        view.prepare_frameworks_scene_driver();
+        let (trust, result) = FolderTrust::load(
+            view.project_root.clone().unwrap(),
+            root.path().join("trust"),
+        )
+        .persist();
+        result.unwrap();
+        view.folder_trust = Some(trust);
+    });
+    let scene = FrameworksScene::SettingsFrameworks;
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    let path = work.write(scene.file(), "export const value = 1;\n");
+    work.open(&path);
+    work.until("Frameworks file did not load", |work| {
+        work.read(|view, _| view.web_document_ready(scene.file()))
+    });
+    work.update(|view, window, cx| view.arrange_frameworks_scene(scene, window, cx));
+    work.settle();
+
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        work.update(|_, _, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        work.settle();
+        for (chip, copy) in [
+            (
+                "framework-install-command-vue",
+                "framework-install-copy-vue",
+            ),
+            (
+                "framework-install-command-angular",
+                "framework-install-copy-angular",
+            ),
+            (
+                "framework-install-command-svelte",
+                "framework-install-copy-svelte",
+            ),
+        ] {
+            let bounds = work
+                .bounds(chip)
+                .unwrap_or_else(|| panic!("missing {chip} in {appearance:?}"));
+            assert!(
+                work.bounds(copy).is_some(),
+                "{chip} has no Copy action in {appearance:?}"
+            );
+            work.visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let a = cx.global::<ThemeAdapter>();
+                let scale = window.scale_factor();
+                let corners = Corners::all(length(a.scales.radius.sm)).scale(scale);
+                assert!(
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds == bounds.scale(scale)
+                            && quad.background == color(a.theme.color.surface_chrome).into()
+                            && quad.corner_radii == corners
+                    }),
+                    "{chip} must paint the chrome fill and small corners in {appearance:?}"
+                );
+            });
+        }
+    }
+}
