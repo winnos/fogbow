@@ -40,12 +40,15 @@ for the LaunchServices `lsappinfo front` and `lsappinfo info -only pid`
 queries. The helper takes `at_ns` immediately before calling `lsappinfo front`,
 ahead of that tick's HID and window reads. Short `perf-open`
 runs can finish between ticks. The faster queries and cadence give the
-helper more chances to observe their activation. At process exit the runner
-checks buffered ticks before rejecting an attempt for missing activation.
-A decrease in HID idle, focus loss after activation, occlusion, or a missing
-or stalled stream invalidates an attempt. The runner terminates its process
-group, preserves the output, and retries the entire warm/read pair under a
-new label after a fresh idle period, within the window.
+helper more chances to observe their activation. If the app exits before any
+tick shows it frontmost, the runner keeps reading complete monitor ticks for
+up to 400 ms and requires a tick showing the app frontmost to validate the
+attempt. In the ticks read after exit, a focus or occlusion trip is tolerated
+as window teardown only on the last tick, and an earlier trip invalidates the
+attempt. A decrease in HID idle, a missing or stalled stream, or a closed
+monitor stream (EOF) always invalidates an attempt. The runner terminates its
+process group, preserves the output, and retries the entire warm/read pair
+under a new label after a fresh idle period, within the window.
 
 The runner launches the executable directly as a child process. Tempest's
 normal activation call takes focus from an already frontmost app such as
