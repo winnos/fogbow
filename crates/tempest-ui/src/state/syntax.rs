@@ -874,6 +874,54 @@ mod stable_tag_base_tests {
     }
 
     #[test]
+    fn tag_mirror_and_emmet_match_a_fresh_parse_with_an_unfinished_tag() {
+        for unfinished in ["<span", "<span class=\""] {
+            let (mut syntax, language, mut buffer, first) = with_stable_base();
+            let at = first
+                + buffer.serialize()[first..]
+                    .find("<div class=\"item-3\"")
+                    .unwrap();
+            syntax.edited(&[insert(&mut buffer, &[(at, unfinished)])]);
+            assert!(syntax.stable_tag_base.is_some());
+
+            let caught_up = syntax.caught_up_tree(language, &buffer).unwrap();
+            let parsed = SyntaxState::new(language, &buffer).unwrap();
+            assert!(parsed.tree().root_node().has_error());
+            let fresh = parsed.snapshot();
+            let text = buffer.serialize();
+            let item = text.find("Item 1<").unwrap();
+            assert!(emmet_context::html(&fresh, &buffer, item..item + 4));
+
+            let mut pairs = 0;
+            for (start, _) in text[..text.find("Item 8<").unwrap()].match_indices('<') {
+                let caret = start + 2..start + 2;
+                let expected = html_tags::matching_names(&fresh, &buffer, caret.clone());
+                assert_eq!(
+                    html_tags::matching_names(&caught_up, &buffer, caret),
+                    expected,
+                    "tag mirror at {start} with {unfinished:?}"
+                );
+                pairs += usize::from(expected.is_some());
+            }
+            assert!(pairs > 0, "the probes must reach real tag pairs");
+            for (start, _) in text[..text.find("Item 8<").unwrap()].match_indices("Item ") {
+                let range = start..start + 4;
+                assert_eq!(
+                    emmet_context::html(&caught_up, &buffer, range.clone()),
+                    emmet_context::html(&fresh, &buffer, range.clone()),
+                    "Emmet at {range:?} with {unfinished:?}"
+                );
+            }
+            let name = at + 1..at + "<span".len();
+            assert_eq!(
+                emmet_context::html(&caught_up, &buffer, name.clone()),
+                emmet_context::html(&fresh, &buffer, name),
+                "Emmet inside {unfinished:?}"
+            );
+        }
+    }
+
+    #[test]
     fn auto_close_on_the_retained_stable_tree_matches_a_fresh_parse() {
         let (mut syntax, language, mut buffer, first) = with_stable_base();
         let at = buffer.serialize()[first..]
