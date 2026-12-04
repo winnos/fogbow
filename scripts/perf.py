@@ -295,16 +295,25 @@ def guarded_wait(process, log, before, window, timeout, pauses=None):
         previous = before['monitor']
         active = False
         exited = False
+        teardown = None
         last = time.monotonic()
         deadline = last + timeout
         try:
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
             while True:
                 line, newline, rest = buffered.partition(b'\n')
-                while not newline and select.select([fd], [], [], 0 if exited else 0.05)[0]:
+                while not newline:
+                    if exited and not active:
+                        wait_ms = math.ceil((deadline - time.monotonic()) * 1000)
+                        if wait_ms <= 0:
+                            raise Interrupted('monitor')
+                    else:
+                        wait_ms = 0 if exited else 50
+                    if not poller.poll(wait_ms):
+                        break
                     chunk = os.read(fd, 65536)
                     if not chunk:
-                        if exited and active:
-                            return
                         raise Interrupted('monitor')
                     buffered += chunk
                     line, newline, rest = buffered.partition(b'\n')
@@ -316,12 +325,17 @@ def guarded_wait(process, log, before, window, timeout, pauses=None):
                         decoded = (line + newline).decode()
                         trace.write(decoded)
                         trace.flush()
+                        if teardown:
+                            raise Interrupted(teardown)
                         current = json.loads(decoded)
                         reason = trip(previous, current, process.pid, active)
-                        if reason:
+                        if exited and reason in {'focus', 'occlusion'}:
+                            # Teardown is allowed only if this is the final tick.
+                            teardown = reason
+                        elif reason:
                             # An ordinary process exit can remove its window between ticks.
                             if (reason in {'focus', 'occlusion'}
-                                    and (active if exited else process.poll() is not None)):
+                                    and process.poll() is not None):
                                 return
                             raise Interrupted(reason)
                         active |= current['frontmost_pid'] == process.pid
@@ -340,8 +354,9 @@ def guarded_wait(process, log, before, window, timeout, pauses=None):
                 if process.poll() is not None:
                     if active:
                         return
-                    # Drain the already-emitted ticks before judging activation.
+                    # Allow a 200 ms cadence plus computation for an in-flight tick.
                     exited = True
+                    deadline = time.monotonic() + 0.4
                     continue
                 window.require(0.001, log.stem)
                 if pauses:

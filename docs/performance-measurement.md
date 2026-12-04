@@ -37,7 +37,8 @@ CoreGraphics HID readings must agree within two seconds.
 
 The window-state helper targets a tick every 200 ms. It uses `posix_spawn`
 for the LaunchServices `lsappinfo front` and `lsappinfo info -only pid`
-queries and timestamps each tick at the frontmost read. Short `perf-open`
+queries. The helper takes `at_ns` immediately before calling `lsappinfo front`,
+ahead of that tick's HID and window reads. Short `perf-open`
 runs can finish between ticks. The faster queries and cadence give the
 helper more chances to observe their activation. At process exit the runner
 checks buffered ticks before rejecting an attempt for missing activation.

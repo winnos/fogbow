@@ -94,9 +94,9 @@ func state(pid: Int32, front: Int32, strict: Bool) throws -> [String: Any] {
 }
 
 func emit(_ result: [String: Any]) throws {
-    let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    var data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    data.append(10)
     FileHandle.standardOutput.write(data)
-    FileHandle.standardOutput.write(Data([10]))
 }
 
 func watchState(pid: Int32) throws -> [String: Any] {
