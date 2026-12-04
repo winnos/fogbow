@@ -1016,6 +1016,7 @@ Approve, Fix or pending-user.
 | Search and name a branch with Telex in both themes. Check the marked text and candidate position. The first Enter commits the mark. A second Enter opens the selected branch action list or creates the branch. | pending-user |
 | Fetch and update a file remote, then cancel a held push. Verify the status line, the Cancel row, and the focused next step after a rejected push or a stopped merge. | pending-user |
 | Compose “tiếng” in URL and Directory. Check that Escape drops the mark and keeps the dialog open, Tab commits before moving focus, and Enter commits before Clone can start. Clone a local repository and verify the Open and Not Now choices. | pending-user |
+| In Scopes Settings Name and Pattern and in the scope picker filter, compose “tiếng” with Gõ Nhanh and Telex. Check the mark and candidate position. Try Enter, Escape and Tab in separate compositions. Enter and Tab commit in place before any action. Escape clears the mark and keeps the surface open. In Settings the count waits for committed input. | pending-user |
 | Compose “tiếng” on the second line of a commit message. Check the candidate position. Enter, Cmd-Enter and Tab first commit the mark. Escape drops it and keeps the field focused. With a terminal session open, Cmd-V pastes into the message. | pending-user |
 | Stage and unstage one hunk, then check and apply individual changed lines. Try the Space and Option-Cmd-A shortcuts. Double-click staged and unstaged rows, including a deleted file, and verify the comparison named in each read-only tab. | pending-user |
 
@@ -1033,6 +1034,9 @@ Approve, Fix or pending-user.
 | `find-window-preview` | pending-manager | pending-manager | The selected match has an outline, and a nearby match shares the source context. |
 | `replace-in-files-preview` | pending-manager | pending-manager | Included rows show old → new. The excluded row alone is muted and struck through. The source pane shows the selected change in context. |
 | `replace-in-files-outcome` | pending-manager | pending-manager | The outcome counts two changed files and one stale file. The stale results stay in the tree and Save All is available. |
+| `scopes-settings` | pending-manager | pending-manager | Scopes lists the five built-ins and the saved scopes. The selected `src không test` pattern shows a settled preview count. |
+| `scopes-settings-invalid` | pending-manager | pending-manager | The Broken row is marked invalid and the pattern field shows the parser's positioned error. |
+| `scopes-find-picker` | pending-manager | pending-manager | Find shows results for `export`. The anchored picker checks `src không test` and gives disabled reasons for Changed Files and Broken. |
 | `find-usages-results` | pending-manager | pending-manager | Read, Write and Import badges and counts, one collapsed group, and a selected write with its source preview. |
 | `find-usages-empty` | pending-manager | pending-manager | All Places scope and the empty message for unusedHelper. |
 | `usages-popup` | pending-manager | pending-manager | Eight uses from three files, with the second row selected below the caret. Check the path, usage kind and highlighted symbol in each row. |

@@ -433,7 +433,6 @@ impl Foundation {
                     byte: if results { 11 } else { 38 },
                     scope: Scope::AllPlaces,
                 },
-                &root,
                 targets,
                 window,
                 cx,
@@ -480,7 +479,7 @@ impl Foundation {
                 origin,
                 byte: 9,
                 symbol: symbol.into(),
-                scope: Scope::Project,
+                scope: Scope::PROJECT_FILES,
             },
             None,
             window,
@@ -521,7 +520,7 @@ impl Foundation {
         );
         self.finish_usages_popup(
             Ok(ClassifiedUsages {
-                files,
+                files: files.into(),
                 capped: false,
                 timing: None,
             }),

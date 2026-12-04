@@ -1,6 +1,7 @@
 use crate::{
     actions,
     foundation::Foundation,
+    scope_picker::{Site, scope_name},
     state::{
         actions::{ActionContext, ActionId},
         analysis::Passive,
@@ -8,21 +9,35 @@ use crate::{
         dock::ToolWindowId,
         documents::DocumentId,
         problems_window::{
-            DocumentInput, Filter, Inputs, Model, ProblemNode, ServerGeneration, Tab,
+            DocumentInput, Filter, Inputs, Model, ProblemNode, ProjectScope, ServerGeneration, Tab,
         },
         project_problems::{Source, Status},
+        scopes::rename,
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::{ops::Range, path::Path};
+use std::{cell::Cell, ops::Range, path::Path, rc::Rc};
 use tempest_lsp::lifecycle::{ServerId, State};
+use tempest_scopes::{BuiltIn, Membership, ScopeRef};
 
-#[derive(Default)]
+const DEFAULT_SCOPE: ScopeRef = ScopeRef::BuiltIn(BuiltIn::ProjectFiles);
+
 pub(crate) struct ProblemsWindow {
     pub(crate) model: Model,
     pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) scope: ScopeRef,
+}
+
+impl Default for ProblemsWindow {
+    fn default() -> Self {
+        Self {
+            model: Model::default(),
+            scroll: UniformListScrollHandle::default(),
+            scope: DEFAULT_SCOPE,
+        }
+    }
 }
 
 pub(crate) fn register(
@@ -102,6 +117,13 @@ impl Foundation {
         if !self.problems_window_showing() {
             return;
         }
+        let membership = (self.problems_window.model.tab == Tab::Project).then(|| {
+            self.scope_membership(&self.problems_window.scope)
+                .unwrap_or_else(|_| {
+                    self.problems_window.scope = DEFAULT_SCOPE;
+                    Membership::All
+                })
+        });
         let documents = self
             .documents
             .tabs
@@ -117,13 +139,40 @@ impl Foundation {
                 typescript_published: self.problems_window.model.has_published(generation, doc.id),
             })
             .collect::<Vec<_>>();
+        let selection = &self.problems_window.scope;
+        let scope = membership.as_ref().map(|membership| ProjectScope {
+            selection,
+            membership,
+            registry_generation: self.scope_host.generation,
+            git_status_generation: (*selection == ScopeRef::BuiltIn(BuiltIn::ChangedFiles))
+                .then_some(self.git.status_generation),
+        });
         self.problems_window.model.rebuild(&Inputs {
             canonical_root: self.canonical_file_operation_root.as_deref(),
             scratches_root: self.scratches_root.as_deref(),
             active: self.documents.active,
             documents: &documents,
             project: &self.code_quality.project.problems,
+            scope,
         });
+    }
+
+    pub(crate) fn set_problems_scope(&mut self, scope: ScopeRef, cx: &mut Context<Self>) {
+        if self.problems_window.model.tab == Tab::Project {
+            self.problems_window.scope = scope;
+            self.problems_window
+                .scroll
+                .scroll_to_item(0, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn problems_scopes_changed(&mut self, renames: &[(String, String)]) {
+        rename(&mut self.problems_window.scope, renames);
+        let selection = &self.problems_window.scope;
+        if matches!(selection, ScopeRef::User(_)) && self.scope_membership(selection).is_err() {
+            self.problems_window.scope = DEFAULT_SCOPE;
+        }
     }
 
     pub(crate) fn problems_window_key(
@@ -305,6 +354,23 @@ impl Foundation {
                         };
                         header_button(id, model.tab == tab, a)
                             .child(tab.title())
+                            .when(
+                                tab == Tab::Project && self.problems_window.scope != DEFAULT_SCOPE,
+                                |button| {
+                                    let label =
+                                        format!("· {}", scope_name(&self.problems_window.scope));
+                                    button.child(
+                                        div()
+                                            .debug_selector({
+                                                let label = label.clone();
+                                                move || format!("problems-project-title-{label}")
+                                            })
+                                            .max_w(length(s.metric.breadcrumbs_crumb_max_width))
+                                            .truncate()
+                                            .child(label),
+                                    )
+                                },
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.focus_problems_window(window, cx);
                                 if this.problems_window.model.tab != tab {
@@ -367,7 +433,10 @@ impl Foundation {
                                 this.focus_problems_window(window, cx);
                                 this.problems_window.model.filters.toggle(filter);
                             }))
-                    })),
+                    }))
+                    .when(model.tab == Tab::Project, |header| {
+                        header.child(self.problems_scope_button(a, cx))
+                    }),
             )
             .when_some(
                 (model.tab == Tab::Project)
@@ -423,6 +492,38 @@ impl Foundation {
                 el.relative().child(self.perf_problems_tree_paint())
             })
             .into_any_element()
+    }
+
+    fn problems_scope_button(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::<Bounds<Pixels>>::default());
+        let anchor = bounds.clone();
+        let s = &a.scales;
+        let scope = &self.problems_window.scope;
+        header_button("problems-scope", *scope != DEFAULT_SCOPE, a)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus_problems_window(window, cx);
+                this.open_scope_picker(
+                    Site::Problems,
+                    anchor.get(),
+                    this.problems_window.scope.clone(),
+                    window,
+                    cx,
+                );
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "problems-scope-label".into())
+                    .max_w(length(s.metric.breadcrumbs_crumb_max_width))
+                    .truncate()
+                    .child(scope_name(scope).to_owned()),
+            )
+            .child(
+                canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .top(length(s.space.step_0))
+                    .left(length(s.space.step_0))
+                    .size_full(),
+            )
     }
 
     fn problems_window_row(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {

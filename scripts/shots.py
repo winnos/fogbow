@@ -67,6 +67,9 @@ def scene_project(scene, directory):
                     (project / 'node_modules').symlink_to(modules, target_is_directory=True)
                 return project
         raise ValueError(f'unknown framework scene fixture: {scene}')
+    if scene.startswith('scopes-'):
+        fixture = 'scopes-sample'
+        return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture, symlinks=True)
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 

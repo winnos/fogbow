@@ -2400,6 +2400,11 @@ async fn run_find(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext, d
     measurement::record(|m| {
         m.find_huge_resident_after_mb = m.memory.last().map(|mark| mark.resident_mb)
     });
+    let scope_match = cx
+        .background_executor()
+        .spawn(async { tempest_ui::scopes_perf::measure() })
+        .await;
+    measurement::record(|m| m.scope_match = Some(scope_match));
     cx.update(|_, cx| cx.quit()).ok();
 }
 

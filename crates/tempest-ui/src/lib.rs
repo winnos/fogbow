@@ -652,6 +652,20 @@ mod settings_watchers;
 #[cfg(test)]
 mod settings_watchers_tests;
 
+mod scope_picker;
+#[cfg(test)]
+mod scope_picker_tests;
+mod scopes;
+pub mod scopes_perf;
+pub mod scopes_scenes;
+#[cfg(test)]
+mod scopes_scenes_tests;
+#[cfg(test)]
+mod scopes_tests;
+mod settings_scopes;
+#[cfg(test)]
+mod settings_scopes_tests;
+
 mod file_watchers_status;
 #[cfg(test)]
 mod file_watchers_status_tests;

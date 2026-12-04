@@ -972,6 +972,47 @@ fn frameworks_scene_roots_outlive_the_ready_line() {
 }
 
 #[test]
+fn scopes_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/scopes-sample");
+    for name in [
+        "scopes-settings",
+        "scopes-settings-invalid",
+        "scopes-find-picker",
+    ] {
+        let mut scene = Scene::start_fixture(name, &fixture);
+        scene.wait_ready();
+        let root = scene._temp.path().join("scopes-sample");
+        for file in [".tempest/scopes.json", "src/session/store.ts"] {
+            assert_eq!(
+                fs::read(root.join(file)).unwrap(),
+                fs::read(fixture.join(file)).unwrap(),
+                "{name} at ready"
+            );
+        }
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            root.join(".tempest/scopes.json").is_file(),
+            "{name} after ready"
+        );
+        assert!(
+            root.join("src/session/store.ts").is_file(),
+            "{name} after ready"
+        );
+        assert!(scene.child.try_wait().unwrap().is_none(), "{name} exited");
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(scene.wait_for_exit().success(), "{name} failed to quit");
+    }
+}
+
+#[test]
 fn signal_quit_reaps_the_framework_language_server_process_group() {
     use std::os::unix::fs::PermissionsExt;
 

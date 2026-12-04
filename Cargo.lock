@@ -7249,6 +7249,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-scopes"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "regex",
+ "serde_json",
+ "tempest-project",
+ "tempfile",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "tempest-syntax"
 version = "0.1.0"
 dependencies = [
@@ -7340,6 +7352,7 @@ dependencies = [
  "tempest-resolve",
  "tempest-run",
  "tempest-runany",
+ "tempest-scopes",
  "tempest-syntax",
  "tempest-test",
  "tempest-text",

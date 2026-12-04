@@ -9,6 +9,7 @@ use tempest_lsp::{
     lifecycle::{Encoding, ServerId},
     sync::Position,
 };
+use tempest_scopes::{BuiltIn, Membership, ScopeRef};
 use tempest_text::Buffer;
 
 use super::{
@@ -151,6 +152,23 @@ pub struct Inputs<'a> {
     pub active: Option<DocumentId>,
     pub documents: &'a [DocumentInput<'a>],
     pub project: &'a ProjectProblems,
+    pub scope: Option<ProjectScope<'a>>,
+}
+
+pub struct ProjectScope<'a> {
+    pub selection: &'a ScopeRef,
+    pub membership: &'a Membership,
+    pub registry_generation: u64,
+    pub git_status_generation: Option<u64>,
+}
+
+impl ProjectScope<'_> {
+    fn contains(&self, root: Option<&Path>, path: &Path) -> bool {
+        matches!(self.membership, Membership::All)
+            || root
+                .and_then(|root| path.strip_prefix(root).ok())
+                .is_some_and(|relative| self.membership.contains(relative))
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -163,6 +181,9 @@ struct Stamp {
     documents: Vec<(DocumentId, Option<PathBuf>, u64, bool)>,
     project_revision: u64,
     explicit_compile: bool,
+    scope: Option<ScopeRef>,
+    registry_generation: Option<u64>,
+    git_status_generation: Option<u64>,
 }
 
 pub(crate) type ServerGeneration = (u64, Option<ServerId>, Option<u64>);
@@ -229,7 +250,13 @@ impl Model {
 
     pub fn rebuild(&mut self, inputs: &Inputs<'_>) -> bool {
         let root = inputs.canonical_root;
-        let active = if self.tab == Tab::File {
+        let scope = inputs.scope.as_ref().filter(|_| self.tab == Tab::Project);
+        let selection = scope.map(|scope| scope.selection);
+        let registry_generation = scope.map(|scope| scope.registry_generation);
+        let git_status_generation = scope.and_then(|scope| scope.git_status_generation);
+        let active = if self.tab == Tab::File
+            || selection == Some(&ScopeRef::BuiltIn(BuiltIn::CurrentFile))
+        {
             inputs.active
         } else {
             None
@@ -244,6 +271,9 @@ impl Model {
                 && stamp.scratches_root.as_deref() == inputs.scratches_root
                 && stamp.project_revision == project_revision
                 && stamp.explicit_compile == explicit_compile
+                && stamp.scope.as_ref() == selection
+                && stamp.registry_generation == registry_generation
+                && stamp.git_status_generation == git_status_generation
                 && stamp
                     .documents
                     .iter()
@@ -278,6 +308,9 @@ impl Model {
             scratches_root: inputs.scratches_root.map(Path::to_owned),
             project_revision,
             explicit_compile,
+            scope: selection.cloned(),
+            registry_generation,
+            git_status_generation,
             documents: inputs
                 .documents
                 .iter()
@@ -299,6 +332,11 @@ impl Model {
         let mut open_paths = HashSet::new();
         for doc in inputs.documents {
             if self.tab == Tab::File && Some(doc.id) != inputs.active {
+                continue;
+            }
+            if scope
+                .is_some_and(|scope| !scope.contains(root, doc.canonical_path.unwrap_or(doc.path)))
+            {
                 continue;
             }
             let mut file_counts = Counts::default();
@@ -362,10 +400,10 @@ impl Model {
         }
         if self.tab == Tab::Project {
             for (path, rows) in &inputs.project.rows {
-                if path
-                    .as_deref()
-                    .is_some_and(|path| open_paths.contains(path))
-                {
+                if path.as_deref().is_some_and(|path| {
+                    open_paths.contains(path)
+                        || scope.is_some_and(|scope| !scope.contains(root, path))
+                }) {
                     continue;
                 }
                 counts.add_errors(rows.len());

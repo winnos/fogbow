@@ -493,7 +493,7 @@ fn cmd_alt_f7_again_switches_scope_and_the_more_count_without_requesting_again(
     );
     work.answer(json!(targets));
     work.popup(|p| {
-        assert_eq!(p.model.query.scope, Scope::Project);
+        assert_eq!(p.model.query.scope, Scope::PROJECT_FILES);
         assert!(matches!(p.rows[100], PopupRow::More(10)));
     });
     work.keys(OPEN);
@@ -505,9 +505,117 @@ fn cmd_alt_f7_again_switches_scope_and_the_more_count_without_requesting_again(
     work.popup(|p| assert!(matches!(p.rows[200], PopupRow::More(20))));
     work.keys(OPEN);
     work.popup(|p| {
-        assert_eq!(p.model.query.scope, Scope::Project);
+        assert_eq!(p.model.query.scope, Scope::PROJECT_FILES);
         assert!(matches!(p.rows[100], PopupRow::More(10)));
     });
+    work.assert_no_reference_request();
+}
+
+#[gpui::test]
+fn cmd_alt_f7_toggles_all_places_with_the_last_named_scope(cx: &mut TestAppContext) {
+    use crate::{
+        find_usages::ClassifiedUsages,
+        state::{
+            find_results::Source,
+            find_usages::{UsageQuery, classify},
+        },
+    };
+    use std::sync::atomic::AtomicBool;
+    use tempest_lsp::{
+        lifecycle::Encoding,
+        sync::{Position, Range},
+    };
+    use tempest_project::DocumentKey;
+    use tempest_scopes::{CONFIG_PATH, ScopeFile, ScopeRef};
+
+    let mut work = Workbench::open(cx, SOURCE);
+    let config = work.write(
+        CONFIG_PATH,
+        r#"{"scopes":[{"name":"Source","pattern":"a.ts"}]}"#,
+    );
+    assert!(config.is_file());
+    let origin = DocumentKey::new(work.origin()).unwrap();
+    let other = DocumentKey::new(work.write("b.ts", "count;")).unwrap();
+    let root = work.temp.path().canonicalize().unwrap();
+    let files = classify(
+        [(origin.clone(), 1), (other, 0)]
+            .map(|(key, line)| crate::state::lsp::UsageTarget {
+                key,
+                range: Range {
+                    start: Position { line, character: 0 },
+                    end: Position { line, character: 5 },
+                },
+                encoding: Encoding::Utf16,
+            })
+            .into(),
+        "count",
+        &Default::default(),
+        &root,
+        &AtomicBool::new(false),
+    );
+    let file = ScopeFile::load(&root);
+    let named = Scope::Named(ScopeRef::User("Source".into()));
+    work.update(|view, window, cx| {
+        view.install_scopes(file, &[], cx);
+        view.begin_usages_popup(
+            UsageQuery {
+                origin,
+                symbol: "count".into(),
+                byte: 4,
+                scope: named.clone(),
+            },
+            None,
+            window,
+            cx,
+        );
+        view.finish_usages_popup(
+            Ok(ClassifiedUsages {
+                files: files.into(),
+                capped: false,
+                timing: None,
+            }),
+            cx,
+        );
+    });
+    work.visual.run_until_parked();
+    assert!(work.visual.debug_bounds("usages-scope-Source").is_some());
+    work.popup(|p| assert_eq!(p.rows.len(), 1));
+    work.keys(OPEN);
+    assert!(
+        work.visual
+            .debug_bounds("usages-scope-All places")
+            .is_some()
+    );
+    work.popup(|p| {
+        assert_eq!(p.model.query.scope, Scope::AllPlaces);
+        assert_eq!(p.rows.len(), 2);
+    });
+    work.keys(OPEN);
+    work.popup(|p| {
+        assert_eq!(p.model.query.scope, named);
+        assert_eq!(p.rows.len(), 1);
+    });
+    work.keys("alt-f7");
+    work.wait_for_find_results();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(matches!(&tab.source, Source::Usages(query) if query.scope == named));
+        assert_eq!(tab.tree.counts(), (1, 1));
+    });
+    work.assert_no_reference_request();
+
+    work.update(|view, window, cx| view.focus_editor(window, cx));
+    work.keys(OPEN);
+    work.answer(json!([location(&work.origin(), 1, 0)]));
+    work.popup(|p| assert_eq!(p.model.query.scope, Scope::PROJECT_FILES));
+    assert!(
+        work.visual
+            .debug_bounds("usages-scope-Project Files")
+            .is_some()
+    );
+    work.keys(OPEN);
+    work.keys(OPEN);
+    work.popup(|p| assert_eq!(p.model.query.scope, Scope::PROJECT_FILES));
     work.assert_no_reference_request();
 }
 
@@ -593,7 +701,7 @@ fn modifier_taps_and_editor_actions_leave_the_popup_open(cx: &mut TestAppContext
         }),
         SOURCE
     );
-    work.popup(|p| assert_eq!(p.model.query.scope, Scope::Project));
+    work.popup(|p| assert_eq!(p.model.query.scope, Scope::PROJECT_FILES));
     work.assert_no_reference_request();
 }
 

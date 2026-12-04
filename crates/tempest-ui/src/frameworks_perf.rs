@@ -242,7 +242,7 @@ fn measure_aliases(project: &std::path::Path) -> Result<AliasReadings, Box<dyn s
         origin,
         symbol: "selected".into(),
         byte: "export const sel".len(),
-        scope: crate::state::find_usages::Scope::Project,
+        scope: crate::state::find_usages::Scope::PROJECT_FILES,
     };
     let started = Instant::now();
     let (targets, capped) = project.usage_targets(

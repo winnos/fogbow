@@ -482,6 +482,7 @@ impl Foundation {
                             this.language_server_saved(id, cx);
                             this.prettier_document_saved(id, cx);
                             this.todo_document_saved(request.path(), &todo_buffer, cx);
+                            this.scopes_document_saved(request.path(), cx);
                         }
                         let _ = reply.send(completion);
                         cx.notify();
@@ -531,6 +532,7 @@ impl Foundation {
                         if let Some(key) = this.documents.get(id).and_then(|doc| doc.key()).cloned()
                         {
                             this.todo_document_saved(key.path(), &bookmark_buffer, cx);
+                            this.scopes_document_saved(key.path(), cx);
                         }
                         this.save_bookmarks(id, clean, &bookmark_buffer, bookmark_positions);
                         this.invalidate_code_vision(cx);

@@ -14,6 +14,7 @@ pub enum Page {
     Debugger,
     Todo,
     CodeVision,
+    Scopes,
     Frameworks,
     FileWatchers,
 }
@@ -27,6 +28,7 @@ pub(crate) enum Group {
     Debugger,
     Todo,
     CodeVision,
+    Scopes,
     Frameworks,
     Tools,
 }
@@ -88,6 +90,7 @@ pub struct SettingsDialog {
     frameworks_expanded: bool,
     tools_expanded: bool,
     pub(crate) watchers: Option<super::settings_watchers::WatcherSettings>,
+    pub(crate) scopes: Option<super::scopes::ScopeSettings>,
     pub(crate) alias_manual: bool,
     pub(crate) alias_path: LineInput,
     pub(crate) alias_status: Option<String>,
@@ -133,6 +136,7 @@ impl SettingsDialog {
             frameworks_expanded: true,
             tools_expanded: true,
             watchers: None,
+            scopes: None,
             alias_manual: false,
             alias_path: LineInput::default(),
             alias_status: None,
@@ -174,6 +178,7 @@ impl SettingsDialog {
             Group::Debugger => self.debugger_expanded,
             Group::Todo => self.todo_expanded,
             Group::CodeVision => self.code_vision_expanded,
+            Group::Scopes => true,
             Group::Frameworks => self.frameworks_expanded,
             Group::Tools => self.tools_expanded,
         }
@@ -188,6 +193,7 @@ impl SettingsDialog {
             Group::Debugger => &mut self.debugger_expanded,
             Group::Todo => &mut self.todo_expanded,
             Group::CodeVision => &mut self.code_vision_expanded,
+            Group::Scopes => return,
             Group::Frameworks => &mut self.frameworks_expanded,
             Group::Tools => &mut self.tools_expanded,
         };

@@ -44,9 +44,9 @@ Open **View → Tool Windows → TODO** or click TODO in the tool window stripe.
 The bottom dock groups markers by project-relative file path, with counts and
 disclosure arrows. Choose **Project** for all markers, **Current File** for
 the active editor, or **Changed Files** for files in Git status. The last tab
-appears when a Git repository is available. Use the arrow keys to move between
-rows and expand or collapse a file. Press Enter or double-click a marker to
-jump to its location.
+appears when a Git repository is available. Choose **Scope…** to pick a named
+scope. Use the arrow keys to move between rows and expand or collapse a file.
+Press Enter or double-click a marker to jump to its location. [Named scopes](scopes.md#where-to-choose-a-scope)
 
 The project scan starts on the first open. Saving updates that file immediately,
 and external changes update the list through the Project tree watcher. Power

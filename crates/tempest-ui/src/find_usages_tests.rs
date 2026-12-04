@@ -4,6 +4,7 @@ use crate::{
     state::{
         actions::ActionId,
         find_results::{GroupKind, RowKey, Source, Status},
+        find_usages::Scope,
         lsp::tests::{Fixture, runtime},
         theme::Appearance,
     },
@@ -15,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use tempest_scopes::{CONFIG_PATH, ScopeFile, ScopeRef};
 use tempest_text::{Change, EditKind, SelectionSet, Transaction};
 
 const ORIGIN: &str = "let count = 0;\ncount++;\n";
@@ -202,6 +204,151 @@ impl Workbench {
             view.select_find_row(index, cx);
         });
     }
+
+    fn install_scopes(&mut self, contents: &str) {
+        let config = self.fixture.root.join(CONFIG_PATH);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(config, contents).unwrap();
+        let file = ScopeFile::load(&self.fixture.root);
+        self.update(|view, _, cx| view.install_scopes(file, &[], cx));
+        self.visual.run_until_parked();
+    }
+
+    fn choose_origin_scope(&mut self) {
+        let button = self.visual.debug_bounds("find-usages-scope").unwrap();
+        self.visual
+            .simulate_click(button.center(), gpui::Modifiers::default());
+        self.visual.run_until_parked();
+        self.read(|view| {
+            let picker = view.scope_picker().unwrap();
+            assert_eq!(picker.site, crate::scope_picker::Site::Usages);
+            assert_eq!(picker.rows[0].label, "All places");
+        });
+        self.visual.simulate_input("Origin only");
+        self.keys("enter");
+        self.done();
+        self.read(|view| {
+            let tab = view.find_window.window.active().unwrap();
+            assert!(matches!(&tab.source, Source::Usages(query)
+                if query.scope == Scope::Named(ScopeRef::User("Origin only".into()))));
+            assert_eq!(tab.tree.counts(), (1, 1));
+            assert_eq!(tab.tree.files().next().unwrap().label.as_ref(), "origin.ts");
+            assert!(view.find_window_focused());
+        });
+    }
+}
+
+fn work_with_two_usages(cx: &mut TestAppContext) -> Workbench {
+    let mut work = Workbench::open(cx, true);
+    work.install_scopes(r#"{"scopes":[{"name":"Origin only","pattern":"origin.ts"}]}"#);
+    let origin = work.fixture.root.join("origin.ts");
+    let other = work.write("other.ts", "void count;");
+    work.answer(json!([location(&origin, 1, 0), location(&other, 0, 5)]));
+    work.keys("alt-f7");
+    work.done();
+    assert_eq!(work.status(), "2 usages in 2 files");
+    work
+}
+
+#[gpui::test]
+fn the_usages_header_opens_the_picker_and_regroups_without_a_request(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
+fn usages_fall_back_to_project_files_when_the_scope_is_deleted(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    work.install_scopes(r#"{"scopes":[]}"#);
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(
+            matches!(&tab.source, Source::Usages(query) if query.scope == Scope::PROJECT_FILES)
+        );
+        assert_eq!(tab.tree.counts(), (2, 2));
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
+fn changed_files_usages_without_git_fall_back_to_project_files(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.update(|view, _, cx| {
+        view.set_find_usage_scope(
+            Scope::Named(ScopeRef::BuiltIn(tempest_scopes::BuiltIn::ChangedFiles)),
+            cx,
+        );
+    });
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        let Source::Usages(query) = &tab.source else {
+            panic!("expected usages")
+        };
+        assert_eq!(query.scope, Scope::PROJECT_FILES);
+        assert_eq!(tab.tree.counts(), (2, 2));
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
+fn usages_fall_back_to_project_files_when_the_scope_becomes_invalid(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    work.install_scopes(r#"{"scopes":[{"name":"Origin only","pattern":"origin.ts && ("}]}"#);
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(
+            matches!(&tab.source, Source::Usages(query) if query.scope == Scope::PROJECT_FILES)
+        );
+        assert_eq!(tab.tree.counts(), (2, 2));
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
+fn usages_follow_a_renamed_scope_and_keep_its_filter(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    let config = work.fixture.root.join(CONFIG_PATH);
+    std::fs::write(
+        &config,
+        r#"{"scopes":[{"name":"Origin file","pattern":"origin.ts"}]}"#,
+    )
+    .unwrap();
+    let file = ScopeFile::load(&work.fixture.root);
+    let renames = [("Origin only".to_owned(), "Origin file".to_owned())];
+    work.update(|view, _, cx| view.install_scopes(file, &renames, cx));
+    work.visual.run_until_parked();
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(matches!(&tab.source, Source::Usages(query)
+            if query.scope == Scope::Named(ScopeRef::User("Origin file".into()))));
+        assert_eq!(tab.tree.counts(), (1, 1));
+        assert_eq!(tab.tree.files().next().unwrap().label.as_ref(), "origin.ts");
+    });
+    assert_eq!(work.requests().len(), 1);
+}
+
+#[gpui::test]
+fn usages_refilter_when_the_selected_scopes_pattern_changes(cx: &mut TestAppContext) {
+    let mut work = work_with_two_usages(cx);
+    work.choose_origin_scope();
+    work.install_scopes(r#"{"scopes":[{"name":"Origin only","pattern":"other.ts"}]}"#);
+    work.done();
+    work.read(|view| {
+        let tab = view.find_window.window.active().unwrap();
+        assert!(matches!(&tab.source, Source::Usages(query)
+            if query.scope == Scope::Named(ScopeRef::User("Origin only".into()))));
+        assert_eq!(tab.tree.counts(), (1, 1));
+        assert_eq!(tab.tree.files().next().unwrap().label.as_ref(), "other.ts");
+    });
+    assert_eq!(work.requests().len(), 1);
 }
 
 impl Drop for Workbench {

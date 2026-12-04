@@ -585,7 +585,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::state::todo::Scope;
+        use tempest_scopes::{BuiltIn, ScopeRef};
 
         let file = if kind == NavWorkbenchScene::TodoEmpty {
             BOOKMARKS_FILE
@@ -614,10 +614,12 @@ impl Foundation {
             self.show_tool_window(ToolWindowId::Todo, window, cx);
         }
         let scope = match kind {
-            NavWorkbenchScene::TodoCurrentFile | NavWorkbenchScene::TodoEmpty => Scope::CurrentFile,
-            _ => Scope::Project,
+            NavWorkbenchScene::TodoCurrentFile | NavWorkbenchScene::TodoEmpty => {
+                BuiltIn::CurrentFile
+            }
+            _ => BuiltIn::ProjectFiles,
         };
-        self.set_todo_scope(scope, cx);
+        self.set_todo_scope(ScopeRef::BuiltIn(scope), cx);
         if kind == NavWorkbenchScene::TodoPowerSave && self.todo_window.settled() {
             self.set_power_save(true, cx);
         }
@@ -625,7 +627,7 @@ impl Foundation {
     }
 
     fn todo_scene_ready(&self, kind: NavWorkbenchScene) -> bool {
-        use crate::state::todo::Scope;
+        use tempest_scopes::{BuiltIn, ScopeRef};
 
         self.dock.showing(ToolWindowId::Todo)
             && self.documents_ready()
@@ -633,15 +635,15 @@ impl Foundation {
             && self.todo_window.settled()
             && match kind {
                 NavWorkbenchScene::TodoWindow => {
-                    self.todo_window.scope == Scope::Project
+                    self.todo_window.scope == ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
                         && self.todo_window.model.tree.len() >= 5
                 }
                 NavWorkbenchScene::TodoCurrentFile => {
-                    self.todo_window.scope == Scope::CurrentFile
+                    self.todo_window.scope == ScopeRef::BuiltIn(BuiltIn::CurrentFile)
                         && self.todo_window.model.tree.len() == 3
                 }
                 NavWorkbenchScene::TodoEmpty => {
-                    self.todo_window.scope == Scope::CurrentFile
+                    self.todo_window.scope == ScopeRef::BuiltIn(BuiltIn::CurrentFile)
                         && self.todo_window.model.tree.is_empty()
                 }
                 NavWorkbenchScene::TodoPowerSave => {

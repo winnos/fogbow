@@ -202,6 +202,7 @@ See [Getting started](docs/getting-started.md) for bundle launch commands, proje
 | Configuration | [Getting started](docs/getting-started.md) | Source builds, bundling and language-server setup |
 | Configuration | [Settings and key bindings](docs/settings.md) | EditorConfig, keymaps and workbench settings |
 | Configuration | [File Watchers](docs/file-watchers.md) | Rules, trust and tool output |
+| Configuration | [Named scopes](docs/scopes.md) | File sets for search, usages, problems and TODO |
 | Configuration | [npm version hints](docs/npm-version-hints.md) | Dependency metadata, cache and registry consent |
 | Configuration | [Dependency audit](docs/dependency-audit.md) | Explicit package audits, findings and remediation |
 | Backend libraries | [Process and PTY](docs/process-and-pty.md) | Process execution, terminal I/O and cancellation |

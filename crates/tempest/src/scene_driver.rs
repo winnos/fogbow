@@ -54,6 +54,10 @@ pub fn start(
     {
         view.update(cx, |view, _| view.prepare_frameworks_scene_driver());
     }
+    let scopes_scene = scopes_kind(scene);
+    if scopes_scene.is_some() {
+        view.update(cx, |view, _| view.prepare_scopes_scene_driver());
+    }
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -316,6 +320,7 @@ pub fn start(
         let mut web_ready_frame = None;
         let mut nav_workbench_ready_frame = None;
         let mut frameworks_ready_frame = None;
+        let mut scopes_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -408,6 +413,10 @@ pub fn start(
                             view.answer_folder_trust(true, cx);
                             return false;
                         }
+                        view.answer_folder_trust(false, cx);
+                        return false;
+                    }
+                    if scopes_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(false, cx);
                         return false;
                     }
@@ -985,7 +994,22 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
-            let arranged = arranged && frameworks_ready;
+            let scopes_ready = scopes_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| advance_scopes_scene(kind, view, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    scopes_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *scopes_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && frameworks_ready && scopes_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -1196,6 +1220,7 @@ fn arrange(
             Step::Web(kind) => view.arrange_tree(tempest_ui::tree::TreeScene::Web(kind.file()), cx),
             Step::TestDebug(_) => {}
             Step::NavWorkbench(_) => {}
+            Step::Scopes(_) => {}
             Step::Frameworks(kind) => {
                 if matches!(
                     kind,
@@ -1688,6 +1713,28 @@ fn advance_frameworks_scene(
         view.arrange_frameworks_scene(kind, window, cx);
     }
     view.frameworks_scene_ready(kind)
+}
+
+fn scopes_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::ScopesScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Scopes(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_scopes_scene(
+    kind: tempest_ui::state::scenes::ScopesScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.scopes_scene_ready(kind) {
+        view.arrange_scopes_scene(kind, window, cx);
+    }
+    view.scopes_scene_ready(kind)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {
