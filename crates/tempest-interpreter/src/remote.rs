@@ -48,26 +48,27 @@ impl Remote {
         let trust_directory = env.trust.directory();
         require_trust(trust_directory, &root)?;
         interpreter.validate()?;
-        let Interpreter::Ssh {
-            destination,
-            remote_root,
-            node,
-        } = interpreter
-        else {
-            return Ok(Self { connection: None });
-        };
-        let ssh = find_executable(OsStr::new("ssh"), env.path_env)
-            .ok_or(InterpreterError::SshNotFound)?;
-        Ok(Self {
-            connection: Some(Arc::new(Connection {
-                paths: PathMap::new(&root, remote_root).map_err(InterpreterError::Path)?,
-                trust_directory: trust_directory.into(),
-                destination: destination.clone(),
-                node: node.clone(),
-                ssh,
-                path_env: env.path_env.into(),
-            })),
-        })
+        match interpreter {
+            Interpreter::Local => Ok(Self { connection: None }),
+            Interpreter::Ssh {
+                destination,
+                remote_root,
+                node,
+            } => {
+                let ssh = find_executable(OsStr::new("ssh"), env.path_env)
+                    .ok_or(InterpreterError::SshNotFound)?;
+                Ok(Self {
+                    connection: Some(Arc::new(Connection {
+                        paths: PathMap::new(&root, remote_root).map_err(InterpreterError::Path)?,
+                        trust_directory: trust_directory.into(),
+                        destination: destination.clone(),
+                        node: node.clone(),
+                        ssh,
+                        path_env: env.path_env.into(),
+                    })),
+                })
+            }
+        }
     }
 
     pub fn is_local(&self) -> bool {
