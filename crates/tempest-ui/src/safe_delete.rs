@@ -14,7 +14,7 @@ use tempest_syntax::removal::{Removal, removable_at};
 use tempest_text::Buffer;
 
 use crate::{
-    find_usages::{UsageDelivery, grouped_usages},
+    find_usages::{UsageDelivery, UsageResult, grouped_usages},
     find_window::Focus,
     foundation::Foundation,
     refactor::Origin,
@@ -389,13 +389,14 @@ impl Foundation {
                     window,
                     cx,
                 );
-                let (id, inbox, _) = self.attach_usage_drain(cx);
+                let id = self.find_window.window.active().unwrap().id;
+                let (inbox, _) = self.attach_usage_drain(id, cx);
                 let usages = std::mem::take(&mut session.usages.files);
                 let text = std::mem::take(&mut session.text);
                 let task = cx.background_executor().spawn(async move {
-                    let (mut groups, mut summary) =
-                        grouped_usages(&usages, Scope::AllPlaces, false);
-                    let (text, text_summary) = grouped_usages(&text, Scope::Project, false);
+                    let (mut groups, mut summary) = grouped_usages(&usages, None, false);
+                    let (text, text_summary) =
+                        grouped_usages(&text, Some(&tempest_scopes::Membership::All), false);
                     groups.extend(
                         text.into_iter()
                             .map(|(_, file)| (GroupKind::TextOccurrences, file)),
@@ -403,8 +404,7 @@ impl Foundation {
                     summary.matches += text_summary.matches;
                     inbox.lock().unwrap().usages = Some(UsageDelivery {
                         request: None,
-                        result: Ok((groups, summary)),
-                        timing: None,
+                        result: Ok(UsageResult::Grouped(groups, summary)),
                     });
                 });
                 self.find_window.set_usage_task(id, task);

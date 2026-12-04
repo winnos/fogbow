@@ -9,6 +9,7 @@ use crate::{
     popup::{highlight, state_text},
     state::{
         dock::ToolWindowId,
+        find_usages::Scope,
         popup::{Effect, Item, Popup},
         scopes::{Dynamic, PickerChoice, PickerRow, picker_rows},
         settings_dialog::Page,
@@ -20,6 +21,7 @@ use crate::{
 pub(crate) enum Site {
     Todo,
     Find,
+    Usages,
 }
 
 impl From<ScopeRef> for PickerChoice<()> {
@@ -66,6 +68,7 @@ impl Foundation {
         let extras: &[((), &str)] = match site {
             Site::Todo => &[],
             Site::Find => &[((), "Directory…")],
+            Site::Usages => &[((), "All places")],
         };
         let rows = picker_rows(&self.scopes, &dynamic, extras, Some(&selected));
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
@@ -118,7 +121,7 @@ impl Foundation {
             Site::Todo if self.dock.showing(ToolWindowId::Todo) => {
                 self.focus_tool_window(ToolWindowId::Todo, window, cx);
             }
-            Site::Find if self.dock.showing(ToolWindowId::Find) => {
+            Site::Find | Site::Usages if self.dock.showing(ToolWindowId::Find) => {
                 self.focus_find_window(self.find_window.focus, window, cx);
             }
             _ => self.focus_editor(window, cx),
@@ -213,9 +216,11 @@ impl Foundation {
             PickerChoice::Scope(scope) => match site {
                 Site::Todo => self.set_todo_scope(scope, cx),
                 Site::Find => self.set_find_scope(Some(scope), window, cx),
+                Site::Usages => self.set_find_usage_scope(Scope::Named(scope), cx),
             },
             PickerChoice::Extra(()) => match site {
                 Site::Find => self.set_find_scope(None, window, cx),
+                Site::Usages => self.set_find_usage_scope(Scope::AllPlaces, cx),
                 Site::Todo => {}
             },
         }

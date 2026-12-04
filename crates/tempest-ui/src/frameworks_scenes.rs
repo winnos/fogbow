@@ -896,7 +896,7 @@ impl Foundation {
             Encoding::Utf16,
             &std::sync::atomic::AtomicBool::new(false),
         );
-        self.arrange_usages_answer(query, &project.root, targets, window, cx);
+        self.arrange_usages_answer(query, targets, window, cx);
     }
 
     fn arrange_alias_project_errors(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -87,6 +87,8 @@ impl Foundation {
         self.scope_host.generation += 1;
         self.todo_scopes_changed(renames, cx);
         self.find_scopes_changed(renames, affected);
+        self.find_usage_scopes_changed(renames, affected, cx);
+        self.popup_usage_scopes_changed(renames, affected, cx);
         cx.notify();
     }
 

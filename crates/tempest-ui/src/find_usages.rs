@@ -7,21 +7,23 @@ use crate::{
         actions::{ActionContext, ActionId},
         completion::{identifier_grapheme, word_start},
         documents::{DocumentId, Documents},
-        find_results::{FileNode, GroupKind, Source, Summary},
+        find_results::{FileNode, GroupKind, SessionId, Source, Summary},
         find_usages::{
             AliasUsageSpellings, Scope, UsageFile, UsageQuery, classify, classify_with_spellings,
             groups,
         },
         lsp::{Answer, Command, Query},
+        scopes::{Dynamic, Registry, rename, resolve},
     },
 };
 use gpui::{Context, Div, Stateful, Task, Window, prelude::*};
 use std::{
-    path::Path,
+    collections::HashSet,
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
 };
 use tempest_lsp::rpc::Error;
+use tempest_scopes::{Membership, ScopeRef};
 use tempest_text::{Buffer, Movement, Selection, move_selection};
 
 fn stale_message(cx: &gpui::App) -> String {
@@ -55,6 +57,7 @@ pub(crate) fn register(
     })
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct UsageRequest {
     document: DocumentId,
     version: u64,
@@ -78,15 +81,19 @@ impl UsageRequest {
 }
 
 pub(crate) struct ClassifiedUsages {
-    pub files: Vec<UsageFile>,
+    pub files: Arc<[UsageFile]>,
     pub capped: bool,
     pub(crate) timing: Option<(Instant, Instant)>,
 }
 
 pub(crate) struct UsageDelivery {
     pub request: Option<UsageRequest>,
-    pub result: Result<(Vec<(GroupKind, FileNode)>, Summary), String>,
-    pub timing: Option<(Instant, Instant)>,
+    pub result: Result<UsageResult, String>,
+}
+
+pub(crate) enum UsageResult {
+    Classified(ClassifiedUsages),
+    Grouped(Vec<(GroupKind, FileNode)>, Summary),
 }
 
 impl UsageDelivery {
@@ -96,7 +103,7 @@ impl UsageDelivery {
         generation: Option<u64>,
         server_epoch: u64,
         cx: &gpui::App,
-    ) -> Result<(Vec<(GroupKind, FileNode)>, Summary), String> {
+    ) -> Result<UsageResult, String> {
         if self
             .request
             .is_some_and(|request| !request.is_current(documents, generation, server_epoch))
@@ -109,10 +116,10 @@ impl UsageDelivery {
 
 pub(crate) fn grouped_usages(
     files: &[UsageFile],
-    scope: Scope,
+    membership: Option<&Membership>,
     capped: bool,
 ) -> (Vec<(GroupKind, FileNode)>, Summary) {
-    let groups = groups(files, scope);
+    let groups = groups(files, membership);
     let summary = Summary {
         matches: groups.iter().map(|(_, node)| node.occurrences.len()).sum(),
         capped,
@@ -121,7 +128,108 @@ pub(crate) fn grouped_usages(
     (groups, summary)
 }
 
+pub(crate) fn refresh_usage_scope(
+    scope: &mut Scope,
+    registry: &Registry,
+    renames: &[(String, String)],
+    affected: &HashSet<String>,
+) -> bool {
+    let Scope::Named(selection) = scope else {
+        return false;
+    };
+    rename(selection, renames);
+    if !matches!(selection, ScopeRef::User(name) if affected.contains(name)) {
+        return false;
+    }
+    if resolve(registry, selection, &Dynamic::default()).is_err() {
+        *scope = Scope::PROJECT_FILES;
+    }
+    true
+}
+
 impl Foundation {
+    pub(crate) fn usage_membership(&self, scope: &Scope) -> Option<Membership> {
+        match scope {
+            Scope::AllPlaces => None,
+            Scope::Named(scope) => Some(self.scope_membership(scope).unwrap_or(Membership::All)),
+        }
+    }
+
+    pub(crate) fn set_find_usage_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let Some(session) = self.find_window.window.active_mut() else {
+            return;
+        };
+        if session.pinned || session.usage_answer.is_none() {
+            return;
+        }
+        let Source::Usages(query) = &mut session.source else {
+            return;
+        };
+        if query.scope != scope {
+            query.scope = scope;
+            let id = session.id;
+            self.regroup_find_usages(id, None, cx);
+        }
+    }
+
+    pub(crate) fn find_usage_scopes_changed(
+        &mut self,
+        renames: &[(String, String)],
+        affected: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty: Vec<_> = self
+            .find_window
+            .window
+            .sessions
+            .iter_mut()
+            .filter_map(|session| {
+                let Source::Usages(query) = &mut session.source else {
+                    return None;
+                };
+                refresh_usage_scope(&mut query.scope, &self.scopes, renames, affected)
+                    .then_some(session.id)
+            })
+            .collect();
+        for id in dirty {
+            self.regroup_find_usages(id, None, cx);
+        }
+    }
+
+    pub(crate) fn regroup_find_usages(
+        &mut self,
+        id: SessionId,
+        request: Option<UsageRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self
+            .find_window
+            .window
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+        else {
+            return;
+        };
+        let (Source::Usages(query), Some((files, capped))) =
+            (&session.source, &session.usage_answer)
+        else {
+            return;
+        };
+        let membership = self.usage_membership(&query.scope);
+        let (files, capped) = (files.clone(), *capped);
+        let (inbox, _) = self.attach_usage_drain(id, cx);
+        let task = cx.background_executor().spawn(async move {
+            let (groups, summary) = grouped_usages(&files, membership.as_ref(), capped);
+            inbox.lock().unwrap().usages = Some(UsageDelivery {
+                request,
+                result: Ok(UsageResult::Grouped(groups, summary)),
+            });
+        });
+        self.find_window.set_usage_task(id, task);
+        cx.notify();
+    }
+
     pub(crate) fn find_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !ActionId::FindUsages
             .spec()
@@ -167,7 +275,10 @@ impl Foundation {
             return;
         };
         let query = query.clone();
-        let (id, inbox, cancelled) = self.attach_usage_drain(cx);
+        let session = self.find_window.window.active_mut().unwrap();
+        session.usage_answer = None;
+        let id = session.id;
+        let (inbox, cancelled) = self.attach_usage_drain(id, cx);
         let request = self.request_usages(&query, cancelled, cx);
         let (request, task) = match request {
             Ok(request) => request,
@@ -175,21 +286,15 @@ impl Foundation {
                 inbox.lock().unwrap().usages = Some(UsageDelivery {
                     request: None,
                     result: Err(error),
-                    timing: None,
                 });
                 cx.notify();
                 return;
             }
         };
         let task = cx.background_executor().spawn(async move {
-            let answer = task.await;
-            let timing = answer.as_ref().ok().and_then(|answer| answer.timing);
-            let result =
-                answer.map(|answer| grouped_usages(&answer.files, query.scope, answer.capped));
             inbox.lock().unwrap().usages = Some(UsageDelivery {
                 request: Some(request),
-                result,
-                timing,
+                result: task.await.map(UsageResult::Classified),
             });
         });
         self.find_window.set_usage_task(id, task);
@@ -281,7 +386,8 @@ impl Foundation {
                     Ok(ClassifiedUsages {
                         files: classify_with_spellings(
                             targets, &symbol, &open, &root, &cancelled, &spellings,
-                        ),
+                        )
+                        .into(),
                         capped: capped || alias_capped,
                         timing: Some((started, answered)),
                     })
@@ -301,26 +407,26 @@ impl Foundation {
     pub(crate) fn arrange_usages_answer(
         &mut self,
         query: UsageQuery,
-        root: &Path,
         targets: Vec<crate::state::lsp::UsageTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = query.scope;
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
         let symbol = query.symbol.clone();
         self.begin_find_session(Source::Usages(query), Focus::Tree, window, cx);
-        let (id, inbox, cancelled) = self.attach_usage_drain(cx);
-        let root = root.to_owned();
+        let id = self.find_window.window.active().unwrap().id;
+        let (inbox, cancelled) = self.attach_usage_drain(id, cx);
         let task = cx.background_executor().spawn(async move {
             let answer = ClassifiedUsages {
-                files: classify(targets, &symbol, &Default::default(), &root, &cancelled),
+                files: classify(targets, &symbol, &Default::default(), &root, &cancelled).into(),
                 capped: false,
                 timing: None,
             };
             inbox.lock().unwrap().usages = Some(UsageDelivery {
                 request: None,
-                result: Ok(grouped_usages(&answer.files, scope, answer.capped)),
-                timing: None,
+                result: Ok(UsageResult::Classified(answer)),
             });
         });
         self.find_window.set_usage_task(id, task);

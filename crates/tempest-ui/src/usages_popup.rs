@@ -2,7 +2,7 @@
 use crate::{
     actions,
     anchored::AnchoredLayer,
-    find_usages::{ClassifiedUsages, UNSUPPORTED, UsageDelivery, grouped_usages, symbol_at},
+    find_usages::{ClassifiedUsages, UNSUPPORTED, refresh_usage_scope, symbol_at},
     find_window::{Focus, OccurrencePosition, result_label},
     foundation::Foundation,
     state::{
@@ -21,6 +21,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{
     cell::Cell,
+    collections::HashSet,
     rc::Rc,
     sync::{
         Arc,
@@ -28,6 +29,7 @@ use std::{
     },
 };
 use tempest_lsp::lifecycle::State;
+use tempest_scopes::{BuiltIn, Membership, ScopeRef};
 use tempest_syntax::UsageKind;
 
 pub(crate) fn register(
@@ -50,6 +52,8 @@ pub(crate) struct Session {
     task: Option<Task<()>>,
     pending_origin: Option<(DocumentId, u64)>,
     lens_anchor: Option<Rect>,
+    last_named_scope: ScopeRef,
+    membership: Option<Membership>,
 }
 
 impl Drop for Session {
@@ -92,7 +96,7 @@ impl Foundation {
             symbol,
             origin: origin.clone(),
             byte,
-            scope: Scope::Project,
+            scope: Scope::PROJECT_FILES,
         };
         let origin = (doc.id, doc.version);
         self.begin_usages_popup(query, Some(origin), window, cx);
@@ -116,6 +120,11 @@ impl Foundation {
         self.close_completion();
         self.close_signature();
         self.stop_hover_documentation();
+        let last_named_scope = match &query.scope {
+            Scope::Named(scope) => scope.clone(),
+            Scope::AllPlaces => ScopeRef::BuiltIn(BuiltIn::ProjectFiles),
+        };
+        let membership = self.usage_membership(&query.scope);
         self.begin_popup(false, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         self.popup = Some(crate::popup::Session {
@@ -135,6 +144,8 @@ impl Foundation {
                 task: None,
                 pending_origin,
                 lens_anchor: None,
+                last_named_scope,
+                membership,
             }),
             ..crate::popup::Session::empty(max)
         });
@@ -245,7 +256,7 @@ impl Foundation {
         let session = popup.usages.as_mut().unwrap();
         match answer {
             Ok(answer) => {
-                session.model.files = answer.files.into();
+                session.model.files = answer.files;
                 session.model.capped = answer.capped;
                 session.model.incomplete = self.lsp_status.has_progress();
                 update_rows(popup, None);
@@ -305,15 +316,16 @@ impl Foundation {
         let modifiers = event.keystroke.modifiers;
         if key == "f7" && modifiers.alt && !modifiers.control && !modifiers.shift && !event.is_held
         {
-            let popup = self.popup.as_mut().unwrap();
-            let session = popup.usages.as_mut().unwrap();
             if modifiers.platform {
-                session.model.query.scope = session.model.query.scope.cycle();
-                session.model.shown = USAGE_PAGE;
-                if results_available(&session.model.status) {
-                    update_rows(popup, None);
-                }
-                cx.notify();
+                let session = self.popup.as_mut().unwrap().usages.as_mut().unwrap();
+                let scope = match &session.model.query.scope {
+                    Scope::AllPlaces => Scope::Named(session.last_named_scope.clone()),
+                    Scope::Named(scope) => {
+                        session.last_named_scope = scope.clone();
+                        Scope::AllPlaces
+                    }
+                };
+                self.set_popup_usage_scope(scope, cx);
             } else {
                 self.handoff_popup_usages(window, cx);
             }
@@ -343,22 +355,48 @@ impl Foundation {
             return;
         }
         let query = session.model.query.clone();
-        let scope = query.scope;
         let files = session.model.files.clone();
         let capped = session.model.capped;
         self.close_popup(window, cx);
         self.begin_find_session(Source::Usages(query), Focus::Tree, window, cx);
-        let (id, inbox, _) = self.attach_usage_drain(cx);
-        let task = cx.background_executor().spawn(async move {
-            let grouped = grouped_usages(&files, scope, capped);
-            inbox.lock().unwrap().usages = Some(UsageDelivery {
-                request: None,
-                result: Ok(grouped),
-                timing: None,
-            });
-        });
-        self.find_window.set_usage_task(id, task);
+        let tab = self.find_window.window.active_mut().unwrap();
+        tab.usage_answer = Some((files, capped));
+        let id = tab.id;
+        self.regroup_find_usages(id, None, cx);
+    }
+
+    fn set_popup_usage_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let membership = self.usage_membership(&scope);
+        let popup = self.popup.as_mut().unwrap();
+        let session = popup.usages.as_mut().unwrap();
+        session.model.query.scope = scope;
+        session.membership = membership;
+        session.model.shown = USAGE_PAGE;
+        if results_available(&session.model.status) {
+            update_rows(popup, None);
+        }
         cx.notify();
+    }
+
+    pub(crate) fn popup_usage_scopes_changed(
+        &mut self,
+        renames: &[(String, String)],
+        affected: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.popup.as_mut().and_then(|popup| popup.usages.as_mut()) else {
+            return;
+        };
+        let mut last = Scope::Named(session.last_named_scope.clone());
+        refresh_usage_scope(&mut last, &self.scopes, renames, affected);
+        if let Scope::Named(last) = last {
+            session.last_named_scope = last;
+        }
+        let scope = &mut session.model.query.scope;
+        if refresh_usage_scope(scope, &self.scopes, renames, affected) {
+            let scope = scope.clone();
+            self.set_popup_usage_scope(scope, cx);
+        }
     }
 
     fn accept_usages_popup_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,16 +582,23 @@ impl Foundation {
                             .truncate()
                             .child(session.model.query.symbol.clone()),
                     )
-                    .child(
+                    .child({
+                        let label = session.model.query.scope.label().to_owned();
                         div()
+                            .debug_selector({
+                                let label = label.clone();
+                                move || format!("usages-scope-{label}")
+                            })
                             .flex_shrink_0()
+                            .max_w(length(s.metric.breadcrumbs_crumb_max_width))
+                            .truncate()
                             .text_color(color(c.text_secondary))
                             .border(length(s.border.hairline))
                             .border_color(color(c.border_default))
                             .rounded(length(s.radius.sm))
                             .px(length(s.space.step_2))
-                            .child(session.model.query.scope.label()),
-                    )
+                            .child(label)
+                    })
                     .when(results_available(&session.model.status), |el| {
                         el.child(
                             div()
@@ -631,7 +676,7 @@ impl Foundation {
 
 pub(crate) fn update_rows(popup: &mut crate::popup::Session, selected: Option<usize>) {
     let session = popup.usages.as_mut().unwrap();
-    session.rows = popup_rows(&session.model);
+    session.rows = popup_rows(&session.model, session.membership.as_ref());
     session.model.status = if session.rows.is_empty() {
         PopupStatus::Empty
     } else {

@@ -1,5 +1,5 @@
 //! Find sessions and indexed result rows, independent of the dock renderer.
-use super::find_usages::UsageQuery;
+use super::find_usages::{UsageFile, UsageQuery};
 use super::{documents::DocumentId, line_input::LineInput};
 use std::{
     collections::{HashMap, HashSet},
@@ -157,6 +157,7 @@ pub struct FindSession {
     pub source: Source,
     pub run: Run,
     pub header: Header,
+    pub(crate) usage_answer: Option<(Arc<[UsageFile]>, bool)>,
     pub tree: ResultTree,
     pub selected: Option<RowKey>,
     pub excluded: HashSet<OccurrenceKey>,
@@ -177,6 +178,7 @@ impl FindSession {
             header: Header::new(&source),
             source,
             run: Run::default(),
+            usage_answer: None,
             tree: ResultTree::default(),
             selected: None,
             excluded: HashSet::new(),

@@ -1,7 +1,7 @@
 //! The dock's Find panel and its background text-search bridge.
 use crate::{
     actions,
-    find_usages::UsageDelivery,
+    find_usages::{UsageDelivery, UsageResult},
     foundation::Foundation,
     scope_picker::{Site, scope_name},
     state::{
@@ -14,7 +14,7 @@ use crate::{
             OccurrenceKey, Row, RowKey, SessionId, Source, Status, Summary, TextQuery,
             UsageValidity,
         },
-        find_usages::usage_matches,
+        find_usages::{Scope, usage_matches},
         line_input::LineInput,
         measurement::Target,
         scopes::{PickerChoice, rename},
@@ -876,15 +876,15 @@ impl Foundation {
 
     pub(crate) fn attach_usage_drain(
         &mut self,
+        id: SessionId,
         cx: &mut Context<Self>,
-    ) -> (SessionId, Arc<Mutex<Inbox>>, Arc<AtomicBool>) {
-        let session = self.find_window.window.active_mut().unwrap();
-        let id = session.id;
+    ) -> (Arc<Mutex<Inbox>>, Arc<AtomicBool>) {
+        let session = self.find_window.window.session_mut(id).unwrap();
         let epoch = session.restart();
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         self.attach_find_drain(id, epoch, inbox.clone(), cancel.clone(), HashMap::new(), cx);
-        (id, inbox, cancel)
+        (inbox, cancel)
     }
 
     pub(crate) fn hold_find_scene(&mut self, file: FileNode, cx: &mut Context<Self>) {
@@ -924,15 +924,20 @@ impl Foundation {
             std::mem::take(&mut *inbox)
         };
         if let Some(delivery) = usages {
-            let timing = delivery.timing;
+            let request = delivery.request;
             let generation = self
                 .lsp_status
                 .connection
                 .as_ref()
                 .map(|connection| connection.generation);
             match delivery.into_result(&self.documents, generation, self.lsp_epoch, cx) {
-                Ok((files, summary)) => {
+                Ok(UsageResult::Classified(answer)) => {
+                    let timing = answer.timing;
+                    session.usage_answer = Some((answer.files, answer.capped));
+                    host.live.remove(&id);
+                    self.regroup_find_usages(id, request, cx);
                     if let Some((started, answered)) = timing {
+                        let epoch = self.find_window.window.session_mut(id).unwrap().run.epoch;
                         crate::measurement::record(|m| {
                             if let Some(search) = m.search.as_mut() {
                                 search.usage_answer(
@@ -943,10 +948,14 @@ impl Foundation {
                             }
                         });
                     }
+                    return true;
+                }
+                Ok(UsageResult::Grouped(files, summary)) => {
                     session.receive(files);
                     session.finish(summary);
                 }
                 Err(error) => {
+                    session.usage_answer = None;
                     session.header.error = Some(error.clone());
                     session.run.status = Status::Failed(error);
                 }
@@ -1553,10 +1562,6 @@ impl Foundation {
                 panel = panel.child(self.find_window_header(session, query, a, cx));
             }
             Source::Usages(query) => {
-                let scope = match query.scope {
-                    crate::state::find_usages::Scope::Project => "Project",
-                    crate::state::find_usages::Scope::AllPlaces => "All Places",
-                };
                 panel = panel.child(
                     div()
                         .id("find-usages-header")
@@ -1571,7 +1576,7 @@ impl Foundation {
                         .border_color(color(c.border_subtle))
                         .text_size(length(s.typography.ui_sm.size))
                         .text_color(color(c.text_secondary))
-                        .child(scope)
+                        .child(self.find_usage_scope_button(session, &query.scope, a, cx))
                         .when(!show_status, |el| el.child(status_text(session, false))),
                 );
             }
@@ -1679,6 +1684,61 @@ impl Foundation {
             }))
             .when(split, |el| el.child(self.find_preview_view(a, cx)));
         panel.child(body).into_any_element()
+    }
+
+    fn find_usage_scope_button(
+        &self,
+        session: &FindSession,
+        scope: &Scope,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::<Bounds<Pixels>>::default());
+        let anchor = bounds.clone();
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let editable = !session.pinned && session.usage_answer.is_some();
+        let selected = match scope {
+            Scope::AllPlaces => PickerChoice::Extra(()),
+            Scope::Named(scope) => PickerChoice::Scope(scope.clone()),
+        };
+        div()
+            .id("find-usages-scope")
+            .debug_selector(|| "find-usages-scope".into())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .h(length(s.metric.find_field_height))
+            .px(length(s.space.step_2))
+            .rounded(length(s.radius.sm))
+            .border(length(s.border.hairline))
+            .border_color(color(c.border_default))
+            .child(
+                div()
+                    .max_w(length(s.metric.breadcrumbs_crumb_max_width))
+                    .truncate()
+                    .child(scope.label().to_owned()),
+            )
+            .child(
+                canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .top(length(s.space.step_0))
+                    .left(length(s.space.step_0))
+                    .size_full(),
+            )
+            .when(editable, |el| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(color(c.fill_hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_scope_picker(
+                            Site::Usages,
+                            anchor.get(),
+                            selected.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+            })
     }
 
     fn find_session_row(
