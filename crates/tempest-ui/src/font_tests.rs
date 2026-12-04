@@ -3,6 +3,34 @@ use crate::{input::tests::setup, state::settings::Settings};
 use gpui::TestAppContext;
 
 #[gpui::test]
+fn applying_settings_only_enumerates_fonts_when_the_family_changes(cx: &mut TestAppContext) {
+    use crate::theme_adapter::{self, FONT_ENUMERATIONS};
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        theme_adapter::register_fonts(cx);
+        cx.set_global(ThemeAdapter::new(Appearance::Dark));
+
+        let mut settings = Settings::default();
+        let before = FONT_ENUMERATIONS.get();
+        theme_adapter::apply_settings(&settings, cx);
+        assert_eq!(FONT_ENUMERATIONS.get(), before + 1);
+
+        settings.font_size += 1;
+        theme_adapter::apply_settings(&settings, cx);
+        assert_eq!(FONT_ENUMERATIONS.get(), before + 1);
+
+        settings.font_family = "Tempest deliberately nonexistent font family".into();
+        theme_adapter::apply_settings(&settings, cx);
+        assert_eq!(FONT_ENUMERATIONS.get(), before + 2);
+        assert_eq!(
+            cx.global::<ThemeAdapter>().code_family().as_ref(),
+            Scales::load().unwrap().font.code.family
+        );
+    });
+}
+
+#[gpui::test]
 fn font_size_setting_changes_the_painted_line_pitch(cx: &mut TestAppContext) {
     let (_directory, owner, mut v) = setup(cx, b"one\ntwo\nthree");
     let before = owner.read_with(&v, |view, _| {

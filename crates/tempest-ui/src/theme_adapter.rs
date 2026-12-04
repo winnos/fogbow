@@ -16,6 +16,11 @@ use gpui::{
 };
 use std::{borrow::Cow, cell::OnceCell};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FONT_ENUMERATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct ThemeAdapter {
     pub theme: Theme,
     pub scales: Scales,
@@ -23,6 +28,7 @@ pub struct ThemeAdapter {
     system: Appearance,
     appearance_override: Option<String>,
     fallback_code_family: String,
+    code_family_resolved: bool,
     zoom_size: Option<u32>,
     presentation: OnceCell<Box<Self>>,
 }
@@ -48,6 +54,7 @@ impl ThemeAdapter {
             system: appearance,
             appearance_override: None,
             fallback_code_family,
+            code_family_resolved: false,
             zoom_size: None,
             presentation: OnceCell::new(),
         }
@@ -454,18 +461,26 @@ fn apply(system: Appearance, override_value: Option<&str>, settings: &Settings, 
     let appearance = selected_appearance(configured_appearance(system, settings), override_value)
         .expect("validated appearance override");
     let mut adapter = ThemeAdapter::with_settings(appearance, settings);
-    adapter.zoom_size = cx
-        .try_global::<ThemeAdapter>()
-        .and_then(|previous| previous.zoom_size);
+    let previous = cx.try_global::<ThemeAdapter>();
+    adapter.zoom_size = previous.and_then(|previous| previous.zoom_size);
     adapter.apply_zoom();
     adapter.system = system;
     adapter.appearance_override = override_value.map(str::to_owned);
-    adapter.scales.font.code.family = cx
-        .text_system()
-        .all_font_names()
-        .into_iter()
-        .find(|name| name.eq_ignore_ascii_case(&settings.font_family))
-        .unwrap_or_else(|| adapter.fallback_code_family.clone());
+    adapter.scales.font.code.family = previous
+        .filter(|previous| {
+            previous.code_family_resolved && previous.settings.font_family == settings.font_family
+        })
+        .map(|previous| previous.scales.font.code.family.clone())
+        .unwrap_or_else(|| {
+            #[cfg(test)]
+            FONT_ENUMERATIONS.set(FONT_ENUMERATIONS.get() + 1);
+            cx.text_system()
+                .all_font_names()
+                .into_iter()
+                .find(|name| name.eq_ignore_ascii_case(&settings.font_family))
+                .unwrap_or_else(|| adapter.fallback_code_family.clone())
+        });
+    adapter.code_family_resolved = true;
     apply_to_gpui_component(&adapter, cx);
     cx.set_global(adapter);
     cx.refresh_windows();
