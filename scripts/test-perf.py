@@ -920,6 +920,41 @@ class GuardTests(unittest.TestCase):
         )
         self.assertIsNotNone(hold, 'perf driver must declare MONITOR_QUIT_HOLD')
         self.assertGreaterEqual(int(hold[1]), perf.MONITOR_INTERVAL_MS + 50)
+        self.assertRegex(driver, r'cx\.background_executor\(\)\.timer\(MONITOR_QUIT_HOLD\)\.await;\s*'
+                                 r'cx\.update\(\|_, cx\| cx\.quit\(\)\)',
+                         'the scene must hold for the monitor right before it quits')
+
+    def test_main_thread_runs_at_user_interactive_qos_first(self):
+        main = (perf.ROOT / 'crates/tempest/src/main.rs').read_text()
+        self.assertRegex(main, r'\nfn main\(\) \{\n\s*tempest_project::set_current_thread_user_interactive_qos\(\);\n',
+                         'main must raise its thread QoS before anything else runs')
+
+    def test_driver_disables_code_vision_through_the_scene_predicate(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        start = re.search(r'\npub fn start\(scene: &\'static str.*?\n\}\n', driver, re.DOTALL)
+        self.assertIsNotNone(start, 'perf driver must define start')
+        self.assertRegex(start[0], r'if code_vision_off_for\(scene\) \{\s*'
+                                   r'view\.update\(cx, \|view, _\| view\.disable_code_vision_for_driver\(\)\);\s*\}')
+
+    def test_memory_scenario_settles_language_sync_before_closing_tabs(self):
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        self.assertRegex(driver, r'(?s)if large \{\s*while !cx\s*'
+                                 r'\.update\(\|_, cx\| view\.read\(cx\)\.language_server_documents_synced\(\)\)'
+                                 r'.*?\}\s*cx\.update\(\|_, cx\| \{\s*view\.update\(cx, \|view, cx\| \{\s*'
+                                 r'for id in view\.open_document_ids\(\) \{\s*view\.close_document\(id, cx\);')
+
+    def test_search_everywhere_driver_waits_for_results_samples(self):
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        self.assertRegex(driver, r'let samples = if tab == Tab::All \{\s*&search\.everywhere_all_results_ms\s*'
+                                 r'\} else \{\s*&search\.everywhere_files_results_ms\s*\};\s*'
+                                 r'samples\.len\(\) == expected')
+
+    def test_paste_history_driver_expects_the_painted_filter_before_its_key(self):
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver/edit_assist.rs').read_text()
+        self.assertRegex(driver, r'update_readings\(\|run\| run\.expect_history_filter\(has_match, requested\)\);\s*'
+                                 r'window\.dispatch_keystroke\(Keystroke::parse\(key\)\.unwrap\(\), cx\);')
 
     def test_group_cleanup_waits_for_a_leader_still_exiting(self):
         import errno

@@ -696,6 +696,42 @@ fn warm_keys_show_the_new_query_results_in_the_first_draw(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_marked_update_waits_for_the_background_filter_even_with_warm_keys(cx: &mut TestAppContext) {
+    let mut work = Work::new(cx, "", &["bộ nhớ", "ba", "other"]);
+    work.open();
+    work.press("x");
+    work.visual.run_until_parked();
+    work.press("backspace");
+    work.session(|session| assert_eq!(session.shown.len(), 3));
+
+    // Telex: a committed letter and the next mark arrive before one frame.
+    work.visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "b", window, cx);
+            view.replace_and_mark_text_in_range(None, "ộ", None, window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let view = work.owner.read(cx);
+        assert_eq!(view.paste_history().unwrap().shown.len(), 3);
+        assert!(view.line_input.as_ref().unwrap().text() == "bộ");
+    });
+    work.visual.run_until_parked();
+    work.session(|session| assert_eq!(session.shown.len(), 2));
+
+    work.press("enter");
+    work.owner.read_with(&work.visual, |view, _| {
+        assert_eq!(view.paste_history().unwrap().shown.len(), 1);
+        let input = view.line_input.as_ref().unwrap();
+        assert!(input.buffer.serialize() == "bộ");
+        assert!(input.composition().is_none());
+    });
+    work.press("enter");
+    work.assert_closed();
+    work.assert_text("bộ nhớ");
+}
+
+#[gpui::test]
 fn the_large_history_lays_out_only_visible_rows(cx: &mut TestAppContext) {
     let mut work = Work::new(cx, "", &[]);
     work.visual.update(|_, cx| {

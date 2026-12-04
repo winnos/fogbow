@@ -770,6 +770,175 @@ mod snapshot_tests {
     }
 }
 
+#[cfg(test)]
+mod stable_tag_base_tests {
+    use super::*;
+    use tempest_syntax::{LanguageConfig, emmet_context, html_tags, language_for_path};
+    use tempest_text::{Change, SelectionSet, Transaction};
+
+    fn html() -> (&'static LanguageConfig, Buffer, usize) {
+        let mut text = String::from("<!doctype html>\n<html><body>\n");
+        let first = text.len();
+        for index in 0..2_000 {
+            text.push_str(&format!("<div class=\"item-{index}\">Item {index}</div>\n"));
+        }
+        text.push_str("</body></html>\n");
+        assert!(text.len() > html_tags::TAG_WINDOW_BYTES);
+        (
+            language_for_path("a.html").unwrap(),
+            Buffer::new(&text),
+            first,
+        )
+    }
+
+    fn insert(buffer: &mut Buffer, inserts: &[(usize, &str)]) -> AppliedTransaction {
+        let mut selections = SelectionSet::caret(inserts[0].0);
+        let changes = inserts
+            .iter()
+            .map(|&(at, text)| Change::new(at..at, text))
+            .collect();
+        Transaction::new(changes, selections.clone(), selections.clone())
+            .apply(buffer, &mut selections)
+            .unwrap()
+    }
+
+    fn publish(
+        syntax: &mut DocumentSyntax,
+        language: &'static LanguageConfig,
+        buffer: &Buffer,
+        version: u64,
+    ) {
+        let job = syntax
+            .request(language, buffer.snapshot(), version, vec![0..64])
+            .unwrap();
+        syntax.finish(job.run(), version);
+    }
+
+    /// An unfinished tag publishes an error tree while one more edit is pending,
+    /// so later tag work starts from the retained stable tree.
+    fn with_stable_base() -> (DocumentSyntax, &'static LanguageConfig, Buffer, usize) {
+        let (language, mut buffer, first) = html();
+        let mut syntax = DocumentSyntax::default();
+        publish(&mut syntax, language, &buffer, 0);
+        assert!(syntax.tree(0).unwrap().has_stable_tag_context());
+
+        syntax.edited(&[insert(&mut buffer, &[(first, "<section")])]);
+        let job = syntax
+            .request(language, buffer.snapshot(), 1, vec![0..64])
+            .unwrap();
+        let close = first + "<section".len();
+        syntax.edited(&[insert(&mut buffer, &[(close, "></section>")])]);
+        syntax.finish(job.run(), 2);
+        let (version, published) = syntax.published.as_ref().unwrap();
+        assert_eq!(*version, 1);
+        assert!(!published.has_stable_tag_context());
+        assert_eq!(syntax.stable_tag_base.as_ref().unwrap().1.len(), 2);
+
+        // A mirrored rename after the error tree was published.
+        let partner = close + "></".len() + "section".len();
+        syntax.edited(&[insert(&mut buffer, &[(close, "x"), (partner, "x")])]);
+        assert!(buffer.serialize()[first..].starts_with("<sectionx></sectionx><div"));
+        assert_eq!(syntax.stable_tag_base.as_ref().unwrap().1.len(), 3);
+        (syntax, language, buffer, first)
+    }
+
+    #[test]
+    fn tag_mirror_and_emmet_on_the_retained_stable_tree_match_a_fresh_parse() {
+        let (syntax, language, buffer, first) = with_stable_base();
+        let caught_up = syntax.caught_up_tree(language, &buffer).unwrap();
+        let fresh = SyntaxState::new(language, &buffer).unwrap().snapshot();
+        let text = buffer.serialize();
+        let mut paired = 0;
+        for name in ["sectionx", "div", "body", "html"] {
+            for (at, _) in text.match_indices(name).take(3) {
+                let selection = at + 1..at + 1;
+                let mirrored = html_tags::matching_names(&caught_up, &buffer, selection.clone());
+                assert_eq!(
+                    mirrored,
+                    html_tags::matching_names(&fresh, &buffer, selection),
+                    "tag mirror at {at}"
+                );
+                paired += usize::from(mirrored.is_some());
+            }
+        }
+        assert!(paired >= 6, "the probes must reach real tag pairs");
+        let item = text[first..].find("Item 3").unwrap() + first;
+        for range in [first + 1..first + 4, item..item + 4, item + 5..item + 6] {
+            assert_eq!(
+                emmet_context::html(&caught_up, &buffer, range.clone()),
+                emmet_context::html(&fresh, &buffer, range.clone()),
+                "emmet context at {range:?}"
+            );
+        }
+        assert!(emmet_context::html(&fresh, &buffer, item..item + 4));
+    }
+
+    #[test]
+    fn auto_close_on_the_retained_stable_tree_matches_a_fresh_parse() {
+        let (mut syntax, language, mut buffer, first) = with_stable_base();
+        let at = buffer.serialize()[first..]
+            .find("<div class=\"item-40\"")
+            .unwrap()
+            + first;
+        syntax.edited(&[insert(&mut buffer, &[(at, "<span")])]);
+        let mut preview = buffer.snapshot();
+        let typed = insert(&mut preview, &[(at + "<span".len(), ">")]);
+        let caret = at + "<span>".len();
+        let (context, edits) = syntax.edited_tree(&typed).unwrap();
+        let nearby = html_tags::after_opening_tag_near(
+            &context,
+            &preview,
+            caret,
+            &edits,
+            html_tags::TAG_WINDOW_BYTES,
+        )
+        .expect("the stable base answers without a full parse");
+        let fresh = SyntaxState::new(language, &preview).unwrap().snapshot();
+        assert_eq!(
+            nearby,
+            html_tags::after_opening_tag(&fresh, &preview, caret)
+        );
+        assert_eq!(nearby.as_deref(), Some("</span>"));
+    }
+
+    #[test]
+    fn edits_past_the_tag_window_budget_drop_the_stable_base() {
+        let budgets: [&dyn Fn(&mut Buffer, usize) -> Vec<AppliedTransaction>; 2] = [
+            &|buffer, at| {
+                let bytes = "a".repeat(html_tags::TAG_WINDOW_BYTES + 1);
+                vec![insert(buffer, &[(at, bytes.as_str())])]
+            },
+            &|buffer, at| {
+                (0..64)
+                    .map(|index| insert(buffer, &[(at + index * 2, "b")]))
+                    .collect()
+            },
+        ];
+        for budget in budgets {
+            let (mut syntax, language, mut buffer, first) = with_stable_base();
+            let records = budget(&mut buffer, first);
+            syntax.edited(&records);
+            assert!(syntax.stable_tag_base.is_none());
+            assert!(syntax.caught_up_tree(language, &buffer).is_some());
+        }
+    }
+
+    #[test]
+    fn a_stable_publication_replaces_the_retained_base() {
+        let (mut syntax, language, buffer, _) = with_stable_base();
+        publish(&mut syntax, language, &buffer, 3);
+        assert!(
+            syntax
+                .published
+                .as_ref()
+                .unwrap()
+                .1
+                .has_stable_tag_context()
+        );
+        assert!(syntax.stable_tag_base.is_none());
+    }
+}
+
 impl super::documents::Document {
     /// Syntax actions mutate their owner without borrowing any window state.
     pub(crate) fn run_syntax_command(

@@ -1278,6 +1278,19 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_marks_record_the_physical_footprint_for_the_perf_rows() {
+        let _session = SessionGuard::new();
+        super::memory("closed-tabs");
+        let mark = record(|m| serde_json::to_value(&m.memory[0]).unwrap()).unwrap();
+        assert_eq!(mark["name"], "closed-tabs");
+        // perf.py reads this key for closed_tabs_footprint_over_idle.
+        let footprint = mark["footprint_mb"].as_f64().unwrap();
+        assert!(footprint > 0., "footprint={footprint}");
+        assert!(mark["resident_mb"].as_f64().unwrap() > 0.);
+    }
+
     #[gpui::test]
     fn debug_vars_workload_scrolls_and_expands_the_painted_variables_list(cx: &mut TestAppContext) {
         use crate::state::measurement::DebugVarsReadings;
