@@ -12,9 +12,11 @@ use crate::{
         find_results::Source,
         find_usages::Scope,
         git::Repo,
+        menu::place,
         popup::{Effect, Item, Popup},
         scopes::{Dynamic, PickerChoice, PickerRow, picker_rows, rename},
         settings_dialog::Page,
+        tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
@@ -308,7 +310,20 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let size = window.viewport_size();
-        let width = length(s.metric.menu_max_width).min(size.width);
+        let margin = s.space.step_2.min(f32::from(size.width) / 2.);
+        let width = length(s.metric.menu_max_width).min(size.width - length(2. * margin));
+        let [left, _] = place(
+            Rect {
+                x: picker.anchor.left().into(),
+                width: picker.anchor.size.width.into(),
+                ..Rect::default()
+            },
+            [width.into(), 0.],
+            [size.width.into(), size.height.into()],
+            margin,
+            None,
+            true,
+        );
         let row_height = length(s.metric.tree_row_height);
         let input_height = length(s.metric.picker_input_height);
         let ring = a.theme.shadow.popover.ring;
@@ -337,7 +352,7 @@ impl Foundation {
             .id("scope-picker")
             .debug_selector(|| "scope-picker".into())
             .absolute()
-            .left(picker.anchor.left().min(size.width - width))
+            .left(length(left))
             .top(top)
             .w(width)
             .rounded(length(s.radius.md))

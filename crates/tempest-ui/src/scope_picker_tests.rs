@@ -69,6 +69,34 @@ fn the_picker_opens_under_its_anchor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_find_picker_keeps_a_margin_at_the_right_window_edge(cx: &mut TestAppContext) {
+    let mut work = workbench(cx, &[]);
+    let width = length(1440.);
+    work.visual.simulate_resize(size(width, length(900.)));
+    let margin = work.read(|_, cx| length(cx.global::<ThemeAdapter>().scales.space.step_2));
+    let anchor = Bounds::new(
+        point(width - length(100.), length(72.)),
+        size(length(80.), length(26.)),
+    );
+    work.update(|view, window, cx| {
+        view.open_scope_picker(
+            Site::Find,
+            anchor,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles),
+            window,
+            cx,
+        );
+    });
+    let popup = work.visual.debug_bounds("scope-picker").unwrap();
+    assert!(
+        popup.right() <= width - margin,
+        "picker right edge {} exceeds the window's right margin at {}",
+        popup.right(),
+        width - margin,
+    );
+}
+
+#[gpui::test]
 fn the_picker_opens_above_a_trigger_near_the_window_bottom(cx: &mut TestAppContext) {
     let mut work = workbench(cx, &[("Source", "src/**"), ("Notes", "*.md")]);
     let height = work
