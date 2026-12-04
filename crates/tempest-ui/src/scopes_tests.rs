@@ -256,6 +256,39 @@ fn changed_files_reuses_membership_until_the_git_status_generation_changes(
     });
 }
 
+#[gpui::test]
+fn changed_files_includes_paths_inside_a_decomposed_project_root(cx: &mut TestAppContext) {
+    use unicode_normalization::UnicodeNormalization;
+
+    let worktree = tempfile::tempdir().unwrap();
+    let folder: String = "tài-liệu".nfd().collect();
+    let root = worktree.path().join(folder);
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("file.md"), "changed").unwrap();
+    let owner = open_project(&root, cx);
+    cx.run_until_parked();
+    owner.update(cx, |view, _| {
+        assert!(view.apply_git_snapshot(Ok(Ready {
+            worktree: worktree.path().canonicalize().unwrap(),
+            head: Head {
+                branch: None,
+                oid: None,
+            },
+            entries: vec![Entry::Untracked {
+                path: "tài-liệu/file.md".into(),
+            }],
+            sequence: Sequence::None,
+        })));
+        let Membership::Paths(paths) = view
+            .scope_membership(&ScopeRef::BuiltIn(BuiltIn::ChangedFiles))
+            .unwrap()
+        else {
+            panic!("expected a path set");
+        };
+        assert_eq!(*paths, ["file.md".into()].into());
+    });
+}
+
 #[test]
 fn scope_changes_report_removed_and_edited_names_even_when_an_edit_renames_a_scope() {
     let project = tempfile::tempdir().unwrap();

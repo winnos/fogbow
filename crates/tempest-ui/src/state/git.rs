@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
@@ -46,6 +47,7 @@ pub fn changed_files(repo: &Ready, project_root: &Path) -> HashSet<PathBuf> {
     let Ok(prefix) = project_root.strip_prefix(&repo.worktree) else {
         return HashSet::new();
     };
+    let normalized_prefix = nfc_path(prefix);
     repo.entries
         .iter()
         .filter_map(|entry| {
@@ -54,13 +56,20 @@ pub fn changed_files(repo: &Ready, project_root: &Path) -> HashSet<PathBuf> {
                 | Entry::Untracked { path }
                 | Entry::Conflicted { path, .. } => path,
             };
-            let relative = path.strip_prefix(prefix).ok()?;
-            Some(match relative.to_str() {
-                Some(path) if !path.is_ascii() => PathBuf::from(path.nfc().collect::<String>()),
-                _ => relative.to_owned(),
-            })
+            nfc_path(path)
+                .strip_prefix(&normalized_prefix)
+                .or_else(|_| path.strip_prefix(prefix))
+                .ok()
+                .map(Path::to_owned)
         })
         .collect()
+}
+
+fn nfc_path(path: &Path) -> Cow<'_, Path> {
+    match path.to_str() {
+        Some(path) if !path.is_ascii() => Cow::Owned(PathBuf::from(path.nfc().collect::<String>())),
+        _ => Cow::Borrowed(path),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
