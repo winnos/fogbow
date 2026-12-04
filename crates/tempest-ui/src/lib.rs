@@ -652,6 +652,9 @@ mod settings_watchers;
 #[cfg(test)]
 mod settings_watchers_tests;
 
+mod scope_picker;
+#[cfg(test)]
+mod scope_picker_tests;
 mod scopes;
 #[cfg(test)]
 mod scopes_tests;

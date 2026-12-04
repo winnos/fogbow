@@ -300,7 +300,7 @@ impl Foundation {
         window.notify_text_input_changed(&self.focus_handle);
     }
 
-    fn select_scope_settings_row(
+    pub(crate) fn select_scope_settings_row(
         &mut self,
         row: usize,
         window: &mut Window,

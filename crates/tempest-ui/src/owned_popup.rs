@@ -37,6 +37,7 @@ pub(crate) enum Owned {
     ShowBookmarks(Vec<tempest_bookmarks::Bookmark>),
     BookmarkDescription(tempest_bookmarks::BookmarkId),
     NavigationBar,
+    ScopePicker(Box<crate::scope_picker::Picker>),
     ScratchLanguage,
     QuickSwitch(crate::state::quick_switch::Level),
 }
@@ -114,6 +115,9 @@ impl Foundation {
             if matches!(self.owned_popup(), Some(Owned::NavigationBar)) {
                 self.sync_navigation_filter();
             }
+            if matches!(self.owned_popup(), Some(Owned::ScopePicker(_))) {
+                self.sync_scope_picker_filter();
+            }
             if matches!(self.owned_popup(), Some(Owned::ScratchLanguage)) {
                 self.sync_owned_popup(cx);
             }
@@ -146,6 +150,7 @@ impl Foundation {
                 self.bookmark_description_key(*id, key, window, cx)
             }
             Some(Owned::NavigationBar) => self.navigation_bar_key(&event.keystroke, window, cx),
+            Some(Owned::ScopePicker(_)) => self.scope_picker_key(key, window, cx),
             Some(Owned::ScratchLanguage) => self.picker_key(key, window, cx),
             Some(Owned::QuickSwitch(level)) => {
                 self.quick_switch_key(*level, &event.keystroke, window, cx)
@@ -169,6 +174,7 @@ impl Foundation {
             Some(Owned::ExtractComponent) => self.sync_extract_component(),
             Some(Owned::BookmarkMnemonic { .. } | Owned::ShowBookmarks(_)) => {}
             Some(Owned::NavigationBar) => self.sync_navigation_filter(),
+            Some(Owned::ScopePicker(_)) => self.sync_scope_picker_filter(),
             Some(Owned::QuickSwitch(_)) => self.sync_quick_switch(),
             _ => {
                 if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
@@ -211,6 +217,7 @@ impl Foundation {
                 cx,
             )),
             Owned::NavigationBar => Some(self.render_navigation_dropdown(a, window, cx)),
+            Owned::ScopePicker(picker) => Some(self.render_scope_picker(picker, a, window, cx)),
             Owned::ScratchLanguage => self.render_picker_popup(a, window, cx),
             Owned::QuickSwitch(level) => Some(self.render_quick_switch(*level, a, window, cx)),
         }
