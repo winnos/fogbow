@@ -77,7 +77,7 @@ and gives a reason for each unavailable row. **Edit Scopes…** opens Settings.
 
 - **Find in Files and Replace in Project** use the scope together with the file masks and project ignore rules. **Directory…** is a separate choice for a project-relative directory. Each search takes a snapshot of the selected scope. [Find and replace](find-and-replace.md#find-in-files)
 - **Find Usages** starts with **All places**. Choose a scope in the Find dock to filter the existing answer. **Show Usages** (⌘⌥F7) starts on **Project Files**. Press ⌘⌥F7 again to switch between **All places** and the popup session's last non-All places scope. Open the results in the Find dock to use the full picker. [Find Usages](find-and-replace.md#find-usages)
-- **Problems → Project Errors** uses the scope as a display filter for file diagnostics. Diagnostics without a file stay visible and the underlying check runs as usual. [Problems](settings.md#search-bindings)
+- **Problems → Project Errors** uses the scope as a display filter for file diagnostics. Diagnostics without a file stay visible and the underlying check runs as usual. [Problems](settings.md#terminal-and-dock-bindings)
 - **TODO** keeps the Project, Current File and Changed Files buttons and adds **Scope…** for the other choices. [TODO tool window](todo-index.md#todo-tool-window)
 
 When you rename a scope in Settings, active selections follow it. A deletion
