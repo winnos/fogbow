@@ -10,8 +10,9 @@ use crate::{
     state::{
         dock::ToolWindowId,
         find_usages::Scope,
+        git::Repo,
         popup::{Effect, Item, Popup},
-        scopes::{Dynamic, PickerChoice, PickerRow, picker_rows},
+        scopes::{Dynamic, PickerChoice, PickerRow, picker_rows, rename},
         settings_dialog::Page,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
@@ -43,6 +44,7 @@ pub(crate) struct Picker {
     pub(crate) site: Site,
     anchor: Bounds<Pixels>,
     selected: PickerChoice<()>,
+    changed_files_ready: bool,
     pub(crate) rows: Vec<PickerRow<()>>,
     #[cfg(test)]
     pub(crate) rows_built: std::cell::Cell<usize>,
@@ -57,31 +59,10 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let changed = match self.scope_membership(&ScopeRef::BuiltIn(BuiltIn::ChangedFiles)) {
-            Ok(Membership::Paths(paths)) => Some(paths),
-            _ => None,
-        };
-        let dynamic = Dynamic {
-            changed,
-            ..Dynamic::default()
-        };
         let selected = selected.into();
-        let extras: &[((), &str)] = match site {
-            Site::Todo | Site::Problems => &[],
-            Site::Find => &[((), "Directory…")],
-            Site::Usages => &[((), "All places")],
-        };
-        let rows = picker_rows(&self.scopes, &dynamic, extras, Some(&selected));
+        let rows = self.scope_picker_rows(site, &selected);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
-        let mut state = Popup::new(
-            rows.iter()
-                .map(|row| Item {
-                    text: row.label.clone(),
-                    enabled: row.enabled,
-                })
-                .collect(),
-            max,
-        );
+        let mut state = Popup::new(picker_items(&rows), max);
         if let Some(row) = state
             .filtered
             .iter()
@@ -94,6 +75,7 @@ impl Foundation {
                 site,
                 anchor,
                 selected,
+                changed_files_ready: self.picker_changed_files_ready(),
                 rows,
                 #[cfg(test)]
                 rows_built: std::cell::Cell::default(),
@@ -102,6 +84,61 @@ impl Foundation {
             window,
             cx,
         );
+        self.scroll_scope_picker_selection(ScrollStrategy::Nearest);
+    }
+
+    fn picker_changed_files_ready(&self) -> bool {
+        self.canonical_file_operation_root.is_some()
+            && matches!(self.git.state.repo, Repo::Ready(_))
+    }
+
+    fn scope_picker_rows(&self, site: Site, selected: &PickerChoice<()>) -> Vec<PickerRow<()>> {
+        let changed = match self.scope_membership(&ScopeRef::BuiltIn(BuiltIn::ChangedFiles)) {
+            Ok(Membership::Paths(paths)) => Some(paths),
+            _ => None,
+        };
+        let dynamic = Dynamic {
+            changed,
+            ..Dynamic::default()
+        };
+        let extras: &[((), &str)] = match site {
+            Site::Todo | Site::Problems => &[],
+            Site::Find => &[((), "Directory…")],
+            Site::Usages => &[((), "All places")],
+        };
+        picker_rows(&self.scopes, &dynamic, extras, Some(selected))
+    }
+
+    pub(crate) fn refresh_scope_picker(&mut self, renames: &[(String, String)]) {
+        let Some(picker) = self.scope_picker() else {
+            return;
+        };
+        let state = &self.popup.as_ref().unwrap().state;
+        let mut highlighted = state
+            .selected
+            .map(|row| picker.rows[state.filtered[row].index].choice.clone());
+        let mut selected = picker.selected.clone();
+        for choice in highlighted.iter_mut().chain(std::iter::once(&mut selected)) {
+            if let PickerChoice::Scope(scope) = choice {
+                rename(scope, renames);
+            }
+        }
+        let rows = self.scope_picker_rows(picker.site, &selected);
+        let changed_files_ready = self.picker_changed_files_ready();
+        let Some((_, Owned::ScopePicker(picker))) = self.diff.owned_popup.as_mut() else {
+            return;
+        };
+        let state = &mut self.popup.as_mut().unwrap().state;
+        state.set_items(picker_items(&rows));
+        if let Some(row) = state.filtered.iter().position(|matched| {
+            let row = &rows[matched.index];
+            row.enabled && highlighted.as_ref() == Some(&row.choice)
+        }) {
+            state.select(row);
+        }
+        picker.rows = rows;
+        picker.selected = selected;
+        picker.changed_files_ready = changed_files_ready;
         self.scroll_scope_picker_selection(ScrollStrategy::Nearest);
     }
 
@@ -133,6 +170,12 @@ impl Foundation {
     }
 
     pub(crate) fn sync_scope_picker_filter(&mut self) {
+        if self
+            .scope_picker()
+            .is_some_and(|picker| picker.changed_files_ready != self.picker_changed_files_ready())
+        {
+            self.refresh_scope_picker(&[]);
+        }
         let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) else {
             return;
         };
@@ -413,4 +456,13 @@ impl Foundation {
                 )
             })
     }
+}
+
+fn picker_items(rows: &[PickerRow<()>]) -> Vec<Item> {
+    rows.iter()
+        .map(|row| Item {
+            text: row.label.clone(),
+            enabled: row.enabled,
+        })
+        .collect()
 }

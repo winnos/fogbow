@@ -125,6 +125,57 @@ fn typing_filters_the_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_open_picker_refreshes_scopes_without_losing_filter_or_selection(cx: &mut TestAppContext) {
+    let mut work = workbench(cx, &[("Notes A", "*.md"), ("Notes B", "*.txt")]);
+    open(&mut work, length(72.));
+    filter(&mut work, "Notes");
+    work.keys("down");
+    let config = work.root.join(CONFIG_PATH);
+    fs::write(
+        config,
+        r#"{"scopes":[{"name":"Notes B","pattern":"*.txt"},{"name":"Notes C","pattern":"*.rs"}]}"#,
+    )
+    .unwrap();
+    work.update(|view, _, cx| view.load_scopes(cx));
+    work.read(|view, _| {
+        assert_eq!(filtered_labels(view), ["Notes B", "Notes C"]);
+        let state = &view.popup.as_ref().unwrap().state;
+        assert_eq!(state.query(), "Notes");
+        assert_eq!(
+            state.selected.map(|row| filtered_labels(view)[row]),
+            Some("Notes B")
+        );
+    });
+}
+
+#[gpui::test]
+fn an_open_picker_enables_changed_files_when_git_is_ready(cx: &mut TestAppContext) {
+    use tempest_git::{Head, Sequence};
+
+    let mut work = workbench(cx, &[]);
+    open(&mut work, length(72.));
+    filter(&mut work, "Changed Files");
+    let root = work.root.canonicalize().unwrap();
+    assert!(work.visual.debug_bounds("scope-picker-reason-3").is_some());
+    work.update(|view, _, cx| {
+        assert!(view.apply_git_snapshot(Ok(crate::state::git::Ready {
+            worktree: root,
+            head: Head {
+                branch: None,
+                oid: None
+            },
+            entries: Vec::new(),
+            sequence: Sequence::None,
+        })));
+        cx.notify();
+    });
+    work.read(|view, _| {
+        assert_eq!(filtered_labels(view), ["Changed Files"]);
+        assert!(view.scope_picker().unwrap().rows[3].enabled);
+    });
+}
+
+#[gpui::test]
 fn a_filter_with_no_match_shows_the_empty_message(cx: &mut TestAppContext) {
     let mut work = workbench(cx, &[]);
     open(&mut work, length(72.));
