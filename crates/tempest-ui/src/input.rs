@@ -183,6 +183,10 @@ impl Foundation {
         self.input.timer = None;
         self.input.blink.reset(self.caret_now(cx));
     }
+
+    pub(crate) fn scene_caret_held(&self) -> bool {
+        self.input.timer.is_none()
+    }
     pub(crate) fn edit(
         &mut self,
         command: EditCommand<'_>,

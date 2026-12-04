@@ -657,6 +657,9 @@ mod scope_picker;
 mod scope_picker_tests;
 mod scopes;
 pub mod scopes_perf;
+pub mod scopes_scenes;
+#[cfg(test)]
+mod scopes_scenes_tests;
 #[cfg(test)]
 mod scopes_tests;
 mod settings_scopes;

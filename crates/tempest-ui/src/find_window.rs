@@ -113,6 +113,7 @@ pub(crate) struct Host {
     pub(crate) preview: crate::find_preview::Host,
     pub(crate) replace: crate::find_replace::Host,
     fields: [FieldLayout; 4],
+    pub(crate) scope_button_bounds: Rc<Cell<Bounds<Pixels>>>,
     #[cfg(test)]
     pub built_rows: Cell<usize>,
 }
@@ -129,6 +130,7 @@ impl Host {
             .and_then(|session| self.saved_scroll.remove(&session.id))
             .unwrap_or_default();
         self.fields = Default::default();
+        self.scope_button_bounds.set(Bounds::default());
     }
 
     fn save_scroll(&mut self) {
@@ -1957,7 +1959,7 @@ impl Foundation {
                 a,
             ));
         }
-        let bounds = Rc::new(Cell::<Bounds<Pixels>>::default());
+        let bounds = self.find_window.scope_button_bounds.clone();
         let anchor = bounds.clone();
         let scope_label = if session.header.directory_shown {
             "Directory"

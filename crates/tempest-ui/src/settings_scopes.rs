@@ -75,7 +75,6 @@ impl ScopePreview {
         self.state.clear();
     }
 
-    #[cfg(test)]
     pub(crate) fn task_pending(&self) -> bool {
         self.job.is_some()
     }
@@ -479,6 +478,9 @@ impl Foundation {
         let c = &a.theme.color;
         let settings = self.scope_settings().unwrap();
         let built_in = BuiltIn::ALL.get(row);
+        let invalid = row
+            .checked_sub(BuiltIn::ALL.len())
+            .is_some_and(|index| settings.drafts[index].matcher().is_err());
         let label = built_in.map_or_else(
             || settings.drafts[row - BuiltIn::ALL.len()].name(),
             |scope| scope.label().to_owned(),
@@ -491,6 +493,7 @@ impl Foundation {
             .px(length(s.space.step_2))
             .flex()
             .items_center()
+            .gap(length(s.space.step_1))
             .cursor_pointer()
             .when(built_in.is_some(), |row| {
                 row.text_color(color(c.text_muted))
@@ -503,10 +506,19 @@ impl Foundation {
             })
             .child(
                 div()
+                    .flex_1()
                     .min_w(length(s.space.step_0))
                     .text_ellipsis()
                     .child(label),
             )
+            .when(invalid, |el| {
+                el.child(
+                    div()
+                        .debug_selector(move || format!("scope-row-pattern-error-{row}"))
+                        .text_color(color(c.diag_error))
+                        .child("Invalid pattern"),
+                )
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_scope_settings_row(row, window, cx);
             }))
