@@ -59,7 +59,13 @@ impl Foundation {
         if self
             .canonical_file_operation_root
             .as_ref()
-            .is_some_and(|root| path.strip_prefix(root).ok() == Some(Path::new(CONFIG_PATH)))
+            .is_some_and(|root| {
+                let config = root.join(CONFIG_PATH);
+                path == config
+                    || config
+                        .canonicalize()
+                        .is_ok_and(|canonical| path == canonical)
+            })
         {
             self.load_scopes(cx);
         }

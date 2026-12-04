@@ -111,11 +111,27 @@ fn a_change_to_the_scopes_file_reloads_the_registry(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn saving_a_gitignored_scopes_document_reloads_the_registry(cx: &mut TestAppContext) {
-    use tempest_text::{Change, EditKind, SelectionSet, Transaction};
-
     let mut work = crate::bookmarks_tests::Workbench::new(cx);
     fs::write(work.root.join(".gitignore"), format!("/{CONFIG_PATH}\n")).unwrap();
     write(&work.root, TWO_SCOPES);
+    save_scopes_document(&mut work);
+}
+
+#[gpui::test]
+fn saving_a_symlinked_scopes_document_reloads_the_registry(cx: &mut TestAppContext) {
+    let mut work = crate::bookmarks_tests::Workbench::new(cx);
+    let path = work.root.join(CONFIG_PATH);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = work.root.join("scope-source.json");
+    fs::write(&target, TWO_SCOPES).unwrap();
+    symlink(&target, &path).unwrap();
+    save_scopes_document(&mut work);
+    assert_eq!(fs::read_to_string(target).unwrap().trim(), SCRIPTS);
+}
+
+fn save_scopes_document(work: &mut crate::bookmarks_tests::Workbench) {
+    use tempest_text::{Change, EditKind, SelectionSet, Transaction};
+
     let path = work.root.join(CONFIG_PATH);
     work.update(|view, _, cx| view.load_scopes(cx));
     work.read(|view, _| assert_eq!(names(view), ["Source", "Notes"]));
