@@ -4,6 +4,7 @@ use std::{
 };
 
 use tempest_git::{Entry, GitError, Head, Progress, Sequence};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Off {
@@ -53,7 +54,11 @@ pub fn changed_files(repo: &Ready, project_root: &Path) -> HashSet<PathBuf> {
                 | Entry::Untracked { path }
                 | Entry::Conflicted { path, .. } => path,
             };
-            Some(path.strip_prefix(prefix).ok()?.to_owned())
+            let relative = path.strip_prefix(prefix).ok()?;
+            Some(match relative.to_str() {
+                Some(path) if !path.is_ascii() => PathBuf::from(path.nfc().collect::<String>()),
+                _ => relative.to_owned(),
+            })
         })
         .collect()
 }

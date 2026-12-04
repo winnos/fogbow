@@ -512,6 +512,39 @@ fn built_ins_show_their_counts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn changed_files_preview_counts_a_decomposed_modified_path(cx: &mut TestAppContext) {
+    use tempest_git::Change;
+    use unicode_normalization::UnicodeNormalization;
+
+    let mut project = Project::new(cx, RULES);
+    let composed = "ghi-chú.md";
+    let decomposed: String = composed.nfd().collect();
+    project.work.write(&decomposed, "needle");
+    let root = project.work.root.canonicalize().unwrap();
+    project.work.update(|view, _, _| {
+        assert!(view.apply_git_snapshot(Ok(Ready {
+            worktree: root,
+            head: Head {
+                branch: None,
+                oid: None
+            },
+            entries: vec![Entry::Tracked {
+                path: composed.into(),
+                orig_path: None,
+                index: Change::Unmodified,
+                worktree: Change::Modified,
+            }],
+            sequence: Sequence::None,
+        })));
+    });
+    project.open(Page::Scopes);
+    let work = &mut project.work;
+    work.click("scope-row-3");
+    advance_preview(work, 150);
+    assert_count(work, "Matches 1 of 2 project files");
+}
+
+#[gpui::test]
 fn the_count_waits_for_the_file_index_then_settles(cx: &mut TestAppContext) {
     let mut project = preview_project(cx);
     let work = &mut project.work;

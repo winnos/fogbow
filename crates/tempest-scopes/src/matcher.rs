@@ -52,10 +52,7 @@ impl Matcher {
 
     /// Match a project-relative file path.
     pub fn is_match(&self, relative: &Path) -> bool {
-        let normalized = relative
-            .to_str()
-            .filter(|path| !path.is_ascii())
-            .map(|path| path.nfc().collect::<String>());
+        let normalized = normalized_path(relative);
         let path = normalized.as_deref().map_or(relative, Path::new);
         let candidate = Candidate::new(path);
 
@@ -74,6 +71,12 @@ impl Matcher {
             }
         })
     }
+}
+
+fn normalized_path(path: &Path) -> Option<String> {
+    path.to_str()
+        .filter(|path| !path.is_ascii())
+        .map(|path| path.nfc().collect())
 }
 
 impl CompiledExpr {
@@ -149,7 +152,11 @@ impl Membership {
         match self {
             Self::All => true,
             Self::Pattern(matcher) => matcher.is_match(relative),
-            Self::Paths(paths) => paths.contains(relative),
+            Self::Paths(paths) => {
+                paths.contains(relative)
+                    || normalized_path(relative)
+                        .is_some_and(|path| paths.contains(Path::new(&path)))
+            }
         }
     }
 }

@@ -1400,6 +1400,37 @@ fn a_vietnamese_scope_finds_files_stored_decomposed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn changed_files_find_includes_a_decomposed_modified_path(cx: &mut TestAppContext) {
+    use tempest_git::{Change, Entry, Head, Sequence};
+    use unicode_normalization::UnicodeNormalization;
+
+    let composed = "ghi-chú.md";
+    let decomposed: String = composed.nfd().collect();
+    let mut work = Workbench::open(cx, &[(&decomposed, "needle"), ("other.md", "needle")]);
+    let root = work.root.path().canonicalize().unwrap();
+    work.update(|view, _, _| {
+        assert!(view.apply_git_snapshot(Ok(crate::state::git::Ready {
+            worktree: root,
+            head: Head {
+                branch: None,
+                oid: None
+            },
+            entries: vec![Entry::Tracked {
+                path: composed.into(),
+                orig_path: None,
+                index: Change::Unmodified,
+                worktree: Change::Modified,
+            }],
+            sequence: Sequence::None,
+        })));
+    });
+    work.search("needle");
+    work.choose_scope("Changed Files");
+    work.finished();
+    assert_eq!(work.paths(), [decomposed]);
+}
+
+#[gpui::test]
 fn a_pinned_session_does_not_open_the_picker(cx: &mut TestAppContext) {
     let mut work = Workbench::open(cx, &[("a.ts", "needle")]);
     work.search("needle");
