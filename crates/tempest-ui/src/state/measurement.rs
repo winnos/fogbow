@@ -200,6 +200,36 @@ mod find_target_tests {
         assert_eq!(m.find_phases[2].keystroke_samples, [2.]);
     }
     #[test]
+    fn the_scope_match_reading_serializes_into_the_record() {
+        let m = Measurement {
+            scope_match: Some(ScopeMatchReading {
+                complete: true,
+                paths: 100_000,
+                compile_ms: 0.5,
+                patterns: [ScopePatternReading {
+                    matches: 12,
+                    expected: 12,
+                    samples_ms: [5.; 5],
+                }; 3],
+            }),
+            ..Default::default()
+        };
+        let record = serde_json::to_value(m).unwrap();
+        let pattern = serde_json::json!({
+            "matches": 12, "expected": 12, "samples_ms": [5., 5., 5., 5., 5.]
+        });
+        let patterns = vec![pattern; 3];
+        assert_eq!(
+            record["scope_match"],
+            serde_json::json!({
+                "complete": true,
+                "paths": 100_000,
+                "compile_ms": 0.5,
+                "patterns": patterns,
+            })
+        );
+    }
+    #[test]
     fn find_result_sample_ends_when_results_for_that_query_apply() {
         let mut m = Measurement::default();
         m.find_phase = Some(FindPhaseKind::Results);
@@ -254,6 +284,21 @@ pub enum FindPhaseKind {
     Results,
     Editor,
     Huge,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ScopeMatchReading {
+    pub complete: bool,
+    pub paths: usize,
+    pub compile_ms: f64,
+    pub patterns: [ScopePatternReading; 3],
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ScopePatternReading {
+    pub matches: usize,
+    pub expected: usize,
+    pub samples_ms: [f64; 5],
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguagePhaseKind {
@@ -1874,6 +1919,8 @@ pub struct Measurement {
     pub find_next_sync_huge_ms: Option<f64>,
     pub find_huge_resident_before_mb: Option<f64>,
     pub find_huge_resident_after_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_match: Option<ScopeMatchReading>,
     #[serde(skip)]
     pub find_phase: Option<FindPhaseKind>,
     #[serde(skip)]
