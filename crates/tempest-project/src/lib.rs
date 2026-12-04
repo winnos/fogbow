@@ -118,6 +118,15 @@ pub fn set_current_thread_utility_qos() {
     }
 }
 
+/// Run the calling thread at user-interactive quality of service on macOS.
+pub fn set_current_thread_user_interactive_qos() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the class and relative priority are valid for the calling thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod qos_tests {
     #[test]
@@ -136,6 +145,22 @@ mod qos_tests {
         .join()
         .unwrap();
         assert_eq!(class, (libc::qos_class_t::QOS_CLASS_UTILITY as u32, 0));
+    }
+
+    #[test]
+    fn calling_thread_runs_at_user_interactive_qos() {
+        super::set_current_thread_user_interactive_qos();
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut relative = 0;
+        // SAFETY: both out-pointers are valid for the current thread's query.
+        let result = unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative)
+        };
+        assert_eq!(result, 0);
+        assert_eq!(
+            (class as u32, relative),
+            (libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE as u32, 0)
+        );
     }
 }
 

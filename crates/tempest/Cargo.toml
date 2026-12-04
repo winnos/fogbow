@@ -11,6 +11,7 @@ gpui.workspace = true
 gpui-platform.workspace = true
 gpui-component.workspace = true
 signal-hook = "=0.4.6"
+tempest-project = { path = "../tempest-project" }
 tempest-ui = { path = "../tempest-ui" }
 tempfile = "=3.27.0"
 
