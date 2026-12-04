@@ -133,3 +133,125 @@ fn spans_shift_while_composing_in_a_script_block(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_install_command_is_a_chip_with_a_copy_action() {
+    use crate::{
+        coverage_window_tests::native_text_context,
+        state::{frameworks_scenes::FrameworksScene, trust::FolderTrust},
+        theme_adapter::{ThemeAdapter, capture_size, color, length},
+    };
+    use gpui::{Corners, EntityInputHandler, TextRun};
+
+    let mut cx = native_text_context();
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), &mut cx);
+    work.visual.simulate_resize(capture_size());
+    work.update(|view, window, _| {
+        window.activate_window();
+        view.prepare_frameworks_scene_driver();
+        let (trust, result) = FolderTrust::load(
+            view.project_root.clone().unwrap(),
+            root.path().join("trust"),
+        )
+        .persist();
+        result.unwrap();
+        view.folder_trust = Some(trust);
+    });
+    let scene = FrameworksScene::SettingsFrameworks;
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    let path = work.write(scene.file(), "export const value = 1;\n");
+    work.open(&path);
+    work.until("Frameworks file did not load", |work| {
+        work.read(|view, _| view.web_document_ready(scene.file()))
+    });
+    work.update(|view, window, cx| view.arrange_frameworks_scene(scene, window, cx));
+    work.settle();
+    assert!(work.read(|view, _| view.frameworks_scene_ready(scene)));
+
+    let commands = [
+        (
+            "framework-install-command-vue",
+            "framework-install-copy-vue",
+            "npm i -D @vue/language-server @vue/typescript-plugin",
+        ),
+        (
+            "framework-install-command-angular",
+            "framework-install-copy-angular",
+            "npm i -D @angular/language-server",
+        ),
+        (
+            "framework-install-command-svelte",
+            "framework-install-copy-svelte",
+            "npm i -D svelte-language-server",
+        ),
+    ];
+    let assert_clipboard = |work: &mut Workbench, command| {
+        let text = work
+            .visual
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(text.as_deref(), Some(command));
+    };
+    for (chip, copy, command) in commands {
+        let bounds = work
+            .bounds(chip)
+            .unwrap_or_else(|| panic!("missing {chip}"));
+        work.visual.update(|window, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            let scale = window.scale_factor();
+            let corners = Corners::all(length(a.scales.radius.sm)).scale(scale);
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    quad.bounds == bounds.scale(scale)
+                        && quad.background == color(a.theme.color.surface_chrome).into()
+                        && quad.corner_radii == corners
+                }),
+                "{chip} must paint the chrome fill and small corners"
+            );
+            let style = &a.scales.typography.code_sm;
+            let width = window
+                .text_system()
+                .shape_line(
+                    command.into(),
+                    length(style.size),
+                    &[TextRun {
+                        len: command.len(),
+                        font: a.font(true, style, false),
+                        color: color(a.theme.color.text_primary),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                )
+                .width;
+            assert_eq!(
+                bounds.size.width - length(2. * a.scales.space.step_1),
+                width.ceil()
+            );
+        });
+        work.click(copy);
+        assert_clipboard(&mut work, command);
+    }
+
+    work.click("alias-manual");
+    work.click("alias-path");
+    work.mark("đ");
+    work.update(|view, window, cx| {
+        assert!(view.marked_text_range(window, cx).is_some());
+        view.alias_settings_scroll
+            .set_offset(gpui::Point::default());
+        cx.notify();
+    });
+    work.settle();
+    let (_, copy, command) = commands[0];
+    work.click(copy);
+    work.update(|view, window, cx| {
+        assert_eq!(view.text_target().unwrap().buffer.serialize(), "đ");
+        assert!(view.marked_text_range(window, cx).is_none());
+        assert!(view.focus_handle.is_focused(window));
+    });
+    assert_clipboard(&mut work, command);
+    assert!(!root.path().join(".tempest/resolve.json").exists());
+}

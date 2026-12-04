@@ -16,6 +16,11 @@ use tempest_lsp::{lifecycle::State, web::ServerKind};
 
 pub(crate) const INSTALL_HINT: &str = "npm i -g vscode-langservers-extracted";
 
+pub(crate) fn install_command(detail: &str) -> Option<(&str, &str)> {
+    let (reason, command) = detail.strip_suffix('`')?.split_once(". Run `")?;
+    (!command.is_empty() && !command.contains('`')).then_some((reason, command))
+}
+
 #[derive(Default)]
 pub(crate) struct Widget {
     bounds: Rc<Cell<Rect>>,
@@ -156,8 +161,8 @@ impl Foundation {
         };
         let mut rows = if kind == ServerKind::Tailwind {
             vec![info_row(format!("{} · {detail}", server_name(kind)))]
-        } else if let Some(reason) = detail.strip_suffix(&format!(". Run `{INSTALL_HINT}`")) {
-            vec![info_row(reason.into()), info_row(INSTALL_HINT.into())]
+        } else if let Some((reason, command)) = install_command(detail) {
+            vec![info_row(reason.into()), info_row(command.into())]
         } else if matches!(state, Some(State::NotFound(_) | State::Stopped(_))) {
             vec![info_row(detail.into())]
         } else {
