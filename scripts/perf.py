@@ -1863,14 +1863,19 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
         values['input_frame_max'] = max(max(v['input_samples']) for v in scrolls)
     if memory:
         source, performance = memory
-        def mark(value, name):
-            matches = [m['resident_mb'] for m in value['memory'] if m['name'] == name]
+        def mark(value, name, field='resident_mb'):
+            matches = [m for m in value['memory'] if m['name'] == name]
             if len(matches) != 1:
                 raise RuntimeError('memory mark missing or duplicated: ' + name)
-            return matches[0]
+            reading = matches[0].get(field)
+            if reading is None:
+                raise RuntimeError(f'memory mark missing {field}: {name}')
+            return reading
         values.update(source_tabs_resident=mark(source, 'source-tabs'),
                       performance_tabs_resident=mark(performance, 'performance-tabs'),
-                      closed_tabs_resident_over_idle=mark(source, 'closed-tabs') - mark(source, 'interactive'))
+                      closed_tabs_resident_over_idle=mark(source, 'closed-tabs') - mark(source, 'interactive'),
+                      closed_tabs_footprint_over_idle=mark(source, 'closed-tabs', 'footprint_mb')
+                      - mark(source, 'interactive', 'footprint_mb'))
     if palette is not None:
         for phase in ['palette', 'quick_open']:
             samples = sorted(palette.get(phase + '_keystroke_samples', []))
@@ -2001,6 +2006,9 @@ def compare(limits, values, snippet=None):
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
         rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+    if 'closed_tabs_resident_over_idle' in values:
+        rows.append(f'closed_tabs_resident_over_idle | informational | {values["closed_tabs_resident_over_idle"]:.3f} MB | '
+                    'informational; Mach RSS, includes clean reusable malloc pages')
     for name, threshold in [('usage_kept_keystroke_p95', None), ('signature_show_ms', 16),
                             ('usage_apply_ms', 16), ('usage_response_ms', 500),
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),

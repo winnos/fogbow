@@ -309,14 +309,27 @@ class ComparatorTests(unittest.TestCase):
                 perf.readings(None, None, None, palette=record)
 
     def test_memory_marks_require_all_real_scenario_points(self):
-        source = {'memory': [{'name': 'interactive', 'resident_mb': 110},
-                              {'name': 'source-tabs', 'resident_mb': 210},
-                              {'name': 'closed-tabs', 'resident_mb': 120}]}
-        performance = {'memory': [{'name': 'performance-tabs', 'resident_mb': 300}]}
+        source = {'memory': [{'name': 'interactive', 'resident_mb': 110, 'footprint_mb': 50},
+                              {'name': 'source-tabs', 'resident_mb': 210, 'footprint_mb': 180},
+                              {'name': 'closed-tabs', 'resident_mb': 260, 'footprint_mb': 85}]}
+        performance = {'memory': [{'name': 'performance-tabs', 'resident_mb': 300, 'footprint_mb': 220}]}
         values = perf.readings(None, None, None, memory=(source, performance))
         self.assertEqual(values['source_tabs_resident'], 210)
         self.assertEqual(values['performance_tabs_resident'], 300)
-        self.assertEqual(values['closed_tabs_resident_over_idle'], 10)
+        self.assertEqual(values['closed_tabs_footprint_over_idle'], 35)
+        self.assertEqual(values['closed_tabs_resident_over_idle'], 150)
+        limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed)
+        self.assertIn('closed_tabs_footprint_over_idle | 100 MB | 35.000 MB | met', rows)
+        self.assertIn('closed_tabs_resident_over_idle | informational | 150.000 MB | '
+                      'informational; Mach RSS, includes clean reusable malloc pages', rows)
+        for name in ['interactive', 'closed-tabs']:
+            with self.subTest(name=name):
+                incomplete = copy.deepcopy(source)
+                next(mark for mark in incomplete['memory'] if mark['name'] == name).pop('footprint_mb')
+                with self.assertRaisesRegex(RuntimeError, 'memory mark missing footprint_mb: ' + name):
+                    perf.readings(None, None, None, memory=(incomplete, performance))
         with self.assertRaisesRegex(RuntimeError, 'memory mark missing'):
             perf.readings(None, None, None, memory=(source, {'memory': []}))
 

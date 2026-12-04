@@ -307,9 +307,17 @@ above 1,000 ms; server response time does not change comparator exit status.
 
 `perf-memory` records the large fixture with the reference directory expanded
 and ten real compiler source files open, then after all tabs close. On a sample
-copy it opens `typescript.js`, `min.js`, and `huge.js`. Its closed-tab delta uses
-that same process's initial interactive RSS. Each memory scenario is warmed and
-read on the second run like the other scenarios.
+copy it opens `typescript.js`, `min.js`, and `huge.js`. Its closed-tab row,
+`closed_tabs_footprint_over_idle`, is the app's physical footprint after all
+tabs close minus that same process's physical footprint at interactive, in
+decimal MB. It is read with `proc_pid_rusage` (`ri_phys_footprint`), the figure
+Activity Monitor shows as Memory. Footprint counts every dirty, compressed and
+swapped page the app owns, so memory that a cache or leak keeps after close
+still counts. It leaves out clean pages: macOS malloc marks freed pages reusable,
+and they stay in Mach RSS until the kernel needs them. The same delta on Mach
+RSS is reported as `closed_tabs_resident_over_idle`, informational, with no
+limit. Each memory scenario is warmed and read on the second run like the other
+scenarios.
 
 The file policy uses decimal bytes: large-file mode above 20,000,000; refusal
 above 256,000,000; segmented lines above 10,000. The background reader checks
@@ -545,6 +553,15 @@ trees/buffers while their allocator pages remained resident; there was no live
 syntax-owner leak in the close regression checks. Diagnostic pressure relief
 after close returned zero; a Nano-off control also failed to remove retention.
 No ineffective allocator workaround, measurement delay or changed limit shipped.
+
+Definition change (perf-fixes, 2026-12-04): the closed-tab row moved from Mach
+RSS to physical footprint with the same 100 MB limit. No product memory change
+was made. After close, live malloc was 44.2 MB against 42.6 MB in the no-tabs
+control, footprint was 105.3 MB against 103.0 MB, and about 103 MB of
+MALLOC_SMALL stayed resident but not dirty (`target/perf/dbgt-mem1`,
+`dbgt-ctl1`). The new row has no M1 baseline and is gated from its first formal
+batch. Earlier records of `closed_tabs_resident_over_idle` are RSS readings and
+stay as written.
 
 Physical-key p95/PT8, real scrolling feel, Gõ Nhanh/Telex and user visual verdicts
 remain unmeasured here. [The visual record](visual-review.md) tracks the final

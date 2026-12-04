@@ -268,8 +268,9 @@ pub fn memory(name: &str) {
         return;
     }
     let (mb, peak) = resident_mb().expect("Mach resident memory reading");
+    let (footprint, _) = physical_footprint_mb().expect("macOS physical footprint reading");
     record(|m| {
-        m.memory(name.into(), mb);
+        m.memory(name.into(), mb, footprint);
         m.peak_resident_mb = m.peak_resident_mb.max(peak);
     });
 }
@@ -440,7 +441,7 @@ pub fn report() {
     }
     memory("exit");
     if with_session(|session| session.large_untracked).unwrap_or(false) {
-        let peak = peak_footprint_mb().expect("macOS peak physical footprint reading");
+        let (_, peak) = physical_footprint_mb().expect("macOS peak physical footprint reading");
         record(|m| m.large_untracked.as_mut().unwrap().peak_footprint_mb = Some(peak));
     }
     record(|m| {
@@ -500,7 +501,7 @@ pub fn report() {
 }
 
 #[cfg(target_os = "macos")]
-fn peak_footprint_mb() -> std::io::Result<f64> {
+fn physical_footprint_mb() -> std::io::Result<(f64, f64)> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
     // libproc fills the V4 record on success, including the kernel's lifetime peak.
     let result = unsafe {
@@ -513,12 +514,15 @@ fn peak_footprint_mb() -> std::io::Result<f64> {
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let peak = unsafe { info.assume_init() }.ri_lifetime_max_phys_footprint;
-    Ok(peak as f64 / 1_000_000.)
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.ri_phys_footprint as f64 / 1_000_000.,
+        info.ri_lifetime_max_phys_footprint as f64 / 1_000_000.,
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn peak_footprint_mb() -> std::io::Result<f64> {
+fn physical_footprint_mb() -> std::io::Result<(f64, f64)> {
     Err(std::io::Error::other("physical footprint requires macOS"))
 }
 

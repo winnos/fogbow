@@ -81,6 +81,7 @@ pub struct Listing {
 pub struct MemoryMark {
     pub name: String,
     pub resident_mb: f64,
+    pub footprint_mb: f64,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct FileTiming {
@@ -2638,9 +2639,13 @@ impl Measurement {
             edit_assist.submitted(draw_start, submitted);
         }
     }
-    pub fn memory(&mut self, name: String, resident_mb: f64) {
+    pub fn memory(&mut self, name: String, resident_mb: f64, footprint_mb: f64) {
         self.peak_resident_mb = self.peak_resident_mb.max(resident_mb);
-        self.memory.push(MemoryMark { name, resident_mb });
+        self.memory.push(MemoryMark {
+            name,
+            resident_mb,
+            footprint_mb,
+        });
     }
 }
 #[cfg(test)]
