@@ -5984,6 +5984,7 @@ fn run_frameworks<'a>(
             npm.position,
             Foundation::perf_npm_version,
             Foundation::perf_npm_ready,
+            FrameworksTypingClock::Submitted,
         )
         .await;
         tempest_ui::frameworks_perf::finish_sfc_perf(
@@ -6011,8 +6012,14 @@ async fn sfc_typing(
         position,
         Foundation::perf_sfc_version,
         Foundation::perf_sfc_ready,
+        FrameworksTypingClock::Ready,
     )
     .await
+}
+
+enum FrameworksTypingClock {
+    Ready,
+    Submitted,
 }
 
 async fn frameworks_typing(
@@ -6021,6 +6028,7 @@ async fn frameworks_typing(
     position: usize,
     version: fn(&Foundation) -> Option<u64>,
     ready: fn(&Foundation) -> bool,
+    clock: FrameworksTypingClock,
 ) -> Vec<f64> {
     cx.update(|_, cx| view.update(cx, |view, cx| view.select_at(position, false, false, cx)))
         .expect("frameworks typing position");
@@ -6059,7 +6067,12 @@ async fn frameworks_typing(
             "a submitted frameworks keystroke",
         )
         .await;
-        samples.push(started.elapsed().as_secs_f64() * 1_000.);
+        samples.push(match clock {
+            FrameworksTypingClock::Ready => started.elapsed().as_secs_f64() * 1_000.,
+            FrameworksTypingClock::Submitted => {
+                measurement::record(|record| record.keystroke_samples[prior_keys]).unwrap()
+            }
+        });
     }
     samples
 }

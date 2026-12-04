@@ -3632,6 +3632,24 @@ class FrameworksTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'npm_hints_warm_recompute_ms'):
             perf.frameworks_readings(record)
 
+    def test_frameworks_uses_the_submission_clock_only_for_npm(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        self.assertTrue(re.search(
+            r'let npm_keys = frameworks_typing\([^)]*'
+            r'Foundation::perf_npm_ready,\s*FrameworksTypingClock::Submitted,', driver
+        ), 'npm must use the submitted keystroke clock')
+        self.assertTrue(re.search(
+            r'Foundation::perf_sfc_ready,\s*FrameworksTypingClock::Ready,', driver
+        ), 'Vue SFC must keep the readiness clock')
+        self.assertTrue(re.search(
+            r'samples\.push\(match clock \{\s*'
+            r'FrameworksTypingClock::Ready => started\.elapsed\(\)[^\n]+\n\s*'
+            r'FrameworksTypingClock::Submitted =>\s*\{\s*'
+            r'measurement::record\(\|record\| record\.keystroke_samples\[prior_keys\]\)', driver
+        ), 'the submission clock must use the sample for the dispatched key')
+
 
 if __name__ == '__main__':
     import sys
