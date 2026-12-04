@@ -814,6 +814,17 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
 
 
 class GuardTests(unittest.TestCase):
+    def test_scene_quit_hold_covers_monitor_interval(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        hold = re.search(
+            r'^const MONITOR_QUIT_HOLD: Duration = Duration::from_millis\((\d+)\);$',
+            driver, re.MULTILINE,
+        )
+        self.assertIsNotNone(hold, 'perf driver must declare MONITOR_QUIT_HOLD')
+        self.assertGreaterEqual(int(hold[1]), perf.MONITOR_INTERVAL_MS + 50)
+
     def test_group_cleanup_waits_for_a_leader_still_exiting(self):
         import errno
         import os

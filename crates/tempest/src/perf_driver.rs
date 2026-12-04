@@ -6,6 +6,9 @@ use tempest_ui::{
     measurement::{self, RefactorSampleKind},
 };
 
+// Give the window monitor time to observe activation before the scene quits.
+const MONITOR_QUIT_HOLD: Duration = Duration::from_millis(250);
+
 fn trust_folder_for_scene(scene: &str) -> bool {
     matches!(scene, "perf-completion" | "perf-git-log" | "perf-postfix")
 }
@@ -556,7 +559,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 measurement::memory("tree-scrolled");
             }
             cx.background_executor()
-                .timer(Duration::from_millis(20))
+                .timer(MONITOR_QUIT_HOLD)
                 .await;
             cx.update(|_, cx| cx.quit()).ok();
         })

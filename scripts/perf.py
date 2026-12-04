@@ -28,6 +28,7 @@ LARGE_LOG = ROOT / 'fixtures/large-log'
 LARGE_LOG_PIN = '7fa20df5d4cf0c127525d3d75a09d072587cf60b'
 LARGE_LOG_ROWS = 100_000
 LARGE_LOG_PAGES = 50
+MONITOR_INTERVAL_MS = 200
 
 
 def binary_digest(path):
@@ -286,7 +287,7 @@ def guarded_wait(process, log, before, window, timeout, pauses=None):
             log.with_suffix('.monitor.jsonl').open('x') as trace:
         try:
             probe = subprocess.Popen([str(ROOT / 'target/perf-window-state'), '--watch',
-                                      str(process.pid), '200'], stdout=subprocess.PIPE,
+                                      str(process.pid), str(MONITOR_INTERVAL_MS)], stdout=subprocess.PIPE,
                                      stderr=errors, start_new_session=True)
         except OSError as error:
             raise Interrupted('monitor') from error
