@@ -319,8 +319,15 @@ impl Foundation {
         .detach();
         cx.observe_window_bounds(window, Self::sync_view_mode)
             .detach();
-        cx.observe_window_bounds(window, |this, _, cx| this.reveal_settings_page(cx))
-            .detach();
+        let mut settings_viewport_size = window.viewport_size();
+        cx.observe_window_bounds(window, move |this, window, cx| {
+            let size = window.viewport_size();
+            if size != settings_viewport_size {
+                settings_viewport_size = size;
+                this.reveal_settings_page(cx);
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             this.sync_view_mode_menu(window, cx);
         })
