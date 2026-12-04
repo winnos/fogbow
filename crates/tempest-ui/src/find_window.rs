@@ -736,6 +736,7 @@ impl Foundation {
                 let finished = search_project_within(
                     &request,
                     masks.directory.as_deref(),
+                    &|_| true,
                     &|path| overlays.get(path).map(Buffer::snapshot),
                     &cancel,
                     &|file| {
