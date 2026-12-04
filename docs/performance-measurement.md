@@ -35,14 +35,26 @@ window, thermals, disk, load1 below 30, and at least 45 seconds of physical
 idle. Load is sampled again after two minutes when high. The IOKit and
 CoreGraphics HID readings must agree within two seconds.
 
-The window-state helper streams a tick every 250 ms. A decrease in HID idle,
-focus loss after activation, occlusion, or a missing or stalled stream
-invalidates an attempt. The runner terminates its process group, preserves
-the output, and retries the entire warm/read pair under a new label after
-a fresh idle period, within the window. It does not ask for focus.
-Run `--guard-smoke <label> perf-tree` before the first diagnostic invocation
-with a new monitor. A passing pair records the monitor digest; a trip blocks
-that smoke. A target miss still appears in the smoke's comparator table.
+The window-state helper targets a tick every 200 ms. It uses `posix_spawn`
+for the LaunchServices `lsappinfo front` and `lsappinfo info -only pid`
+queries and timestamps each tick at the frontmost read. Short `perf-open`
+runs can finish between ticks. The faster queries and cadence give the
+helper more chances to observe their activation. At process exit the runner
+checks buffered ticks before rejecting an attempt for missing activation.
+A decrease in HID idle, focus loss after activation, occlusion, or a missing
+or stalled stream invalidates an attempt. The runner terminates its process
+group, preserves the output, and retries the entire warm/read pair under a
+new label after a fresh idle period, within the window.
+
+The runner launches the executable directly as a child process. Tempest's
+normal activation call takes focus from an already frontmost app such as
+Chrome. The harness uses neither a LaunchServices launch wrapper nor
+measurement-only activation.
+
+After changing the monitor, run a fresh `--guard-smoke <label> perf-tree`
+before the first diagnostic invocation. A passing pair records the monitor
+digest and a guard trip blocks the smoke. A target miss still appears in
+the smoke's comparator table.
 
 `--diagnostic <label> <scenario>` runs a warm/read pair with the same guard,
 fixture setup and environment checks. Optional `--file`, `--memory-kind` and

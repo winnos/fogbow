@@ -8,30 +8,50 @@ enum ProbeError: Error {
 }
 
 func launchServices(_ args: [String]) throws -> String {
-    let command = Process()
     let output = Pipe()
-    command.executableURL = URL(fileURLWithPath: "/usr/bin/lsappinfo")
-    command.arguments = args
-    command.standardOutput = output
-    command.standardError = FileHandle.nullDevice
-    try command.run()
-    let data = output.fileHandleForReading.readDataToEndOfFile()
-    command.waitUntilExit()
-    guard command.terminationStatus == 0 else { throw ProbeError.sourceUnavailable }
+    let reader = output.fileHandleForReading
+    let writer = output.fileHandleForWriting
+    let path = "/usr/bin/lsappinfo"
+    let arguments = ([path] + args).map { strdup($0) }
+    defer { arguments.forEach { free($0) } }
+    guard arguments.allSatisfy({ $0 != nil }) else { throw ProbeError.sourceUnavailable }
+    var argv = arguments + [nil]
+
+    var actions: posix_spawn_file_actions_t?
+    guard posix_spawn_file_actions_init(&actions) == 0 else { throw ProbeError.sourceUnavailable }
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    guard posix_spawn_file_actions_adddup2(&actions, writer.fileDescriptor, STDOUT_FILENO) == 0,
+          posix_spawn_file_actions_addclose(&actions, writer.fileDescriptor) == 0,
+          posix_spawn_file_actions_addclose(&actions, reader.fileDescriptor) == 0,
+          posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0
+    else { throw ProbeError.sourceUnavailable }
+
+    var child: pid_t = 0
+    guard posix_spawn(&child, path, &actions, nil, &argv, environ) == 0
+    else { throw ProbeError.sourceUnavailable }
+    writer.closeFile()
+    let data = reader.readDataToEndOfFile()
+    var status: Int32 = 0
+    var waited: pid_t
+    repeat {
+        waited = waitpid(child, &status, 0)
+    } while waited == -1 && errno == EINTR
+    guard waited == child, status == 0 else { throw ProbeError.sourceUnavailable }
     return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-func foregroundPID() throws -> Int32 {
+func foreground() throws -> (pid: Int32, at: UInt64) {
     // Look up the active application in LaunchServices on every tick. A long-lived
     // NSWorkspace can retain the activation from before the watch began.
     for _ in 0..<2 {
+        let at = DispatchTime.now().uptimeNanoseconds
         let front = try launchServices(["front"])
         guard front.hasPrefix("ASN:"),
               let info = try? launchServices(["info", "-only", "pid", front]),
               info.hasPrefix("\"pid\"="),
               let pid = Int32(info.dropFirst(6)), pid > 0
         else { continue }
-        return pid
+        return (pid, at)
     }
     throw ProbeError.sourceUnavailable
 }
@@ -80,7 +100,7 @@ func emit(_ result: [String: Any]) throws {
 }
 
 func watchState(pid: Int32) throws -> [String: Any] {
-    let front = try foregroundPID()
+    let (front, at) = try foreground()
     // Use the latest event across all physical input classes, excluding lifecycle events.
     let input: [CGEventType] = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
         .mouseMoved, .leftMouseDragged, .rightMouseDragged, .keyDown, .keyUp, .flagsChanged,
@@ -89,7 +109,7 @@ func watchState(pid: Int32) throws -> [String: Any] {
           idle.isFinite, idle >= 0, idle < Double(UInt64.max) / 1e9
     else { throw ProbeError.sourceUnavailable }
     var result = try state(pid: pid == 0 ? front : pid, front: front, strict: true)
-    result["at_ns"] = DispatchTime.now().uptimeNanoseconds
+    result["at_ns"] = at
     result["hid_idle_ns"] = UInt64(idle * 1e9)
     return result
 }
@@ -107,7 +127,7 @@ do {
             Thread.sleep(forTimeInterval: max(0, Double(milliseconds) / 1000 - elapsed))
         }
     } else if args.count == 1, let pid = Int32(args[0]) {
-        try emit(state(pid: pid, front: (try? foregroundPID()) ?? -1, strict: false))
+        try emit(state(pid: pid, front: (try? foreground().pid) ?? -1, strict: false))
     } else {
         throw ProbeError.usage
     }
