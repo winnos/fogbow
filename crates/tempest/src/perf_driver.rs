@@ -569,9 +569,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     .await;
                 measurement::memory("tree-scrolled");
             }
-            cx.background_executor()
-                .timer(MONITOR_QUIT_HOLD)
-                .await;
+            cx.background_executor().timer(MONITOR_QUIT_HOLD).await;
             cx.update(|_, cx| cx.quit()).ok();
         })
         .detach();
