@@ -1,6 +1,36 @@
 use std::{fs, path::Path};
 
-use tempest_scopes::{BuiltIn, CONFIG_PATH, Scope, ScopeFile, ScopesError, save_scopes};
+use tempest_scopes::{BuiltIn, CONFIG_PATH, Matcher, Scope, ScopeFile, ScopesError, save_scopes};
+
+fn sample_fixture() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/scopes-sample"
+    ))
+}
+
+#[test]
+fn the_sample_fixture_has_two_valid_scopes_and_one_positioned_error() {
+    let file = ScopeFile::load(sample_fixture()).unwrap();
+    let [source, docs, broken] = file.scopes() else {
+        panic!("expected three scopes");
+    };
+    assert_eq!(
+        source.scope,
+        scope("src không test", "src/** && !**/*.spec.ts")
+    );
+    assert!(source.matcher.is_ok());
+    assert_eq!(docs.scope, scope("Docs", "docs/** || *.md"));
+    assert!(docs.matcher.is_ok());
+    assert_eq!(broken.scope.name, "Broken");
+    let expected = Matcher::new("src/** && (lib/**").unwrap_err();
+    assert_eq!(broken.matcher.as_ref().unwrap_err(), &expected);
+}
+
+#[test]
+fn the_sample_fixture_contains_the_main_tree_file() {
+    assert!(sample_fixture().join("src/session/store.ts").is_file());
+}
 
 fn write_source(root: &Path, source: &str) {
     let file = root.join(CONFIG_PATH);

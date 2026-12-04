@@ -1,0 +1,7 @@
+{
+  "scopes": [
+    { "name": "src không test", "pattern": "src/** && !**/*.spec.ts" },
+    { "name": "Docs", "pattern": "docs/** || *.md" },
+    { "name": "Broken", "pattern": "src/** && (lib/**" }
+  ]
+}
