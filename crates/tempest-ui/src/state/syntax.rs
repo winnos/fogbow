@@ -11,7 +11,8 @@ use std::{
     time::Duration,
 };
 use tempest_syntax::{
-    FoldCandidate, Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans,
+    FoldCandidate, Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot,
+    html_tags::edited_ranges, shift_spans,
 };
 use tempest_text::{AppliedTransaction, Buffer};
 
@@ -105,6 +106,8 @@ pub struct DocumentSyntax {
     pub(crate) candidates: Arc<Vec<FoldCandidate>>,
     validation: Option<Vec<Fold>>,
     published: Option<(u64, TreeSnapshot)>,
+    /// The last stable tag tree and its edits, retained across unstable publications.
+    stable_tag_base: Option<(TreeSnapshot, Vec<AppliedTransaction>)>,
     /// Every record applied after the published tree's version, in order.
     unpublished: Vec<AppliedTransaction>,
     /// How many of `unpublished` the in-flight job covers.
@@ -187,6 +190,7 @@ impl DocumentSyntax {
             self.candidates_completed = None;
             self.candidates = Arc::default();
             self.published = None;
+            self.stable_tag_base = None;
             self.unpublished.clear();
             self.in_job = 0;
             self.expansion.clear();
@@ -213,15 +217,21 @@ impl DocumentSyntax {
             .map(|(_, blocks)| blocks.as_ref())
     }
 
-    /// The newest published tree, brought to `buffer` by the records since it.
+    /// A published tree brought to `buffer` by the records since it.
     pub(crate) fn caught_up_tree(
         &self,
         language: &LanguageConfig,
         buffer: &Buffer,
     ) -> Option<TreeSnapshot> {
         let (_, tree) = self.published.as_ref()?;
+        let (tree, edits) = self
+            .stable_tag_base
+            .as_ref()
+            .map_or((tree, self.unpublished.as_slice()), |(tree, edits)| {
+                (tree, edits.as_slice())
+            });
         tree.clone()
-            .reparse_after_edits(language, buffer, &self.unpublished)
+            .reparse_after_edits(language, buffer, edits)
             .ok()
     }
 
@@ -229,14 +239,18 @@ impl DocumentSyntax {
         &self,
         preview: &AppliedTransaction,
     ) -> Option<(TreeSnapshot, Vec<Range<usize>>)> {
+        let edit = |tree: &TreeSnapshot, records: &[AppliedTransaction]| {
+            let ranges = edited_ranges(records.iter().chain(std::iter::once(preview)))?;
+            let tree = tree.edited(records).edited(std::slice::from_ref(preview));
+            Some((tree, ranges))
+        };
+        if let Some((tree, records)) = &self.stable_tag_base
+            && let Some(edited) = edit(tree, records)
+        {
+            return Some(edited);
+        }
         let (_, tree) = self.published.as_ref()?;
-        let ranges = tempest_syntax::html_tags::edited_ranges(
-            self.unpublished.iter().chain(std::iter::once(preview)),
-        )?;
-        let tree = tree
-            .edited(&self.unpublished)
-            .edited(std::slice::from_ref(preview));
-        Some((tree, ranges))
+        edit(tree, &self.unpublished)
     }
 
     pub(crate) fn request_swatches(&mut self, buffer: &Buffer, version: u64) -> Option<ScanJob> {
@@ -277,6 +291,18 @@ impl DocumentSyntax {
     }
 
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
+        if let Some((_, edits)) = &mut self.stable_tag_base {
+            if edited_ranges(edits.iter().chain(records)).is_some() {
+                edits.extend(
+                    records
+                        .iter()
+                        .filter(|record| !record.edits.is_empty())
+                        .cloned(),
+                );
+            } else {
+                self.stable_tag_base = None;
+            }
+        }
         for record in records.iter().filter(|record| !record.edits.is_empty()) {
             shift_spans(Arc::make_mut(&mut self.spans), record);
             self.swatches.snapshot = self.swatches.snapshot.shifted(record);
@@ -348,7 +374,19 @@ impl DocumentSyntax {
         self.validation = None;
         match result.result {
             Ok(result) => {
-                self.published = Some((result.version, result.worker.state.snapshot()));
+                let tree = result.worker.state.snapshot();
+                let stable = tree.has_stable_tag_context();
+                let previous = self.published.replace((result.version, tree));
+                if stable {
+                    self.stable_tag_base = None;
+                } else if let Some((_, tree)) = previous
+                    && tree.has_stable_tag_context()
+                    && edited_ranges(&self.unpublished).is_some()
+                {
+                    // Keep all records since the old publication, including
+                    // those covered by the job that just returned.
+                    self.stable_tag_base = Some((tree, self.unpublished.clone()));
+                }
                 self.unpublished.drain(..self.in_job);
                 self.in_job = 0;
                 self.worker = Some(result.worker);
