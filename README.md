@@ -1,270 +1,260 @@
-# Tempest
+<h1 align="center"><img src="crates/tempest-ui/assets/brand/tempest-app-icon.svg" width="56" valign="middle" alt=""> Tempest</h1>
+<p align="center">
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat" alt="License MIT OR Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-555555?style=flat" alt="Platform macOS">
+  <img src="https://img.shields.io/badge/Rust-1.90%2B-orange?style=flat" alt="Rust 1.90 or newer">
+  <img src="https://img.shields.io/badge/status-pre--release-yellow?style=flat" alt="Status pre-release">
+</p>
+<!-- Add stars, downloads and community badges after launch. -->
+<p align="center">English · <a href="README.vi.md">Tiếng Việt</a></p>
+<p align="center">A native macOS editor for TypeScript and JavaScript web projects, built in Rust.</p>
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#contributing">Contributing</a> ·
+  <a href="#license">License</a>
+</p>
 
-Tempest is a native Rust editor for macOS, licensed [MIT](LICENSE-MIT) OR
-[Apache-2.0](LICENSE-APACHE). Milestone 1 supports editing and reading large
-JavaScript, TypeScript, TSX, JSX and JSON files, with a lazy project tree,
-multiple tabs, grouped undo/redo, Unicode selection and native text input.
+<!-- Hero screenshot: restore when docs/images/hero-*.png land.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="Tempest workbench with the project tree, npm Scripts and terminal docked around a TypeScript editor">
+</picture>
+-->
 
-TypeScript language-server support includes diagnostics, diagnostic hover,
-go to definition (F12 or ⌘-click), and Back/Forward (⌘[ / ⌘]). Definition
-jumps into `node_modules` open read-only tabs. Save checks disk modification
-time and offers Overwrite/Reload; closing dirty tabs or quitting offers
-Save/Don't Save/Cancel. Save All is ⌥⌘S. Dark/light appearance follows macOS
-by default.
-See [file saving and line-ending policy](docs/file-saving.md) for mixed LF/CRLF files.
-See [settings, key bindings and EditorConfig](docs/settings.md) for configuration,
-the full action list, and default bindings.
-See [find and replace](docs/find-and-replace.md) for search keys, syntax and limits.
-See [code folding](docs/code-folding.md) for fold shortcuts, gutter controls and editing rules.
-See [language features](docs/language-features.md) for completion, call snippets,
-auto-imports, documentation, signature help, symbol navigation, usages, problems and server restart.
+Open a web project to edit code, find symbols and review changes in one window.
+Run project scripts, debug JavaScript and inspect test results without leaving the workbench.
 
-## Build and run
+<!-- Screenshots: restore when docs/images/*.png land.
+<details>
+<summary>More screenshots</summary>
 
-Use Rust stable 1.90 or newer, Node.js on PATH, and Xcode with its Metal
-compiler available. See [toolchain prerequisites](docs/toolchain-prerequisites.md)
-for the machine/toolchain used during development. These commands build locally:
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/completion-dark.png">
+        <img src="docs/images/completion-light.png" alt="TypeScript completion list and function signature in the editor">
+      </picture><br>
+      TypeScript completion and signature help
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/debugger-dark.png">
+        <img src="docs/images/debugger-light.png" alt="Debugger paused at a breakpoint">
+      </picture><br>
+      Debugger paused at a breakpoint
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/tests-dark.png">
+        <img src="docs/images/tests-light.png" alt="Tests window with a tree of test results">
+      </picture><br>
+      Test results in the workbench
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/git-dark.png">
+        <img src="docs/images/git-light.png" alt="Git commit window showing changed files">
+      </picture><br>
+      Git changes and commit controls
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.png">
+        <img src="docs/images/search-light.png" alt="Search Everywhere results over the editor">
+      </picture><br>
+      Search Everywhere
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/vue-dark.png">
+        <img src="docs/images/vue-light.png" alt="Completion suggestions in a Vue single-file component">
+      </picture><br>
+      Vue template completion
+    </td>
+  </tr>
+</table>
+
+</details>
+-->
+
+## Features
+
+### Editor
+
+- **Editing** with tabs, split panes, multiple carets, rectangular selection and grouped undo.
+- **Code layout** with soft wrap, folding, indent guides and sticky lines.
+- **Saving** with Save All, unsaved-change prompts and disk conflict handling. Saves use the LF or CRLF format detected from the file's first newline; mixed line endings become uniform on save.
+- **Large files** remain editable in a dedicated mode above 20,000,000 bytes, up to 256,000,000 bytes.
+
+[Editor settings](docs/settings.md) · [Code folding](docs/code-folding.md) · [File saving](docs/file-saving.md)
+
+### Language intelligence
+
+- **TypeScript, JavaScript, TSX and JSX** get diagnostics, completion, auto-imports, signature help and symbol navigation with the TypeScript language server.
+- **JSON, JSONC and JSON5** get dialect-aware diagnostics and offline schema validation and completion.
+- **CSS, SCSS, Less and HTML** have syntax highlighting and support for separate stylesheet and HTML servers. Tailwind CSS has its own server for class completion and hover.
+- **Vue, Angular and Svelte** have framework-specific language features. Install the appropriate project-local tools and trust the project to enable the framework servers.
+
+[Language features](docs/language-features.md) · [Framework server setup](docs/language-features.md#framework-language-servers) · [JSON](docs/json.md)
+
+### Navigation and search
+
+- **Jump to files and symbols** with Go to File, Search Everywhere, File Structure and workspace symbol search.
+- **Move through code** with breadcrumbs, the Navigation Bar, Back/Forward and call hierarchy.
+- **Find and replace** in a selection, a file or the project, with regular expressions and a project replacement preview. Inspect references with Find Usages.
+- **Keep your place** with Recent Locations, bookmarks with mnemonics and descriptions, and an index of TODO comments.
+
+[Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
+
+### Refactoring and code generation
+
+- **Refactor code** with project-wide rename, extract and inline actions, and supported React component refactorings.
+- **Review changes** in a diff before applying supported multi-file edits. Update imports when moving project files with a ready TypeScript server.
+- **Generate code** with constructors, interface implementations, test skeletons, postfix templates and Emmet.
+- **Format and lint** with project-local Prettier, ESLint and Stylelint and configurable actions on save.
+
+[Refactoring and intentions](docs/language-features.md#refactoring-and-intentions) · [Code generation](docs/language-features.md#generate) · [Emmet](docs/emmet.md) · [Formatting and linting](docs/format-and-lint.md)
+
+### Run, debug, test and coverage
+
+- **Run scripts** and saved configurations in trusted projects with streamed output and controls to stop or rerun.
+- **Debug JavaScript** with js-debug for Node.js and supported Chrome and Edge launches. Inspect breakpoints, stack frames, variables, watches and inline values.
+- **Run tests** from the gutter in recognized test files, then browse results and output and rerun tests in the Tests window. Debugging works with Jest, Vitest, Mocha and Playwright; Karma and Cypress runs have no debugger support.
+- **Inspect coverage** for Jest, Vitest and Mocha in the Coverage window and editor gutter.
+
+[Run scripts](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
+
+### Git
+
+- **Review changes** with editor gutter markers, hunk actions and unified or side-by-side diffs.
+- **Prepare commits** by staging files, hunks or lines, then commit or amend from the workbench.
+- **Manage branches** by checking out or creating branches and resolving conflicts. Fetch, Pull, Push and Update Project can be cancelled.
+- **Inspect history** with the commit log, revision diffs, blame and stashes. Recover edits through Local History.
+
+[Git workflows](docs/git-core.md) · [Local History](docs/local-history.md)
+
+### Tool windows and workbench
+
+- **Arrange tool windows** such as Project, Problems, Terminal, npm Scripts and Services in dock slots.
+- **Adjust the workspace** with Squall Dark and Light and per-project view modes. Use Quick Switch to change the theme or open the keymap for editing.
+- **Work in context** with scratch files and Code Vision counts for usages and implementations where supported.
+
+[Workbench and settings](docs/settings.md) · [Code Vision](docs/language-features.md#code-vision)
+
+### Power Save
+
+- **Toggle per project** from the File menu, Command Palette or status bar.
+- **Pause background work** such as automatic completion, inlay hints and usage highlighting. The outline still refreshes on save.
+- **Keep manual actions** such as completion and Go to Definition. The TypeScript server continues analyzing edits.
+
+[Power Save Mode](docs/language-features.md#power-save-mode)
+
+### Vietnamese and Telex input
+
+- **Compose in the editor** through the native macOS input method, with marked-text updates and commits.
+- **Use composition-aware fields** such as Quick Switch, Tests search and the Debug console. Synthetic preedit checks also cover the completion popup.
+- **Input verification** covers unit tests and synthetic marked-text scenes. Live physical-key and candidate-window checks with Telex and Gõ Nhanh are pending.
+
+[Quick Switch](docs/settings.md#quick-switch) · [Tests](docs/test-runner.md) · [Debug console](docs/debugger.md) · [Visual review](docs/visual-review.md)
+
+## Getting started
+
+**Requirements.** macOS with Xcode and its Metal toolchain, Rust 1.90 or newer, and Python 3.10+ for scripts. The TypeScript server and fixtures need npm and Node.js 22.22.2 or later on the 22 line, or 24+. Development is verified on Apple silicon. Intel Macs are unverified.
+
+**Build and run** from the repository root.
 
 ```sh
 fixtures/ts-sample/prepare.sh
-cargo build --workspace
-cargo test --workspace
 cargo build --release -p tempest
+target/release/tempest fixtures/ts-sample
 ```
 
-To try a fresh project copy with the exact pinned server and test files:
+**Bundle Tempest.app** with `scripts/bundle-app.sh`. The default output is `target/release/bundle/Tempest.app`.
 
-```sh
-fixtures/ts-sample/prepare.sh
-TEMPEST_COPY="$(mktemp -d '/tmp/Dự án thử Tempest.XXXXXX')"
-cp -R fixtures/ts-sample "$TEMPEST_COPY/ts-sample"
-target/release/tempest "$TEMPEST_COPY/ts-sample"
-```
+**First run.** Choose **Trust** for the fixture and open `src/session/store.ts`. Look for the red underline on line 22 and **TypeScript 5.9.3** with the ready dot in the status bar.
 
-`prepare.sh` runs a local `npm install --ignore-scripts`, including
-`typescript-language-server` 6.1.0 and TypeScript 5.9.3, and generates the
-ignored performance files. It does not install tools globally. Choose **Trust**
-for this known fixture, expand the tree, and open `a.ts`. The status bar should
-reach `TypeScript ready`; its deliberate type error has a red underline.
+See [Getting started](docs/getting-started.md) for bundle launch commands, project tooling and troubleshooting.
 
-For a separate trusted project, install the server and TypeScript locally in
-that project (`npm install --save-dev typescript-language-server@6.1.0 typescript@5.9.3`),
-or put an existing external installation's `node_modules/.bin` on PATH before
-launching Tempest. Tempest does not install a server itself.
+## Documentation
 
-See [CSS and HTML language servers](docs/language-features.md#css-and-html-language-servers) for web language server setup.
+| Area | Guide | What it covers |
+| --- | --- | --- |
+| Editing | [Code folding](docs/code-folding.md) | Fold controls, shortcuts and behavior during edits |
+| Editing | [File saving](docs/file-saving.md) | Disk conflicts, encoding and line endings |
+| Editing | [Find and replace](docs/find-and-replace.md) | Search Everywhere, in-file search, usages and replacement |
+| Editing | [Project search](docs/project-search.md) | Project-wide text search and replacement previews |
+| Editing | [Bookmarks](docs/bookmarks.md) | Named lists, mnemonics and per-branch sets |
+| Editing | [TODO index](docs/todo-index.md) | Comment markers and the TODO tool window |
+| Languages and frameworks | [Language features](docs/language-features.md) | Language servers, navigation, refactoring and Power Save |
+| Languages and frameworks | [JSON](docs/json.md) | Dialects, schema resolution and diagnostics |
+| Languages and frameworks | [Emmet](docs/emmet.md) | Abbreviation expansion in HTML, JSX and CSS |
+| Languages and frameworks | [Framework mapping](docs/framework-mapping.md) | Framework detection and per-folder rules |
+| Languages and frameworks | [Alias resolution](docs/alias-resolution.md) | TypeScript and bundler import aliases |
+| Languages and frameworks | [Formatting and linting](docs/format-and-lint.md) | Project tools, code style and actions on save |
+| Run/debug/test | [Run scripts](docs/run-scripts.md) | npm scripts, run configurations and process controls |
+| Run/debug/test | [Run Anything](docs/run-anything.md) | Commands, suggestions and history |
+| Run/debug/test | [Debugger](docs/debugger.md) | js-debug setup, breakpoints and inspection |
+| Run/debug/test | [Test runner](docs/test-runner.md) | Runner setup, test results and coverage |
+| Git and history | [Git](docs/git-core.md) | Diffs, commits, branch operations and history |
+| Git and history | [Local History](docs/local-history.md) | Revision retention, comparison and recovery |
+| Configuration | [Getting started](docs/getting-started.md) | Source builds, bundling and language-server setup |
+| Configuration | [Settings and key bindings](docs/settings.md) | EditorConfig, keymaps and workbench settings |
+| Configuration | [File Watchers](docs/file-watchers.md) | Rules, trust and tool output |
+| Configuration | [npm version hints](docs/npm-version-hints.md) | Dependency metadata, cache and registry consent |
+| Configuration | [Dependency audit](docs/dependency-audit.md) | Explicit package audits, findings and remediation |
+| Backend libraries | [Process and PTY](docs/process-and-pty.md) | Process execution, terminal I/O and cancellation |
+| Backend libraries | [CSS Modules](docs/css-modules.md) | Class-name completion and definition lookup |
+| Backend libraries | [JavaScript language level](docs/language-level.md) | Project defaults and folder overrides |
+| Backend libraries | [Database tools](docs/database-tools.md) | Drivers, queries and data transfer |
+| Backend libraries | [HTTP client](docs/http-client.md) | Request files, environments and transport |
+| Backend libraries | [Docker](docs/docker.md) | Engine connections and resource operations |
+| Backend libraries | [Plugins](docs/plugins.md) | Manifests, capabilities and process supervision |
+| Backend libraries | [Remote interpreters](docs/remote-interpreters.md) | Node execution over Docker or SSH |
+| Backend libraries | [Preview server](docs/preview-server.md) | Local file serving and live reload |
+| Backend libraries | [Project scaffold](docs/project-scaffold.md) | npm templates and project generation |
 
-## Tempest.app
+| Maintainer records |
+| --- |
+| [Performance measurements](docs/performance-measurement.md) |
+| [Visual review](docs/visual-review.md) |
+| [Toolchain prerequisites](docs/toolchain-prerequisites.md) |
+| [GPUI license](docs/gpui-license-probe.md) |
+| [GPUI platform license](docs/gpui-platform-license-probe.md) |
+| [Native menus](docs/gpui-native-menu-probe.md) |
+| [GPUI platform probes](docs/gpui-spike-probes.md) |
+| [Theme schema](docs/theme-schema-boundary-probe.md) |
 
-```sh
-scripts/bundle-app.sh
-```
+## Project status
 
-The script builds `target/release/bundle/Tempest.app` and signs it ad hoc for
-local use. macOS may quarantine a distributed copy. Double-click the bundle in
-Finder, or open a folder in it from a terminal. This command works whether
-Tempest is running or quit. If Tempest is busy, it opens the latest requested
-folder once it can switch projects.
+Tempest 0.1.0 is a macOS-only pre-release. It is built from source. Binary releases are unavailable.
 
-```sh
-open -a "$PWD/target/release/bundle/Tempest.app" /absolute/path/to/project
-```
+CSS Modules, JavaScript language level, database tools, the HTTP client, Docker, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
 
-To pass a project as a command-line argument, quit Tempest first and use an
-absolute folder path. The bundle starts with `/` as its working directory.
+Documented follow-ups include rename and form checks for Angular templates and refactoring and formatting for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
 
-```sh
-open "$PWD/target/release/bundle/Tempest.app" --args /absolute/path/to/project
-```
+## Contributing
 
-Finder and the Dock launch Tempest with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
-The language server needs Node.js on the app's PATH, and it also needs
-`typescript-language-server` on PATH unless the trusted project supplies its
-own server. See [Folder trust and the language server](#folder-trust-and-the-language-server).
-If Node is missing, the status bar reports “Node.js is not on PATH”. To start
-with your terminal's PATH, quit Tempest and launch it with `open` from that
-terminal. Run, test and debug use your login shell's PATH. The unbundled
-executable uses the generic Dock icon.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test commands, screenshot review, input handling and the clean-room policy.
+See [AGENTS.md](AGENTS.md) for repository rules and agent workflows.
 
-## Folder trust and the language server
+## License
 
-On first open, **Don't Trust** is the default. **Trust** persists approval of
-the canonical folder. Trusted folders first use their local server, then PATH;
-the server may select the project's TypeScript.
+Tempest is licensed under the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
+[Third-party notices](THIRD-PARTY-NOTICES.md) record the licenses of dependencies and bundled assets.
 
-Untrusted folders use only a PATH server whose resolved executable is outside
-the project, with an explicit path to TypeScript adjacent to that server and
-outside the project. Node is resolved to an absolute executable outside the
-project; the child uses an external working directory and a PATH containing
-only canonical absolute directories outside the project. Node loader options
-are removed. The server must report the forced TypeScript version and
-`user-setting` source before becoming ready. If either tool is missing,
-language support stays off; editing
-still works. A Don't Trust answer is not persisted. For example, to use the
-fixture's tools as an external installation while opening a different folder:
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Tempest by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
-```sh
-PATH="$PWD/fixtures/ts-sample/node_modules/.bin:$PATH" target/release/tempest /path/to/project
-```
+## Acknowledgements
 
-This controls server and TypeScript selection. It does not sandbox the server
-or promise that no project code can run. Trust only folders whose code you
-would run yourself.
+- **GPUI** (`gpui-pre` and `gpui-pre-platform`), **gpui-component** and **alacritty_terminal** are Apache-2.0.
+- **Tree-sitter** (including its bundled grammars) and **Tokio** are MIT. Tempest depends directly on **Ropey** 1.x (MIT).
+- **IBM Plex Mono** is SIL OFL-1.1. Bundled **Lucide** icons carry ISC and MIT notices.
 
-M6 requires folder trust before reading import alias configuration, reading
-project `.npmrc` files, or loading file watcher rules and launching their tools.
-Registry access has its own opt-in.
-[Alias resolution](docs/alias-resolution.md) · [npm network policy](docs/npm-version-hints.md) · [File watchers](docs/file-watchers.md)
-
-A crashed server is restarted automatically once per session, with open
-language documents reattached. After a second crash, relaunch Tempest; there
-is no Restart button. `TEMPEST_TSSERVER_MAX_MEMORY_MB` accepts a positive
-integer (default 4096 MB); invalid/zero values use the default. It controls
-Node's heap limit, not a cap on the whole process's resident memory.
-
-## Large projects and measurements
-
-The tree lists directories lazily off the UI thread and renders visible rows.
-Text shaping and syntax queries cover the viewport. Lines above 10,000 bytes
-use grapheme-safe segments. Files above 20,000,000 bytes open in editable
-large-file mode with highlighting and language support off; the status bar
-says so. Files above 256,000,000 bytes are refused before content is read.
-These thresholds use decimal bytes and are fixed for M1.
-
-```sh
-scripts/prepare-large.sh
-cargo build --release -p tempest
-scripts/perf.sh final
-```
-
-The first command downloads/checks the pinned TypeScript v5.9.3 repository
-under ignored `fixtures/large/`. Run measurements on an idle machine with a
-stable main display, no concurrent build/capture, and Tempest in the foreground.
-The runner warms each scenario and reads its second run, retains logs and
-machine context in `target/perf/final/`, and exits nonzero for a missed limit.
-Use different labels for three runs of the same binary. See
-[measurement methods and current results](docs/performance-measurement.md).
-The following known limits are accepted for M1; the next milestone will
-investigate renderer stalls and an alternative allocator:
-
-- On DELL P2425H at 100 Hz, scroll frame maxima remain 25–40 ms and display
-  ticks are missed, with about 2–3 ms of Tempest CPU work in those slow frames.
-- After closing all tabs, PT6(d) RSS remains 145–150 MB above idle because of
-  allocator retention; the ownership checks found zero live document owners.
-- The physical-key keystroke run remains pending the user's own typing.
-
-These are accepted limitations, not passing measurements.
-The approved submitted-frame budgets are p95 ≤10 ms, scroll max ≤20 ms and
-missed display ticks ≤1%; all targets remain in `scripts/perf-targets.txt`.
-Physical-key latency requires the user's own typing and is recorded separately.
-
-## Squall and diagnostics
-
-Squall is Tempest's token-driven design system. Theme data lives in
-`crates/tempest-ui/theme/`; UI code uses the typed state tokens through the
-adapter. **A new visual value is a new token**: add it consistently to both
-themes and schema rather than embedding a widget literal. Bundle provenance
-and licences are in [assets/README.md](crates/tempest-ui/assets/README.md): IBM
-Plex Mono is OFL-1.1, and Lucide is ISC/MIT.
-
-After a release build, `scripts/shots.sh final` captures the registered look
-scenes in dark and light under `target/shots/final/`. The extra long-name tree
-scene is diagnostic; the milestone review's fixed set has 18 scenes/36 PNGs.
-The [final visual bar sheet](docs/visual-review.md) records the 36 required PNGs
-and pending user verdicts. Screenshots do not replace live menu, input-method,
-tooltip or scrolling checks.
-
-The five diagnostic environment variables are:
-
-| Variable | Purpose |
-|---|---|
-| `TEMPEST_MEASURE=1` | Blocks 1–8 on stderr at quit; input to frame submitted, frames, startup, files, RSS and listings. Presented timing is `n/a`. |
-| `TEMPEST_INPUT_LOG=1` | Native input/IME event logging; use on disposable text. |
-| `TEMPEST_LSP_LOG=/absolute/path.jsonl` | Protocol trace; may contain project text and paths. |
-| `TEMPEST_APPEARANCE=dark` or `light` | Diagnostic appearance override. |
-| `TEMPEST_SCENE=<name>` | Arrange a screenshot/performance scene; `target/release/tempest --list-scenes` lists them. |
-
-`TEMPEST_PROFILE=1` adds detailed row tracing to measurement mode for diagnosis;
-leave it unset for acceptance batches. The runner owns the internal
-`TEMPEST_PROCESS_START_NS` timestamp. None of these adds an in-app settings UI.
-
-Future menu rows remain disabled: New File/Open Folder/Open Recent,
-Find/Replace, commenting, Next Problem, and unimplemented tool windows.
-Toolbar run configuration/Run/Debug and the stripe's
-Structure/Git/Problems/Terminal/Run/Debug are placeholders. Tempest-drawn future
-controls explain their milestone in a tooltip; native disabled menu rows follow
-macOS and have no tooltip. M1 has no completion, project search, git integration,
-terminal, debugger, plugins or packaging/updater.
-
-## Workspace and licences
-
-Thirty-two crates separate the application, UI, text, syntax, language-server,
-project, formatting and backend service layers. UI state remains toolkit-free.
-Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
-UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
-formatting, licences, layering and tokens.
-
-Seven crates form the application and editor foundation.
-
-- `tempest` launches the desktop application and wires its services together.
-- `tempest-ui` renders the editor and manages application UI state.
-- `tempest-text` provides text buffers, editing commands and undo history.
-- `tempest-syntax` parses source files and provides syntax highlighting and structure.
-- `tempest-lsp` discovers language servers and handles protocol communication.
-- `tempest-project` indexes, searches and watches project files. [Project search](docs/project-search.md)
-- `tempest-format` runs project-local formatters and linters. [Formatting and linting](docs/format-and-lint.md)
-
-Five gpui-free crates provide the M4 backend services.
-
-- `tempest-process` runs commands and hosts Unix terminal sessions. [Process runner and PTY core](docs/process-and-pty.md)
-- `tempest-diff` computes, parses and emits line hunks.
-- `tempest-git` provides trusted worktree operations, remote sync and local-history rollback. [Git core](docs/git-core.md)
-- `tempest-history` stores, compares and restores file revisions. [Local history core](docs/local-history.md)
-- `tempest-run` discovers and runs project scripts. [Project script core](docs/run-scripts.md)
-
-Two gpui-free crates provide the M5 backend services.
-
-- `tempest-dap` launches and attaches Node.js debug sessions. [Debugger core](docs/debugger.md)
-- `tempest-test` lists and runs Jest and Vitest tests. [Test-runner core](docs/test-runner.md)
-
-Six gpui-free crates provide the M6 backend services.
-
-- `tempest-emmet` expands HTML, JSX and CSS abbreviations. [Emmet core](docs/emmet.md)
-- `tempest-bookmarks` stores project bookmarks and anchors them to edited lines. [Bookmarks core](docs/bookmarks.md)
-- `tempest-todo` indexes task markers in source comments. [TODO index](docs/todo-index.md)
-- `tempest-resolve` resolves TypeScript and bundler import aliases. [Alias resolution](docs/alias-resolution.md)
-- `tempest-npm` provides cached dependency version hints. [npm version hints and network policy](docs/npm-version-hints.md)
-- `tempest-watchers` runs configured tools when matching files change. [File watchers](docs/file-watchers.md)
-
-M6 adds the commit graph log, file, folder and line-range history, blame,
-stashes and an operations API to `tempest-git`. It adds Mocha, Playwright
-and coverage to `tempest-test`. [Git core](docs/git-core.md) · [Test-runner core](docs/test-runner.md)
-
-Post-M6 adds Karma and Cypress to `tempest-test`. [Test-runner core](docs/test-runner.md)
-
-Post-M6 adds cancellable push, fetch, pull and project update, plus file and hunk rollback to `tempest-git`. [Git core](docs/git-core.md)
-
-`tempest-json` parses JSON, JSONC and JSON5 and provides offline schema validation and completion. [JSON core](docs/json.md)
-
-Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks core](docs/bookmarks.md)
-
-- `tempest-audit` runs explicit dependency audits for a project package. [Dependency audit](docs/dependency-audit.md)
-- `tempest-http` runs `.http` and `.rest` request files with environments and history. [HTTP client](docs/http-client.md)
-- `tempest-frameworks` resolves which framework applies to a file. [Framework mapping](docs/framework-mapping.md)
-- `tempest-scaffold` generates new projects from official templates. [Project scaffold](docs/project-scaffold.md)
-- `tempest-cssmodules` extracts CSS Modules exports for completion and definition lookup. [CSS Modules core](docs/css-modules.md)
-- `tempest-langlevel` resolves JavaScript language levels from project settings and folder overrides. [JavaScript language level](docs/language-level.md)
-- `tempest-docker` connects to Docker engines and manages containers, images, and logs. [Docker core](docs/docker.md)
-- `tempest-interpreter` runs Node tooling through local, Docker, and SSH interpreters. [Remote interpreters](docs/remote-interpreters.md)
-- `tempest-preview` serves local project files with live reload. [Preview server](docs/preview-server.md)
-- `tempest-runany` suggests and runs project scripts, configurations, and shell commands. [Run Anything core](docs/run-anything.md)
-- `tempest-db` manages database sources, query consoles, editable grids, transfer and schema models. [Database tools core](docs/database-tools.md)
-- `tempest-plugins` discovers, validates and supervises out-of-process plugins. [Plugin host core](docs/plugins.md)
-
-Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
-tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq
-(MIT OR Apache-2.0), rustls (Apache-2.0 OR ISC OR MIT), and nodejs-semver
-(Apache-2.0).
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) records bundled assets and the
-narrow approved transitive licence exceptions. Dependency licences remain their
-own. No Zed GPL editor source is included.
+[Third-party notices](THIRD-PARTY-NOTICES.md) · [Bundled assets](crates/tempest-ui/assets/README.md)
