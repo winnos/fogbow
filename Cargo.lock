@@ -7249,6 +7249,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-scopes"
+version = "0.1.0"
+
+[[package]]
 name = "tempest-syntax"
 version = "0.1.0"
 dependencies = [

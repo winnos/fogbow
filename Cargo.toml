@@ -22,6 +22,7 @@ members = [
     "crates/tempest-resolve",
     "crates/tempest-npm",
     "crates/tempest-watchers",
+    "crates/tempest-scopes",
     "crates/tempest-frameworks",
     "crates/tempest-scaffold",
     "crates/tempest-cssmodules",
