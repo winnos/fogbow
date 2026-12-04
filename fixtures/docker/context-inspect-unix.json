@@ -1,9 +1,0 @@
-[
-  {
-    "Name": "desk",
-    "Metadata": {"Description": "Example desktop"},
-    "Endpoints": {"docker": {"Host": "unix:///example/docker.sock", "SkipTLSVerify": false}},
-    "TLSMaterial": {},
-    "Storage": {"MetadataPath": "/example/context", "TLSPath": "/example/context-tls"}
-  }
-]

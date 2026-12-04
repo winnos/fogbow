@@ -1,14 +1,12 @@
 use std::{
     sync::{Arc, Condvar, Mutex, mpsc::Receiver},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tempest_process::{Event, Killer, Limits, Running, Spec, Termination, collect};
 
 const KILL_DEADLINE: Duration = Duration::from_secs(10);
-const IMAGE_RETRY_WINDOW: Duration = Duration::from_secs(5);
-const IMAGE_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 pub struct RemoteRunning {
     running: Running,
@@ -16,12 +14,11 @@ pub struct RemoteRunning {
 }
 
 impl RemoteRunning {
-    pub(crate) fn with_remote(running: Running, spec: Spec, image_run: bool) -> Self {
+    pub(crate) fn with_remote(running: Running, spec: Spec) -> Self {
         let killer = RemoteKiller {
             local: running.killer(),
             remote: Some(Arc::new(KillPlan {
                 spec,
-                image_run,
                 state: Mutex::new(KillState::Idle),
                 changed: Condvar::new(),
             })),
@@ -72,7 +69,6 @@ pub struct RemoteKiller {
 
 struct KillPlan {
     spec: Spec,
-    image_run: bool,
     state: Mutex<KillState>,
     changed: Condvar,
 }
@@ -124,42 +120,18 @@ impl From<Killer> for RemoteKiller {
 
 impl KillPlan {
     fn execute(&self) -> bool {
-        let start = Instant::now();
-        let deadline = start + KILL_DEADLINE;
-        let retry_deadline = start + IMAGE_RETRY_WINDOW;
-        loop {
-            // This spec was prepared under trust and targets only this run.
-            // Rechecking trust here could leave the remote workload running.
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            let Ok(output) = collect(
-                &self.spec,
-                &[],
-                remaining,
-                Limits {
-                    stdout: 64 * 1024,
-                    stderr: 64 * 1024,
-                },
-                Termination::Immediate,
-            ) else {
-                return false;
-            };
-            let missing = b"No such container";
-            let missing_container = self.image_run
-                && output
-                    .stderr
-                    .windows(missing.len())
-                    .any(|bytes| bytes == missing);
-            if !missing_container {
-                return output.code == Some(0);
-            }
-            let remaining = retry_deadline.saturating_duration_since(Instant::now());
-            thread::sleep(IMAGE_RETRY_DELAY.min(remaining));
-            if Instant::now() >= retry_deadline {
-                return true;
-            }
-        }
+        // This spec was prepared under trust and targets only this run.
+        // Rechecking trust here could leave the remote workload running.
+        collect(
+            &self.spec,
+            &[],
+            KILL_DEADLINE,
+            Limits {
+                stdout: 64 * 1024,
+                stderr: 64 * 1024,
+            },
+            Termination::Immediate,
+        )
+        .is_ok_and(|output| output.code == Some(0))
     }
 }

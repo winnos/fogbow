@@ -149,6 +149,8 @@ def node(words, argv, target, cwd, forwarded, pid):
     if source.startswith("// tempest killer"):
         assert not command
         record("kill", pid, argv, target, token)
+        if (ROOT / "fail-kill").exists():
+            return 1
         real_node = ROOT / "real-node"
         if real_node.exists() and not (ROOT / "ignore-kills").exists():
             return subprocess.run(
@@ -160,43 +162,6 @@ def node(words, argv, target, cwd, forwarded, pid):
     program, *args = command
     return launch(record("launch", pid, argv, target, token, cwd, program, args,
                          forwarded), source)
-
-
-def docker(argv):
-    flag, endpoint, action, *words = argv
-    assert flag == "-H" and endpoint.startswith("unix://")
-    if action == "rm":
-        flag, name = words
-        assert flag == "-f"
-        record("kill", os.getpid(), argv, name, name)
-        misses = ROOT / "rm-misses"
-        if misses.exists() and len(list(ROOT.glob("kill-*.json"))) <= int(misses.read_text()):
-            print(f"No such container: {name}", file=sys.stderr)
-            return 0
-        if (ROOT / "rm-error").exists():
-            print(f"Error response from daemon: cannot remove container: {name}", file=sys.stderr)
-            return 1
-        return kill(name)
-    if action == "exec" and words[0] != "-w":
-        target, *node_words = words
-        return node(node_words, argv, target, "", {}, os.getpid())
-    if action == "run":
-        rm, init, named, name, mount_flag, _mount, *words = words
-        assert (rm, init, named, mount_flag) == ("--rm", "--init", "--name", "--mount")
-    else:
-        assert action == "exec"
-    flag, cwd, *words = words
-    assert flag == "-w"
-    forwarded = {}
-    while words[0] == "-e":
-        forwarded[words[1]] = os.environ[words[1]]
-        words = words[2:]
-    target, *command = words
-    if action == "run":
-        program, *args = command
-        return launch(record("launch", os.getpid(), argv, target, name, cwd, program,
-                             args, forwarded))
-    return node(command, argv, target, cwd, forwarded, os.getpid())
 
 
 def ssh(argv):
@@ -220,8 +185,6 @@ def ssh(argv):
 
 if MODE == "worker":
     sys.exit(worker(*ARGV))
-if MODE == "docker":
-    sys.exit(docker(ARGV))
 if MODE == "ssh":
     ssh(ARGV)
 if MODE == "node":

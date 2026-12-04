@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
-use crate::DockerEnv;
+use crate::InterpreterEnv;
 use tempest_project::TrustStore;
 use tempfile::TempDir;
 
@@ -15,7 +15,6 @@ pub struct Cli {
     pub children: Children,
     bin: PathBuf,
     project: PathBuf,
-    config: PathBuf,
     trust: TrustStore,
     _directory: TempDir,
 }
@@ -25,8 +24,7 @@ impl Cli {
         let directory = tempfile::tempdir().unwrap();
         let bin = directory.path().join("bin");
         let project = directory.path().join("project");
-        let config = directory.path().join("config");
-        for path in [&bin, &project, &config] {
+        for path in [&bin, &project] {
             fs::create_dir(path).unwrap();
         }
         let mut trust = TrustStore::load(directory.path().join("trust"));
@@ -38,18 +36,16 @@ impl Cli {
             children,
             bin,
             project,
-            config,
             trust,
             _directory: directory,
         }
     }
 
-    pub fn env(&self) -> DockerEnv<'_> {
-        DockerEnv {
+    pub fn env(&self) -> InterpreterEnv<'_> {
+        InterpreterEnv {
             project_root: &self.project,
             trust: &self.trust,
             path_env: self.bin.as_os_str(),
-            config_dir: &self.config,
         }
     }
 
@@ -66,31 +62,13 @@ impl Cli {
         let location = format!("{}/", self.path().display());
         let location = quoted(&location);
         writeln!(script, "printf '%s\\n' \"$@\" > {location}\"$$\".args").unwrap();
-        writeln!(
-            script,
-            "{{\n  pwd -P\n  printf '%s\\n' \"${{DOCKER_CONFIG-unset}}\" \"${{PATH-unset}}\""
-        )
-        .unwrap();
-        for key in [
-            "DOCKER_HOST",
-            "DOCKER_CONTEXT",
-            "DOCKER_TLS_VERIFY",
-            "DOCKER_CERT_PATH",
-            "DOCKER_API_VERSION",
-        ] {
-            writeln!(script, "  printf '%s\\n' \"${{{key}-unset}}\"").unwrap();
-        }
-        writeln!(script, "}} > {location}\"$$\".env\n{body}").unwrap();
+        script.push_str(body);
         fs::write(self.bin.join(format!("{tool}.body")), script).unwrap();
         fs::hard_link(warm_dispatcher(), executable).unwrap();
     }
 
     pub fn args(&self, pid: libc::pid_t) -> Vec<String> {
         self.read_lines(pid, "args")
-    }
-
-    pub fn environment(&self, pid: libc::pid_t) -> Vec<String> {
-        self.read_lines(pid, "env")
     }
 
     fn read_lines(&self, pid: libc::pid_t, extension: &str) -> Vec<String> {
@@ -108,43 +86,6 @@ pub fn quote(path: &Path) -> String {
 
 pub fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-pub fn dial_stdio(replies: &[(&str, &str)]) -> String {
-    dial_stdio_cases(&[replies])
-}
-
-pub fn dial_stdio_cases(cases: &[&[(&str, &str)]]) -> String {
-    let mut script = String::from(
-        "cr=$(printf '\\r')\nread_request() {\n  IFS= read -r request || exit 90\n  while IFS= read -r line; do\n    [ \"$line\" = \"$cr\" ] && return\n  done\n  exit 91\n}\n",
-    );
-    script.push_str("read_request\ncase \"$request\" in\n");
-    for replies in cases {
-        let (first, rest) = replies.split_first().unwrap();
-        writeln!(
-            script,
-            "  {}\"$cr\")\n    printf '%s' {}",
-            quoted(first.0),
-            quoted(first.1)
-        )
-        .unwrap();
-        for (request, response) in rest {
-            writeln!(script, "    read_request\n    [ \"$request\" = {}\"$cr\" ] || {{ printf 'unexpected request: %s\\n' \"$request\" >&2; exit 92; }}\n    printf '%s' {}", quoted(request), quoted(response)).unwrap();
-        }
-        script.push_str("    ;;\n");
-    }
-    script.push_str("  *) printf 'unexpected request: %s\\n' \"$request\" >&2; exit 92;;\nesac\nexec /bin/cat >/dev/null\n");
-    script
-}
-
-/// Like `dial_stdio`, but the fixture shell stays alive as the tunnel leader after its replies.
-#[cfg(target_os = "macos")]
-pub fn dial_stdio_kept_alive(replies: &[(&str, &str)]) -> String {
-    let script = dial_stdio(replies);
-    let script = script
-        .strip_suffix("exec /bin/cat >/dev/null\n")
-        .expect("dial_stdio ends by exec'ing cat");
-    format!("{script}/bin/cat >/dev/null\n")
 }
 
 fn warm_dispatcher() -> &'static Path {

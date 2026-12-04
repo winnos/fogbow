@@ -1,9 +1,0 @@
-[
-  {
-    "Name": "secure",
-    "Metadata": {"Description": "Example remote daemon"},
-    "Endpoints": {"docker": {"Host": "tcp://127.0.0.1:2376", "SkipTLSVerify": false}},
-    "TLSMaterial": {"docker": ["ca.pem", "cert.pem", "key.pem"]},
-    "Storage": {"MetadataPath": "/example/context", "TLSPath": "/example/context-tls"}
-  }
-]

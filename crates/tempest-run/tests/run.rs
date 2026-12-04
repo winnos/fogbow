@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use tempest_interpreter::{DockerEnv, Endpoint, TlsFiles};
+use tempest_interpreter::{Endpoint, InterpreterEnv};
 
 #[path = "run/config.rs"]
 mod config;
