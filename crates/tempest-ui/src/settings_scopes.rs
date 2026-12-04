@@ -142,22 +142,26 @@ impl Foundation {
         {
             return;
         }
-        let (Some(root), Some(subject)) = (self.project_root.clone(), self.scope_preview_subject())
-        else {
+        let (Some(root), Some(subject)) = (
+            self.canonical_file_operation_root.clone(),
+            self.scope_preview_subject(),
+        ) else {
             self.scope_host.preview.clear();
             return;
         };
         let index = self
             .quick_open_index
             .as_ref()
-            .filter(|index| index.root == root);
+            .filter(|index| self.project_root.as_ref() == Some(&index.root));
         let now = self.executor_now(cx);
         let preview = &mut self.scope_host.preview;
         if preview.request.as_ref().is_none_or(|request| {
             !request.subject.same_as(&subject)
-                || request.index.as_ref().is_some_and(|previous| {
-                    index.is_none_or(|current| !Arc::ptr_eq(previous, current))
-                })
+                || match (&request.index, index) {
+                    (Some(previous), Some(current)) => !Arc::ptr_eq(previous, current),
+                    (None, None) => false,
+                    _ => true,
+                }
         }) {
             preview.cancel();
             preview.request = Some(PreviewRequest {
@@ -166,20 +170,12 @@ impl Foundation {
                 generation: preview.state.start(),
                 after: now + PREVIEW_DEBOUNCE,
             });
-            if index.is_none() {
-                self.ensure_quick_open_index(root, None, cx);
-                return;
-            }
         }
-        let request = preview.request.as_mut().unwrap();
+        let request = preview.request.as_ref().unwrap();
         if !preview.state.is_counting() || preview.job.is_some() {
             return;
         }
-        let Some(index) = index else {
-            return;
-        };
-        request.index = Some(Arc::clone(index));
-        let index = Arc::clone(index);
+        let index = index.cloned();
         let delay = request.after.saturating_sub(now);
         let generation = request.generation;
         let membership = request.subject.membership.clone();
@@ -191,7 +187,14 @@ impl Foundation {
                 executor.timer(delay).await;
             }
             let count = executor
-                .spawn(async move { count_matches(&membership, &index.paths, &worker_cancelled) })
+                .spawn(async move {
+                    if let Some(index) = index {
+                        count_matches(&membership, &index.paths, &worker_cancelled)
+                    } else {
+                        let paths = tempest_project::index_files(root).ok()?;
+                        count_matches(&membership, &paths, &worker_cancelled)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let preview = &mut this.scope_host.preview;
@@ -202,15 +205,6 @@ impl Foundation {
             });
         });
         preview.job = Some((cancelled, task));
-    }
-
-    pub(crate) fn scope_preview_index_failed(&mut self) {
-        let preview = &mut self.scope_host.preview;
-        if let Some(request) = &preview.request
-            && request.index.is_none()
-        {
-            preview.state.finish(request.generation, None);
-        }
     }
 
     fn scope_preview_line(&self, a: &ThemeAdapter) -> Option<Stateful<Div>> {

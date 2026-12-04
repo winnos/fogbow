@@ -545,7 +545,7 @@ fn changed_files_preview_counts_a_decomposed_modified_path(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_count_waits_for_the_file_index_then_settles(cx: &mut TestAppContext) {
+fn the_preview_counts_files_when_quick_open_refuses_a_symlinked_root(cx: &mut TestAppContext) {
     let mut project = preview_project(cx);
     let work = &mut project.work;
     let alias = tempfile::tempdir().unwrap();
@@ -559,10 +559,14 @@ fn the_count_waits_for_the_file_index_then_settles(cx: &mut TestAppContext) {
         view.sync_scope_preview(cx);
         assert!(view.quick_open_index.is_none());
         assert!(view.scope_host.preview.state.is_counting());
-        assert!(!view.scope_host.preview.task_pending());
     });
     work.settle();
-    assert!(work.read(|view, _| view.quick_open_index.is_some()));
     advance_preview(work, 150);
     assert_count(work, "Matches 4 of 4 project files");
+    work.update(|view, window, cx| view.open_quick_open(window, cx));
+    work.settle();
+    assert!(
+        work.read(|view, _| view.quick_open_index.is_none()),
+        "Quick Open must keep refusing a symlinked root"
+    );
 }

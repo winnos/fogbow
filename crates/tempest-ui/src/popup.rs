@@ -659,28 +659,22 @@ impl Foundation {
         if !cx.default_global::<IndexWalks>().0.insert(walk.clone()) {
             return;
         }
-        let index_root = self
-            .canonical_file_operation_root
-            .clone()
-            .unwrap_or_else(|| root.clone());
         self.file_index_generation += 1;
         cx.spawn(async move |this, cx| {
             let indexed = cx
                 .background_executor()
                 .spawn(async move {
-                    tempest_project::index_files_with_skipped(&index_root).map(
-                        |(paths, skipped)| {
-                            if let Some(index) = index
-                                && index.paths == paths
-                                && index.skipped == skipped
-                            {
-                                return index;
-                            }
-                            let mut files = Files::new(root, paths, max);
-                            files.skipped = skipped;
-                            Arc::new(files)
-                        },
-                    )
+                    tempest_project::index_files_with_skipped(&root).map(|(paths, skipped)| {
+                        if let Some(index) = index
+                            && index.paths == paths
+                            && index.skipped == skipped
+                        {
+                            return index;
+                        }
+                        let mut files = Files::new(root, paths, max);
+                        files.skipped = skipped;
+                        Arc::new(files)
+                    })
                 })
                 .await;
             cx.update(|cx| {
@@ -716,7 +710,6 @@ impl Foundation {
                     }
                     Err(error) => {
                         eprintln!("quick open index: {error}");
-                        this.scope_preview_index_failed();
                         this.search_everywhere_indexed(false, true);
                         this.move_symbol_index_failed(&walk.1);
                         if let Some(popup) = &mut this.popup
