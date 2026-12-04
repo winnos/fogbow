@@ -266,6 +266,20 @@ impl Foundation {
     pub fn language_server_ready(&self) -> bool {
         self.lsp_status.connection.is_some()
     }
+    /// True when the server is ready and has acknowledged the current version
+    /// of every open document, so no didOpen or replay is in flight.
+    pub fn language_server_documents_synced(&self) -> bool {
+        self.language_server_ready()
+            && self.lsp_status.server.is_some_and(|server| {
+                self.documents.tabs.iter().all(|doc| {
+                    self.lsp_attached.get(&doc.id).is_some_and(|key| {
+                        self.lsp_versions
+                            .get(&(server, key.clone()))
+                            .is_some_and(|&(local, _)| local == doc.version)
+                    })
+                })
+            })
+    }
     pub fn language_server_settled(&self) -> bool {
         self.language_server_ready()
             && self.lsp_status.presentation(self.server_trust()).0 == Mark::Ready
