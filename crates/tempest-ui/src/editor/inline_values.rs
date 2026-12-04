@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, rc::Rc};
 
-use gpui::{App, Bounds, Pixels, SharedString, TextAlign, TextRun, Window, fill, point, size};
+use gpui::{App, Bounds, Pixels, SharedString, TextRun, Window, point};
 use tempest_syntax::scope::InlineLines;
 use tempest_text::Utf16Point;
 
@@ -192,9 +192,7 @@ impl EditorElement {
         let style = &a.scales.typography.code_sm;
         let font = a.font(true, style, false);
         let zoom = fold_zoom(a);
-        let height = (style.line * zoom).min(layout.line_height);
         let pad = length(a.scales.metric.inlay_hint_pad_x);
-        let background = color(a.theme.color.editor_inlay_hint_background);
         for row in &layout.rows {
             if !row.ends_line || author_row == Some(row.index) {
                 continue;
@@ -243,31 +241,16 @@ impl EditorElement {
                 &runs,
                 None,
             );
-            let bounds = Bounds::new(
-                origin + point(length(0.), length((layout.line_height - height) / 2.)),
-                size(shaped.width + pad * 2., length(height)),
-            );
-            let radius =
-                length(a.scales.radius.full).min(bounds.size.width.min(bounds.size.height) / 2.);
-            window.paint_quad(fill(bounds, background).corner_radii(radius));
-            let text_origin = bounds.origin + point(pad, length(0.));
-            shaped
-                .paint(
-                    text_origin,
-                    length(height),
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .expect("inline value glyph paint");
+            let _text_origin =
+                inlays::paint_label_pill(&shaped, origin, layout.line_height, pad, a, window, cx)
+                    .expect("inline value glyph paint");
             #[cfg(test)]
             crate::inline_values_tests::observe(
                 row.index,
                 row.display,
                 right,
                 point(text_bounds.origin.x + length(right - viewport.x), origin.y),
-                text_origin,
+                _text_origin,
                 &shaped,
                 &runs,
             );

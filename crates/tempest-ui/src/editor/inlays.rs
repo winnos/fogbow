@@ -402,35 +402,48 @@ pub(super) fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if pills.is_empty() {
-        return;
-    }
-    let height = (a.scales.typography.code_sm.line * fold_zoom(a)).min(line_height);
-    let background = color(a.theme.color.editor_inlay_hint_background);
     for pill in pills {
-        let (pad, label) = match &pill.content {
-            Content::Label { pad, text } => (*pad, text),
+        match &pill.content {
+            Content::Label { pad, text } => {
+                let origin = origin + point(length(pill.x + pill.left_gap), length(0.));
+                paint_label_pill(text, origin, line_height, length(*pad), a, window, cx)
+                    .expect("inlay hint glyph paint");
+            }
             Content::Swatch { literal, size } => {
                 let bounds = pill.bounds(origin, line_height, *size);
                 crate::color_swatches::paint(bounds, literal.rgba, a, window);
-                continue;
             }
-        };
-        let bounds = pill.bounds(origin, line_height, height);
-        let radius =
-            length(a.scales.radius.full).min(bounds.size.width.min(bounds.size.height) / 2.);
-        window.paint_quad(fill(bounds, background).corner_radii(radius));
-        label
-            .paint(
-                bounds.origin + point(length(pad), length(0.)),
-                length(height),
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            )
-            .expect("inlay hint glyph paint");
+        }
     }
+}
+
+pub(super) fn paint_label_pill(
+    label: &ShapedLine,
+    origin: Point<Pixels>,
+    line_height: f32,
+    pad: Pixels,
+    a: &ThemeAdapter,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Result<Point<Pixels>> {
+    let height = (a.scales.typography.code_sm.line * fold_zoom(a)).min(line_height);
+    let bounds = Bounds::new(
+        origin + point(length(0.), length((line_height - height) / 2.)),
+        size(label.width + pad * 2., length(height)),
+    );
+    let radius = length(a.scales.radius.full).min(bounds.size.width.min(bounds.size.height) / 2.);
+    let background = color(a.theme.color.editor_inlay_hint_background);
+    window.paint_quad(fill(bounds, background).corner_radii(radius));
+    let text_origin = bounds.origin + point(pad, length(0.));
+    label.paint(
+        text_origin,
+        length(height),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    )?;
+    Ok(text_origin)
 }
 
 #[cfg(test)]
