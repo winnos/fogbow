@@ -1958,6 +1958,14 @@ are informational and show `NOT MEASURED` when the scenario is omitted.
 
 ## Code Vision
 
+The perf driver disables Code Vision, which is on by default, for
+`perf-fold`, `perf-editor-view`, and `perf-postfix`. When the TypeScript
+server returns the document outline, late lens rows rebuild the display map
+and re-anchor the viewport to its top text line. This can change the fold
+generation during `perf-fold`, shift the expected scroll offset in
+`perf-editor-view`, and move the caret outside the viewport before the
+`perf-postfix` completion popup is submitted.
+
 Run `scripts/perf.sh <label> perf-code-vision` on the frozen release. The driver
 writes a 5,000-line TypeScript fixture with 800 declarations into a fresh temporary
 project and seeds the real Code Vision cache. It measures the same sequence of
