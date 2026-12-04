@@ -11,6 +11,7 @@ use super::{
     snippet::SnippetSession,
 };
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
     ops::Range,
     sync::Arc,
@@ -313,8 +314,7 @@ pub struct List {
     pub ranges: Arc<[ItemRanges]>,
     pub prepared: Arc<Vec<PreparedCandidate>>,
     pub view: Vec<Row>,
-    pub widest: Option<u32>,
-    pub(crate) longest_label: Option<u32>,
+    width_candidate: Cell<Option<(f32, u32)>>,
     pub selected: usize,
     pub query: String,
     pub query_revision: u64,
@@ -372,8 +372,7 @@ impl List {
             ranges: ranges.into(),
             prepared,
             view: Vec::new(),
-            widest: None,
-            longest_label: None,
+            width_candidate: Cell::new(None),
             selected: 0,
             query: String::new(),
             query_revision: 0,
@@ -432,37 +431,44 @@ impl List {
             })
             .unwrap_or(0);
         self.view = ranked.rows;
-        (self.widest, self.longest_label) = self.measure_width_candidates();
+        self.width_candidate.set(None);
         true
     }
-    fn measure_width_candidates(&self) -> (Option<u32>, Option<u32>) {
-        let mut widest = None;
-        let mut longest_label = None;
-        let mut widest_chars = 0;
-        let mut longest_label_chars = 0;
-        for row in &self.view {
-            #[cfg(test)]
-            WIDEST_SCANS.with(|count| count.set(count.get() + 1));
-            let item = &self.payload[row.item as usize];
-            let label_chars = item.label.chars().count()
-                + item.label_detail.as_ref().map_or(0, |v| v.chars().count());
-            let row_chars = label_chars
-                + item
+    pub(crate) fn widest(&self, detail_cap_chars: f32) -> Option<u32> {
+        if let Some((cap, item)) = self.width_candidate.get()
+            && cap == detail_cap_chars
+        {
+            return Some(item);
+        }
+        let widest = self
+            .view
+            .iter()
+            .map(|row| {
+                #[cfg(test)]
+                WIDEST_SCANS.with(|count| count.set(count.get() + 1));
+                let item = &self.payload[row.item as usize];
+                let label_chars = item.label.chars().count()
+                    + item.label_detail.as_ref().map_or(0, |v| v.chars().count());
+                let detail_chars = item
                     .detail
                     .as_ref()
                     .or(item.label_description.as_ref())
                     .map_or(0, |v| v.chars().count());
-            // Keep the last row on ties, as max_by_key did for widest.
-            if row_chars >= widest_chars {
-                widest = Some(row.item);
-                widest_chars = row_chars;
-            }
-            if label_chars >= longest_label_chars {
-                longest_label = Some(row.item);
-                longest_label_chars = label_chars;
-            }
-        }
-        (widest, longest_label)
+                (
+                    row.item,
+                    label_chars as f32 + (detail_chars as f32).min(detail_cap_chars),
+                )
+            })
+            .max_by(|(_, left), (_, right)| left.total_cmp(right))
+            .map(|(item, _)| item);
+        self.width_candidate
+            .set(widest.map(|item| (detail_cap_chars, item)));
+        widest
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_widest(&self) -> Option<u32> {
+        self.width_candidate.get().map(|(_, item)| item)
     }
 
     /// Adopt the two replies at their shared document version. The prefix is

@@ -1756,6 +1756,58 @@ fn a_long_label_is_not_cut_when_a_shorter_row_has_the_widest_detail() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn popup_width_keeps_the_widest_capped_row_label_uncut() {
+    let label = "c".repeat(20);
+    assert_popup_label_uncut(
+        serde_json::json!([
+            {"label":"x","detail":"d".repeat(60)},
+            {"label":"b".repeat(23)},
+            {"label":label,"detail":"e".repeat(25)}
+        ]),
+        &label,
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn popup_width_keeps_instanceof_uncut_with_three_candidates() {
+    assert_popup_label_uncut(
+        serde_json::json!([
+            {"label":".instanceof","detail":"d".repeat(27)},
+            {"label":"x","detail":"d".repeat(38)},
+            {"label":"cccccccccccc"}
+        ]),
+        ".instanceof",
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn assert_popup_label_uncut(items: serde_json::Value, label: &str) {
+    let mut cx = crate::test_support::native_text_context();
+    let mut h = Harness::with_resolve(&mut cx, "", true, false);
+    h.items(items);
+    h.open();
+    crate::completion::ROW_LAYOUTS.with_borrow_mut(Vec::clear);
+    h.frame();
+    let list = h.list().unwrap();
+    let row = list
+        .view
+        .iter()
+        .position(|row| list.payload[row.item as usize].label == label)
+        .unwrap();
+    crate::completion::ROW_LAYOUTS.with_borrow(|layouts| {
+        let (_, layout) = layouts
+            .iter()
+            .rev()
+            .find(|(index, _)| *index == row)
+            .unwrap();
+        assert_eq!(layout.text(), label);
+    });
+    h.shutdown();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn popup_width_uses_each_rows_own_label_and_detail() {
     use crate::theme_adapter::{color, length};
 
@@ -1853,7 +1905,7 @@ fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppC
         completion::WIDEST_SCANS.with(|count| count.get()),
         before + 2000
     );
-    assert_eq!(h.list().unwrap().widest, Some(1999));
+    assert_eq!(h.list().unwrap().cached_widest(), Some(1999));
     for _ in 0..20 {
         h.frame();
     }
@@ -1875,7 +1927,7 @@ fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppC
         completion::WIDEST_SCANS.with(|count| count.get()),
         before + 3000
     );
-    assert!(h.list().unwrap().widest.unwrap() < 1000);
+    assert!(h.list().unwrap().cached_widest().unwrap() < 1000);
     for _ in 0..20 {
         h.frame();
     }

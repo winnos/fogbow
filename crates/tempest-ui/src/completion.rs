@@ -1789,48 +1789,40 @@ impl Foundation {
         anchor.x -= hang;
         let count = list.view.len();
         let rows = count.max(1).min(s.metric.completion_max_rows as usize);
-        // The width candidates are cached when the ranked view is adopted.
+        let measure = |text: &str| {
+            window
+                .text_system()
+                .shape_line(
+                    text.into(),
+                    length(s.typography.code_sm.size),
+                    &[TextRun {
+                        len: text.len(),
+                        font: a.font(true, &s.typography.code_sm, false),
+                        color: color(c.text_primary),
+                        ..Default::default()
+                    }],
+                    None,
+                )
+                .width
+                .as_f32()
+        };
+        let detail_cap = s.metric.completion_width_max / 2.;
+        let detail_cap_chars = detail_cap / measure("0");
         let width = list
-            .widest
+            .widest(detail_cap_chars)
             .map_or(s.metric.completion_width_min, |widest| {
-                let measure = |text: &str| {
-                    f32::from(
-                        window
-                            .text_system()
-                            .shape_line(
-                                text.into(),
-                                length(s.typography.code_sm.size),
-                                &[TextRun {
-                                    len: text.len(),
-                                    font: a.font(true, &s.typography.code_sm, false),
-                                    color: color(c.text_primary),
-                                    ..Default::default()
-                                }],
-                                None,
-                            )
-                            .width,
-                    )
-                    .ceil()
-                };
-                let detail_cap = s.metric.completion_width_max / 2.;
-                let row_width = |index: u32| {
-                    let item = &list.payload[index as usize];
-                    let detail_width = item
-                        .detail
-                        .as_deref()
-                        .or(item.label_description.as_deref())
-                        .filter(|text| !text.is_empty())
-                        .map_or(0., measure);
-                    measure(&item.label)
-                        + item.label_detail.as_deref().map_or(0., measure)
-                        + s.metric.completion_detail_gap
-                        + detail_width.min(detail_cap)
-                };
-                let widest_width = row_width(widest);
-                let width = list
-                    .longest_label
-                    .filter(|&index| index != widest)
-                    .map_or(widest_width, |index| widest_width.max(row_width(index)));
+                let measure = |text: &str| measure(text).ceil();
+                let item = &list.payload[widest as usize];
+                let detail_width = item
+                    .detail
+                    .as_deref()
+                    .or(item.label_description.as_deref())
+                    .filter(|text| !text.is_empty())
+                    .map_or(0., measure);
+                let width = measure(&item.label)
+                    + item.label_detail.as_deref().map_or(0., measure)
+                    + s.metric.completion_detail_gap
+                    + detail_width.min(detail_cap);
                 hang + width + s.metric.menu_inset + s.metric.scrollbar_width + ring
             })
             .clamp(s.metric.completion_width_min, s.metric.completion_width_max);
