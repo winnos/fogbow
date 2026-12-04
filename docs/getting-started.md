@@ -9,8 +9,8 @@ repository root unless a step directs you to your own project.
   verified development platform. Intel Macs are unverified.
 - Stable Rust 1.90 or newer and Cargo.
 - Node.js and npm for the TypeScript language server and fixture setup. Use
-  Node.js 22.22.2 or newer with the pinned server in the TypeScript fixture.
-- Python 3 for fixture generation, bundling and diagnostic scripts.
+  Node.js 22.22.2 or later on the 22 line, or 24+.
+- Python 3.10+ for fixture generation, bundling and diagnostic scripts.
 
 Check that `xcrun -sdk macosx metal --version` works before building. The
 [toolchain record](toolchain-prerequisites.md) describes the development host.
@@ -41,8 +41,9 @@ target/release/tempest "$TEMPEST_COPY/ts-sample"
 ```
 
 On first open, choose **Trust** for this known fixture. Expand the Project
-tree and open `a.ts`. The status bar should show **TypeScript ready**, and
-the intentional type error should be underlined in red.
+tree and open `src/session/store.ts`. The intentional type error on line 22
+should be underlined in red. The status bar should show **TypeScript 5.9.3**
+with the ready dot.
 
 For a debug build and workspace tests, see the commands under
 [Build and test in CONTRIBUTING.md](../CONTRIBUTING.md#build-and-test).
@@ -83,10 +84,11 @@ open "$PWD/target/release/bundle/Tempest.app" --args /absolute/path/to/project
 Finder and the Dock start the app with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
 The language server needs Node.js on the app's PATH. When the trusted
 project has no local TypeScript language server, the app also looks for
-`typescript-language-server` on PATH. If Node.js is missing, the status bar
-reports **Node.js is not on PATH**. Quit Tempest and launch it with `open`
-from a terminal that has the tools on PATH. Run, Test and Debug resolve PATH
-through your login shell.
+`typescript-language-server` on PATH. A missing Node.js executable on the
+app's PATH can cause the status bar to report **TypeScript server not found —
+npm i -g typescript-language-server typescript**. Quit Tempest and launch it
+with `open` from a terminal that has the tools on PATH. Run, Test and Debug
+resolve PATH through your login shell.
 
 ## Folder trust and the language server
 
@@ -162,6 +164,7 @@ contents. Both limits use decimal bytes.
 To prepare the large project fixture and run native performance measurements:
 
 ```sh
+fixtures/ts-sample/prepare.sh
 scripts/prepare-large.sh
 cargo build --release -p tempest
 scripts/perf.sh final
@@ -188,10 +191,11 @@ schema. See [the asset manifest](../crates/tempest-ui/assets/README.md) for
 font and icon provenance and [the contribution guide](../CONTRIBUTING.md#screenshots-and-input)
 for scene and input checks.
 
-After a release build, `scripts/shots.sh final` captures the registered
-visual scenes in Squall Dark and Squall Light under `target/shots/final/`.
-The [visual review](visual-review.md) records the scene sets and the separate
-live menu, input method, tooltip and scrolling checks.
+After a release build, `scripts/shots.sh my-change main completion-doc`
+captures those scenes in Squall Dark and Squall Light under
+`target/shots/my-change/`. Use a fresh label for each run. See the
+[visual review](visual-review.md) for full-set captures and the separate live
+menu, input method, tooltip and scrolling checks.
 
 | Environment variable | Effect |
 | --- | --- |

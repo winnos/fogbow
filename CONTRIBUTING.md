@@ -3,8 +3,9 @@
 ## Prerequisites
 
 Use macOS with Xcode and its Metal toolchain, stable Rust 1.90 or later,
-Node.js 22.22.2 or later with npm, and Python 3. Install `rustfmt`, Clippy
-and `cargo-deny` for the checks below. See [Getting started](docs/getting-started.md#requirements)
+and Python 3.10+. Install npm and Node.js 22.22.2 or later on the 22 line,
+or 24+. Install `rustfmt`, Clippy and `cargo-deny` for the
+checks below. See [Getting started](docs/getting-started.md#requirements)
 for toolchain and bundle setup.
 
 ## Build and test
@@ -53,17 +54,17 @@ Light. Register a named scene in the `SCENES` list in
 [`crates/tempest-ui/src/state/scenes.rs`](crates/tempest-ui/src/state/scenes.rs)
 with the steps that arrange its state. Build a release executable, then
 pass a capture label and the scene names to `scripts/shots.sh`. This
-example captures the existing `main` scene in both themes.
+example captures the `main` and `completion-doc` scenes in both themes.
 
 ```sh
 cargo build --release -p tempest
-scripts/shots.sh review main
+scripts/shots.sh my-change main completion-doc
 ```
 
-Captures go to `target/shots/<label>/`. Keep the release executable fixed
-for the set. Add each new visual value as a token in both themes and the
-schema, then run `scripts/check-tokens.sh`.
-[Visual review](docs/visual-review.md)
+Captures go to `target/shots/<label>/`. Use a fresh label for each run and
+keep the release executable fixed for the set. Add each new visual value
+as a token in both themes and the schema, then run `scripts/check-tokens.sh`.
+See the [visual review](docs/visual-review.md) for full-set captures.
 
 Text fields must support native IME marked text, including composition
 updates and commits. Check live input for changed fields, including
@@ -71,7 +72,7 @@ Vietnamese Telex composition and candidate placement.
 
 ## Commits and clean room
 
-Use one focused, single-line conventional commit per change, with no body.
+Use one focused, single-line conventional commit per change, with no body or AI references.
 Keep new code and design assets original. Use permissively licensed
 dependencies and follow the repository's license policy. Do not copy GPL
 code, including Zed editor code, or use JetBrains assets, icons or wording.

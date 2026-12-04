@@ -1,14 +1,13 @@
+<h1 align="center"><img src="crates/tempest-ui/assets/brand/tempest-app-icon.svg" width="56" valign="middle" alt=""> Tempest</h1>
 <p align="center">
-  <img src="crates/tempest-ui/assets/brand/tempest-mark-color.svg" width="96" alt="Tempest">
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat" alt="License MIT OR Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-555555?style=flat" alt="Platform macOS">
+  <img src="https://img.shields.io/badge/Rust-1.90%2B-orange?style=flat" alt="Rust 1.90 or newer">
+  <img src="https://img.shields.io/badge/status-pre--release-yellow?style=flat" alt="Status pre-release">
 </p>
-<h1 align="center">Tempest</h1>
+<!-- Add stars, downloads and community badges after launch. -->
+<p align="center">English · <a href="README.vi.md">Tiếng Việt</a></p>
 <p align="center">A native macOS editor for TypeScript and JavaScript web projects, built in Rust.</p>
-<p align="center">
-  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License MIT OR Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/platform-macOS-555555" alt="Platform macOS">
-  <img src="https://img.shields.io/badge/Rust-1.90%2B-orange" alt="Rust 1.90 or newer">
-  <img src="https://img.shields.io/badge/status-pre--release-yellow" alt="Status pre-release">
-</p>
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#getting-started">Getting started</a> ·
@@ -25,87 +24,8 @@
 Open a web project to edit code, find symbols and review changes in one window.
 Run project scripts, debug JavaScript and inspect test results without leaving the workbench.
 
-## Features
-
-### Editor
-
-- **Editing** with tabs, split panes, multiple carets, rectangular selection and grouped undo.
-- **Code layout** with soft wrap, folding, indent guides and sticky lines.
-- **Saving** with Save All, unsaved-change prompts, disk conflict handling and LF/CRLF settings.
-- **Large files** remain editable in a dedicated mode above 20,000,000 bytes, up to 256,000,000 bytes.
-
-[Editor settings](docs/settings.md) · [Code folding](docs/code-folding.md) · [File saving](docs/file-saving.md)
-
-### Language intelligence
-
-- **TypeScript, JavaScript, TSX and JSX** get diagnostics, completion, auto-imports, signature help and symbol navigation with the TypeScript language server.
-- **JSON, JSONC and JSON5** get dialect-aware diagnostics and offline schema validation and completion.
-- **CSS, SCSS, Less and HTML** have syntax highlighting and support for separate stylesheet and HTML servers. Tailwind CSS has its own server for class completion and hover.
-- **Vue, Angular and Svelte** have framework-specific language features. Install the appropriate project-local tools and trust the project to enable the framework servers.
-
-[Language features](docs/language-features.md) · [Framework server setup](docs/language-features.md#framework-language-servers) · [JSON](docs/json.md) · [CSS Modules](docs/css-modules.md)
-
-### Navigation and search
-
-- **Jump to files and symbols** with Quick Open, Search Everywhere, File Structure and workspace symbol search.
-- **Move through code** with breadcrumbs, the Navigation Bar, Back/Forward and call hierarchy.
-- **Find and replace** in a selection, a file or the project, with regular expressions and a project replacement preview. Inspect references with Find Usages.
-- **Keep your place** with Recent Locations, named bookmarks and an index of TODO comments.
-
-[Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
-
-### Refactoring and code generation
-
-- **Refactor code** with project-wide rename, extract and inline actions, and supported React component refactorings.
-- **Review changes** in a diff before applying supported multi-file edits. Update imports when moving project files with a ready TypeScript server.
-- **Generate code** with constructors, interface implementations, test skeletons, postfix templates and Emmet.
-- **Format and lint** with project-local Prettier, ESLint and Stylelint and configurable actions on save.
-
-[Refactoring and intentions](docs/language-features.md#refactoring-and-intentions) · [Code generation](docs/language-features.md#generate) · [Emmet](docs/emmet.md) · [Formatting and linting](docs/format-and-lint.md)
-
-### Run, debug, test and coverage
-
-- **Run scripts** and saved configurations in trusted projects with streamed output and controls to stop or rerun.
-- **Debug JavaScript** with js-debug for Node.js and supported Chrome and Edge launches. Inspect breakpoints, stack frames, variables, watches and inline values.
-- **Run tests** with Jest, Vitest, Mocha, Playwright, Karma and Cypress. Use gutter actions and browse results and output in the Tests window.
-- **Inspect coverage** for Jest, Vitest and Mocha in the Coverage window and editor gutter.
-
-[Run scripts](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
-
-### Git
-
-- **Review changes** with editor gutter markers, hunk actions and unified or side-by-side diffs.
-- **Prepare commits** by staging files, hunks or lines, then commit or amend from the workbench.
-- **Manage branches** with conflict resolution, merge and rebase actions, and cancellable fetch, pull and push.
-- **Inspect history** with the commit log, revision diffs, blame and stashes. Recover edits through Local History.
-
-[Git workflows](docs/git-core.md) · [Local History](docs/local-history.md)
-
-### Tool windows and workbench
-
-- **Arrange tool windows** such as Project, Problems, Terminal, npm Scripts and Services in dock slots.
-- **Adjust the workspace** with Squall Dark and Light and per-project view modes. Use Quick Switch to change the theme or open the keymap for editing.
-- **Work in context** with scratch files and Code Vision counts for usages and implementations where supported.
-
-[Workbench and settings](docs/settings.md) · [Code Vision](docs/language-features.md#code-vision)
-
-### Power Save
-
-- **Toggle per project** from the File menu, Command Palette or status bar.
-- **Pause background work** such as automatic completion, inlay hints and usage highlighting. The outline still refreshes on save.
-- **Keep manual actions** such as completion and Go to Definition. The TypeScript server continues analyzing edits.
-
-[Power Save Mode](docs/language-features.md#power-save-mode)
-
-### Vietnamese and Telex input
-
-- **Compose in the editor** through the native macOS input method, with marked-text updates and commits.
-- **Use composition-aware fields** such as Quick Switch, Tests search and the Debug console. Synthetic preedit checks also cover the completion popup.
-- **Follow live verification** in the visual review, where some physical-key and candidate-window checks for Telex and Gõ Nhanh are still pending.
-
-[Quick Switch](docs/settings.md#quick-switch) · [Tests](docs/test-runner.md) · [Debug console](docs/debugger.md) · [Visual review](docs/visual-review.md)
-
-## Screenshots
+<details>
+<summary>More screenshots</summary>
 
 <table>
   <tr>
@@ -158,9 +78,91 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
   </tr>
 </table>
 
+</details>
+
+## Features
+
+### Editor
+
+- **Editing** with tabs, split panes, multiple carets, rectangular selection and grouped undo.
+- **Code layout** with soft wrap, folding, indent guides and sticky lines.
+- **Saving** with Save All, unsaved-change prompts and disk conflict handling. Saves preserve the file's line endings (LF or CRLF).
+- **Large files** remain editable in a dedicated mode above 20,000,000 bytes, up to 256,000,000 bytes.
+
+[Editor settings](docs/settings.md) · [Code folding](docs/code-folding.md) · [File saving](docs/file-saving.md)
+
+### Language intelligence
+
+- **TypeScript, JavaScript, TSX and JSX** get diagnostics, completion, auto-imports, signature help and symbol navigation with the TypeScript language server.
+- **JSON, JSONC and JSON5** get dialect-aware diagnostics and offline schema validation and completion.
+- **CSS, SCSS, Less and HTML** have syntax highlighting and support for separate stylesheet and HTML servers. Tailwind CSS has its own server for class completion and hover.
+- **Vue, Angular and Svelte** have framework-specific language features. Install the appropriate project-local tools and trust the project to enable the framework servers.
+
+[Language features](docs/language-features.md) · [Framework server setup](docs/language-features.md#framework-language-servers) · [JSON](docs/json.md)
+
+### Navigation and search
+
+- **Jump to files and symbols** with Go to File, Search Everywhere, File Structure and workspace symbol search.
+- **Move through code** with breadcrumbs, the Navigation Bar, Back/Forward and call hierarchy.
+- **Find and replace** in a selection, a file or the project, with regular expressions and a project replacement preview. Inspect references with Find Usages.
+- **Keep your place** with Recent Locations, bookmarks with mnemonics and descriptions, and an index of TODO comments.
+
+[Find and replace](docs/find-and-replace.md) · [Project search](docs/project-search.md) · [Bookmarks](docs/bookmarks.md) · [TODO index](docs/todo-index.md)
+
+### Refactoring and code generation
+
+- **Refactor code** with project-wide rename, extract and inline actions, and supported React component refactorings.
+- **Review changes** in a diff before applying supported multi-file edits. Update imports when moving project files with a ready TypeScript server.
+- **Generate code** with constructors, interface implementations, test skeletons, postfix templates and Emmet.
+- **Format and lint** with project-local Prettier, ESLint and Stylelint and configurable actions on save.
+
+[Refactoring and intentions](docs/language-features.md#refactoring-and-intentions) · [Code generation](docs/language-features.md#generate) · [Emmet](docs/emmet.md) · [Formatting and linting](docs/format-and-lint.md)
+
+### Run, debug, test and coverage
+
+- **Run scripts** and saved configurations in trusted projects with streamed output and controls to stop or rerun.
+- **Debug JavaScript** with js-debug for Node.js and supported Chrome and Edge launches. Inspect breakpoints, stack frames, variables, watches and inline values.
+- **Run tests** with gutter actions for Jest, Vitest, Mocha and Playwright. Run Karma and Cypress suites from the Tests window without debugging and browse results and output there.
+- **Inspect coverage** for Jest, Vitest and Mocha in the Coverage window and editor gutter.
+
+[Run scripts](docs/run-scripts.md) · [Run Anything](docs/run-anything.md) · [Debugger](docs/debugger.md) · [Tests and coverage](docs/test-runner.md)
+
+### Git
+
+- **Review changes** with editor gutter markers, hunk actions and unified or side-by-side diffs.
+- **Prepare commits** by staging files, hunks or lines, then commit or amend from the workbench.
+- **Manage branches** by checking out or creating branches and resolving conflicts. Fetch, Pull, Push and Update Project can be cancelled.
+- **Inspect history** with the commit log, revision diffs, blame and stashes. Recover edits through Local History.
+
+[Git workflows](docs/git-core.md) · [Local History](docs/local-history.md)
+
+### Tool windows and workbench
+
+- **Arrange tool windows** such as Project, Problems, Terminal, npm Scripts and Services in dock slots.
+- **Adjust the workspace** with Squall Dark and Light and per-project view modes. Use Quick Switch to change the theme or open the keymap for editing.
+- **Work in context** with scratch files and Code Vision counts for usages and implementations where supported.
+
+[Workbench and settings](docs/settings.md) · [Code Vision](docs/language-features.md#code-vision)
+
+### Power Save
+
+- **Toggle per project** from the File menu, Command Palette or status bar.
+- **Pause background work** such as automatic completion, inlay hints and usage highlighting. The outline still refreshes on save.
+- **Keep manual actions** such as completion and Go to Definition. The TypeScript server continues analyzing edits.
+
+[Power Save Mode](docs/language-features.md#power-save-mode)
+
+### Vietnamese and Telex input
+
+- **Compose in the editor** through the native macOS input method, with marked-text updates and commits.
+- **Use composition-aware fields** such as Quick Switch, Tests search and the Debug console. Synthetic preedit checks also cover the completion popup.
+- **Input verification** covers unit tests and synthetic marked-text scenes. Live physical-key and candidate-window checks with Telex and Gõ Nhanh are pending.
+
+[Quick Switch](docs/settings.md#quick-switch) · [Tests](docs/test-runner.md) · [Debug console](docs/debugger.md) · [Visual review](docs/visual-review.md)
+
 ## Getting started
 
-**Requirements.** macOS with Xcode and its Metal toolchain, Rust 1.90 or newer, Node.js 22.22.2 or newer and npm for the TypeScript server and fixtures, and Python 3 for scripts. Development is verified on Apple silicon. Intel Macs are unverified.
+**Requirements.** macOS with Xcode and its Metal toolchain, Rust 1.90 or newer, and Python 3.10+ for scripts. The TypeScript server and fixtures need npm and Node.js 22.22.2 or later on the 22 line, or 24+. Development is verified on Apple silicon. Intel Macs are unverified.
 
 **Build and run** from the repository root.
 
@@ -172,7 +174,7 @@ target/release/tempest fixtures/ts-sample
 
 **Bundle Tempest.app** with `scripts/bundle-app.sh`. The default output is `target/release/bundle/Tempest.app`.
 
-**First run.** Choose **Trust** for the fixture and open `a.ts`. Look for **TypeScript ready** in the status bar and the red underline on the intentional type error.
+**First run.** Choose **Trust** for the fixture and open `src/session/store.ts`. Look for the red underline on line 22 and **TypeScript 5.9.3** with the ready dot in the status bar.
 
 See [Getting started](docs/getting-started.md) for bundle launch commands, project tooling and troubleshooting.
 
@@ -188,10 +190,8 @@ See [Getting started](docs/getting-started.md) for bundle launch commands, proje
 | Editing | [TODO index](docs/todo-index.md) | Comment markers and the TODO tool window |
 | Languages and frameworks | [Language features](docs/language-features.md) | Language servers, navigation, refactoring and Power Save |
 | Languages and frameworks | [JSON](docs/json.md) | Dialects, schema resolution and diagnostics |
-| Languages and frameworks | [CSS Modules](docs/css-modules.md) | Class-name completion and definition lookup |
 | Languages and frameworks | [Emmet](docs/emmet.md) | Abbreviation expansion in HTML, JSX and CSS |
 | Languages and frameworks | [Framework mapping](docs/framework-mapping.md) | Framework detection and per-folder rules |
-| Languages and frameworks | [JavaScript language level](docs/language-level.md) | Project defaults and folder overrides |
 | Languages and frameworks | [Alias resolution](docs/alias-resolution.md) | TypeScript and bundler import aliases |
 | Languages and frameworks | [Formatting and linting](docs/format-and-lint.md) | Project tools, code style and actions on save |
 | Run/debug/test | [Run scripts](docs/run-scripts.md) | npm scripts, run configurations and process controls |
@@ -206,6 +206,8 @@ See [Getting started](docs/getting-started.md) for bundle launch commands, proje
 | Configuration | [npm version hints](docs/npm-version-hints.md) | Dependency metadata, cache and registry consent |
 | Configuration | [Dependency audit](docs/dependency-audit.md) | Explicit package audits, findings and remediation |
 | Backend libraries | [Process and PTY](docs/process-and-pty.md) | Process execution, terminal I/O and cancellation |
+| Backend libraries | [CSS Modules](docs/css-modules.md) | Class-name completion and definition lookup |
+| Backend libraries | [JavaScript language level](docs/language-level.md) | Project defaults and folder overrides |
 | Backend libraries | [Database tools](docs/database-tools.md) | Drivers, queries and data transfer |
 | Backend libraries | [HTTP client](docs/http-client.md) | Request files, environments and transport |
 | Backend libraries | [Docker](docs/docker.md) | Engine connections and resource operations |
@@ -214,13 +216,22 @@ See [Getting started](docs/getting-started.md) for bundle launch commands, proje
 | Backend libraries | [Preview server](docs/preview-server.md) | Local file serving and live reload |
 | Backend libraries | [Project scaffold](docs/project-scaffold.md) | npm templates and project generation |
 
-**Maintainer records** · [Performance measurements](docs/performance-measurement.md) · [Visual review](docs/visual-review.md) · [Toolchain prerequisites](docs/toolchain-prerequisites.md) · [GPUI license](docs/gpui-license-probe.md) · [GPUI platform license](docs/gpui-platform-license-probe.md) · [Native menus](docs/gpui-native-menu-probe.md) · [GPUI platform probes](docs/gpui-spike-probes.md) · [Theme schema](docs/theme-schema-boundary-probe.md)
+| Maintainer records |
+| --- |
+| [Performance measurements](docs/performance-measurement.md) |
+| [Visual review](docs/visual-review.md) |
+| [Toolchain prerequisites](docs/toolchain-prerequisites.md) |
+| [GPUI license](docs/gpui-license-probe.md) |
+| [GPUI platform license](docs/gpui-platform-license-probe.md) |
+| [Native menus](docs/gpui-native-menu-probe.md) |
+| [GPUI platform probes](docs/gpui-spike-probes.md) |
+| [Theme schema](docs/theme-schema-boundary-probe.md) |
 
 ## Project status
 
 Tempest 0.1.0 is a macOS-only pre-release. It is built from source. Binary releases are unavailable.
 
-Database tools, the HTTP client, Docker, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
+CSS Modules, JavaScript language level, database tools, the HTTP client, Docker, plugins, remote interpreters, the preview server and project scaffolding are backend libraries without a desktop UI yet.
 
 Documented follow-ups include rename and form checks for Angular templates and refactoring and formatting for Svelte. [Angular scope](docs/language-features.md#angular) · [Svelte scope](docs/language-features.md#svelte)
 
@@ -239,7 +250,7 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 ## Acknowledgements
 
 - **GPUI** (`gpui-pre` and `gpui-pre-platform`), **gpui-component** and **alacritty_terminal** are Apache-2.0.
-- **Tree-sitter** and its bundled grammars, **Ropey** and **Tokio** are MIT.
+- **Tree-sitter** (including its bundled grammars) and **Tokio** are MIT. Tempest depends directly on **Ropey** 1.x (MIT).
 - **IBM Plex Mono** is SIL OFL-1.1. Bundled **Lucide** icons carry ISC and MIT notices.
 
 [Third-party notices](THIRD-PARTY-NOTICES.md) · [Bundled assets](crates/tempest-ui/assets/README.md)
