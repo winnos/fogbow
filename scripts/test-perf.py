@@ -466,6 +466,40 @@ class ComparatorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'count differs from expected'):
             perf.readings(None, None, None, find=record)
 
+    def test_scope_match_requires_three_pattern_readings(self):
+        for patterns in [None, {}, [], self.find_record()['scope_match']['patterns'][:2],
+                         self.find_record()['scope_match']['patterns'] * 2]:
+            record = self.find_record()
+            record['scope_match']['patterns'] = patterns
+            with self.subTest(patterns=patterns), self.assertRaisesRegex(RuntimeError, 'three pattern readings'):
+                perf.readings(None, None, None, find=record)
+        record = self.find_record()
+        record['scope_match']['patterns'][0] = [10] * 5
+        with self.assertRaisesRegex(RuntimeError, 'invalid scope match pattern reading'):
+            perf.readings(None, None, None, find=record)
+
+    def test_scope_match_requires_a_valid_compile_time(self):
+        for compile_ms in [None, True, -1, float('nan'), float('inf'), '1']:
+            record = self.find_record()
+            record['scope_match']['compile_ms'] = compile_ms
+            with self.subTest(compile_ms=compile_ms), self.assertRaisesRegex(RuntimeError, 'valid compile time'):
+                perf.readings(None, None, None, find=record)
+
+    def test_scope_match_rejects_counts_that_are_not_path_counts(self):
+        for matches in [True, 1.0, -1, 100_001, None]:
+            record = self.find_record()
+            pattern = record['scope_match']['patterns'][0]
+            pattern['matches'] = pattern['expected'] = matches
+            with self.subTest(matches=matches), self.assertRaisesRegex(RuntimeError, 'count differs from expected or is invalid'):
+                perf.readings(None, None, None, find=record)
+
+    def test_scope_match_records_the_compile_time(self):
+        record = self.find_record()
+        record['scope_match']['compile_ms'] = 3.5
+        values = perf.readings(None, None, None, find=record)
+        self.assertEqual(values['scope_compile_ms'], 3.5)
+        self.assertEqual(values['scope_match_100k_ms'], 10)
+
     def test_scope_match_miss_fails_the_comparison(self):
         limits = {name: (float(value), unit) for name, value, unit in
                   (line.split() for line in (perf.ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}

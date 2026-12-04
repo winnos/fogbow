@@ -99,6 +99,25 @@ mod tests {
     }
 
     #[test]
+    fn the_workload_times_vietnamese_paths_that_the_widest_pattern_includes() {
+        let matcher = Matcher::new(PATTERNS[2].0).unwrap();
+        let vietnamese: Vec<_> = workload()
+            .into_iter()
+            .filter(|path| !path.to_str().unwrap().is_ascii())
+            .collect();
+        assert!(
+            vietnamese.len() >= 100,
+            "{} non-ASCII paths",
+            vietnamese.len()
+        );
+        assert!(
+            vietnamese
+                .iter()
+                .any(|path| path.starts_with("src") && matcher.is_match(path))
+        );
+    }
+
+    #[test]
     fn the_workload_is_deterministic() {
         assert_eq!(workload(), workload());
     }
