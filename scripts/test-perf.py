@@ -325,11 +325,16 @@ class ComparatorTests(unittest.TestCase):
         self.assertIn('closed_tabs_resident_over_idle | informational | 150.000 MB | '
                       'informational; Mach RSS, includes clean reusable malloc pages', rows)
         for name in ['interactive', 'closed-tabs']:
-            with self.subTest(name=name):
-                incomplete = copy.deepcopy(source)
-                next(mark for mark in incomplete['memory'] if mark['name'] == name).pop('footprint_mb')
-                with self.assertRaisesRegex(RuntimeError, 'memory mark missing footprint_mb: ' + name):
-                    perf.readings(None, None, None, memory=(incomplete, performance))
+            for missing in [False, True]:
+                with self.subTest(name=name, missing=missing):
+                    incomplete = copy.deepcopy(source)
+                    mark = next(mark for mark in incomplete['memory'] if mark['name'] == name)
+                    if missing:
+                        del mark['footprint_mb']
+                    else:
+                        mark['footprint_mb'] = None
+                    with self.assertRaisesRegex(RuntimeError, 'memory mark missing footprint_mb: ' + name):
+                        perf.readings(None, None, None, memory=(incomplete, performance))
         with self.assertRaisesRegex(RuntimeError, 'memory mark missing'):
             perf.readings(None, None, None, memory=(source, {'memory': []}))
 

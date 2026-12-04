@@ -264,11 +264,14 @@ pub fn root_rows() {
     });
 }
 pub fn memory(name: &str) {
+    memory_with_footprint(name, physical_footprint_mb);
+}
+fn memory_with_footprint(name: &str, read_footprint: impl FnOnce() -> std::io::Result<(f64, f64)>) {
     if !enabled() {
         return;
     }
     let (mb, peak) = resident_mb().expect("Mach resident memory reading");
-    let (footprint, _) = physical_footprint_mb().expect("macOS physical footprint reading");
+    let footprint = read_footprint().ok().map(|(current, _)| current);
     record(|m| {
         m.memory(name.into(), mb, footprint);
         m.peak_resident_mb = m.peak_resident_mb.max(peak);
@@ -1289,6 +1292,19 @@ pub(crate) mod tests {
         let footprint = mark["footprint_mb"].as_f64().unwrap();
         assert!(footprint > 0., "footprint={footprint}");
         assert!(mark["resident_mb"].as_f64().unwrap() > 0.);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_marks_keep_rss_when_footprint_is_unavailable() {
+        let _session = SessionGuard::new();
+        super::memory_with_footprint("interactive", || {
+            Err(std::io::Error::other("libproc reading unavailable"))
+        });
+        let mark = record(|m| serde_json::to_value(&m.memory[0]).unwrap()).unwrap();
+        assert_eq!(mark["name"], "interactive");
+        assert!(mark["resident_mb"].as_f64().unwrap() > 0.);
+        assert!(mark["footprint_mb"].is_null());
     }
 
     #[gpui::test]
