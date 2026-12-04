@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -38,6 +38,24 @@ pub struct Ready {
     pub head: Head,
     pub entries: Vec<Entry>,
     pub sequence: Sequence,
+}
+
+/// Changed status paths are stored relative to the Git worktree.
+pub fn changed_files(repo: &Ready, project_root: &Path) -> HashSet<PathBuf> {
+    let Ok(prefix) = project_root.strip_prefix(&repo.worktree) else {
+        return HashSet::new();
+    };
+    repo.entries
+        .iter()
+        .filter_map(|entry| {
+            let path = match entry {
+                Entry::Tracked { path, .. }
+                | Entry::Untracked { path }
+                | Entry::Conflicted { path, .. } => path,
+            };
+            Some(path.strip_prefix(prefix).ok()?.to_owned())
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -146,6 +164,62 @@ impl GitState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ready_with_entries(entries: Vec<Entry>) -> Ready {
+        Ready {
+            worktree: "/repo".into(),
+            head: Head {
+                branch: None,
+                oid: None,
+            },
+            entries,
+            sequence: Sequence::None,
+        }
+    }
+
+    #[test]
+    fn changed_files_strips_the_project_prefix_and_uses_rename_destinations() {
+        let repo = ready_with_entries(vec![
+            Entry::Tracked {
+                path: "pkg/new.ts".into(),
+                orig_path: Some("pkg/old.ts".into()),
+                index: tempest_git::Change::Renamed,
+                worktree: tempest_git::Change::Unmodified,
+            },
+            Entry::Untracked {
+                path: "pkg/src/draft.ts".into(),
+            },
+            Entry::Conflicted {
+                path: "pkg/conflict.ts".into(),
+                kind: tempest_git::ConflictKind::BothModified,
+                stages: [None, None, None],
+            },
+        ]);
+        assert_eq!(
+            changed_files(&repo, Path::new("/repo/pkg")),
+            HashSet::from(["new.ts".into(), "src/draft.ts".into(), "conflict.ts".into()]),
+        );
+    }
+
+    #[test]
+    fn changed_files_skips_entries_outside_the_project() {
+        let repo = ready_with_entries(vec![
+            Entry::Untracked {
+                path: "other/outside.ts".into(),
+            },
+            Entry::Untracked {
+                path: "pkg-extra/outside.ts".into(),
+            },
+            Entry::Untracked {
+                path: "pkg/inside.ts".into(),
+            },
+        ]);
+        assert_eq!(
+            changed_files(&repo, Path::new("/repo/pkg")),
+            HashSet::from(["inside.ts".into()]),
+        );
+        assert!(changed_files(&repo, Path::new("/other")).is_empty());
+    }
 
     #[test]
     fn a_read_older_than_the_last_write_is_rejected() {

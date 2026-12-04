@@ -8,7 +8,6 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
-use tempest_git::Entry;
 use tempest_project::{IgnoreMatcher, ProjectChange, ProjectEvent};
 use tempest_text::Buffer;
 use tempest_todo::{TodoIndex, TodoItem};
@@ -19,7 +18,7 @@ use crate::{
         analysis::Passive,
         dialog::Dialog,
         dock::ToolWindowId,
-        git::Repo,
+        git::{Repo, changed_files},
         settings::{TodoPattern, compile_todo_patterns},
         todo::{Model, Pending, Row, Scope, Snapshot, Update, snapshot},
         virtual_tree::Key,
@@ -291,22 +290,8 @@ impl Foundation {
         }
         let current = current.map(Path::to_owned);
         let changed = if scope == Scope::ChangedFiles {
-            repo.into_iter()
-                .flat_map(|repo| {
-                    let prefix = self
-                        .canonical_file_operation_root
-                        .as_deref()
-                        .and_then(|root| root.strip_prefix(&repo.worktree).ok());
-                    repo.entries.iter().filter_map(move |entry| {
-                        let path = match entry {
-                            Entry::Tracked { path, .. }
-                            | Entry::Untracked { path }
-                            | Entry::Conflicted { path, .. } => path,
-                        };
-                        Some(path.strip_prefix(prefix?).ok()?.to_owned())
-                    })
-                })
-                .collect()
+            repo.zip(self.canonical_file_operation_root.as_deref())
+                .map_or_else(HashSet::new, |(repo, root)| changed_files(repo, root))
         } else {
             HashSet::new()
         };
