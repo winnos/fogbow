@@ -915,13 +915,12 @@ class GuardTests(unittest.TestCase):
         window.wait.assert_not_called()
 
     def observed_launches(self, exits, *, front=42):
-        import io
         from unittest.mock import MagicMock
 
         def launch(args, **options):
             if '--watch' in args:
                 tick = self.tick(idle=50_250_000_000, front=front)
-                return MagicMock(stdout=io.StringIO(json.dumps(tick) + '\n'))
+                return MagicMock(stdout=self.monitor_pipe(tick))
             code, stderr = next(exits)
             options['stderr'].write(stderr.encode())
             options['stderr'].flush()
@@ -930,6 +929,15 @@ class GuardTests(unittest.TestCase):
             return process
 
         return launch
+
+    @staticmethod
+    def monitor_pipe(tick):
+        import os
+
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(write_fd, 'wb') as writer:
+            writer.write((json.dumps(tick) + '\n').encode())
+        return os.fdopen(read_fd, 'rb')
 
     def test_driver_reported_focus_loss_retries_after_fresh_idle(self):
         import os
@@ -993,7 +1001,6 @@ class GuardTests(unittest.TestCase):
                 perf.run('perf-tree', root, Path(root) / 'no-window.log', {'binary': '/tempest'}, window=window)
 
     def test_postflight_rejects_hid_input_after_the_final_active_tick(self):
-        import io
         import json
         import os
         import tempfile
@@ -1006,7 +1013,7 @@ class GuardTests(unittest.TestCase):
         postflight = {**before, 'hid_at_ns': input_at + 150_000, 'hid_idle_ns': 150_000}
         process = MagicMock(pid=42, returncode=0)
         process.poll.return_value = 0
-        probe = MagicMock(stdout=io.StringIO(json.dumps(active) + '\n'))
+        probe = MagicMock(stdout=self.monitor_pipe(active))
 
         def launch(args, **options):
             if '--watch' in args:
@@ -1043,19 +1050,180 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(perf.trip(self.tick(), state, 42, True), 'occlusion')
 
     def test_trip_on_monitor_stall(self):
+        import os
         import tempfile
         from unittest.mock import MagicMock, patch
         from itertools import count
 
         process = MagicMock(pid=42)
         process.poll.return_value = None
+        read_fd, write_fd = os.pipe()
         with tempfile.TemporaryDirectory() as root, \
-                patch.object(perf.subprocess, 'Popen'), patch.object(perf, 'watch_lines'), \
+                os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb'), \
+                patch.object(perf.subprocess, 'Popen', return_value=MagicMock(stdout=reader)), \
                 patch.object(perf, 'terminate_group'), \
                 patch.object(perf.time, 'monotonic', side_effect=count(step=0.6)):
             with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(monitor\)'):
                 perf.guarded_wait(process, Path(root) / 'attempt.log', {'monitor': self.tick()},
                                   MagicMock(), 45)
+
+    def test_monitor_drains_ticks_buffered_at_process_exit(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        for front in (42, 7):
+            with self.subTest(front=front), tempfile.TemporaryDirectory() as root:
+                read_fd, write_fd = os.pipe()
+                first = json.dumps(self.tick(front=7)) + '\n'
+                final = json.dumps(self.tick(front=front)) + '\n'
+                split = len(final) // 2
+                os.write(write_fd, (first + final[:split]).encode())
+                with os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb') as writer:
+                    process = MagicMock(pid=42)
+
+                    def exit_after_tick():
+                        writer.write(final[split:].encode())
+                        writer.flush()
+                        return 0
+
+                    process.poll.side_effect = exit_after_tick
+                    probe = MagicMock(stdout=reader)
+                    log = Path(root) / 'attempt.log'
+                    before = {'monitor': self.tick(front=7)}
+                    with patch.object(perf.subprocess, 'Popen', return_value=probe), \
+                            patch.object(perf, 'terminate_group'):
+                        if front == process.pid:
+                            perf.guarded_wait(process, log, before, MagicMock(), 45)
+                        else:
+                            with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(monitor\)'):
+                                perf.guarded_wait(process, log, before, MagicMock(), 45)
+                    self.assertEqual(log.with_suffix('.monitor.jsonl').read_text(), first + final)
+                    process.poll.assert_called_once()
+
+    def guard_verdict(self, live, at_exit=b'', *, close=False, alive=True, delay=0, min_fd=0):
+        """Feed monitor bytes through guarded_wait; return (trip reason or None, trace)."""
+        import fcntl
+        import os
+        import tempfile
+        from threading import Timer
+        from unittest.mock import MagicMock, patch
+
+        read_fd, write_fd = os.pipe()
+        if min_fd:
+            try:
+                high_fd = fcntl.fcntl(read_fd, fcntl.F_DUPFD, min_fd)
+            finally:
+                os.close(read_fd)
+            read_fd = high_fd
+        os.write(write_fd, live)
+        with tempfile.TemporaryDirectory() as root, os.fdopen(read_fd, 'rb') as reader, \
+                os.fdopen(write_fd, 'wb') as writer:
+            process = MagicMock(pid=42)
+
+            def emit_at_exit():
+                writer.write(at_exit)
+                writer.flush()
+                if close:
+                    writer.close()
+
+            timer = Timer(delay, emit_at_exit)
+
+            def poll():
+                if alive:
+                    return None
+                if delay:
+                    timer.start()
+                else:
+                    emit_at_exit()
+                return 0
+
+            process.poll.side_effect = poll
+            log = Path(root) / 'attempt.log'
+            with patch.object(perf.subprocess, 'Popen', return_value=MagicMock(stdout=reader)), \
+                    patch.object(perf, 'terminate_group'):
+                try:
+                    perf.guarded_wait(process, log, {'monitor': self.tick()}, MagicMock(), 45)
+                    reason = None
+                except perf.Interrupted as error:
+                    reason = str(error)
+                finally:
+                    timer.cancel()
+                    if timer.ident is not None:
+                        timer.join()
+            return reason, log.with_suffix('.monitor.jsonl').read_text()
+
+    @staticmethod
+    def lines(*ticks):
+        return ''.join(json.dumps(tick) + '\n' for tick in ticks).encode()
+
+    def test_live_guard_still_trips_on_focus_steal_occlusion_and_hid(self):
+        cases = {
+            'focus': self.lines(self.tick(front=42), self.tick(front=7)),
+            'occlusion': self.lines(self.tick(front=42), self.tick(front=42, overlap=10)),
+            'hid': self.lines(self.tick(front=7), self.tick(idle=1_000_000_000, front=7)),
+        }
+        for expected, live in cases.items():
+            with self.subTest(expected=expected):
+                reason, _ = self.guard_verdict(live)
+                self.assertEqual(reason, f'INVALID ({expected})')
+
+    def test_delayed_tick_at_exit_is_checked_for_activation(self):
+        live = self.lines(self.tick(front=7))
+        for front, expected in ((42, None), (7, 'INVALID (monitor)')):
+            with self.subTest(front=front):
+                drained = self.lines(self.tick(front=front))
+                reason, trace = self.guard_verdict(live, drained, alive=False, delay=0.1)
+                self.assertEqual(reason, expected)
+                self.assertEqual(trace, (live + drained).decode())
+
+    def test_drained_tick_still_trips_on_hid(self):
+        reason, _ = self.guard_verdict(self.lines(self.tick(front=7)),
+                                       self.lines(self.tick(idle=1_000_000_000, front=42)), alive=False)
+        self.assertEqual(reason, 'INVALID (hid)')
+
+    def test_drained_focus_or_occlusion_trip_is_tolerated_only_on_the_last_tick(self):
+        live = self.lines(self.tick(front=7))
+        active = self.tick(front=42)
+        for reason, teardown in (('focus', self.tick(front=7)),
+                                 ('occlusion', self.tick(front=42, onscreen=False))):
+            with self.subTest(reason=reason, final=True):
+                first = (active,) if reason == 'focus' else ()
+                verdict, _ = self.guard_verdict(live, self.lines(*first, teardown), alive=False)
+                self.assertIsNone(verdict)
+            with self.subTest(reason=reason, final=False):
+                verdict, _ = self.guard_verdict(live, self.lines(active, teardown, active),
+                                                alive=False)
+                self.assertEqual(verdict, f'INVALID ({reason})')
+
+    def test_monitor_accepts_a_high_pipe_fd(self):
+        live = self.lines(self.tick(front=42))
+        reason, trace = self.guard_verdict(live, alive=False, min_fd=1024)
+        self.assertIsNone(reason)
+        self.assertEqual(trace, live.decode())
+
+    def test_partial_tick_at_exit_never_counts_as_activation(self):
+        partial = self.lines(self.tick(front=42))[:-10]
+        reason, trace = self.guard_verdict(self.lines(self.tick(front=7)), partial, alive=False)
+        self.assertEqual(reason, 'INVALID (monitor)')
+        self.assertEqual(trace, self.lines(self.tick(front=7)).decode())
+
+    def test_monitor_eof_at_exit_rules_on_the_drained_ticks(self):
+        active = self.tick(front=42)
+        for drained in (self.lines(active), self.lines(active, self.tick(front=7)), b''):
+            with self.subTest(drained=drained):
+                reason, trace = self.guard_verdict(self.lines(self.tick(front=7)), drained,
+                                                   close=True, alive=False)
+                self.assertEqual(reason, 'INVALID (monitor)')
+                self.assertEqual(trace, (self.lines(self.tick(front=7)) + drained).decode())
+
+    def test_malformed_drained_tick_is_a_monitor_failure_even_after_activation(self):
+        for drained in (b'{"frontmost_pid": \n', self.lines(self.tick(front=42)) + b'not json\n',
+                        self.lines({'frontmost_pid': 42})):
+            with self.subTest(drained=drained):
+                reason, _ = self.guard_verdict(self.lines(self.tick(front=7)), drained,
+                                               alive=False)
+                self.assertEqual(reason, 'INVALID (monitor)')
 
     def test_tripped_attempt_is_invalid_and_kept(self):
         import os

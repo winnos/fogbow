@@ -35,14 +35,30 @@ window, thermals, disk, load1 below 30, and at least 45 seconds of physical
 idle. Load is sampled again after two minutes when high. The IOKit and
 CoreGraphics HID readings must agree within two seconds.
 
-The window-state helper streams a tick every 250 ms. A decrease in HID idle,
-focus loss after activation, occlusion, or a missing or stalled stream
-invalidates an attempt. The runner terminates its process group, preserves
-the output, and retries the entire warm/read pair under a new label after
-a fresh idle period, within the window. It does not ask for focus.
-Run `--guard-smoke <label> perf-tree` before the first diagnostic invocation
-with a new monitor. A passing pair records the monitor digest; a trip blocks
-that smoke. A target miss still appears in the smoke's comparator table.
+The window-state helper targets a tick every 200 ms. It uses `posix_spawn`
+for the LaunchServices `lsappinfo front` and `lsappinfo info -only pid`
+queries. The helper takes `at_ns` immediately before calling `lsappinfo front`,
+ahead of that tick's HID and window reads. Short `perf-open`
+runs can finish between ticks. The faster queries and cadence give the
+helper more chances to observe their activation. If the app exits before any
+tick shows it frontmost, the runner keeps reading complete monitor ticks for
+up to 400 ms and requires a tick showing the app frontmost to validate the
+attempt. In the ticks read after exit, a focus or occlusion trip is tolerated
+as window teardown only on the last tick, and an earlier trip invalidates the
+attempt. A decrease in HID idle, a missing or stalled stream, or a closed
+monitor stream (EOF) always invalidates an attempt. The runner terminates its
+process group, preserves the output, and retries the entire warm/read pair
+under a new label after a fresh idle period, within the window.
+
+The runner launches the executable directly as a child process. Tempest's
+normal activation call takes focus from an already frontmost app such as
+Chrome. The harness uses neither a LaunchServices launch wrapper nor
+measurement-only activation.
+
+After changing the monitor, run a fresh `--guard-smoke <label> perf-tree`
+before the first diagnostic invocation. A passing pair records the monitor
+digest and a guard trip blocks the smoke. A target miss still appears in
+the smoke's comparator table.
 
 `--diagnostic <label> <scenario>` runs a warm/read pair with the same guard,
 fixture setup and environment checks. Optional `--file`, `--memory-kind` and

@@ -13,7 +13,7 @@ import math
 import hashlib
 import argparse
 import fcntl
-import queue
+import select
 import signal
 import stat
 from contextlib import contextmanager
@@ -281,48 +281,61 @@ def terminate_group(process):
     process.wait()
 
 
-def watch_lines(pipe, ticks):
-    try:
-        for line in pipe:
-            ticks.put(line)
-    finally:
-        ticks.put(None)
-
-
 def guarded_wait(process, log, before, window, timeout, pauses=None):
-    ticks = queue.Queue()
     with log.with_suffix('.monitor.stderr').open('xb') as errors, \
             log.with_suffix('.monitor.jsonl').open('x') as trace:
         try:
             probe = subprocess.Popen([str(ROOT / 'target/perf-window-state'), '--watch',
-                                      str(process.pid), '250'], stdout=subprocess.PIPE,
-                                     stderr=errors, text=True, start_new_session=True)
+                                      str(process.pid), '200'], stdout=subprocess.PIPE,
+                                     stderr=errors, start_new_session=True)
         except OSError as error:
             raise Interrupted('monitor') from error
-        observer = threading.Thread(target=watch_lines, args=(probe.stdout, ticks))
-        observer.start()
+        fd = probe.stdout.fileno()
+        buffered = b''
         previous = before['monitor']
         active = False
+        exited = False
+        teardown = None
         last = time.monotonic()
         deadline = last + timeout
         try:
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
             while True:
-                try:
-                    line = ticks.get(timeout=0.05)
-                except queue.Empty:
-                    if time.monotonic() - last > 1:
-                        raise Interrupted('monitor') from None
-                else:
-                    if line is None:
+                line, newline, rest = buffered.partition(b'\n')
+                while not newline:
+                    if exited and not active:
+                        wait_ms = math.ceil((deadline - time.monotonic()) * 1000)
+                        if wait_ms <= 0:
+                            raise Interrupted('monitor')
+                    else:
+                        wait_ms = 0 if exited else 50
+                    if not poller.poll(wait_ms):
+                        break
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
                         raise Interrupted('monitor')
-                    trace.write(line)
-                    trace.flush()
+                    buffered += chunk
+                    line, newline, rest = buffered.partition(b'\n')
+                    if not exited:
+                        break
+                if newline:
+                    buffered = rest
                     try:
-                        current = json.loads(line)
+                        decoded = (line + newline).decode()
+                        trace.write(decoded)
+                        trace.flush()
+                        if teardown:
+                            raise Interrupted(teardown)
+                        current = json.loads(decoded)
                         reason = trip(previous, current, process.pid, active)
-                        if reason:
+                        if exited and reason in {'focus', 'occlusion'}:
+                            # Teardown is allowed only if this is the final tick.
+                            teardown = reason
+                        elif reason:
                             # An ordinary process exit can remove its window between ticks.
-                            if reason in {'focus', 'occlusion'} and process.poll() is not None:
+                            if (reason in {'focus', 'occlusion'}
+                                    and process.poll() is not None):
                                 return
                             raise Interrupted(reason)
                         active |= current['frontmost_pid'] == process.pid
@@ -330,10 +343,21 @@ def guarded_wait(process, log, before, window, timeout, pauses=None):
                         last = time.monotonic()
                     except (ValueError, KeyError, TypeError) as error:
                         raise Interrupted('monitor') from error
+                elif exited:
+                    if active:
+                        return
+                    raise Interrupted('monitor')
+                elif time.monotonic() - last > 1:
+                    raise Interrupted('monitor')
+                if exited:
+                    continue
                 if process.poll() is not None:
-                    if not active:
-                        raise Interrupted('monitor')
-                    return
+                    if active:
+                        return
+                    # Allow a 200 ms cadence plus computation for an in-flight tick.
+                    exited = True
+                    deadline = time.monotonic() + 0.4
+                    continue
                 window.require(0.001, log.stem)
                 if pauses:
                     pauses.poll(process.pid)
@@ -341,7 +365,6 @@ def guarded_wait(process, log, before, window, timeout, pauses=None):
                     raise RuntimeError(f'{log.stem}: process exceeded {timeout:g} s')
         finally:
             terminate_group(probe)
-            observer.join()
             probe.stdout.close()
 
 
