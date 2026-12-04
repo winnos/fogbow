@@ -1721,7 +1721,7 @@ fn the_detail_is_at_most_half_the_widest_list(cx: &mut TestAppContext) {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_long_label_is_not_cut_when_a_shorter_row_has_the_widest_detail() {
-    let mut cx = crate::coverage_window_tests::native_text_context();
+    let mut cx = crate::test_support::native_text_context();
     let mut h = Harness::with_resolve(&mut cx, "", true, false);
     h.items(serde_json::json!([
         {"label":".instanceof","detail":"d".repeat(27)},
@@ -1759,7 +1759,7 @@ fn a_long_label_is_not_cut_when_a_shorter_row_has_the_widest_detail() {
 fn popup_width_uses_each_rows_own_label_and_detail() {
     use crate::theme_adapter::{color, length};
 
-    let mut cx = crate::coverage_window_tests::native_text_context();
+    let mut cx = crate::test_support::native_text_context();
     let mut h = Harness::with_resolve(&mut cx, "", true, false);
     let long_label = "a".repeat(23);
     let long_detail = "d".repeat(60);
@@ -1822,7 +1822,7 @@ fn popup_width_uses_each_rows_own_label_and_detail() {
 #[cfg(target_os = "macos")]
 #[test]
 fn popup_width_leaves_room_for_the_gap_even_without_detail() {
-    let mut cx = crate::coverage_window_tests::native_text_context();
+    let mut cx = crate::test_support::native_text_context();
     let mut h = Harness::with_resolve(&mut cx, "", true, false);
     let label = "a".repeat(32);
     h.items(serde_json::json!([{"label":label}]));

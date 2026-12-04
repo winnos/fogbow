@@ -138,8 +138,8 @@ fn spans_shift_while_composing_in_a_script_block(cx: &mut TestAppContext) {
 #[test]
 fn the_install_command_is_a_chip_with_a_copy_action() {
     use crate::{
-        coverage_window_tests::native_text_context,
         state::{frameworks_scenes::FrameworksScene, trust::FolderTrust},
+        test_support::native_text_context,
         theme_adapter::{ThemeAdapter, capture_size, color, length},
     };
     use gpui::{Corners, EntityInputHandler, TextRun};

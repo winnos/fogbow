@@ -26,16 +26,6 @@ pub(crate) fn observe_rows(count: usize) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn native_text_context() -> TestAppContext {
-    // The default test text system gives every glyph a fixed width.
-    TestAppContext::build_with_text_system(
-        gpui::TestDispatcher::new(0),
-        None,
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
-    )
-}
-
-#[cfg(target_os = "macos")]
 pub(crate) fn ui_text_width(
     text: &'static str,
     window: &gpui::Window,
@@ -267,7 +257,7 @@ fn close_clears_coverage_and_hides_the_gutter_lane(cx: &mut TestAppContext) {
 #[test]
 fn the_name_column_gets_the_remaining_width_at_the_default_dock_width() {
     #[cfg(target_os = "macos")]
-    let mut cx = native_text_context();
+    let mut cx = crate::test_support::native_text_context();
     #[cfg(not(target_os = "macos"))]
     let mut cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
     let (owner, mut visual) = setup(&mut cx);

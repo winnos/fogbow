@@ -726,7 +726,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_coverage_window_scene_shows_every_name_in_full() {
-        use crate::coverage_window_tests::{native_text_context, ui_text_width};
+        use crate::{coverage_window_tests::ui_text_width, test_support::native_text_context};
 
         let mut cx = native_text_context();
         let (_fixture, owner, mut visual) = arrange(&mut cx, CoverageWindow, Appearance::Dark);

@@ -37,7 +37,7 @@ fn wait(h: &mut Harness, label: &str) {
 fn the_longest_postfix_key_is_not_cut() {
     use crate::{
         completion::{ROW_LAYOUTS, ROW_RUNS},
-        coverage_window_tests::native_text_context,
+        test_support::native_text_context,
         theme_adapter::{ThemeAdapter, length},
     };
 
