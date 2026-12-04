@@ -1,9 +1,11 @@
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use tempest_git::{Entry, GitError, Head, Progress, Sequence};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Off {
@@ -38,6 +40,36 @@ pub struct Ready {
     pub head: Head,
     pub entries: Vec<Entry>,
     pub sequence: Sequence,
+}
+
+/// Changed status paths are stored relative to the Git worktree.
+pub fn changed_files(repo: &Ready, project_root: &Path) -> HashSet<PathBuf> {
+    let Ok(prefix) = project_root.strip_prefix(&repo.worktree) else {
+        return HashSet::new();
+    };
+    let normalized_prefix = nfc_path(prefix);
+    repo.entries
+        .iter()
+        .filter_map(|entry| {
+            let path = match entry {
+                Entry::Tracked { path, .. }
+                | Entry::Untracked { path }
+                | Entry::Conflicted { path, .. } => path,
+            };
+            nfc_path(path)
+                .strip_prefix(&normalized_prefix)
+                .or_else(|_| path.strip_prefix(prefix))
+                .ok()
+                .map(Path::to_owned)
+        })
+        .collect()
+}
+
+fn nfc_path(path: &Path) -> Cow<'_, Path> {
+    match path.to_str() {
+        Some(path) if !path.is_ascii() => Cow::Owned(PathBuf::from(path.nfc().collect::<String>())),
+        _ => Cow::Borrowed(path),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -146,6 +178,62 @@ impl GitState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ready_with_entries(entries: Vec<Entry>) -> Ready {
+        Ready {
+            worktree: "/repo".into(),
+            head: Head {
+                branch: None,
+                oid: None,
+            },
+            entries,
+            sequence: Sequence::None,
+        }
+    }
+
+    #[test]
+    fn changed_files_strips_the_project_prefix_and_uses_rename_destinations() {
+        let repo = ready_with_entries(vec![
+            Entry::Tracked {
+                path: "pkg/new.ts".into(),
+                orig_path: Some("pkg/old.ts".into()),
+                index: tempest_git::Change::Renamed,
+                worktree: tempest_git::Change::Unmodified,
+            },
+            Entry::Untracked {
+                path: "pkg/src/draft.ts".into(),
+            },
+            Entry::Conflicted {
+                path: "pkg/conflict.ts".into(),
+                kind: tempest_git::ConflictKind::BothModified,
+                stages: [None, None, None],
+            },
+        ]);
+        assert_eq!(
+            changed_files(&repo, Path::new("/repo/pkg")),
+            HashSet::from(["new.ts".into(), "src/draft.ts".into(), "conflict.ts".into()]),
+        );
+    }
+
+    #[test]
+    fn changed_files_skips_entries_outside_the_project() {
+        let repo = ready_with_entries(vec![
+            Entry::Untracked {
+                path: "other/outside.ts".into(),
+            },
+            Entry::Untracked {
+                path: "pkg-extra/outside.ts".into(),
+            },
+            Entry::Untracked {
+                path: "pkg/inside.ts".into(),
+            },
+        ]);
+        assert_eq!(
+            changed_files(&repo, Path::new("/repo/pkg")),
+            HashSet::from(["inside.ts".into()]),
+        );
+        assert!(changed_files(&repo, Path::new("/other")).is_empty());
+    }
 
     #[test]
     fn a_read_older_than_the_last_write_is_rejected() {

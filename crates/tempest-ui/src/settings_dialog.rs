@@ -28,6 +28,7 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::Debugger, &[Page::Debugger]),
     (Group::Todo, &[Page::Todo]),
     (Group::CodeVision, &[Page::CodeVision]),
+    (Group::Scopes, &[Page::Scopes]),
     (Group::Frameworks, &[Page::Frameworks]),
     (Group::Tools, &[Page::FileWatchers]),
 ];
@@ -175,6 +176,7 @@ impl Foundation {
         if page == Page::Frameworks {
             self.load_alias_settings();
         }
+        self.load_scope_settings();
         self.focus_region(FocusRegion::Query, window, cx);
         if self.text_target().is_some() {
             self.reset_caret(cx);
@@ -221,6 +223,8 @@ impl Foundation {
         if self.dialog.is_some() || self.quit_started || self.project_switch_waiting {
             self.close_settings_dialog(window, cx);
         }
+        self.load_scope_settings();
+        self.sync_scope_preview(cx);
     }
 
     pub(crate) fn settings_dialog_key(
@@ -240,6 +244,10 @@ impl Foundation {
         }
         let watchers = self.settings_dialog.as_ref().unwrap().page == Page::FileWatchers;
         if watchers && self.settings_watchers_list_key(key, window, cx) {
+            return true;
+        }
+        let scopes = self.settings_dialog.as_ref().unwrap().page == Page::Scopes;
+        if scopes && self.scope_settings_list_key(key, window, cx) {
             return true;
         }
         let input = self.text_target();
@@ -262,6 +270,14 @@ impl Foundation {
             }
             "tab" if watchers => {
                 self.tab_watcher_settings(key.modifiers.shift, window, cx);
+                return true;
+            }
+            "enter" if scopes => {
+                self.apply_scope_settings(window, cx);
+                return true;
+            }
+            "tab" if scopes => {
+                self.tab_scope_settings(key.modifiers.shift, window, cx);
                 return true;
             }
             "enter" if aliases && input.is_some() => {
@@ -347,6 +363,7 @@ impl Foundation {
             Page::Debugger => self.debugger_page(a, cx),
             Page::Todo => self.todo_settings_page(a, cx),
             Page::CodeVision => self.code_vision_settings_page(a, cx),
+            Page::Scopes => self.settings_scopes_page(a, cx),
             Page::Frameworks => self.frameworks_settings_page(a, cx),
             Page::FileWatchers => self.settings_watchers_page(a, cx),
         };
@@ -933,6 +950,7 @@ fn settings_group(
         Group::Debugger => ("Debugger", "settings-debugger-group"),
         Group::Todo => ("TODO", "settings-todo-group"),
         Group::CodeVision => ("Code Vision", "settings-code-vision-group"),
+        Group::Scopes => ("Scopes", "settings-scopes-group"),
         Group::Frameworks => ("Frameworks", "settings-frameworks-group"),
         Group::Tools => ("Tools", "settings-tools-group"),
     };
@@ -994,6 +1012,7 @@ fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
         Page::Debugger => ("Debugger", "settings-debugger"),
         Page::Todo => ("TODO", "settings-todo"),
         Page::CodeVision => ("Code Vision", "settings-code-vision"),
+        Page::Scopes => ("Scopes", "settings-scopes"),
         Page::Frameworks => ("Frameworks", "settings-frameworks"),
         Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
     }
@@ -1032,6 +1051,7 @@ fn settings_page_row(
             if page == Page::Frameworks {
                 this.load_alias_settings();
             }
+            this.load_scope_settings();
             this.input.line_bounds = None;
             this.reset_caret(cx);
             window.notify_text_input_changed(&this.focus_handle);

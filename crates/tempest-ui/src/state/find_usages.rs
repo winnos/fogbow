@@ -14,6 +14,7 @@ use std::{
     },
 };
 use tempest_project::{DocumentKey, read_bounded};
+use tempest_scopes::{BuiltIn, Membership, ScopeRef};
 use tempest_syntax::{UsageKind, usage_kinds};
 use tempest_text::Buffer;
 
@@ -29,24 +30,20 @@ pub struct UsageQuery {
     pub scope: Scope,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
-    Project,
     AllPlaces,
+    Named(ScopeRef),
 }
 
 impl Scope {
-    pub(crate) fn cycle(self) -> Self {
-        match self {
-            Self::Project => Self::AllPlaces,
-            Self::AllPlaces => Self::Project,
-        }
-    }
+    pub(crate) const PROJECT_FILES: Self = Self::Named(ScopeRef::BuiltIn(BuiltIn::ProjectFiles));
 
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(&self) -> &str {
         match self {
-            Self::Project => "Project files",
             Self::AllPlaces => "All places",
+            Self::Named(ScopeRef::BuiltIn(scope)) => scope.label(),
+            Self::Named(ScopeRef::User(name)) => name,
         }
     }
 }
@@ -54,6 +51,7 @@ impl Scope {
 pub struct UsageFile {
     pub path: Arc<Path>,
     pub label: Arc<str>,
+    pub relative: Option<Arc<Path>>,
     pub in_project: bool,
     pub usages: Vec<Occurrence>,
 }
@@ -90,13 +88,19 @@ pub(crate) fn classify_with_spellings(
         .into_iter()
         .take_while(|_| !cancelled.load(Ordering::Relaxed))
         .map(|(path, mut targets)| {
-            let relative = path.strip_prefix(root).ok();
-            let in_project = relative.is_some_and(|path| {
+            let relative = path.strip_prefix(root).ok().map(Arc::<Path>::from);
+            let in_project = relative.as_deref().is_some_and(|path| {
                 !path
                     .components()
                     .any(|part| part.as_os_str() == "node_modules")
             });
-            let label = Arc::from(relative.unwrap_or(&path).to_string_lossy().as_ref());
+            let label = Arc::from(
+                relative
+                    .as_deref()
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .as_ref(),
+            );
             let buffer = open.get(&targets[0].key).map(Buffer::snapshot).or_else(|| {
                 let bytes = read_bounded(&path, MAX_FILE_BYTES).ok()?;
                 Some(Buffer::new(std::str::from_utf8(&bytes).ok()?))
@@ -163,6 +167,7 @@ pub(crate) fn classify_with_spellings(
             UsageFile {
                 path: Arc::from(path),
                 label,
+                relative,
                 in_project,
                 usages,
             }
@@ -259,12 +264,19 @@ fn floor_boundary(buffer: &Buffer, mut byte: usize) -> usize {
     byte
 }
 
-pub fn groups(files: &[UsageFile], scope: Scope) -> Vec<(GroupKind, FileNode)> {
+fn in_scope(file: &UsageFile, membership: Option<&Membership>) -> bool {
+    membership.is_none_or(|membership| {
+        file.in_project
+            && file
+                .relative
+                .as_deref()
+                .is_some_and(|path| membership.contains(path))
+    })
+}
+
+pub fn groups(files: &[UsageFile], membership: Option<&Membership>) -> Vec<(GroupKind, FileNode)> {
     let mut groups = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    for file in files
-        .iter()
-        .filter(|file| scope == Scope::AllPlaces || file.in_project)
-    {
+    for file in files.iter().filter(|file| in_scope(file, membership)) {
         let mut by_kind = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         for usage in &file.usages {
             let index = match usage.kind {
@@ -306,6 +318,7 @@ pub fn groups(files: &[UsageFile], scope: Scope) -> Vec<(GroupKind, FileNode)> {
 mod tests {
     use super::*;
     use tempest_lsp::lifecycle::Encoding;
+    use tempest_scopes::Matcher;
 
     fn write(root: &Path, name: &str, text: &str) -> DocumentKey {
         let path = root.join(name);
@@ -346,7 +359,7 @@ mod tests {
                 &root,
                 &AtomicBool::new(false),
             );
-            let tree = groups(&files, Scope::Project);
+            let tree = groups(&files, Some(&Membership::All));
             assert_eq!(
                 tree.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
                 [GroupKind::Read, GroupKind::Write, GroupKind::Import]
@@ -413,7 +426,7 @@ mod tests {
             &root,
             &AtomicBool::new(false),
         );
-        let tree = groups(&files, Scope::AllPlaces);
+        let tree = groups(&files, None);
         assert_eq!(tree.len(), 3);
         for (kind, file) in tree {
             assert_eq!(kind, GroupKind::Other);
@@ -449,10 +462,119 @@ mod tests {
         .collect::<Vec<_>>();
         let cancelled = AtomicBool::new(false);
         let files = classify(targets.clone(), "count", &HashMap::new(), &root, &cancelled);
-        assert_eq!(groups(&files, Scope::Project).len(), 1);
-        assert_eq!(groups(&files, Scope::AllPlaces).len(), 3);
+        assert_eq!(groups(&files, Some(&Membership::All)).len(), 1);
+        assert_eq!(groups(&files, None).len(), 3);
         cancelled.store(true, Ordering::Relaxed);
         assert!(classify(targets, "count", &HashMap::new(), &root, &cancelled).is_empty());
+    }
+
+    fn source_and_library(root: &Path) -> Vec<UsageFile> {
+        let text = "count;";
+        let targets = ["src/source.ts", "lib/helper.ts"]
+            .map(|name| target(&write(root, name, text), text, 0));
+        classify(
+            targets.into(),
+            "count",
+            &HashMap::new(),
+            root,
+            &AtomicBool::new(false),
+        )
+    }
+
+    fn source_membership() -> Membership {
+        Membership::Pattern(Arc::new(Matcher::new("src/**").unwrap()))
+    }
+
+    #[test]
+    fn groups_keep_only_members_of_a_named_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let files = source_and_library(&root);
+        let tree = groups(&files, Some(&source_membership()));
+        assert_eq!(tree.len(), 1);
+        assert_eq!(&*tree[0].1.label, "src/source.ts");
+    }
+
+    #[test]
+    fn a_named_scope_never_includes_files_outside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let root = parent.join("project");
+        let text = "count;";
+        let targets = [
+            write(&root, "source.ts", text),
+            write(&root, "node_modules/dependency.ts", text),
+            write(&parent, "outside.ts", text),
+        ]
+        .map(|key| target(&key, text, 0));
+        let files = classify(
+            targets.into(),
+            "count",
+            &HashMap::new(),
+            &root,
+            &AtomicBool::new(false),
+        );
+        let membership = Membership::Pattern(Arc::new(Matcher::new("*.ts").unwrap()));
+        let tree = groups(&files, Some(&membership));
+        assert_eq!(tree.len(), 1);
+        assert_eq!(&*tree[0].1.label, "source.ts");
+    }
+
+    #[test]
+    fn popup_rows_follow_a_named_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let files = source_and_library(&root);
+        let session = PopupSession {
+            query: UsageQuery {
+                origin: DocumentKey::new(root.join("src/source.ts")).unwrap(),
+                symbol: "count".into(),
+                byte: 0,
+                scope: Scope::Named(ScopeRef::User("Source".into())),
+            },
+            status: PopupStatus::Ready,
+            files: files.into(),
+            shown: USAGE_PAGE,
+            capped: false,
+            incomplete: false,
+        };
+        let rows = popup_rows(&session, Some(&source_membership()));
+        let [
+            PopupRow::Usage {
+                file,
+                occurrence: 0,
+            },
+        ] = rows.as_slice()
+        else {
+            panic!("expected just the source usage");
+        };
+        assert_eq!(&*session.files[*file].label, "src/source.ts");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_scope_matches_usages_under_a_symlinked_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias_dir = tempfile::tempdir().unwrap();
+        let alias = alias_dir.path().join("project");
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        let root = alias.canonicalize().unwrap();
+        let text = "count;";
+        let key = write(&alias, "src/source.ts", text);
+        let files = classify(
+            vec![target(&key, text, 0)],
+            "count",
+            &HashMap::new(),
+            &root,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(
+            files[0].relative.as_deref(),
+            Some(Path::new("src/source.ts"))
+        );
+        let tree = groups(&files, Some(&source_membership()));
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].1.path.as_ref(), root.join("src/source.ts"));
     }
 
     #[test]
@@ -502,11 +624,11 @@ pub(crate) enum PopupRow {
     More(usize),
 }
 
-pub(crate) fn popup_rows(session: &PopupSession) -> Vec<PopupRow> {
+pub(crate) fn popup_rows(session: &PopupSession, membership: Option<&Membership>) -> Vec<PopupRow> {
     let mut rows = Vec::new();
     let mut remaining = 0;
     for (file, entry) in session.files.iter().enumerate() {
-        if session.query.scope == Scope::Project && !entry.in_project {
+        if !in_scope(entry, membership) {
             continue;
         }
         let count = entry.usages.len().min(session.shown - rows.len());

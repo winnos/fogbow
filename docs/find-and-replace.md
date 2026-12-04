@@ -141,7 +141,7 @@ document changes. Narrow the search before trying again.
 
 Press ⌘⇧F or choose **Edit → Find → Find in Files** to search from the Find dock. The query starts with the single-line editor selection or the word at the caret when available. Match Case, Words, and Regex apply the same rules as editor Find. Queries update after a short pause while you type. Enter starts the search immediately and focuses the results. Down moves to the tree.
 
-Enter comma-separated file masks such as `*.ts,!*.spec.ts`. A leading `!` excludes a pattern. Braces can contain alternatives such as `*.{ts,tsx}`. Click **Project** to enter a project-relative directory. The search still applies the project's ignore rules, and it includes unsaved text in open buffers. Search reports when it reaches the 20,000-match cap or skips files.
+Enter comma-separated file masks such as `*.ts,!*.spec.ts`. A leading `!` excludes a pattern. Braces can contain alternatives such as `*.{ts,tsx}`. Click **Project** to open the scope picker. Choose a scope or pick **Directory…** and enter a project-relative directory. File masks apply alongside your selection. The search still applies the project's ignore rules, and it includes unsaved text in open buffers. Search reports when it reaches the 20,000-match cap or skips files. [Named scopes](scopes.md#where-to-choose-a-scope)
 
 ## The Find tool window
 
@@ -175,8 +175,9 @@ previews a deletion. Press ⌘⇧F to return to Find in Files.
 
 In Regex mode, [replacement text](#replacement-text) supports numbered and
 named groups and case operators. Use a mask such as `*.ts,!*.spec.ts` to include
-TypeScript files and skip test files. Select a match or file row and press
-Backspace or Delete to toggle its exclusion.
+TypeScript files and skip test files. The scope picker also limits the
+replacement preview. Select a match or file row and press Backspace or Delete
+to toggle its exclusion. [Named scopes](scopes.md#where-to-choose-a-scope)
 
 Select an occurrence or file row and choose **Replace** to apply the included
 matches in that selection. **Replace All** applies all included preview matches.
@@ -198,8 +199,9 @@ since the preview. Rerun the search to refresh stale matches.
 
 Press ⌥F7 on a symbol, or choose **Find Usages** in Edit › Find or the editor's
 context menu. The language server must support references. The tab searches
-**All Places**, including dependency and external references returned by the
-server. The request excludes the declaration.
+**All places**, including dependency and external references returned by the
+server. Choose a named scope in the Find header to filter the same answer.
+The request excludes the declaration. [Named scopes](scopes.md#where-to-choose-a-scope)
 
 Results are grouped by **Read**, **Write**, and **Import**, then by file. The
 kinds come from syntax. An assignment through an alias can appear as a read
@@ -221,12 +223,12 @@ file path and line number, with a badge when the usage kind is known. Use
 Escape returns focus to the editor. The popup adds 100 rows at a time.
 Select **Show N more** and press Enter to load the next page.
 
-Show Usages starts with **Project files**. Press ⌘⌥F7 again to switch
-between that scope and **All places**, which includes dependency and
-external references returned by the server. The scope filters the same
-answer. **Analysing…** appears while the language server starts or reports
-work in progress before results arrive. The popup flags answers delivered
-during that progress because they may be incomplete.
+Show Usages starts with **Project Files**. Press ⌘⌥F7 again to switch
+between the popup session's last non-All places scope and **All places**,
+which includes dependency and external references returned by the server.
+The scope filters the same answer. **Analysing…** appears while the language
+server starts or reports work in progress before results arrive. The popup
+flags answers delivered during that progress because they may be incomplete.
 
 Press ⌥F7 or click **Open in Find Window** to move the current scope's
 full result set to a Find tab, including rows beyond the current popup page.

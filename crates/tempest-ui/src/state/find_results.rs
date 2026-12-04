@@ -1,5 +1,5 @@
 //! Find sessions and indexed result rows, independent of the dock renderer.
-use super::find_usages::UsageQuery;
+use super::find_usages::{UsageFile, UsageQuery};
 use super::{documents::DocumentId, line_input::LineInput};
 use std::{
     collections::{HashMap, HashSet},
@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 use tempest_project::FileFingerprint;
+use tempest_scopes::ScopeRef;
 use tempest_syntax::UsageKind;
 use tempest_text::{Buffer, SearchOptions, SelectionSet};
 
@@ -74,6 +75,7 @@ pub struct TextQuery {
     pub options: SearchOptions,
     pub masks: String,
     pub directory: Option<String>,
+    pub scope: Option<ScopeRef>,
     pub replace: Option<String>,
 }
 
@@ -84,6 +86,7 @@ impl TextQuery {
             && self.options == previous.options
             && self.masks == previous.masks
             && self.directory == previous.directory
+            && self.scope == previous.scope
     }
 }
 
@@ -95,6 +98,7 @@ pub struct Header {
     pub directory: LineInput,
     pub replace_shown: bool,
     pub directory_shown: bool,
+    pub scope: Option<ScopeRef>,
     pub error: Option<String>,
 }
 
@@ -116,7 +120,8 @@ impl Header {
             masks: input(&query.masks),
             directory: input(query.directory.as_deref().unwrap_or_default()),
             replace_shown: query.replace.is_some(),
-            directory_shown: query.directory.is_some(),
+            directory_shown: query.directory.is_some() && query.scope.is_none(),
+            scope: query.scope.clone(),
             error: None,
         }
     }
@@ -152,6 +157,7 @@ pub struct FindSession {
     pub source: Source,
     pub run: Run,
     pub header: Header,
+    pub(crate) usage_answer: Option<(Arc<[UsageFile]>, bool)>,
     pub tree: ResultTree,
     pub selected: Option<RowKey>,
     pub excluded: HashSet<OccurrenceKey>,
@@ -172,6 +178,7 @@ impl FindSession {
             header: Header::new(&source),
             source,
             run: Run::default(),
+            usage_answer: None,
             tree: ResultTree::default(),
             selected: None,
             excluded: HashSet::new(),
@@ -1168,6 +1175,18 @@ mod tests {
 
     fn session() -> FindSession {
         FindSession::new(SessionId(0), source())
+    }
+
+    #[test]
+    fn changing_only_the_replacement_ignores_nothing_but_the_replacement() {
+        let previous = TextQuery::default();
+        let mut query = TextQuery {
+            replace: Some("new".into()),
+            ..previous.clone()
+        };
+        assert!(query.changed_only_replacement(&previous));
+        query.scope = Some(ScopeRef::User("Source".into()));
+        assert!(!query.changed_only_replacement(&previous));
     }
 
     #[test]

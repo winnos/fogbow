@@ -225,6 +225,16 @@ frame records `find_next_sync_huge_ms` (report above 250 ms). Decimal MB RSS
 before opening the huge file and after the huge-file phases is retained as
 `find_huge_resident_before_mb` and `find_huge_resident_after_mb`. These values
 are printed and do not gate the comparator. `perf-find` joins the default set.
+
+At the end of `perf-find`, an in-memory subphase matches 100,000 synthetic
+project-relative file paths against three scope patterns without rendering.
+Each pattern compiles once and has one warm-up pass followed by five timed
+passes. Every pass checks its match count against the workload's pinned count.
+`scope_match_100k_ms` gates the largest of the three median times at **50 ms**.
+`scope_compile_ms` reports the combined compilation time. The 50 ms estimate
+calls for profiling if the first release reading exceeds 25 ms. Keep the
+approved budget fixed.
+
 The first informational find batch additionally compares field typing with
 8 ms and results with 30 ms: above either threshold, its report says `STOP`
 before work continues on find options. A native run that cannot be performed
@@ -849,6 +859,7 @@ are unchanged; neither new-row acceptance nor no-regression is inferred.
 | multi_caret_keystroke_p95 | 10 ms; 100 live carets | NOT RUN | NOT RUN | NOT RUN |
 | find_keystroke_p95 | 10 ms; checker.ts, phase 1 | NOT RUN | NOT RUN | NOT RUN |
 | find_results_p95 | 50 ms; checker.ts, phase 2 | NOT RUN | NOT RUN | NOT RUN |
+| scope_match_100k_ms | 50 ms for 100,000 in-memory paths | NOT RUN | NOT RUN | NOT RUN |
 
 The two find rows, three picker rows and 100-caret row must each meet their
 limits in **3/3** completed formal batches on one frozen release binary.

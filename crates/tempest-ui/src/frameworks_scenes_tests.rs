@@ -53,10 +53,12 @@ fn frameworks_settings_opens_after_the_existing_completion_group(cx: &mut TestAp
     });
     let postfix = work.bounds("settings-postfix-templates").unwrap();
     let code_vision = work.bounds("settings-code-vision").unwrap();
+    let scopes = work.bounds("settings-scopes").unwrap();
     let page = work.bounds("settings-frameworks").unwrap();
     assert!(work.bounds("settings-frameworks-group").is_none());
     assert!(postfix.bottom() <= code_vision.top());
-    assert_eq!(code_vision.bottom(), page.top());
+    assert_eq!(code_vision.bottom(), scopes.top());
+    assert_eq!(scopes.bottom(), page.top());
     let tools = work.bounds("settings-tools-group").unwrap();
     assert_eq!(page.bottom(), tools.top());
 }

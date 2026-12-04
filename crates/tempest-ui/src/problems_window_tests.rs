@@ -7,6 +7,7 @@ use tempest_lsp::{
     lifecycle::{Encoding, ServerId, State},
     sync::{Position, Range},
 };
+use tempest_scopes::{BuiltIn, CONFIG_PATH, ScopeFile, ScopeRef};
 
 use crate::{
     foundation::Foundation,
@@ -16,6 +17,26 @@ use crate::{
 };
 
 const SOURCE: &[u8] = b"abc\ndef\nghi\n";
+
+fn load_scopes(
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    root: &std::path::Path,
+    scopes: serde_json::Value,
+) {
+    let config = root.join(CONFIG_PATH);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, serde_json::json!({ "scopes": scopes }).to_string()).unwrap();
+    let file = ScopeFile::load(root);
+    owner.update(visual, |view, cx| view.install_scopes(file, &[], cx));
+    visual.run_until_parked();
+}
+
+fn choose_scope(visual: &mut VisualTestContext, label: &str) {
+    click(visual, "problems-scope", 1);
+    visual.simulate_input(label);
+    press(visual, "enter");
+}
 
 fn click(visual: &mut VisualTestContext, selector: &'static str, click_count: usize) {
     let position = visual.debug_bounds(selector).expect(selector).center();
@@ -104,6 +125,206 @@ fn cmd_6_toggles_the_problems_window_and_focuses_it(cx: &mut TestAppContext) {
         assert!(!view.problems_window_showing());
         assert!(view.action_context().editor_focused);
     });
+}
+
+#[gpui::test]
+fn the_scope_button_is_shown_on_the_project_errors_tab_only(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE);
+    press(&mut visual, "cmd-6");
+    assert!(visual.debug_bounds("problems-scope").is_none());
+    click(&mut visual, "problems-project", 1);
+    assert!(visual.debug_bounds("problems-scope").is_some());
+    click(&mut visual, "problems-scope", 1);
+    owner.read_with(&visual, |view, _| {
+        let picker = view.scope_picker().unwrap();
+        assert_eq!(picker.site, crate::scope_picker::Site::Problems);
+        assert_eq!(picker.rows[0].label, "Project Files");
+        assert!(picker.rows[0].checked);
+    });
+    press(&mut visual, "escape");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.action_context().problems_window_focused);
+    });
+    click(&mut visual, "problems-file", 1);
+    assert!(visual.debug_bounds("problems-scope").is_none());
+}
+
+#[gpui::test]
+fn the_project_tab_title_names_a_scope_other_than_project_files(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE);
+    let name = "Source files for the components under active development";
+    load_scopes(
+        &owner,
+        &mut visual,
+        temp.path(),
+        serde_json::json!([
+            {"name": name, "pattern": "*.ts"}
+        ]),
+    );
+    press(&mut visual, "cmd-6");
+    click(&mut visual, "problems-project", 1);
+    let selector =
+        "problems-project-title-· Source files for the components under active development";
+    assert!(visual.debug_bounds(selector).is_none());
+    choose_scope(&mut visual, "Source files");
+    let title = visual.debug_bounds(selector).unwrap();
+    let label = visual.debug_bounds("problems-scope-label").unwrap();
+    let max_width = visual.update(|_, cx| {
+        let theme = cx.global::<crate::theme_adapter::ThemeAdapter>();
+        crate::theme_adapter::length(theme.scales.metric.breadcrumbs_crumb_max_width)
+    });
+    assert!(title.size.width <= max_width);
+    assert!(label.size.width <= max_width);
+    choose_scope(&mut visual, "Project Files");
+    assert!(visual.debug_bounds(selector).is_none());
+}
+
+#[gpui::test]
+fn problems_fall_back_to_project_files_when_the_scope_is_deleted(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE);
+    owner.update(&mut visual, |view, _| {
+        view.canonical_file_operation_root = Some(temp.path().canonicalize().unwrap());
+    });
+    publish(&owner, &mut visual, [(1, 1)]);
+    load_scopes(
+        &owner,
+        &mut visual,
+        temp.path(),
+        serde_json::json!([
+            {"name": "Library", "pattern": "lib/**"}
+        ]),
+    );
+    press(&mut visual, "cmd-6");
+    click(&mut visual, "problems-project", 1);
+    choose_scope(&mut visual, "Library");
+    assert!(visual.debug_bounds("problems-project-empty").is_some());
+    load_scopes(&owner, &mut visual, temp.path(), serde_json::json!([]));
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.problems_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        );
+    });
+    assert!(visual.debug_bounds("problems-row-0").is_some());
+}
+
+#[gpui::test]
+fn problems_fall_back_to_project_files_when_the_scope_becomes_invalid(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE);
+    owner.update(&mut visual, |view, _| {
+        view.canonical_file_operation_root = Some(temp.path().canonicalize().unwrap());
+    });
+    publish(&owner, &mut visual, [(1, 1)]);
+    load_scopes(
+        &owner,
+        &mut visual,
+        temp.path(),
+        serde_json::json!([
+            {"name": "Library", "pattern": "lib/**"}
+        ]),
+    );
+    press(&mut visual, "cmd-6");
+    click(&mut visual, "problems-project", 1);
+    choose_scope(&mut visual, "Library");
+    assert!(visual.debug_bounds("problems-project-empty").is_some());
+    load_scopes(
+        &owner,
+        &mut visual,
+        temp.path(),
+        serde_json::json!([
+            {"name": "Library", "pattern": "lib/** && ("}
+        ]),
+    );
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.problems_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        );
+    });
+    assert!(visual.debug_bounds("problems-row-0").is_some());
+}
+
+#[gpui::test]
+fn a_changed_files_scope_without_git_falls_back_to_project_files(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = setup(cx, SOURCE);
+    owner.update(&mut visual, |view, _| {
+        view.canonical_file_operation_root = Some(temp.path().canonicalize().unwrap());
+    });
+    publish(&owner, &mut visual, [(1, 1)]);
+    press(&mut visual, "cmd-6");
+    click(&mut visual, "problems-project", 1);
+    click(&mut visual, "problems-scope", 1);
+    owner.read_with(&visual, |view, _| {
+        let picker = view.scope_picker().unwrap();
+        let row = picker
+            .rows
+            .iter()
+            .find(|row| row.label == "Changed Files")
+            .unwrap();
+        assert!(!row.enabled);
+        assert_eq!(row.reason, Some("No Git repository"));
+    });
+    press(&mut visual, "escape");
+    owner.update(&mut visual, |view, cx| {
+        view.set_problems_scope(ScopeRef::BuiltIn(BuiltIn::ChangedFiles), cx);
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.problems_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        );
+    });
+    assert!(visual.debug_bounds("problems-row-0").is_some());
+    assert!(visual.debug_bounds("problems-project-empty").is_none());
+}
+
+#[gpui::test]
+fn a_changed_files_scope_refilters_after_git_status_changes(cx: &mut TestAppContext) {
+    use crate::state::{git::Ready, problems_window::ProblemNode};
+    use tempest_git::{Entry, Head, Sequence};
+
+    let (temp, owner, mut visual) = setup(cx, SOURCE);
+    let root = temp.path().canonicalize().unwrap();
+    publish(&owner, &mut visual, [(1, 1)]);
+    let second = root.join("b.ts");
+    std::fs::write(&second, SOURCE).unwrap();
+    let snapshot = |path: &str| Ready {
+        worktree: root.clone(),
+        head: Head {
+            branch: None,
+            oid: None,
+        },
+        entries: vec![Entry::Untracked { path: path.into() }],
+        sequence: Sequence::None,
+    };
+    owner.update(&mut visual, |view, cx| {
+        view.canonical_file_operation_root = Some(root.clone());
+        view.open_document(second, cx);
+        assert!(view.apply_git_snapshot(Ok(snapshot("a.ts"))));
+    });
+    visual.run_until_parked();
+    publish(&owner, &mut visual, [(1, 1)]);
+    press(&mut visual, "cmd-6");
+    click(&mut visual, "problems-project", 1);
+    choose_scope(&mut visual, "Changed Files");
+    let visible = |view: &Foundation| {
+        let tree = view.problems_window.model.tree();
+        tree.rows()
+            .iter()
+            .filter_map(|row| match tree.get(&row.key) {
+                Some(ProblemNode::File { label, .. }) => Some(label.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owner.read_with(&visual, |view, _| visible(view)), ["a.ts"]);
+    owner.update(&mut visual, |view, cx| {
+        assert!(view.apply_git_snapshot(Ok(snapshot("b.ts"))));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(owner.read_with(&visual, |view, _| visible(view)), ["b.ts"]);
 }
 
 #[gpui::test]

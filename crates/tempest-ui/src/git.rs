@@ -1,7 +1,8 @@
 //! Background Git operations for the attached project.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
     error::Error,
     path::{Path, PathBuf},
     sync::{
@@ -54,6 +55,7 @@ pub(crate) struct Host {
     opening_task: Option<Task<()>>,
     pending_trust_prompt: Option<PathBuf>,
     pub(crate) status_generation: u64,
+    pub(crate) scope_paths: RefCell<Option<(u64, Arc<HashSet<PathBuf>>)>>,
     pub(crate) untracked_count: usize,
     conflicts: bool,
     pub(crate) marker_epoch: u64,

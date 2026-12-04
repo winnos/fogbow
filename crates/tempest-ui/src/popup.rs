@@ -24,7 +24,7 @@ use std::{
 #[cfg(test)]
 thread_local! { pub(crate) static STATE_ROW: std::cell::RefCell<Option<TextLayout>> = const { std::cell::RefCell::new(None) }; }
 // The state row is one text element; tests read back the text it laid out.
-fn state_text(text: impl Into<SharedString>) -> StyledText {
+pub(crate) fn state_text(text: impl Into<SharedString>) -> StyledText {
     let text = StyledText::new(text);
     #[cfg(test)]
     STATE_ROW.with(|row| *row.borrow_mut() = Some(text.layout().clone()));
@@ -588,6 +588,10 @@ impl Foundation {
         cx.notify();
     }
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope_site = self.scope_picker().map(|picker| picker.site);
+        if scope_site.is_some() {
+            self.diff.owned_popup = None;
+        }
         self.clear_postfix_expression();
         self.popup_generation += 1;
         self.recent_locations = None;
@@ -595,7 +599,11 @@ impl Foundation {
         self.move_symbol = None;
         self.popup = None;
         self.close_line_input(cx);
-        self.focus_editor(window, cx);
+        if let Some(site) = scope_site {
+            self.focus_scope_picker_opener(site, window, cx);
+        } else {
+            self.focus_editor(window, cx);
+        }
     }
     pub(crate) fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.project_root.clone() else {

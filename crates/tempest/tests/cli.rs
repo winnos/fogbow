@@ -62,6 +62,11 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let scopes_scenes = b"scopes-settings\nscopes-settings-invalid\nscopes-find-picker\n";
+    assert!(output.stdout.ends_with(scopes_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - scopes_scenes.len());
     let frameworks_scenes = concat!(
         "perf-frameworks\n",
         "fw-vue-sfc-highlight\n",

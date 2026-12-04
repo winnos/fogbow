@@ -176,6 +176,8 @@ pub struct Foundation {
     pub(crate) file_index_generation: u64,
     pub(crate) popup_match_generation: u64,
     pub(crate) quick_open_index: Option<std::sync::Arc<crate::state::popup::Files>>,
+    pub(crate) scopes: crate::state::scopes::Registry,
+    pub(crate) scope_host: crate::scopes::Host,
     pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
     pub(crate) tab_bounds: std::rc::Rc<
         std::cell::RefCell<
@@ -278,6 +280,7 @@ pub struct Foundation {
     pub(crate) alias_settings_scroll: gpui::ScrollHandle,
     pub(crate) file_watchers: crate::file_watchers::FileWatchers,
     pub(crate) watcher_settings_scroll: crate::settings_watchers::WatcherSettingsScroll,
+    pub(crate) scope_settings_scroll: gpui::UniformListScrollHandle,
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) npm_hints: crate::npm_hints::Host,
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
@@ -457,6 +460,8 @@ impl Foundation {
             file_index_generation: 0,
             popup_match_generation: 0,
             quick_open_index: None,
+            scopes: Default::default(),
+            scope_host: Default::default(),
             menu_target: None,
             tab_menu_target: None,
             tab_bounds: Default::default(),
@@ -554,6 +559,7 @@ impl Foundation {
             alias_settings_scroll: Default::default(),
             file_watchers: Default::default(),
             watcher_settings_scroll: Default::default(),
+            scope_settings_scroll: gpui::UniformListScrollHandle::new(),
             angular_targets: Vec::new(),
             npm_hints: Default::default(),
             angular_run_refresh: Default::default(),
@@ -1464,6 +1470,9 @@ impl Foundation {
                 return (dialog.alias_manual && self.server_trust() == Some(true))
                     .then_some(&dialog.alias_path);
             }
+            if dialog.page == crate::state::settings_dialog::Page::Scopes {
+                return self.scope_settings()?.input();
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1534,6 +1543,14 @@ impl Foundation {
             }
             if dialog.page == crate::state::settings_dialog::Page::Frameworks {
                 return (dialog.alias_manual && alias_trusted).then_some(&mut dialog.alias_path);
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Scopes {
+                return self
+                    .scopes
+                    .file_error
+                    .is_none()
+                    .then(|| dialog.scopes.as_mut()?.input_mut())
+                    .flatten();
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
@@ -4191,6 +4208,7 @@ impl Foundation {
             |this, project, event: &crate::tree::ProjectFilesChanged, cx| {
                 if this.project.as_ref() == Some(&project) {
                     this.todo_files_changed(&event.0, cx);
+                    this.scopes_file_changed(&event.0, cx);
                 }
             },
         )
@@ -4200,10 +4218,20 @@ impl Foundation {
             |this, project, _: &crate::tree::ProjectRescan, cx| {
                 if this.project.as_ref() == Some(&project) {
                     this.todo_project_rescan(cx);
+                    this.load_scopes(cx);
                 }
             },
         )
         .detach();
+        self.scopes = Default::default();
+        self.scope_host = Default::default();
+        if let Some(dialog) = &mut self.settings_dialog {
+            dialog.scopes = None;
+            if dialog.page == crate::state::settings_dialog::Page::Scopes {
+                self.input.line_bounds = None;
+            }
+        }
+        self.load_scopes(cx);
         self.refresh_project_scratches(cx);
         self.reset_code_vision();
         self.watch_code_vision(cx);

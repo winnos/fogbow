@@ -494,7 +494,7 @@ mod usages_and_errors {
                     origin: DocumentKey::new(alias.root.join(BUTTON)).unwrap(),
                     symbol: "Button".into(),
                     byte: "export function But".len(),
-                    scope: Scope::Project,
+                    scope: Scope::PROJECT_FILES,
                 },
                 &HashMap::new(),
                 Encoding::Utf16,
@@ -589,7 +589,7 @@ mod usages_and_errors {
             origin,
             symbol: "Button".into(),
             byte: source.rfind("Button").unwrap() + 1,
-            scope: Scope::Project,
+            scope: Scope::PROJECT_FILES,
         };
         assert!(
             alias
@@ -623,7 +623,7 @@ mod usages_and_errors {
                     origin,
                     symbol: symbol.into(),
                     byte,
-                    scope: Scope::Project,
+                    scope: Scope::PROJECT_FILES,
                 },
                 &overlay,
                 Encoding::Utf16,

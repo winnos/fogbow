@@ -95,6 +95,13 @@ pub enum Step {
     TestDebug(super::test_debug_scenes::TestDebugScene),
     NavWorkbench(NavWorkbenchScene),
     Frameworks(super::frameworks_scenes::FrameworksScene),
+    Scopes(ScopesScene),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopesScene {
+    Settings,
+    SettingsInvalid,
+    FindPicker,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -4801,6 +4808,36 @@ pub const SCENES: &[Scene] = &[
             Step::Frameworks(super::frameworks_scenes::FrameworksScene::NpmCandidateFix),
         ],
     },
+    Scene {
+        name: "scopes-settings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Scopes(ScopesScene::Settings),
+        ],
+    },
+    Scene {
+        name: "scopes-settings-invalid",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Scopes(ScopesScene::SettingsInvalid),
+        ],
+    },
+    Scene {
+        name: "scopes-find-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Scopes(ScopesScene::FindPicker),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4816,6 +4853,23 @@ pub fn find(name: &str) -> Result<&'static Scene, String> {
 }
 pub fn names() -> Vec<&'static str> {
     SCENES.iter().map(|scene| scene.name).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn scopes_scenes_are_registered_with_the_tree_and_the_driver_hook() {
+    for (name, kind) in [
+        ("scopes-settings", ScopesScene::Settings),
+        ("scopes-settings-invalid", ScopesScene::SettingsInvalid),
+        ("scopes-find-picker", ScopesScene::FindPicker),
+    ] {
+        let scene = find(name).unwrap();
+        assert!(scene.tree_required, "{name}");
+        assert!(matches!(
+            scene.steps,
+            [Step::ShowShell, Step::MainTree, Step::Scopes(actual)] if *actual == kind
+        ));
+    }
 }
 
 #[cfg(test)]

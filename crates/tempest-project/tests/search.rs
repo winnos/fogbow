@@ -10,6 +10,7 @@ use support::TestDirectory;
 use tempest_project::{
     FileMatches, FileSelection, ReplaceOutcome, ReplaceRequest, SearchError, SearchRequest,
     SearchSummary, open_file, replace_in_files, search_project, search_project_with_overlay,
+    search_project_within,
 };
 use tempest_text::{Buffer, SearchOptions, SearchQuery};
 
@@ -59,6 +60,96 @@ fn run_overlay(
 
 fn paths(events: &[FileMatches]) -> Vec<&Path> {
     events.iter().map(|event| event.path.as_path()).collect()
+}
+
+fn run_filtered(
+    request: &SearchRequest,
+    directory: Option<&Path>,
+    filter: impl Fn(&Path) -> bool + Sync,
+) -> (Vec<FileMatches>, SearchSummary) {
+    let events = Mutex::new(Vec::new());
+    let summary = search_project_within(
+        request,
+        directory,
+        &filter,
+        &|_| None,
+        &AtomicBool::new(false),
+        &|event| events.lock().unwrap().push(event),
+    )
+    .unwrap();
+    let mut events = events.into_inner().unwrap();
+    events.sort_by(|a, b| a.path.cmp(&b.path));
+    (events, summary)
+}
+
+#[test]
+fn a_path_filter_keeps_only_matching_files() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "src/keep.ts", "needle");
+    write(&dir.0, "lib/drop.ts", "needle");
+    let (events, summary) = run_filtered(&request(&dir.0, "needle"), None, |path| {
+        path.starts_with("src")
+    });
+    assert_eq!(paths(&events), [Path::new("src/keep.ts")]);
+    assert_eq!(summary.files_searched, 1);
+}
+
+#[test]
+fn a_filtered_out_binary_file_is_not_counted_as_skipped() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "binary.ts", b"\0needle");
+    let query = request(&dir.0, "needle");
+    assert_eq!(run(&query).1.skipped_binary, 1);
+    let (events, summary) = run_filtered(&query, None, |_| false);
+    assert!(events.is_empty());
+    assert_eq!(summary.skipped_binary, 0);
+}
+
+#[test]
+fn a_path_filter_combines_with_includes_and_the_directory() {
+    let dir = TestDirectory::new();
+    for path in ["src/keep.ts", "src/drop.ts", "src/keep.js", "lib/keep.ts"] {
+        write(&dir.0, path, "needle");
+    }
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    let asked = Mutex::new(Vec::new());
+    let (events, _) = run_filtered(&query, Some(Path::new("src")), |path| {
+        asked.lock().unwrap().push(path.to_owned());
+        path.file_stem().unwrap() == "keep"
+    });
+    assert_eq!(paths(&events), [Path::new("src/keep.ts")]);
+    let mut asked = asked.into_inner().unwrap();
+    asked.sort();
+    assert_eq!(asked, ["src/drop.ts", "src/keep.ts"].map(PathBuf::from));
+}
+
+#[test]
+fn a_path_filter_cannot_unignore_a_gitignored_file() {
+    let dir = TestDirectory::new();
+    write(&dir.0, ".gitignore", "ignored.ts\n");
+    write(&dir.0, "ignored.ts", "needle");
+    write(&dir.0, "visible.ts", "needle");
+    let (events, _) = run_filtered(&request(&dir.0, "needle"), None, |path| {
+        path != Path::new(".gitignore")
+    });
+    assert_eq!(paths(&events), [Path::new("visible.ts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_filter_sees_root_relative_paths_under_a_symlinked_root() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "project/src/keep.ts", "needle");
+    let link_parent = TestDirectory::new();
+    let link = link_parent.0.join("alias");
+    std::os::unix::fs::symlink(&dir.0, &link).unwrap();
+    let root = link.join("project");
+    assert_ne!(root, root.canonicalize().unwrap());
+    let (events, _) = run_filtered(&request(&root, "needle"), None, |path| {
+        path == Path::new("src/keep.ts")
+    });
+    assert_eq!(paths(&events), [Path::new("src/keep.ts")]);
 }
 
 #[test]

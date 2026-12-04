@@ -173,14 +173,16 @@ pub fn search_project_with_overlay(
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
-    search_project_within(request, None, overlay, cancelled, sink)
+    search_project_within(request, None, &|_| true, overlay, cancelled, sink)
 }
 
-/// Search within a root-relative directory, in addition to the request's masks.
+/// Search with an optional root-relative directory and a root-relative path filter.
+/// Walker threads call the filter concurrently, after the request's masks.
 /// Keep the walk rooted at the project so its ignore rules still apply.
 pub fn search_project_within(
     request: &SearchRequest,
     directory: Option<&Path>,
+    path_filter: &(dyn Fn(&Path) -> bool + Sync),
     overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
@@ -189,6 +191,7 @@ pub fn search_project_within(
         request,
         &LIMITS,
         directory,
+        path_filter,
         overlay,
         cancelled,
         sink,
@@ -205,13 +208,24 @@ pub fn search_project_with_skipped_paths(
     sink: &(dyn Fn(FileMatches) + Sync),
     skipped: &(dyn Fn(&Path) + Sync),
 ) -> Result<SearchSummary, SearchError> {
-    search_with_limits(request, &LIMITS, None, overlay, cancelled, sink, skipped)
+    search_with_limits(
+        request,
+        &LIMITS,
+        None,
+        &|_| true,
+        overlay,
+        cancelled,
+        sink,
+        skipped,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn search_with_limits(
     request: &SearchRequest,
     limits: &Limits,
     directory: Option<&Path>,
+    path_filter: &(dyn Fn(&Path) -> bool + Sync),
     overlay: &(dyn Fn(&Path) -> Option<Buffer> + Sync),
     cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
@@ -275,6 +289,9 @@ pub(crate) fn search_with_limits(
             }
             // Filter here so an include cannot override an earlier gitignore decision.
             if !includes.is_empty() && !includes.matched(path, false).is_whitelist() {
+                return WalkState::Continue;
+            }
+            if !path_filter(path) {
                 return WalkState::Continue;
             }
             let (buffer, read_only, fingerprint) = if let Some(buffer) = overlay(path) {
@@ -528,6 +545,7 @@ mod tests {
                 &request,
                 &limits,
                 None,
+                &|_| true,
                 &|_| None,
                 &AtomicBool::new(false),
                 &|event| {
@@ -584,6 +602,7 @@ mod tests {
             &request,
             &limits,
             None,
+            &|_| true,
             &|_| None,
             &AtomicBool::new(false),
             &|event| {

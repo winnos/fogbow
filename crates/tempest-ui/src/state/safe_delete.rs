@@ -203,6 +203,7 @@ pub(crate) fn symbol_text_occurrences(
                 files.lock().unwrap().push(UsageFile {
                     path: Arc::from(path),
                     label: Arc::from(hits.path.to_string_lossy().as_ref()),
+                    relative: Some(Arc::from(hits.path)),
                     in_project: true,
                     usages,
                 });
