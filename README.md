@@ -16,17 +16,14 @@
   <a href="#license">License</a>
 </p>
 
-<!-- Hero screenshot: restore when docs/images/hero-*.png land.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="Tempest workbench with the project tree, npm Scripts and terminal docked around a TypeScript editor">
+  <img src="docs/images/hero-light.png" alt="Tempest editing a TypeScript file, with the project tree, a type error hover and the problem counter">
 </picture>
--->
 
 Open a web project to edit code, find symbols and review changes in one window.
 Run project scripts, debug JavaScript and inspect test results without leaving the workbench.
 
-<!-- Screenshots: restore when docs/images/*.png land.
 <details>
 <summary>More screenshots</summary>
 
@@ -82,7 +79,6 @@ Run project scripts, debug JavaScript and inspect test results without leaving t
 </table>
 
 </details>
--->
 
 ## Features
 

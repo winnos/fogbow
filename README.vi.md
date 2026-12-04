@@ -16,17 +16,14 @@
   <a href="#giấy-phép">Giấy phép</a>
 </p>
 
-<!-- Hero screenshot: restore when docs/images/hero-*.png land.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="Giao diện Tempest với cây thư mục dự án, npm Scripts và Terminal được ghim quanh vùng soạn thảo TypeScript">
+  <img src="docs/images/hero-light.png" alt="Tempest đang soạn một tệp TypeScript, với cây thư mục dự án, thẻ lỗi kiểu khi rê chuột và bộ đếm lỗi">
 </picture>
--->
 
 Mở một dự án web để sửa mã, tìm ký hiệu và xem lại thay đổi trong cùng một cửa sổ.
 Bạn có thể chạy script của dự án, gỡ lỗi JavaScript và xem kết quả kiểm thử ngay trong giao diện làm việc.
 
-<!-- Screenshots: restore when docs/images/*.png land.
 <details>
 <summary>Ảnh chụp màn hình khác</summary>
 
@@ -82,7 +79,6 @@ Bạn có thể chạy script của dự án, gỡ lỗi JavaScript và xem kế
 </table>
 
 </details>
--->
 
 ## Tính năng
 
