@@ -9,6 +9,7 @@ use std::{
 
 use gpui::{prelude::*, *};
 use tempest_project::{IgnoreMatcher, ProjectChange, ProjectEvent};
+use tempest_scopes::{BuiltIn, Membership, ScopeRef};
 use tempest_text::Buffer;
 use tempest_todo::{TodoIndex, TodoItem};
 
@@ -18,17 +19,16 @@ use crate::{
         analysis::Passive,
         dialog::Dialog,
         dock::ToolWindowId,
-        git::{Repo, changed_files},
+        git::Repo,
         settings::{TodoPattern, compile_todo_patterns},
-        todo::{Model, Pending, Row, Scope, Snapshot, Update, snapshot},
+        todo::{Model, Pending, Row, Snapshot, Update, snapshot},
         virtual_tree::Key,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 
-#[derive(Default)]
 pub(crate) struct Panel {
-    pub(crate) scope: Scope,
+    pub(crate) scope: ScopeRef,
     pub(crate) model: Model,
     pub(crate) snapshot: Arc<Snapshot>,
     pub(crate) started: bool,
@@ -38,9 +38,29 @@ pub(crate) struct Panel {
     worker: Option<Worker>,
     debounce: Option<Task<()>>,
     pub(crate) scroll: UniformListScrollHandle,
-    model_current: Option<PathBuf>,
+    model_document_paths: Option<Arc<HashSet<PathBuf>>>,
     model_git_generation: u64,
     model_dirty: bool,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            scope: ScopeRef::BuiltIn(BuiltIn::ProjectFiles),
+            model: Model::default(),
+            snapshot: Arc::default(),
+            started: false,
+            error: None,
+            pending: Pending::default(),
+            task: None,
+            worker: None,
+            debounce: None,
+            scroll: UniformListScrollHandle::new(),
+            model_document_paths: None,
+            model_git_generation: 0,
+            model_dirty: false,
+        }
+    }
 }
 
 impl Panel {
@@ -262,56 +282,64 @@ impl Foundation {
         if !self.dock.showing(ToolWindowId::Todo) {
             return;
         }
-        let repo = match &self.git.state.repo {
-            Repo::Ready(repo) => Some(repo),
+        let panel = &self.todo_window;
+        let document_paths = match panel.scope {
+            ScopeRef::BuiltIn(BuiltIn::OpenFiles | BuiltIn::CurrentFile) => {
+                match self.scope_membership(&panel.scope) {
+                    Ok(Membership::Paths(paths)) => Some(paths),
+                    _ => None,
+                }
+            }
             _ => None,
         };
-        let scope = self.todo_window.scope;
-        if scope == Scope::ChangedFiles && repo.is_none() {
-            self.todo_window.scope = Scope::Project;
-            self.todo_window.model_dirty = true;
-        }
-        let scope = self.todo_window.scope;
-        let current = (scope == Scope::CurrentFile)
-            .then(|| {
-                self.documents
-                    .active()?
-                    .key()
-                    .and_then(|key| self.todo_relative_path(key.path()))
-            })
-            .flatten();
+        let changed_files = panel.scope == ScopeRef::BuiltIn(BuiltIn::ChangedFiles);
         let git_generation = self.git.status_generation;
-        let panel = &self.todo_window;
         if !panel.model_dirty
-            && panel.model_current.as_deref() == current
-            && (scope != Scope::ChangedFiles || panel.model_git_generation == git_generation)
+            && panel.model_document_paths == document_paths
+            && (!changed_files || panel.model_git_generation == git_generation)
         {
             return;
         }
-        let current = current.map(Path::to_owned);
-        let changed = if scope == Scope::ChangedFiles {
-            repo.zip(self.canonical_file_operation_root.as_deref())
-                .map_or_else(HashSet::new, |(repo, root)| changed_files(repo, root))
+        let membership = if let Some(paths) = &document_paths {
+            Membership::Paths(paths.clone())
         } else {
-            HashSet::new()
+            match self.scope_membership(&panel.scope) {
+                Ok(membership) => membership,
+                Err(_) => {
+                    self.set_todo_scope(ScopeRef::BuiltIn(BuiltIn::ProjectFiles), cx);
+                    Membership::All
+                }
+            }
         };
         let panel = &mut self.todo_window;
-        panel
-            .model
-            .rebuild(&panel.snapshot, scope, current.as_deref(), &changed);
-        panel.model_current = current;
+        panel.model.rebuild(&panel.snapshot, &membership);
+        panel.model_document_paths = document_paths;
         panel.model_git_generation = git_generation;
         panel.model_dirty = false;
     }
 
-    pub(crate) fn set_todo_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+    pub(crate) fn todo_scopes_changed(
+        &mut self,
+        renames: &[(String, String)],
+        cx: &mut Context<Self>,
+    ) {
+        crate::state::scopes::rename(&mut self.todo_window.scope, renames);
+        if matches!(self.todo_window.scope, ScopeRef::User(_))
+            && self.scope_membership(&self.todo_window.scope).is_err()
+        {
+            self.set_todo_scope(ScopeRef::BuiltIn(BuiltIn::ProjectFiles), cx);
+        }
+        self.todo_window.model_dirty = true;
+    }
+
+    pub(crate) fn set_todo_scope(&mut self, scope: ScopeRef, cx: &mut Context<Self>) {
         if self.todo_window.scope != scope {
             self.todo_window.scope = scope;
             self.todo_window.model_dirty = true;
             self.todo_window
                 .scroll
                 .scroll_to_item(0, ScrollStrategy::Top);
-            if scope == Scope::ChangedFiles {
+            if self.todo_window.scope == ScopeRef::BuiltIn(BuiltIn::ChangedFiles) {
                 self.request_git_status();
             }
             cx.notify();
@@ -455,9 +483,9 @@ impl Foundation {
             "Scanning the project…".into()
         } else {
             match panel.scope {
-                Scope::Project => "No TODO items",
-                Scope::CurrentFile => "No TODO items in this file",
-                Scope::ChangedFiles => "No TODO items in changed files",
+                ScopeRef::BuiltIn(BuiltIn::CurrentFile) => "No TODO items in this file",
+                ScopeRef::BuiltIn(BuiltIn::ChangedFiles) => "No TODO items in changed files",
+                _ => "No TODO items",
             }
             .into()
         }
@@ -490,21 +518,22 @@ impl Foundation {
                     .text_size(length(s.typography.ui_sm.size))
                     .children(
                         [
-                            (Scope::Project, "todo-project", "Project"),
-                            (Scope::CurrentFile, "todo-current-file", "Current File"),
-                            (Scope::ChangedFiles, "todo-changed-files", "Changed Files"),
+                            (BuiltIn::ProjectFiles, "todo-project", "Project"),
+                            (BuiltIn::CurrentFile, "todo-current-file", "Current File"),
+                            (BuiltIn::ChangedFiles, "todo-changed-files", "Changed Files"),
                         ]
                         .into_iter()
                         .filter(|(scope, _, _)| {
-                            *scope != Scope::ChangedFiles
+                            *scope != BuiltIn::ChangedFiles
                                 || matches!(self.git.state.repo, Repo::Ready(_))
                         })
                         .map(|(scope, id, title)| {
-                            crate::problems_window::header_button(id, scope == panel.scope, a)
+                            let selected = ScopeRef::BuiltIn(scope) == panel.scope;
+                            crate::problems_window::header_button(id, selected, a)
                                 .child(title)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.focus_tool_window(ToolWindowId::Todo, window, cx);
-                                    this.set_todo_scope(scope, cx);
+                                    this.set_todo_scope(ScopeRef::BuiltIn(scope), cx);
                                 }))
                         }),
                     )

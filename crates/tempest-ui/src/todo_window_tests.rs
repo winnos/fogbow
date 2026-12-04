@@ -2,6 +2,7 @@ use std::{fs, path::Path, time::Duration};
 
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext};
 use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
+use tempest_scopes::{BuiltIn, CONFIG_PATH, Scope, ScopeFile, ScopeRef, save_scopes};
 
 use crate::{
     actions,
@@ -11,7 +12,7 @@ use crate::{
     git_test_support::Fixture,
     state::{
         dock::{Side, ToolWindowId},
-        todo::{Row, Scope},
+        todo::Row,
     },
 };
 
@@ -101,7 +102,10 @@ fn todo_window_current_file_tracks_the_editor_and_double_click_navigates(cx: &mu
     click(&mut work.visual, tab);
     work.open(&second);
     work.read(|view, _| {
-        assert_eq!(view.todo_window.scope, Scope::CurrentFile);
+        assert_eq!(
+            view.todo_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::CurrentFile)
+        );
         let tree = &view.todo_window.model.tree;
         assert_eq!(tree.len(), 2);
         assert!(matches!(tree.get(&tree.rows()[1].key), Some(Row::Hit(item))
@@ -312,12 +316,104 @@ fn todo_window_changed_files_uses_the_repo_with_commit_hidden(cx: &mut TestAppCo
     work.update(|_, _, _| {});
     work.read(|view, _| {
         assert!(!view.dock.showing(ToolWindowId::Commit));
-        assert_eq!(view.todo_window.scope, Scope::ChangedFiles);
+        assert_eq!(
+            view.todo_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ChangedFiles)
+        );
         let tree = &view.todo_window.model.tree;
         assert_eq!(tree.len(), 2);
         assert!(matches!(tree.get(&tree.rows()[1].key), Some(Row::Hit(item))
             if item.path == Path::new("a.ts")));
     });
+}
+
+fn visible_files(work: &Workbench) -> Vec<String> {
+    work.read(|view, _| {
+        let tree = &view.todo_window.model.tree;
+        tree.rows()
+            .iter()
+            .filter_map(|row| match tree.get(&row.key) {
+                Some(Row::File { path, .. }) => Some(path.to_str().unwrap().to_owned()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+fn named_todo_scope(cx: &mut TestAppContext) -> Workbench {
+    let mut work = Workbench::new(cx);
+    fs::write(work.root.join("a.ts"), "// TODO source").unwrap();
+    fs::write(work.root.join("a.test.ts"), "// TODO test").unwrap();
+    fs::create_dir_all(work.root.join(CONFIG_PATH).parent().unwrap()).unwrap();
+    fs::write(
+        work.root.join(CONFIG_PATH),
+        r#"{"scopes":[{"name":"Source","pattern":"*.ts && !*.test.ts"}]}"#,
+    )
+    .unwrap();
+    watch(&mut work, change(CONFIG_PATH, ChangeKind::Changed));
+    show(&mut work);
+    work
+}
+
+#[gpui::test]
+fn todo_window_filters_by_a_user_scope(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    assert_eq!(visible_files(&work), ["a.test.ts", "a.ts"]);
+    work.update(|view, _, cx| view.set_todo_scope(ScopeRef::User("Source".into()), cx));
+    assert_eq!(visible_files(&work), ["a.ts"]);
+
+    fs::write(
+        work.root.join(CONFIG_PATH),
+        r#"{"scopes":[{"name":"Source","pattern":"*.test.ts"}]}"#,
+    )
+    .unwrap();
+    watch(&mut work, change(CONFIG_PATH, ChangeKind::Changed));
+    work.update(|_, _, _| {});
+    assert_eq!(visible_files(&work), ["a.test.ts"]);
+}
+
+#[gpui::test]
+fn todo_window_follows_a_renamed_scope(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    work.update(|view, _, cx| view.set_todo_scope(ScopeRef::User("Source".into()), cx));
+    let loaded = ScopeFile::load(&work.root).unwrap();
+    let mut scope: Scope = loaded.scopes()[0].scope.clone();
+    scope.name = "Renamed".into();
+    save_scopes(&work.root, &loaded, &[(Some(0), scope)]).unwrap();
+    let file = ScopeFile::load(&work.root);
+    work.update(|view, _, cx| {
+        view.install_scopes(file, &[("Source".into(), "Renamed".into())], cx);
+    });
+    work.read(|view, _| assert_eq!(view.todo_window.scope, ScopeRef::User("Renamed".into())));
+    assert_eq!(visible_files(&work), ["a.ts"]);
+}
+
+#[gpui::test]
+fn todo_window_falls_back_to_project_when_its_scope_is_deleted(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    work.update(|view, _, cx| view.set_todo_scope(ScopeRef::User("Source".into()), cx));
+    assert_eq!(visible_files(&work), ["a.ts"]);
+    fs::remove_file(work.root.join(CONFIG_PATH)).unwrap();
+    watch(&mut work, change(CONFIG_PATH, ChangeKind::Removed));
+    work.update(|_, _, _| {});
+    work.read(|view, _| {
+        assert_eq!(
+            view.todo_window.scope,
+            ScopeRef::BuiltIn(BuiltIn::ProjectFiles)
+        )
+    });
+    assert_eq!(visible_files(&work), ["a.test.ts", "a.ts"]);
+}
+
+#[gpui::test]
+fn todo_window_open_files_tracks_new_tabs(cx: &mut TestAppContext) {
+    let mut work = named_todo_scope(cx);
+    work.update(|view, _, cx| view.set_todo_scope(ScopeRef::BuiltIn(BuiltIn::OpenFiles), cx));
+    assert!(visible_files(&work).is_empty());
+    work.open(&work.root.join("a.ts"));
+    assert_eq!(visible_files(&work), ["a.ts"]);
+    work.open(&work.root.join("a.test.ts"));
+    assert_eq!(visible_files(&work), ["a.test.ts", "a.ts"]);
 }
 
 #[gpui::test]

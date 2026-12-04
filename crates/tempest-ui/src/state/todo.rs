@@ -1,24 +1,13 @@
 //! Pending index updates and the grouped, flattened TODO list.
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use tempest_project::{ChangeKind, ProjectChange};
+use tempest_scopes::Membership;
 use tempest_text::Buffer;
 use tempest_todo::{TodoIndex, TodoItem};
 
 use super::virtual_tree::{Node, VirtualTree};
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum Scope {
-    #[default]
-    Project,
-    CurrentFile,
-    ChangedFiles,
-}
 
 pub(crate) enum Update {
     Watch(ChangeKind),
@@ -83,21 +72,11 @@ pub(crate) struct Model {
 }
 
 impl Model {
-    pub(crate) fn rebuild(
-        &mut self,
-        snapshot: &Snapshot,
-        scope: Scope,
-        current: Option<&Path>,
-        changed: &HashSet<PathBuf>,
-    ) {
+    pub(crate) fn rebuild(&mut self, snapshot: &Snapshot, membership: &Membership) {
         let mut expand = Vec::new();
         let roots = snapshot
             .iter()
-            .filter(|(path, _)| match scope {
-                Scope::Project => true,
-                Scope::CurrentFile => current == Some(path.as_path()),
-                Scope::ChangedFiles => changed.contains(*path),
-            })
+            .filter(|(path, _)| membership.contains(path))
             .map(|(path, items)| {
                 // Debug formatting distinguishes paths with different non-UTF-8 bytes.
                 let part = format!("{path:?}");
@@ -137,6 +116,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempest_scopes::Matcher;
     use tempest_todo::{Patterns, scan_text};
 
     #[test]
@@ -152,8 +132,7 @@ mod tests {
             snapshot.insert(path, hits.into_iter().map(Arc::new).collect());
         }
         let mut model = Model::default();
-        let changed = HashSet::from([PathBuf::from("b.ts")]);
-        model.rebuild(&snapshot, Scope::Project, None, &changed);
+        model.rebuild(&snapshot, &Membership::All);
         let summary = |model: &Model| {
             model
                 .tree
@@ -177,22 +156,35 @@ mod tests {
         );
         let file = model.tree.rows()[0].key.clone();
         model.tree.toggle(&file);
-        model.rebuild(&snapshot, Scope::Project, None, &changed);
+        model.rebuild(&snapshot, &Membership::All);
         assert_eq!(summary(&model), ["a.ts (2)", "b.ts (1)", "1: TODO three"]);
         model.rebuild(
             &snapshot,
-            Scope::CurrentFile,
-            Some(Path::new("b.ts")),
-            &changed,
+            &Membership::Paths(Arc::new([PathBuf::from("b.ts")].into())),
         );
         assert_eq!(summary(&model), ["b.ts (1)", "1: TODO three"]);
-        model.rebuild(
-            &snapshot,
-            Scope::ChangedFiles,
-            Some(Path::new("a.ts")),
-            &changed,
-        );
-        assert_eq!(summary(&model), ["b.ts (1)", "1: TODO three"]);
+    }
+
+    #[test]
+    fn todo_flatten_keeps_only_members_of_a_pattern() {
+        let patterns = Patterns::new(&[]).unwrap();
+        let snapshot = ["src/a.ts", "src/a.test.ts", "docs/a.ts"]
+            .into_iter()
+            .map(|path| {
+                let path = PathBuf::from(path);
+                let items = scan_text(&path, "// TODO first", &patterns).unwrap();
+                (path, items.into_iter().map(Arc::new).collect())
+            })
+            .collect();
+        let membership = Membership::Pattern(Arc::new(
+            Matcher::new("src/**/*.ts && !**/*.test.ts").unwrap(),
+        ));
+        let mut model = Model::default();
+        model.rebuild(&snapshot, &membership);
+        let rows = model.tree.rows();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(model.tree.get(&rows[1].key), Some(Row::Hit(hit))
+            if hit.path == std::path::Path::new("src/a.ts")));
     }
 
     #[test]
