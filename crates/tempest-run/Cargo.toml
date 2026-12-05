@@ -13,6 +13,7 @@ tempest-process = { path = "../tempest-process" }
 tempest-project = { path = "../tempest-project" }
 shlex.workspace = true
 sha2.workspace = true
+unicode-ident = "=1.0.27"
 
 [target.'cfg(unix)'.dependencies]
 tempest-interpreter = { path = "../tempest-interpreter" }

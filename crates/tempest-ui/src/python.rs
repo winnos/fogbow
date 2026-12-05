@@ -171,6 +171,7 @@ impl Foundation {
                     this.python.model.replace(entries);
                     this.python.trusted_detection = trusted;
                     this.sync_python_language_server(cx);
+                    this.recheck_run_selection();
                     if trusted
                         && this.settings.ruff_enabled
                         && this
@@ -210,6 +211,7 @@ impl Foundation {
         }
         self.python.model.selected = Some(path.to_owned());
         self.sync_python_language_server(cx);
+        self.recheck_run_selection();
         self.sync_python_interpreters(true, cx);
         cx.notify();
     }

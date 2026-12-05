@@ -1047,4 +1047,10 @@ With Ruff running, press **⌥↵** or choose **Show Context Actions** at a Pyth
 diagnostic. Choose a Ruff quick fix to edit the active file. One **⌘Z** undoes
 the fix.
 
+### Run
+
+The Run selector accepts saved Python script and module configurations.
+Choose the current interpreter or use uv as the launcher.
+[Python configurations](run-scripts.md#python-configurations)
+
 ## TOML, YAML and Markdown

@@ -48,6 +48,7 @@ pub enum Kind {
     Script,
     Command,
     JavaScriptDebug,
+    Python,
 }
 
 #[derive(Clone)]
@@ -55,6 +56,7 @@ enum DraftTarget {
     Script { package: PathBuf, script: String },
     Command { line: String, directory: String },
     JavaScriptDebug(BrowserDraft),
+    Python(Box<tempest_run::PythonRun>),
 }
 
 #[derive(Clone)]
@@ -139,6 +141,7 @@ impl Draft {
             Target::JavaScriptDebug(debug) => {
                 DraftTarget::JavaScriptDebug(BrowserDraft::new(debug))
             }
+            Target::Python(run) => DraftTarget::Python(run.clone()),
         };
         Self {
             id,
@@ -152,6 +155,7 @@ impl Draft {
             DraftTarget::Script { .. } => Kind::Script,
             DraftTarget::Command { .. } => Kind::Command,
             DraftTarget::JavaScriptDebug(_) => Kind::JavaScriptDebug,
+            DraftTarget::Python(_) => Kind::Python,
         }
     }
 
@@ -212,6 +216,7 @@ impl Draft {
             DraftTarget::JavaScriptDebug(debug) => {
                 Target::JavaScriptDebug(Box::new(debug.configuration()?))
             }
+            DraftTarget::Python(run) => Target::Python(run.clone()),
         };
         Ok(RunConfiguration {
             name: self.name.clone(),
@@ -364,6 +369,7 @@ impl Dialog {
                     before_launch: None,
                 }))
             }
+            Kind::Python => return,
         };
         self.dirty = true;
     }
@@ -465,6 +471,7 @@ impl Dialog {
                     }
                     order.push(Focus::Choice(Choice::BeforeLaunch));
                 }
+                Kind::Python => {}
             }
         }
         order.extend([

@@ -217,6 +217,9 @@ impl Foundation {
             if matches!(entry.target, Target::JavaScriptDebug(_)) {
                 return self.run_config_error.map(Invalid::message);
             }
+            if matches!(entry.target, Target::Python(_)) {
+                return Some(crate::python_run::DEBUG_UNAVAILABLE);
+            }
             let reason = self
                 .debug
                 .configuration
@@ -241,6 +244,7 @@ impl Foundation {
             .selected()
             .map(|entry| &entry.target)
             .filter(|target| !matches!(target, Target::JavaScriptDebug(_)));
+        let target = target.filter(|target| !matches!(target, Target::Python(_)));
         let (Some(root), Some(target)) = (&self.project_root, target) else {
             self.debug.configuration = None;
             return;
@@ -1125,6 +1129,7 @@ fn debug_configuration<'a>(
                 &debug.web_root,
             ))
         }
+        Target::Python(_) => Err(crate::python_run::DEBUG_UNAVAILABLE),
     }
 }
 

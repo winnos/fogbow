@@ -575,6 +575,7 @@ impl Foundation {
                         Kind::Script => "Script",
                         Kind::Command => "Command",
                         Kind::JavaScriptDebug => "JavaScript Debug",
+                        Kind::Python => "Python",
                     }
                     .into(),
                     None,
@@ -737,6 +738,7 @@ impl Foundation {
                                 ))),
                         );
                 }
+                Kind::Python => {}
             }
         }
         let can_save = form.can_save() && self.run_configs.load_error.is_none();

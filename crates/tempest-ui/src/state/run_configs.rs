@@ -119,6 +119,8 @@ pub enum Invalid {
     Port,
     BeforeLaunch,
     AngularCli,
+    PythonScript,
+    PythonInterpreter,
 }
 
 impl Invalid {
@@ -134,6 +136,8 @@ impl Invalid {
             Self::Port => BrowserDebug::PORT_ERROR,
             Self::BeforeLaunch => "Select a Script or Command configuration",
             Self::AngularCli => "Angular CLI is not installed. Run `npm i -D @angular/cli`",
+            Self::PythonScript => "Select a Python script inside the project",
+            Self::PythonInterpreter => "Select a Python interpreter",
         }
     }
 }
@@ -184,6 +188,12 @@ pub fn validity(
             }
             if debug.request == (DebugRequest::Attach { port: 0 }) {
                 return Err(Invalid::Port);
+            }
+        }
+        Target::Python(run) => {
+            contained(root, &run.cwd).ok_or(Invalid::WorkingDirectory)?;
+            if let tempest_run::PythonEntry::Script(script) = &run.entry {
+                contained(root, script).ok_or(Invalid::PythonScript)?;
             }
         }
     }

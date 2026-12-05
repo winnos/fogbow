@@ -7233,6 +7233,7 @@ dependencies = [
  "tempest-process",
  "tempest-project",
  "tempfile",
+ "unicode-ident",
 ]
 
 [[package]]

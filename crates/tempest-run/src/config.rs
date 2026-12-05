@@ -10,6 +10,8 @@ use tempest_project::{
     jsonc::{self, ConfigError, Ranged, Value},
 };
 
+use crate::python::{PythonEntry, PythonLauncher, PythonRun, valid_module};
+
 pub const CONFIG_PATH: &str = ".tempest/run.json";
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -30,6 +32,7 @@ pub enum Target {
         cwd: PathBuf,
     },
     JavaScriptDebug(Box<BrowserDebug>),
+    Python(Box<PythonRun>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -261,6 +264,29 @@ fn write_configurations(
                     before_launch: debug.before_launch.as_deref(),
                 }
             }
+            Target::Python(run) => {
+                let (script, module) = match &run.entry {
+                    PythonEntry::Script(path) => {
+                        confined(&root, path).map_err(|_| invalid("Invalid Python 'script'"))?;
+                        (Some(relative_path(&root, path)?), None)
+                    }
+                    PythonEntry::Module(module) if valid_module(module) => {
+                        (None, Some(module.as_str()))
+                    }
+                    PythonEntry::Module(_) => return Err(invalid("Invalid Python 'module'")),
+                };
+                if run.args.iter().any(|arg| arg.contains('\0')) {
+                    return Err(invalid("Invalid Python 'args'"));
+                }
+                confined(&root, &run.cwd).map_err(|_| invalid("Invalid Python 'cwd'"))?;
+                OutputTarget::Python {
+                    script,
+                    module,
+                    args: &run.args,
+                    cwd: relative_path(&root, &run.cwd)?,
+                    launcher: run.launcher,
+                }
+            }
         };
         entries.push(OutputEntry { name, target });
     }
@@ -325,6 +351,7 @@ impl Config<'_> {
                 "javascript-debug" => {
                     Target::JavaScriptDebug(Box::new(self.browser_debug(root, entry)?))
                 }
+                "python" => Target::Python(Box::new(self.python_run(root, entry)?)),
                 _ => return Err(self.error(kind, "Unknown configuration type")),
             };
             configurations.push(RunConfiguration {
@@ -419,6 +446,62 @@ impl Config<'_> {
             url,
             web_root,
             before_launch,
+        })
+    }
+
+    fn python_run(&self, root: &Path, entry: &Value<'_>) -> Result<PythonRun, ConfigError> {
+        let path = |value, key| {
+            let invalid = || self.error(value, format!("Expected a project-relative '{key}' path"));
+            let path = project_relative(self.string(value).map_err(|_| invalid())?)
+                .map(|path| root.join(path))
+                .ok_or_else(invalid)?;
+            confined(root, &path).map_err(|_| invalid())?;
+            Ok(path)
+        };
+        let target = match (
+            self.optional(entry, "script")?,
+            self.optional(entry, "module")?,
+        ) {
+            (Some(script), None) => PythonEntry::Script(path(script, "script")?),
+            (None, Some(module)) => {
+                let invalid = || self.error(module, "Expected dotted identifiers in 'module'");
+                let name = self.string(module).map_err(|_| invalid())?;
+                if !valid_module(name) {
+                    return Err(invalid());
+                }
+                PythonEntry::Module(name.to_owned())
+            }
+            _ => return Err(self.error(entry, "Expected exactly one of 'script' or 'module'")),
+        };
+        let args = self.field(entry, "args")?;
+        let args = args
+            .as_array()
+            .ok_or_else(|| self.error(args, "Expected an 'args' array"))?
+            .elements
+            .iter()
+            .map(|arg| {
+                let invalid = || self.error(arg, "Expected strings without NUL in 'args'");
+                let text = self.string(arg).map_err(|_| invalid())?;
+                if text.contains('\0') {
+                    return Err(invalid());
+                }
+                Ok(text.to_owned())
+            })
+            .collect::<Result<_, _>>()?;
+        let launcher = self.field(entry, "launcher")?;
+        let invalid_launcher =
+            || self.error(launcher, "Expected 'interpreter' or 'uv' in 'launcher'");
+        let launcher = match self.string(launcher).map_err(|_| invalid_launcher())? {
+            "interpreter" => PythonLauncher::Interpreter,
+            "uv" => PythonLauncher::Uv,
+            _ => return Err(invalid_launcher()),
+        };
+        Ok(PythonRun {
+            entry: target,
+            args,
+            cwd: path(self.field(entry, "cwd")?, "cwd")?,
+            launcher,
+            interpreter: None,
         })
     }
 
@@ -520,5 +603,14 @@ enum OutputTarget<'a> {
         web_root: String,
         #[serde(rename = "beforeLaunch", skip_serializing_if = "Option::is_none")]
         before_launch: Option<&'a str>,
+    },
+    Python {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        script: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        module: Option<&'a str>,
+        args: &'a [String],
+        cwd: String,
+        launcher: PythonLauncher,
     },
 }

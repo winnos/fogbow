@@ -167,6 +167,7 @@ impl Foundation {
             matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
                 .then_some(Invalid::WorkingDirectory)
         })
+        .or_else(|| self.python_run_problem(&entry.target))
         .or_else(|| tempest_run::angular_cli_missing(&entry.target).then_some(Invalid::AngularCli))
     }
 
@@ -421,6 +422,7 @@ impl Foundation {
             .directory()
             .to_owned();
         let target = run.target.clone();
+        let target = crate::python_run::resolve(target, self.python.model.selected.as_deref());
         run.state = State::Starting;
         run.used_fallback = false;
 
@@ -605,6 +607,7 @@ fn launch(
         Target::JavaScriptDebug(_) => {
             Err("JavaScript Debug configurations start a debug session".into())
         }
+        Target::Python(run) => tempest_run::run_python(run, root, path_env, &env, trust),
     }
 }
 
