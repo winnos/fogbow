@@ -20,3 +20,4 @@ __pycache__/
 
 /fixtures/frameworks-live/*/node_modules/
 /fixtures/frameworks-live/npm-cache/
+/fixtures/python-live/.venv/
