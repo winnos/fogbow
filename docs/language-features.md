@@ -985,3 +985,11 @@ Structure and the breadcrumbs use the component's template or markup,
 script, and style blocks. Expand a block to see HTML elements, script
 declarations, or stylesheet rules. The outline is available in untrusted
 folders, and Power Save pauses refreshes after edits.
+
+## Python
+
+Open [the Python sample](../fixtures/python-sample) for a small training
+project with Python source, pytest tests and data-format examples. Tempest
+requires folder trust to launch project-local interpreters and tools.
+
+## TOML, YAML and Markdown

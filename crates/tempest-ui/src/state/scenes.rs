@@ -96,6 +96,7 @@ pub enum Step {
     NavWorkbench(NavWorkbenchScene),
     Frameworks(super::frameworks_scenes::FrameworksScene),
     Scopes(ScopesScene),
+    Python(super::python_scenes::PythonScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {

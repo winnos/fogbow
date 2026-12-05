@@ -1,0 +1,13 @@
+---
+training:
+  dataset:
+    name: sample
+    shuffle: true
+  pipeline:
+    - name: normalize
+      enabled: true
+    - name: report
+      enabled: false
+---
+evaluation:
+  enabled: true

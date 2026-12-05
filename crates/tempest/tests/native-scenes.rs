@@ -1135,3 +1135,52 @@ fn sigterm_reaps_a_running_file_watcher_program() {
         "file watcher group {pid} survived SIGTERM"
     );
 }
+
+#[test]
+fn python_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    use tempest_ui::state::scenes::{SCENES, Step};
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/python-sample");
+    assert!(fixture.join("pyproject.toml").is_file());
+    assert!(!fixture.join(".venv").exists());
+    for entry in SCENES {
+        let Some(kind) = entry.steps.iter().find_map(|step| match step {
+            Step::Python(kind) => Some(*kind),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let mut scene = Scene::start_fixture(entry.name, &fixture);
+        scene.wait_ready();
+        let file = scene._temp.path().join("python-sample").join(kind.file());
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            fs::read(fixture.join(kind.file())).unwrap()
+        );
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            file.is_file(),
+            "{}: root disappeared after ready",
+            entry.name
+        );
+        assert!(
+            scene.child.try_wait().unwrap().is_none(),
+            "{} exited",
+            entry.name
+        );
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(
+            scene.wait_for_exit().success(),
+            "{} failed to quit",
+            entry.name
+        );
+    }
+}

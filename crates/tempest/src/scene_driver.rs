@@ -58,6 +58,10 @@ pub fn start(
     if scopes_scene.is_some() {
         view.update(cx, |view, _| view.prepare_scopes_scene_driver());
     }
+    let python_scene = python_kind(scene);
+    if python_scene.is_some() {
+        view.update(cx, |view, _| view.prepare_python_scene_driver());
+    }
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -321,6 +325,7 @@ pub fn start(
         let mut nav_workbench_ready_frame = None;
         let mut frameworks_ready_frame = None;
         let mut scopes_ready_frame = None;
+        let mut python_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -417,6 +422,10 @@ pub fn start(
                         return false;
                     }
                     if scopes_scene.is_some() && view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                        return false;
+                    }
+                    if python_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(false, cx);
                         return false;
                     }
@@ -1010,6 +1019,22 @@ pub fn start(
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
             let arranged = arranged && frameworks_ready && scopes_ready;
+            let python_ready = python_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| advance_python_scene(kind, view, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    python_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *python_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && python_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -1221,6 +1246,7 @@ fn arrange(
             Step::TestDebug(_) => {}
             Step::NavWorkbench(_) => {}
             Step::Scopes(_) => {}
+            Step::Python(_) => {}
             Step::Frameworks(kind) => {
                 if matches!(
                     kind,
@@ -1735,6 +1761,28 @@ fn advance_scopes_scene(
         view.arrange_scopes_scene(kind, window, cx);
     }
     view.scopes_scene_ready(kind)
+}
+
+fn python_kind(scene: &Scene) -> Option<tempest_ui::state::python_scenes::PythonScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Python(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_python_scene(
+    kind: tempest_ui::state::python_scenes::PythonScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.python_scene_ready(kind) {
+        view.arrange_python_scene(kind, window, cx);
+    }
+    view.python_scene_ready(kind)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {

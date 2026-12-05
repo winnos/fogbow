@@ -1,0 +1,15 @@
+[project]
+name = "tempest-python-sample"
+version = "0.1.0"
+requires-python = ">=3.9"
+
+[tool.ruff]
+line-length = 88
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[[tool.tempest.sample.tasks]]
+name = "train"
+enabled = true

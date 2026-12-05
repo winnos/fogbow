@@ -681,3 +681,12 @@ mod npm_hints_tests;
 mod dependency_audit;
 #[cfg(test)]
 mod dependency_audit_tests;
+
+#[cfg(test)]
+#[path = "python_lsp/fake_server_tests.rs"]
+mod python_fake_server_tests;
+pub mod python_scenes;
+#[cfg(test)]
+mod python_scenes_tests;
+#[cfg(test)]
+mod python_test_support;
