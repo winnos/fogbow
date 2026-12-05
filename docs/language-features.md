@@ -996,3 +996,6 @@ implementations, inline modules, constants, and methods. Methods appear under
 their trait or implementation, and items appear under their inline module.
 The outline works without a language server. In Power Save, the outline
 refreshes when you save.
+
+Folding covers multiline blocks, item bodies, parameter and argument lists,
+grouped imports, macro token trees, and block comments.

@@ -60,6 +60,7 @@ pub fn eligible_row_candidate(
 enum FoldKinds {
     Script,
     Json,
+    Rust,
 }
 
 impl FoldKinds {
@@ -67,11 +68,25 @@ impl FoldKinds {
         match language {
             "typescript" | "tsx" | "javascript" => Some(Self::Script),
             id if is_json_family(id) => Some(Self::Json),
+            "rust" => Some(Self::Rust),
             _ => None,
         }
     }
 
     fn closer(&self, kind: &str) -> Option<&'static str> {
+        if matches!(self, Self::Rust) {
+            return match kind {
+                "block"
+                | "declaration_list"
+                | "field_declaration_list"
+                | "enum_variant_list"
+                | "match_block"
+                | "use_list" => Some("}"),
+                "parameters" | "arguments" => Some(")"),
+                "block_comment" => Some("*/"),
+                _ => None,
+            };
+        }
         match kind {
             "object" => Some("}"),
             "array" => Some("]"),
@@ -90,11 +105,13 @@ impl FoldKinds {
 }
 
 fn node_candidate(kinds: &FoldKinds, node: Node<'_>, buffer: &Buffer) -> Option<FoldCandidate> {
-    let token = kinds.closer(node.kind())?;
-    if node.start_position().row == node.end_position().row {
+    let token = kinds.closer(node.kind());
+    let rust_token_tree = matches!(kinds, FoldKinds::Rust) && node.kind() == "token_tree";
+    if (token.is_none() && !rust_token_tree) || node.start_position().row == node.end_position().row
+    {
         return None;
     }
-    let closer = if token == "*/" {
+    let closer = if let Some(token @ "*/") = token {
         let end = node.end_byte();
         let range = end - 2..end;
         buffer
@@ -106,7 +123,9 @@ fn node_candidate(kinds: &FoldKinds, node: Node<'_>, buffer: &Buffer) -> Option<
         if child.goto_last_child() {
             while child.node().is_extra() && child.goto_previous_sibling() {}
             let child = child.node();
-            (child.kind() == token && !child.is_missing() && !child.byte_range().is_empty())
+            let matches_token = token == Some(child.kind())
+                || (rust_token_tree && matches!(child.kind(), "}" | ")" | "]"));
+            (matches_token && !child.is_missing() && !child.byte_range().is_empty())
                 .then(|| child.byte_range())
         } else {
             None
@@ -777,6 +796,47 @@ mod fold_tests {
         let candidates = all("a.ts", source);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].start, source.find("/**").unwrap());
+    }
+
+    #[test]
+    fn rust_folds_multiline_nodes_with_their_actual_closers() {
+        for (source, opener, closer) in [
+            ("fn run() {\n    step();\n}\n", "{", "}"),
+            ("impl Item {\n    fn run() {}\n}\n", "{", "}"),
+            ("struct Item {\n    field: u8,\n}\n", "{", "}"),
+            ("enum Item {\n    First,\n    Second,\n}\n", "{", "}"),
+            (
+                "fn run() {\n    match x {\n        _ => (),\n    }\n}\n",
+                "{\n        _",
+                "}",
+            ),
+            ("use items::{\n    self,\n    Item,\n};\n", "{", "}"),
+            ("fn run(\n    x: u8,\n) {}\n", "(\n", ")"),
+            ("fn run() {\n    step(\n        1,\n    );\n}\n", "(\n", ")"),
+            ("make! {\n    Item\n}\n", "{", "}"),
+            ("make!(\n    Item\n);\n", "(", ")"),
+            (
+                "make![\n    Item // keep this with the macro\n];\n",
+                "[",
+                "]",
+            ),
+            ("/*\n    comment\n*/\n", "/*", "*/"),
+        ] {
+            let start = source.find(opener).unwrap();
+            let candidate = all("lib.rs", source)
+                .into_iter()
+                .find(|candidate| candidate.start == start)
+                .unwrap_or_else(|| panic!("missing Rust fold for {source:?}"));
+            let range = candidate.closer.unwrap();
+            assert_eq!(range.end, candidate.end, "{source}");
+            assert_eq!(&source[range], closer, "{source}");
+        }
+    }
+
+    #[test]
+    fn rust_single_line_nodes_do_not_fold() {
+        let source = "fn run() { step(1); }\nuse items::{Item};\nmake![Item];\n/* comment */";
+        assert!(all("lib.rs", source).is_empty());
     }
 
     #[test]

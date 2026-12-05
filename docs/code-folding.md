@@ -86,6 +86,8 @@ the new language has no grammar. Reloading the file, closing the tab or
 restarting Tempest discards its folds. Read-only tabs support folding.
 
 Syntax folding is available for TypeScript, TSX, JavaScript/JSX and JSON.
+Rust folds multiline blocks, item bodies, parameter and argument lists,
+grouped imports, macro token trees, and block comments.
 Large-file mode (files over 20,000,000 bytes at open) and files without a
 folding grammar show every row. Folding uses syntax trees and works on whole
 rows. Indentation folding, language-server folding ranges, inline folding,
