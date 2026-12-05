@@ -122,3 +122,15 @@ The probe used a `pytest.ini` above the Tempest project and ran both
 cases. From a symlink to the project, the absolute node ID selected only
 the case whose bracketed ID contained spaces and `::`. The selected case
 failed as expected. The pinned version used the reporter's original hooks.
+
+### P19 debugpy bridge
+
+The pinned adapter accepted the launch-first DAP sequence through Tempest's
+staged Unix socket bridge and stopped at the initial breakpoint. The launch
+used a private adapter working directory even when the project contained a
+`json.py` file. Disconnect and forced teardown removed the bridge, adapter,
+launcher and debuggee.
+
+Before `configurationDone`, debugpy has started the debuggee and deferred
+the DAP process event. In this interval, both socket EOF and group SIGTERM
+removed the debuggee after the bridge requested `terminateDebuggee`.

@@ -1003,6 +1003,16 @@ fn handshake(
         cancelled,
     )?;
     shared.initialize_capabilities(id, capabilities);
+    // debugpy requires launch before it can accept the configuration requests.
+    let launch_first = shared.adapter_id == "debugpy";
+    if launch_first {
+        check()?;
+        if !shared.is_trusted() {
+            return Err(SessionError::Untrusted);
+        }
+        connection.request_forwarded(request, arguments.clone());
+        wait_for_startup(connection.initialized(), cancelled)?;
+    }
     let mut configured = None;
     let mut configuration_done = false;
     loop {
@@ -1053,6 +1063,10 @@ fn handshake(
                 continue;
             }
             // Once the startup configuration is current, later updates use live replay.
+            if launch_first {
+                entry.started = true;
+                return Ok(());
+            }
             connection.request_forwarded(request, arguments);
             entry.started = true;
             return Ok(());

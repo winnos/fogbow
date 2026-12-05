@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tempest_dap::framing::{FrameReader, write_frame};
+use tempest_dap::protocol::SourceBreakpoint;
+use tempest_dap::{PythonConfig, PythonTarget, Session, SessionEvent, probe_debugpy};
+use tempest_project::TrustStore;
 
 const WAIT: Duration = Duration::from_secs(15);
 const REAP: Duration = Duration::from_secs(1);
@@ -262,4 +265,92 @@ fn a_group_signal_reaps_adapter_launcher_and_debuggee() {
     }
     assert!(launcher_gone && debuggee_gone);
     assert_eq!(response.unwrap()["success"], true);
+}
+
+#[test]
+#[ignore = "requires the pinned debugpy installation"]
+fn a_project_module_named_like_the_stdlib_does_not_break_the_adapter() {
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let python =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/python-live/.venv/bin/python");
+    assert!(
+        python.is_file(),
+        "Run fixtures/python-live/prepare.sh first"
+    );
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(project.path()).unwrap();
+    assert!(probe_debugpy(project.path(), &python, &trust, &|| false).unwrap());
+    fs::write(
+        project.path().join("json.py"),
+        "raise RuntimeError('project json.py must not load in the adapter')\n",
+    )
+    .unwrap();
+    let program = project.path().join("app.py");
+    fs::write(
+        &program,
+        "import os, time\nprint('ready', os.getpid(), flush=True)\ntime.sleep(60)\n",
+    )
+    .unwrap();
+    let (session, events) = Session::launch_python_cancellable(
+        PythonConfig {
+            project_root: project.path(),
+            target: PythonTarget::Program(&program),
+            interpreter: &python,
+            args: &[],
+            cwd: project.path(),
+            path_env: std::ffi::OsStr::new("/usr/bin:/bin"),
+            breakpoints: vec![(
+                program.clone(),
+                vec![SourceBreakpoint {
+                    line: 3,
+                    condition: None,
+                    hit_condition: None,
+                    log_message: None,
+                }],
+            )],
+            exception_filters: Vec::new(),
+        },
+        &trust,
+        &|| false,
+    )
+    .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let mut debuggee = None;
+    let mut stopped = false;
+    while debuggee.is_none() || !stopped {
+        match events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("debuggee never reached the initial breakpoint")
+        {
+            SessionEvent::Output { text, .. } => {
+                if let Some(pid) = text.trim().strip_prefix("ready ") {
+                    debuggee = Some(pid.parse::<i32>().unwrap());
+                }
+            }
+            SessionEvent::Stopped { reason, .. } => stopped = reason == "breakpoint",
+            SessionEvent::Ended { reason } => panic!("session ended early: {reason:?}"),
+            _ => {}
+        }
+    }
+    let debuggee = debuggee.unwrap();
+    let launcher = parent(debuggee);
+    let adapter = parent(launcher);
+    let bridge = parent(adapter);
+    let shutdown = session.shutdown_handle();
+    shutdown.disconnect(true, REAP);
+    shutdown.request();
+    shutdown.wait_for_adapter(REAP);
+    for (name, pid) in [
+        ("bridge", bridge),
+        ("adapter", adapter),
+        ("launcher", launcher),
+        ("debuggee", debuggee),
+    ] {
+        assert!(wait_gone(pid), "{name} {pid} survived shutdown");
+    }
+    println!("P19 pinned debugpy stopped at the initial breakpoint through the bridge");
+    println!(
+        "P19 disconnect, request and forced wait reaped bridge, adapter, launcher and debuggee"
+    );
 }
