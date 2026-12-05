@@ -70,6 +70,63 @@ pub(crate) fn visibility_rows(settings: &Settings, held: Held) -> Vec<Row> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fit {
+    pub(crate) visible: Vec<Item>,
+    pub(crate) hidden: Vec<Item>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Slots {
+    pub(crate) icon: f32,
+    pub(crate) count: f32,
+}
+
+impl Slots {
+    pub(crate) fn item(self, item: Item) -> f32 {
+        match item {
+            Item::KeepAwake => self.icon,
+            _ => self.count,
+        }
+    }
+}
+
+pub(crate) fn fit(available: f32, enabled: &[Item], slots: Slots) -> Fit {
+    let mut visible = enabled.to_vec();
+    let mut width: f32 = enabled.iter().map(|&item| slots.item(item)).sum();
+    if width <= available {
+        return Fit {
+            visible,
+            hidden: Vec::new(),
+        };
+    }
+
+    width += slots.icon;
+    for item in [
+        Item::Terminals,
+        Item::BackgroundTasks,
+        Item::Ports,
+        Item::KeepAwake,
+    ] {
+        if let Some(index) = visible.iter().position(|&visible| visible == item) {
+            visible.remove(index);
+            width -= slots.item(item);
+            if width <= available {
+                let hidden = enabled
+                    .iter()
+                    .copied()
+                    .filter(|item| !visible.contains(item))
+                    .collect();
+                return Fit { visible, hidden };
+            }
+        }
+    }
+    Fit {
+        visible: Vec::new(),
+        hidden: Vec::new(),
+    }
+}
+
 pub(crate) fn count_label(count: usize) -> String {
     if count > 99 {
         "99+".into()

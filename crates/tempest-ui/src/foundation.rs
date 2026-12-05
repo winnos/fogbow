@@ -3391,11 +3391,7 @@ impl Render for Foundation {
                     .text_color(color(a.theme.color.text_secondary))
                     .child(div().flex_shrink_0().child(self.server_status(a)))
                     .child(
-                        div()
-                            .min_w(length(a.scales.space.step_0))
-                            .flex()
-                            .items_center()
-                            .gap(length(a.scales.space.step_4))
+                        crate::status_items::RightGroup::new(a, self.status_items_element(a, cx))
                             .children(self.input.selection_cap.as_ref().map(|_| {
                                 div()
                                     .debug_selector(|| "selection-cap-note".into())
@@ -3460,8 +3456,7 @@ impl Render for Foundation {
                                     .child(text)
                             }))
                             .children(self.vcs_sync_status(a))
-                            .children(self.untracked_status_element(a))
-                            .children(self.status_items_element(a, cx)),
+                            .children(self.untracked_status_element(a)),
                     ),
             )
             .when(

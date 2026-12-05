@@ -1,6 +1,6 @@
 use std::{fs, time::Instant};
 
-use gpui::{Modifiers, MouseButton, TestAppContext, size};
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, size};
 use tempest_process::ExitStatus;
 use tempest_run::Target;
 
@@ -12,9 +12,10 @@ use crate::{
         keep_awake::{Held, Mode},
         runs::{Identity, State},
         settings::{self, Settings},
-        status_items::{Item, count_label, enabled, keep_awake_tooltip},
+        status_items::{Fit, Item, Slots, count_label, enabled, fit, keep_awake_tooltip},
         tooltip::Content,
     },
+    status_items::OVERFLOW,
     terminal::Environment,
     theme_adapter::{ThemeAdapter, length},
 };
@@ -102,6 +103,228 @@ fn status_items_reappear_after_widening_the_window(cx: &mut TestAppContext) {
     assert!(work.bounds(TERMINALS).is_some());
     assert!(work.bounds(PORTS).is_some());
     assert!(work.bounds(BACKGROUND_TASKS).is_some());
+    assert!(work.bounds(OVERFLOW).is_none());
+}
+
+#[test]
+fn fitting_status_items_obeys_each_collapse_boundary() {
+    use Item::{BackgroundTasks, KeepAwake, Ports, Terminals};
+    let slots = Slots {
+        icon: 24.,
+        count: 44.,
+    };
+    for (available, visible, hidden) in [
+        (156., Item::ALL.as_slice(), [].as_slice()),
+        (155.5, &[KeepAwake, Ports, BackgroundTasks], &[Terminals]),
+        (136., &[KeepAwake, Ports, BackgroundTasks], &[Terminals]),
+        (135.5, &[KeepAwake, Ports], &[Terminals, BackgroundTasks]),
+        (92., &[KeepAwake, Ports], &[Terminals, BackgroundTasks]),
+        (91.5, &[KeepAwake], &[Terminals, Ports, BackgroundTasks]),
+        (48., &[KeepAwake], &[Terminals, Ports, BackgroundTasks]),
+        (47.5, &[], Item::ALL.as_slice()),
+        (24., &[], Item::ALL.as_slice()),
+        (23.5, &[], &[]),
+        (0., &[], &[]),
+    ] {
+        assert_eq!(
+            fit(available, &Item::ALL, slots),
+            Fit {
+                visible: visible.to_vec(),
+                hidden: hidden.to_vec()
+            },
+            "{available} pixels",
+        );
+    }
+    assert_eq!(fit(24., &[Ports], slots).hidden, [Ports]);
+    assert_eq!(fit(24., &[KeepAwake], slots).visible, [KeepAwake]);
+    assert!(fit(100., &[], slots).hidden.is_empty());
+}
+
+fn set_items_visible(work: &mut Workbench, visible: bool) {
+    work.update(|view, _, cx| {
+        view.settings.status_bar_items_keep_awake = visible;
+        view.settings.status_bar_items_terminals = visible;
+        view.settings.status_bar_items_ports = visible;
+        view.settings.status_bar_items_background_tasks = visible;
+        cx.notify();
+    });
+    work.settle();
+}
+
+const EXISTING_SEGMENTS: &[(&str, bool)] = &[
+    ("language-server-status", false),
+    ("selection-cap-note", true),
+    ("config-error", true),
+    ("tree-import-notice", true),
+    ("save-actions-running", true),
+    ("save-actions-warning", true),
+    ("quality-status", true),
+    ("test-subject-status", true),
+    ("bookmark-status", true),
+    ("debug-status", true),
+    ("status-line-ending", false),
+    ("status-encoding", false),
+    ("status-indentation", false),
+    ("status-read-only", false),
+    ("status-schema", false),
+    ("web-server-status", false),
+    ("file-watchers-status", false),
+    ("status-column", false),
+    ("large-file-status", false),
+    ("highlighting-level", false),
+    ("power-save-indicator", false),
+    ("caret-position", false),
+    ("vcs-sync-status", true),
+    ("untracked-status-note", true),
+];
+
+fn segment_bounds(work: &mut Workbench) -> Vec<(&'static str, bool, Bounds<Pixels>)> {
+    let mut segments = EXISTING_SEGMENTS
+        .iter()
+        .filter_map(|&(selector, shrinks)| {
+            work.bounds(selector)
+                .map(|bounds| (selector, shrinks, bounds))
+        })
+        .collect::<Vec<_>>();
+    segments.sort_by(|a, b| f32::from(a.2.left()).total_cmp(&f32::from(b.2.left())));
+    segments
+}
+
+#[gpui::test]
+fn existing_segments_keep_their_bounds_beside_the_cluster(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    let json = work.write("note.json", "{\"enabled\": true}\n");
+    let css = work.write("style.css", ".item { color: red }\n");
+    let javascript = work.write("note.js", "const enabled = true;\n");
+    for width in [1440., 900., 640., 480., 360.] {
+        let web = width >= 640.;
+        let all_indicators = width >= 900.;
+        // The schema and configuration notices already exceed the 360 px baseline.
+        let has_notice = width > 360.;
+        work.open(if web {
+            &css
+        } else if has_notice {
+            &json
+        } else {
+            &javascript
+        });
+        work.update(|view, _, cx| {
+            view.lsp_status.typescript = Some(("5.9".into(), String::new()));
+            view.settings_error = has_notice.then(|| {
+                tempest_project::jsonc::ConfigError::at(
+                    "settings.json",
+                    "",
+                    0,
+                    "Long error message ".repeat(100),
+                )
+            });
+            view.file_watchers.state.config_error = all_indicators.then(|| "Invalid rule".into());
+            view.set_power_save(all_indicators, cx);
+            cx.notify();
+        });
+        resize(&mut work, width);
+        set_items_visible(&mut work, false);
+        let baseline = segment_bounds(&mut work);
+        assert!(work.bounds(CLUSTER).is_none());
+        set_items_visible(&mut work, true);
+        let with_items = segment_bounds(&mut work);
+        assert_eq!(work.bounds("config-error").is_some(), has_notice);
+        assert!(work.bounds("caret-position").is_some());
+        if !web {
+            assert!(work.bounds("highlighting-level").is_some());
+        }
+        if web {
+            assert!(work.bounds("web-server-status").is_some());
+        }
+        if all_indicators {
+            assert!(work.bounds("file-watchers-status").is_some());
+            assert!(work.bounds("power-save-indicator").is_some());
+        }
+        assert!(
+            baseline
+                .iter()
+                .map(|entry| entry.0)
+                .eq(with_items.iter().map(|entry| entry.0))
+        );
+        let bar = work.bounds("statusbar").unwrap();
+        let cluster = work.bounds(CLUSTER).unwrap();
+        let renders = [KEEP_AWAKE, TERMINALS, PORTS, BACKGROUND_TASKS, OVERFLOW]
+            .into_iter()
+            .any(|selector| work.bounds(selector).is_some());
+        if !renders {
+            assert_eq!(cluster.size.width, Pixels::ZERO, "empty cluster at {width}");
+        }
+        for ((selector, shrinks, original), (_, _, current)) in baseline.into_iter().zip(with_items)
+        {
+            assert!(
+                current.left() >= bar.left() && current.right() <= bar.right(),
+                "{selector} leaves the bar at {width}: disabled {original:?}, enabled {current:?}"
+            );
+            assert!(
+                current.right() <= cluster.left(),
+                "{selector} overlaps the cluster at {width}"
+            );
+            if shrinks {
+                assert!(
+                    (f32::from(original.size.width - current.size.width)).abs() <= 0.5,
+                    "{selector} changed width at {width}: {original:?} -> {current:?}"
+                );
+            } else {
+                assert_eq!(
+                    original.size, current.size,
+                    "{selector} changed size at {width}"
+                );
+            }
+            if !renders {
+                assert_eq!(
+                    original, current,
+                    "{selector} moved while the cluster is empty at {width}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn the_overflow_chip_opens_each_hidden_items_own_controls(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    let text = work.write("note.txt", "first line\n");
+    work.open(&text);
+    let chip_only = (360..=1100).step_by(4).any(|width| {
+        resize(&mut work, width as f32);
+        work.bounds(OVERFLOW).is_some() && work.bounds(KEEP_AWAKE).is_none()
+    });
+    assert!(chip_only, "the four items never collapsed into the chip");
+    let chip = work.bounds(OVERFLOW).unwrap();
+    for (index, selector) in [
+        ("menu-row-0-0", "menu-row-0-2"),
+        ("menu-row-0-1", "menu-row-0-1"),
+        ("menu-row-0-2", "status-popover"),
+        ("menu-row-0-3", "No background tasks"),
+    ] {
+        work.click(OVERFLOW);
+        work.read(|view, _| {
+            let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+            assert!(rows.iter().map(|row| row.title()).eq([
+                "Keep Awake",
+                "Terminals — 0",
+                "Ports — 0",
+                "Background Tasks — 0",
+            ]));
+        });
+        work.click(index);
+        assert!(work.bounds(selector).is_some(), "missing {selector}");
+        if let Some(panel) = work.bounds("status-popover") {
+            assert!(panel.bottom() <= chip.top());
+        }
+        work.update(|view, _, cx| {
+            view.clear_menu(cx);
+            view.close_status_popover(cx);
+        });
+        work.settle();
+    }
 }
 
 #[cfg(target_os = "macos")]
