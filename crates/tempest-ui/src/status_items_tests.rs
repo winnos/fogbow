@@ -643,3 +643,58 @@ fn the_terminals_menu_shows_and_focuses_each_dock(cx: &mut TestAppContext) {
     work.click("menu-row-0-1");
     work.read(|view, _| assert!(view.tool_window_focused(ToolWindowId::Run)));
 }
+
+#[gpui::test]
+fn hiding_every_item_survives_a_reload_and_the_status_bar_menu_restores_one(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    work.update(|view, _, _| view.config_directory = Some(config.path().into()));
+    resize(&mut work, 1440.);
+    for row in [
+        "menu-row-0-0",
+        "menu-row-0-1",
+        "menu-row-0-2",
+        "menu-row-0-3",
+    ] {
+        right_click(&mut work, "statusbar");
+        work.click(row);
+    }
+    assert!(work.bounds(CLUSTER).is_none());
+
+    let mut reloaded = Workbench::new(dir.path(), cx);
+    reloaded.update(|view, _, cx| {
+        view.config_directory = Some(config.path().into());
+        view.apply_configuration(
+            (
+                Some(crate::foundation::read_settings(config.path())),
+                None,
+                None,
+            ),
+            cx,
+        );
+    });
+    resize(&mut reloaded, 1440.);
+    reloaded.read(|view, _| {
+        assert!(view.settings_error.is_none());
+        assert!(enabled(&view.settings).is_empty());
+    });
+    assert!(reloaded.bounds(CLUSTER).is_none());
+    for selector in [KEEP_AWAKE, TERMINALS, PORTS, BACKGROUND_TASKS, OVERFLOW] {
+        assert!(reloaded.bounds(selector).is_none(), "{selector}");
+    }
+
+    right_click(&mut reloaded, "statusbar");
+    reloaded.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows.iter().all(|row| !row.checked));
+    });
+    reloaded.click("menu-row-0-3");
+    assert!(reloaded.bounds(BACKGROUND_TASKS).is_some());
+    assert!(reloaded.bounds(PORTS).is_none());
+    let written = fs::read_to_string(config.path().join("settings.json")).unwrap();
+    let settings = settings::load(&Settings::default(), Some(&written)).unwrap();
+    assert_eq!(enabled(&settings), [Item::BackgroundTasks]);
+}

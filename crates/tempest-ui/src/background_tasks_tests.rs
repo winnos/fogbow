@@ -278,3 +278,48 @@ fn background_task_popover_lists_each_kind_and_only_the_watcher_opens_its_output
         assert_eq!(view.runs.model.current().unwrap().label, WATCHER);
     });
 }
+
+#[gpui::test]
+fn thousands_of_progress_tokens_are_counted_and_drain_to_an_empty_open_popover(
+    cx: &mut TestAppContext,
+) {
+    const TOKENS: i64 = 5_000;
+    let token = |token| Progress {
+        token: Token::Number(token),
+        ..progress()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    widen(&mut work);
+    work.update(|view, _, cx| {
+        view.receive_language_event(view.lsp_epoch, ready(), cx);
+        for index in 0..TOKENS {
+            view.receive_language_event(view.lsp_epoch, Event::Progress(token(index)), cx);
+        }
+    });
+    assert_count(&mut work, TOKENS as usize);
+
+    work.click(BACKGROUND_TASKS);
+    let popover = work.bounds("status-popover").unwrap();
+    let item = work.bounds(BACKGROUND_TASKS).unwrap();
+    assert!(popover.bottom() < item.top());
+    assert!(f32::from(popover.top()) >= 0.);
+    assert!(work.bounds("background-task-row-0").is_some());
+
+    work.update(|view, _, cx| {
+        for index in 0..TOKENS {
+            view.receive_language_event(
+                view.lsp_epoch,
+                Event::Progress(Progress {
+                    done: true,
+                    ..token(index)
+                }),
+                cx,
+            );
+        }
+    });
+    assert_count(&mut work, 0);
+    assert!(work.bounds("status-popover").is_some());
+    assert!(work.bounds("No background tasks").is_some());
+    assert!(work.bounds("background-task-row-0").is_none());
+}

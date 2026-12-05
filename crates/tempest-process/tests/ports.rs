@@ -3,12 +3,13 @@
 use std::{
     io::{BufRead, BufReader},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    process::Command,
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
 };
 
 use tempest_process::{
     ChildPid, SpawnStdin, Spec,
-    ports::{scan, tree},
+    ports::{listeners, scan, tree},
     spawn_clean,
 };
 
@@ -86,6 +87,9 @@ fn socket_fixture() {
             descendant("listen").spawn().unwrap();
             return;
         }
+        "parent" => {
+            descendant("listen").spawn().unwrap();
+        }
         "group" => {
             assert!(descendant("relay").status().unwrap().success());
             println!("\nrelay reaped");
@@ -161,4 +165,55 @@ fn dead_and_own_roots_are_ignored() {
     drop(child);
     assert!(tree(&[pid, std::process::id(), 0, u32::MAX]).is_empty());
     assert!(scan(&[pid]).is_empty());
+}
+
+#[test]
+fn a_grandchild_is_found_through_its_parent_without_widening_to_a_shared_group() {
+    // The root joins the leader's group, so the leader is not part of the root's tree.
+    let (leader, mut leader_output) = Fixture::start("listen");
+    let (_, leader_port) = listener_marker(&mut leader_output);
+    let mut root = descendant("parent")
+        .process_group(leader.id() as i32)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(root.stdout.take().unwrap());
+    let (grandchild, port) = listener_marker(&mut output);
+    assert_ne!(grandchild, root.id());
+
+    assert_eq!(tree(&[root.id()]), [root.id(), grandchild]);
+    let rows = scan(&[root.id()]);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].pid, rows[0].port), (grandchild, port));
+    assert!(rows.iter().all(|row| row.port != leader_port), "{rows:?}");
+
+    drop(leader);
+    let _ = root.wait();
+}
+
+#[test]
+fn unreadable_and_dead_pids_do_not_hide_a_later_listener() {
+    let (dead, mut dead_output) = Fixture::start("listen");
+    let (dead_pid, _) = listener_marker(&mut dead_output);
+    drop(dead);
+    let (child, mut output) = Fixture::start("listen");
+    let (pid, port) = listener_marker(&mut output);
+    assert_eq!(pid, child.id());
+    // launchd refuses descriptor inspection to an unprivileged process (EPERM).
+    // SAFETY: A null buffer asks only for the required size.
+    let launchd =
+        unsafe { libc::proc_pidinfo(1, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    assert!(
+        launchd <= 0,
+        "pid 1 descriptors are readable; run unprivileged"
+    );
+
+    let rows = listeners(&[1, dead_pid, pid]);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.pid, row.port))
+            .collect::<Vec<_>>(),
+        [(pid, port)]
+    );
+    assert_eq!(tree(&[dead_pid, 1, pid]), [pid]);
 }
