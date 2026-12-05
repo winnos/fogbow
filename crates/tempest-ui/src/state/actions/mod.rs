@@ -217,6 +217,7 @@ pub struct ActionContext {
     pub file_watchers_status: bool,
     pub npm_manifest: bool,
     pub can_check_dependency_vulnerabilities: bool,
+    pub rust_analyzer_install_available: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;

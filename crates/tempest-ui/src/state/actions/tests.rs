@@ -262,6 +262,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         JumpToBookmark7,
         JumpToBookmark8,
         JumpToBookmark9,
+        CopyRustAnalyzerInstallCommand,
     ]
     .into_iter()
     .collect();
@@ -1498,6 +1499,7 @@ fn enabled_rule_table() {
             ToggleDistractionFree,
             ToggleZen,
             TogglePresentation,
+            CopyRustAnalyzerInstallCommand,
         ]))
         .copied()
         .collect()
@@ -1919,6 +1921,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ToggleZen,
         TogglePresentation,
         QuickSwitch,
+        CopyRustAnalyzerInstallCommand,
     ];
     assert_eq!(
         ACTIONS

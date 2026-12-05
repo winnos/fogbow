@@ -1008,3 +1008,9 @@ server. Completion, including auto-imports, hover, and diagnostics work on
 open Rust files. Saving a Rust file lets rust-analyzer run its check-on-save.
 A rust-analyzer crash can be reported as out of memory by the shared
 language-server crash detector.
+
+While a Rust file is active, the status segment shows **Rust** when the
+server is ready and adds **starting**, **not installed**, **needs trust**,
+or **failed** as appropriate. Open the segment for details. When the
+server is missing, **Copy** copies the rustup command shown in the menu,
+including the project toolchain if rustup identified it.

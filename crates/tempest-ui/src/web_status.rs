@@ -55,6 +55,9 @@ fn segment_label(kind: ServerKind, state: Option<&State>, waiting_for_trust: boo
     {
         return format!("{name} · needs trust");
     }
+    if kind == ServerKind::Rust && state.is_none() && waiting_for_trust {
+        return format!("{name} · needs trust");
+    }
     let suffix = match state {
         Some(State::Starting) => "starting",
         Some(State::Ready { .. }) => return name.into(),
@@ -210,6 +213,16 @@ impl Foundation {
             rows.pop();
             rows.push(Row::action(ActionId::FrameworksSettings, &context, true));
         }
+        if kind == ServerKind::Rust {
+            rows.pop();
+            if context.rust_analyzer_install_available {
+                // Place Copy immediately after the reason and command.
+                rows.insert(
+                    2,
+                    Row::action(ActionId::CopyRustAnalyzerInstallCommand, &context, true),
+                );
+            }
+        }
         self.open_choice_menu(rows, anchor, cx);
         self.web_lsp.widget.menu_generation = Some(self.menu_generation);
     }
@@ -258,6 +271,33 @@ impl Foundation {
                 )
             },
         )
+        .when(
+            ActionId::CopyRustAnalyzerInstallCommand
+                .spec()
+                .enabled(context, true),
+            |el| {
+                el.on_action(cx.listener(
+                    |this, _: &actions::CopyRustAnalyzerInstallCommand, _, cx| {
+                        if let Some(command) = this.rust_analyzer_install_command() {
+                            crate::clipboard_history::write(
+                                ClipboardItem::new_string(command.into()),
+                                cx,
+                            );
+                        }
+                    },
+                ))
+            },
+        )
+    }
+
+    pub(crate) fn rust_analyzer_install_command(&self) -> Option<&str> {
+        if self.active_web_server_kind()? != ServerKind::Rust {
+            return None;
+        }
+        let State::NotFound(detail) = self.web_server_state(ServerKind::Rust)? else {
+            return None;
+        };
+        install_command(detail).map(|(_, command)| command)
     }
 }
 

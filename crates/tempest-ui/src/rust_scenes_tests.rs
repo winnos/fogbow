@@ -64,3 +64,52 @@ fn rust_scenes_highlight_settles_in_both_squall_themes(cx: &mut TestAppContext) 
         assert!(linked_root.join("src/lib.rs").is_file());
     }
 }
+
+#[gpui::test]
+fn rust_scenes_status_menu_settles_in_both_squall_themes(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+
+    cx.executor().allow_parking();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust-sample");
+    let scene = RustScene::StatusNotInstalled;
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut work = Workbench::new(&fixture, cx);
+        work.update(|view, _, cx| {
+            cx.set_global(ThemeAdapter::new(appearance));
+            view.prepare_rust_scene_driver("/usr/bin:/bin".into());
+        });
+        arrange_until_ready(&mut work, scene);
+        work.read(|view, _| {
+            assert_eq!(
+                view.web_server_status_label().as_deref(),
+                Some("Rust · not installed")
+            );
+            let menu = view.menu.as_ref().unwrap();
+            assert!(!menu.animate);
+            assert!(menu.state.levels[0].rows.iter().any(|row| {
+                row.action == Some(ActionId::CopyRustAnalyzerInstallCommand) && row.enabled
+            }));
+        });
+        work.update(|view, _, _| assert!(view.take_web_language_servers_for_shutdown().is_empty()));
+        assert!(work.root.join(scene.file()).is_file());
+    }
+}
+
+fn arrange_until_ready(work: &mut Workbench, scene: RustScene) {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        work.update(|view, window, cx| view.arrange_rust_scene(scene, window, cx));
+        work.settle();
+        work.visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        if work.read(|view, _| view.rust_scene_ready(scene)) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{scene:?} did not settle");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

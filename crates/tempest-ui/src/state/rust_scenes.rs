@@ -2,6 +2,7 @@
 pub enum RustScene {
     Highlight,
     ServerLive,
+    StatusNotInstalled,
 }
 
 impl RustScene {
@@ -9,6 +10,7 @@ impl RustScene {
         match self {
             Self::Highlight => "src/lib.rs",
             Self::ServerLive => "src/lib.rs",
+            Self::StatusNotInstalled => "src/lib.rs",
         }
     }
 }
