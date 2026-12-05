@@ -202,6 +202,7 @@ settings_schema! {
     python_conda_environment_path: String, "python.condaEnvironmentPath", String, String::new(), None, "Path to a conda environment for Python interpreter discovery.";
     python_language_server_enabled: bool, "python.languageServer.enabled", Boolean, true, None, "Start basedpyright in trusted Python projects.";
     ruff_enabled: bool, "ruff.enabled", Boolean, true, None, "Use Ruff for Python lint diagnostics.";
+    actions_on_save_reformat_python: bool, "actionsOnSave.reformatPython", Boolean, false, None, "Reformat Python with Ruff when saving with ⌘S.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -472,6 +473,7 @@ mod tests {
             "python.condaEnvironmentPath",
             "python.languageServer.enabled",
             "ruff.enabled",
+            "actionsOnSave.reformatPython",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

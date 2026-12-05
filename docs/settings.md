@@ -105,6 +105,7 @@ use their defaults. For example:
 | `python.condaEnvironmentPath` | `""` | Path to a conda environment for Python interpreter discovery. |
 | `python.languageServer.enabled` | `true` | Start basedpyright in trusted Python projects. |
 | `ruff.enabled` | `true` | Use Ruff for Python lint diagnostics. |
+| `actionsOnSave.reformatPython` | `false` | Reformat Python with Ruff when saving with ⌘S. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -840,6 +841,12 @@ undoes the changes made by the run. Save All, save-on-close and quit saves use
 the ordinary save flow. Enable `actionsOnSave.reformatWeb` to reformat CSS,
 SCSS, Less and HTML on ⌘S. The `actionsOnSave.reformat` setting controls
 JavaScript and TypeScript.
+
+Enable `actionsOnSave.reformatPython` to run Ruff followed by EditorConfig
+cleanup on ⌘S in Python files. This setting defaults to off. The Python save
+plan uses only these two steps. A save can ask Ruff to format in Power Save
+Mode. If Ruff is unavailable or formatting fails, the run reports the
+reason and continues to write the file.
 
 If you edit the file or start a composition during a run, Tempest discards the
 pending result and saves the snapshot from the last applied step. Your later

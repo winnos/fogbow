@@ -692,6 +692,7 @@ mod python_fake_server_tests;
 mod python_lsp;
 #[cfg(test)]
 mod python_lsp_tests;
+mod python_reformat;
 pub mod python_scenes;
 #[cfg(test)]
 mod python_scenes_tests;

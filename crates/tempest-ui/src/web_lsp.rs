@@ -81,6 +81,7 @@ struct WebSession {
     published: HashMap<DocumentKey, u64>,
     resync: HashSet<DocumentId>,
     events: Task<()>,
+    start_waiters: Vec<oneshot::Sender<()>>,
 }
 
 impl WebSession {
@@ -114,6 +115,7 @@ impl WebSession {
             published: HashMap::new(),
             resync: HashSet::new(),
             events,
+            start_waiters: Vec::new(),
         }
     }
 }
@@ -435,6 +437,11 @@ impl Foundation {
         web.status.update(&event);
         match event {
             Event::State { server, state, .. } => {
+                if !matches!(state, State::Starting) {
+                    for waiter in web.start_waiters.drain(..) {
+                        let _ = waiter.send(());
+                    }
+                }
                 if !matches!(state, State::Ready { .. }) {
                     web.versions.clear();
                     web.published.clear();
@@ -748,5 +755,48 @@ impl Foundation {
             .web_document_server(id)
             .or_else(|| self.tailwind_document_server(id))?;
         Some((server.0, connection.generation))
+    }
+}
+
+impl Foundation {
+    fn ruff_format_launch_trust(&self) -> Option<bool> {
+        let trusted = self.python_trust()?;
+        (self.settings.ruff_enabled
+            && !self.web_lsp.seeded_features
+            && !self.lsp_shutdown_started
+            && !self.quit_started
+            && !self.project_switch_waiting
+            && !self.web_language_restart_running()
+            && self.python.server_trust == Some(trusted)
+            && (!trusted || self.python.trusted_detection_ready()))
+        .then_some(trusted)
+    }
+
+    pub(crate) fn ruff_can_start_for_formatting(&self) -> bool {
+        self.power_save()
+            && self.web_server_state(ServerKind::Ruff).is_none()
+            && self.ruff_format_launch_trust().is_some()
+    }
+
+    pub(crate) fn await_ruff_start_for_formatting(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<()>> {
+        let trusted = self.ruff_format_launch_trust()?;
+        let kind = ServerKind::Ruff;
+        if !self.web_lsp.sessions.contains_key(&kind) {
+            let root = self.project_root.clone()?;
+            self.web_lsp.sessions.insert(
+                kind,
+                WebSession::start(kind, root, trusted, self.lsp_environment.clone(), cx),
+            );
+        }
+        let web = self.web_lsp.sessions.get_mut(&kind)?;
+        if !matches!(web.status.state, Some(State::Starting)) {
+            return None;
+        }
+        let (ready, incoming) = oneshot::channel();
+        web.start_waiters.push(ready);
+        Some(incoming)
     }
 }

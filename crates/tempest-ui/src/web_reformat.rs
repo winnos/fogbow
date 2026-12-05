@@ -6,6 +6,9 @@ pub(crate) const NO_RANGE_FORMATTING: &str = "The web language server cannot for
 
 impl Foundation {
     pub(crate) fn web_formatter_available(&self, doc: &Document) -> bool {
+        if crate::python_status::is_python(&doc.path) {
+            return self.ruff_formatter_available(doc);
+        }
         self.web_document_server(doc.id)
             .is_some_and(|(_, connection, _, _)| {
                 let selection = doc

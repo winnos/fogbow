@@ -153,6 +153,9 @@ impl Foundation {
                 } else {
                     server_can_format
                 };
+                if crate::python_status::is_python(&doc.path) {
+                    return can_format;
+                }
                 can_format || self.prettier_selected_for(doc)
             });
     }
@@ -202,6 +205,16 @@ impl Foundation {
                 None,
             );
         };
+        if self
+            .documents
+            .get(id)
+            .is_some_and(|doc| crate::python_status::is_python(&doc.path))
+        {
+            return (
+                self.python_format_edit(id, selection, include_cleanup, version, cx),
+                None,
+            );
+        }
         if !self.settings.prettier_enabled || self.canonical_file_operation_root.is_none() {
             return (
                 self.server_format_edit(id, selection, include_cleanup, cx),
@@ -334,7 +347,7 @@ impl Foundation {
         (task, Some(cancel))
     }
 
-    fn server_format_edit(
+    pub(crate) fn server_format_edit(
         &mut self,
         id: DocumentId,
         selection: Option<Range<usize>>,
@@ -347,11 +360,20 @@ impl Foundation {
             .documents
             .get(id)
             .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some());
+        let python = self
+            .documents
+            .get(id)
+            .is_some_and(|doc| crate::python_status::is_python(&doc.path));
         let unavailable = || {
             let reason = if web {
                 crate::web_reformat::UNAVAILABLE
             } else {
                 UNAVAILABLE
+            };
+            let reason = if python {
+                crate::python_reformat::UNAVAILABLE
+            } else {
+                reason
             };
             Task::ready(Err(StepFailure::Unavailable(reason.into())))
         };
@@ -374,6 +396,12 @@ impl Foundation {
                 )
                 .map(|((session, connection), key)| (session, connection, key))
         };
+        let target = if python {
+            self.web_document_server_for(id, tempest_lsp::web::ServerKind::Ruff)
+                .map(|(session, connection, key, _)| (session, connection, key))
+        } else {
+            target
+        };
         let Some((session, connection, key)) = target else {
             return unavailable();
         };
@@ -386,12 +414,22 @@ impl Foundation {
             } else {
                 NO_RANGE_FORMATTING
             };
+            let reason = if python {
+                crate::python_reformat::NO_RANGE_FORMATTING
+            } else {
+                reason
+            };
             return Task::ready(Err(StepFailure::Unavailable(reason.into())));
         }
         let Some(snapshot) = doc.server_snapshot() else {
             return unavailable();
         };
         let config = include_cleanup.then(|| doc.editorconfig.clone()).flatten();
+        let config = if python && selection.is_some() {
+            None
+        } else {
+            config
+        };
         let mut options = options(doc, &self.settings);
         if !include_cleanup {
             options.trim_trailing_whitespace = Some(false);
@@ -409,6 +447,8 @@ impl Foundation {
             },
             reply,
         });
+        // Ruff can expand a selected range to the enclosing expression.
+        let selection = if python { None } else { selection };
         cx.background_executor().spawn(async move {
             let edits = match incoming.await {
                 Ok(Ok(Answer::TextEdits(edits))) => edits,

@@ -254,3 +254,14 @@ Ruff is missing.
 Use Ruff 0.5.3 or newer. Set `ruff.enabled` to `false` to disable the server.
 Power Save Mode pauses linting as you type and hides Ruff diagnostics until
 it ends.
+
+### Reformat Python
+
+Choose **Reformat Code** to format the active Python file with Ruff. With
+a selection, Ruff formats the requested range and can expand it to the
+surrounding expression. This action requires Ruff.
+
+Set `actionsOnSave.reformatPython` to `true` to format before writing on
+⌘S. Tempest runs EditorConfig cleanup after Ruff. Both manual formatting
+and formatting on save are available in Power Save Mode. If formatting
+fails during a save, Tempest reports the failure and writes the file.

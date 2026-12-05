@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from urllib.parse import unquote, urlsplit
 
 
@@ -67,6 +68,24 @@ def span(line, start, end):
         "start": {"line": line, "character": start},
         "end": {"line": line, "character": end},
     }
+
+
+def apply_changes(text, changes):
+    def offset(position):
+        lines = text.split("\n")
+        row = position["line"]
+        units = position["character"]
+        prefix = lines[row].encode("utf-16-le")[:units * 2].decode("utf-16-le")
+        return sum(len(line) + 1 for line in lines[:row]) + len(prefix)
+
+    for change in changes:
+        if "range" in change:
+            start = offset(change["range"]["start"])
+            end = offset(change["range"]["end"])
+            text = text[:start] + change["text"] + text[end:]
+        else:
+            text = change["text"]
+    return text
 
 
 def diagnostics(text):
@@ -131,7 +150,7 @@ try:
             params = message.get("params") or {}
             uri = params.get("textDocument", {}).get("uri")
             if method == "initialize":
-                capabilities = {"textDocumentSync": 1}
+                capabilities = {"textDocumentSync": 2, "positionEncoding": "utf-16"}
                 if is_ruff:
                     capabilities.update(
                         codeActionProvider={"resolveProvider": True},
@@ -154,7 +173,7 @@ try:
                 if method == "textDocument/didOpen":
                     documents[uri] = params["textDocument"]["text"]
                 else:
-                    documents[uri] = params["contentChanges"][-1]["text"]
+                    documents[uri] = apply_changes(documents[uri], params["contentChanges"])
                 send(method="textDocument/publishDiagnostics",
                      params={"uri": uri, "diagnostics": diagnostics(documents[uri])})
             elif method == "textDocument/completion" and not is_ruff:
@@ -182,8 +201,17 @@ try:
                 data = params["data"]
                 send(id=request, result=dict(params, edit=remove_import(data["uri"], data["diagnostic"])))
             elif method in ("textDocument/formatting", "textDocument/rangeFormatting") and is_ruff:
+                deadline = time.monotonic() + 4
+                while (root / "format-hold").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                if (root / "format-error").exists():
+                    send(id=request, error={"code": -32603, "message": "Ruff fixture formatting failed"})
+                    continue
+                selected = params.get("range")
                 edits = []
                 for line, content in enumerate(documents[uri].splitlines()):
+                    if selected and not selected["start"]["line"] <= line <= selected["end"]["line"]:
+                        continue
                     start = content.find("x=1")
                     if start >= 0:
                         edits.append({"range": span(line, start, start + 3), "newText": "x = 1"})
