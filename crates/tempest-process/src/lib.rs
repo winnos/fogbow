@@ -2,6 +2,7 @@
 
 mod collect;
 mod path;
+pub mod power;
 #[cfg(unix)]
 pub mod pty;
 #[cfg(unix)]
