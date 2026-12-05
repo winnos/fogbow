@@ -1,0 +1,22 @@
+{
+  "workspace_root": "$ROOT",
+  "packages": [
+    {
+      "name": "engine",
+      "manifest_path": "$ROOT/engine/Cargo.toml",
+      "targets": [
+        {"kind": ["lib"], "name": "engine", "src_path": "$ROOT/engine/src/lib.rs"},
+        {"kind": ["bin"], "name": "engine", "src_path": "$ROOT/engine/src/main.rs"},
+        {"kind": ["example"], "name": "example app", "src_path": "$ROOT/engine/examples/app.rs"}
+      ]
+    },
+    {
+      "name": "tools",
+      "manifest_path": "$ROOT/tools/Cargo.toml",
+      "targets": [
+        {"kind": ["bin"], "name": "tools", "src_path": "$ROOT/tools/src/main.rs"},
+        {"kind": ["example"], "name": "demo", "src_path": "$ROOT/tools/examples/demo.rs"}
+      ]
+    }
+  ]
+}

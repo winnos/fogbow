@@ -27,3 +27,8 @@ pub mod install;
 
 mod angular;
 pub use angular::{AngularTarget, angular_cli_missing, discover_angular_targets};
+
+#[cfg(unix)]
+mod cargo;
+#[cfg(unix)]
+pub use cargo::{CargoPackage, CargoTarget, CargoWorkspace, discover_cargo};
