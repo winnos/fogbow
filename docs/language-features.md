@@ -1026,4 +1026,11 @@ Pyright configuration starts in standard type-checking mode. Ruff owns
 unused-import and unused-variable diagnostics when enabled, and project
 type-checker configuration takes precedence.
 
+### Go to Definition
+
+With basedpyright running, press **F12** or choose **Go to Definition**
+from a Python editor. A single result opens directly. Multiple results
+open the definition chooser with project-relative paths and line numbers.
+A ready Python server can answer an explicit definition request in Power Save.
+
 ## TOML, YAML and Markdown

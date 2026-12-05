@@ -98,6 +98,9 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if self.start_python_definition(cx) {
+            return true;
+        }
         if self.start_framework_definition(cx) {
             return true;
         }
@@ -452,6 +455,14 @@ impl Foundation {
             .filter(|generation| *generation == request.generation)
         {
             return Some(generation);
+        }
+        if request.generation != crate::web_definition::LOCAL_DEFINITION_GENERATION
+            && self.documents.active().is_some_and(|doc| {
+                crate::state::web_lsp::primary(&doc.path)
+                    .is_some_and(|(kind, _)| kind == tempest_lsp::web::ServerKind::Python)
+            })
+        {
+            return self.python_definition_generation();
         }
         if request.generation != crate::web_definition::LOCAL_DEFINITION_GENERATION
             && let Some(generation) = self.framework_definition_generation()

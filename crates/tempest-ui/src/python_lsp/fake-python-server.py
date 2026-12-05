@@ -98,6 +98,8 @@ def remove_import(uri, diagnostic):
 
 
 def definition(uri):
+    if (root / "no-definitions").is_file():
+        return None
     source = Path(unquote(urlsplit(uri).path))
     model = source.with_name("models.py")
     if not model.is_file() and (root / "src/app/models.py").is_file():

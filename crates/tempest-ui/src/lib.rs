@@ -683,6 +683,9 @@ mod dependency_audit;
 mod dependency_audit_tests;
 
 mod python;
+mod python_definition;
+#[cfg(test)]
+mod python_definition_tests;
 #[cfg(test)]
 #[path = "python_lsp/fake_server_tests.rs"]
 mod python_fake_server_tests;
