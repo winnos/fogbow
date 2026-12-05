@@ -111,34 +111,38 @@ impl Foundation {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let rows = self
-            .background_tasks(cx)
-            .map(|task| {
-                let (icon, path, console) = match task {
-                    Task::Index(root) => ("icons/folder-tree.svg", Some(root), None),
-                    Task::Starting(_) => ("icons/server.svg", None, None),
-                    Task::Progress(..) => ("icons/activity.svg", None, None),
-                    Task::Watcher { console, file, .. } => {
-                        ("icons/square-terminal.svg", file, Some(console))
-                    }
-                };
-                TaskRow {
-                    icon,
-                    title: task.title(),
-                    path: path.and_then(|path| self.background_task_path(path)),
-                    console,
-                }
-            })
-            .collect::<Vec<_>>();
         panel.render(
             a,
             window,
-            rows.len(),
+            self.background_tasks(cx).count(),
             EMPTY,
-            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                 let a = cx.global::<ThemeAdapter>();
-                range
-                    .filter_map(|index| rows.get(index).map(|row| row.render(index, a, cx)))
+                this.background_tasks(cx)
+                    .enumerate()
+                    .skip(range.start)
+                    .take(range.len())
+                    .map(|(index, task)| {
+                        let (icon, path, console) = match task {
+                            Task::Index(root) => ("icons/folder-tree.svg", Some(root), None),
+                            Task::Starting(_) => ("icons/server.svg", None, None),
+                            Task::Progress(..) => ("icons/activity.svg", None, None),
+                            Task::Watcher { console, file, .. } => {
+                                ("icons/square-terminal.svg", file, Some(console))
+                            }
+                        };
+                        #[cfg(test)]
+                        this.status_items
+                            .task_rows_built
+                            .set(this.status_items.task_rows_built.get() + 1);
+                        TaskRow {
+                            icon,
+                            title: task.title(),
+                            path: path.and_then(|path| this.background_task_path(path)),
+                            console,
+                        }
+                        .render(index, a, cx)
+                    })
                     .collect()
             }),
             cx.listener(|this, _, _, cx| {

@@ -36,6 +36,8 @@ pub(crate) struct Widget {
     menu: Option<(usize, Menu)>,
     pub(crate) ports: crate::ports::Host,
     pub(crate) popover: Option<crate::status_popover::Panel>,
+    #[cfg(test)]
+    pub(crate) task_rows_built: std::cell::Cell<usize>,
 }
 
 #[derive(Clone, PartialEq)]

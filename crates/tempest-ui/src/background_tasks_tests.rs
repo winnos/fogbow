@@ -305,6 +305,9 @@ fn thousands_of_progress_tokens_are_counted_and_drain_to_an_empty_open_popover(
     assert!(popover.bottom() < item.top());
     assert!(f32::from(popover.top()) >= 0.);
     assert!(work.bounds("background-task-row-0").is_some());
+    let built = work.read(|view, _| view.status_items.task_rows_built.get());
+    assert!((1..TOKENS as usize).contains(&built), "built {built} rows");
+    assert!(work.bounds("background-task-row-4999").is_none());
 
     work.update(|view, _, cx| {
         for index in 0..TOKENS {
