@@ -169,3 +169,50 @@ fn the_pytest_scene_reaches_idle_with_three_parameter_cases(cx: &mut gpui::TestA
         assert_eq!(key.last().map(String::as_str), Some("[3-7]"));
     });
 }
+
+#[gpui::test]
+fn the_structure_scene_reaches_idle_in_both_squall_themes(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        state::{python_scenes::PythonScene, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+        tree::TreeScene,
+    };
+
+    let scene = PythonScene::Structure;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(scene.file());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        include_str!("../../../fixtures/python-sample/src/app/models.py"),
+    )
+    .unwrap();
+    for theme in [Appearance::Dark, Appearance::Light] {
+        let mut work = Workbench::new(root.path(), cx);
+        work.visual
+            .update(|_, cx| cx.set_global(ThemeAdapter::new(theme)));
+        work.update(|view, window, cx| {
+            view.prepare_python_scene_driver();
+            view.arrange_tree(TreeScene::Python(scene.file()), cx);
+            view.arrange_python_scene(scene, window, cx);
+        });
+        work.until("the Python Structure file did not open", |work| {
+            work.read(|view, cx| view.tree_scene_ready(cx) && view.web_document_ready(scene.file()))
+        });
+        work.update(|view, window, cx| view.arrange_python_scene(scene, window, cx));
+        work.until("the Python Structure scene did not settle", |work| {
+            work.read(|view, _| view.python_scene_ready(scene))
+        });
+        assert!(work.bounds("structure-list").is_some());
+        work.read(|view, _| {
+            let outline = &view.active_outline().1.unwrap().data;
+            assert!(outline.nodes.iter().any(|node| node.name == "baseline"));
+            assert!(
+                outline
+                    .nodes
+                    .iter()
+                    .any(|node| node.name == "DEFAULT_STEPS")
+            );
+        });
+    }
+}

@@ -6,6 +6,7 @@ pub enum PythonScene {
     ServerMissing,
     RuffDiagnostics,
     Tests,
+    Structure,
 }
 
 impl PythonScene {
@@ -22,6 +23,7 @@ impl PythonScene {
             Self::InterpreterPicker | Self::UvNotSynced | Self::ServerMissing => "src/app/main.py",
             Self::RuffDiagnostics => "src/app/main.py",
             Self::Tests => "tests/test_models.py",
+            Self::Structure => "src/app/models.py",
         }
     }
 }

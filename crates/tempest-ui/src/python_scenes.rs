@@ -48,6 +48,13 @@ impl Foundation {
                 }
                 PythonScene::RuffDiagnostics => self.arrange_ruff_diagnostics(cx),
                 PythonScene::Tests => self.arrange_pytest_results(window, cx),
+                PythonScene::Structure => {
+                    let id = crate::state::dock::ToolWindowId::Structure;
+                    if !self.dock.showing(id) {
+                        self.show_tool_window(id, window, cx);
+                    }
+                    self.hold_scene_caret(cx);
+                }
             }
         }
     }
@@ -59,6 +66,7 @@ impl Foundation {
                 PythonScene::Editor => self.documents.active().is_some_and(|doc| {
                     method_header(doc.buffer.as_ref().unwrap())
                         .is_some_and(|(row, _)| doc.folds.header(row).is_some())
+                        && self.breadcrumb_path_ready("baseline")
                 }),
                 PythonScene::InterpreterPicker
                 | PythonScene::UvNotSynced
@@ -72,6 +80,11 @@ impl Foundation {
                         && !self.tests.state.running
                         && self.tests.state.last.is_some()
                         && self.tests.state.visible_rows().len() >= 9
+                }
+                PythonScene::Structure => {
+                    self.dock
+                        .showing(crate::state::dock::ToolWindowId::Structure)
+                        && self.structure_presentation_ready()
                 }
             }
     }
@@ -132,6 +145,7 @@ impl Foundation {
             PythonScene::Editor => return,
             PythonScene::RuffDiagnostics => return,
             PythonScene::Tests => return,
+            PythonScene::Structure => return,
         };
         self.python.model.replace(entries);
         let anchor = self.python.widget.bounds.get();

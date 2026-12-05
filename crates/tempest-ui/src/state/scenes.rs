@@ -4899,6 +4899,16 @@ pub const SCENES: &[Scene] = &[
             Step::Python(super::python_scenes::PythonScene::Tests),
         ],
     },
+    Scene {
+        name: "py-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::Structure),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

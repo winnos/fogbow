@@ -1064,4 +1064,12 @@ its preceding header. Quoted punctuation and line comments are ignored.
 The rules use the document's indentation settings. `match` and `case` use
 ordinary colon indentation, with no automatic clause alignment.
 
+### Structure and breadcrumbs
+
+Open **Structure** to browse Python classes, methods, functions and
+module-level variables. Nested definitions appear under their enclosing
+symbol. The editor breadcrumbs follow the caret through that hierarchy.
+Both use local syntax and work in an untrusted folder. Power Save pauses
+outline refreshes while you edit.
+
 ## TOML, YAML and Markdown

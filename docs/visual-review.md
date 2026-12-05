@@ -2272,6 +2272,8 @@ File Watchers follow them as the last rows.
 
 ## Python and data formats
 
+The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
+
 | Scene | Appearance | Check | Result |
 | --- | --- | --- | --- |
 | `py-editor` | Squall Dark | Keywords, strings, decorators and functions are highlighted in `models.py` and the `baseline` method is folded. | pending-manager |
@@ -2286,3 +2288,5 @@ File Watchers follow them as the last rows.
 | `py-ruff-diagnostics` | Squall Light | The editor underlines the unused import and the context actions popup offers Remove unused import. | pending-manager |
 | `py-tests` | Squall Dark | The Tests window shows the three `test_scale` cases under the function, with `[3-7]` failed. | pending-manager |
 | `py-tests` | Squall Light | The Tests window shows the three `test_scale` cases under the function, with `[3-7]` failed. | pending-manager |
+| `py-structure` | Squall Dark | Structure lists module constants, classes and their methods in `models.py`. | pending-manager |
+| `py-structure` | Squall Light | Structure lists module constants, classes and their methods in `models.py`. | pending-manager |

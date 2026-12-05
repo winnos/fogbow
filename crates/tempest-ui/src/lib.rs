@@ -705,3 +705,7 @@ mod python_test_support;
 mod python_run;
 
 mod python_tests;
+
+mod python_outline;
+#[cfg(test)]
+mod python_outline_tests;

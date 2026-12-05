@@ -66,6 +66,7 @@ impl Foundation {
                     && doc.valid_utf8
                     && doc.mode.language_features_enabled()
                     && (crate::lsp::server_language(doc).is_some()
+                        || crate::python_outline::supports(&doc.path)
                         || tempest_syntax::web_symbols::supports(&doc.path))
             })
     }
