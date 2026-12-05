@@ -1053,4 +1053,15 @@ The Run selector accepts saved Python script and module configurations.
 Choose the current interpreter or use uv as the launcher.
 [Python configurations](run-scripts.md#python-configurations)
 
+### Indentation
+
+With `editor.autoIndent` enabled, Enter after a Python suite's colon adds one
+indentation unit. After a complete `return`, `pass`, `raise`, `break` or
+`continue`, Enter removes one indentation unit. Typing the colon for an
+over-indented `else`, `elif`, `except` or `finally` aligns the clause with
+its preceding header. Quoted punctuation and line comments are ignored.
+
+The rules use the document's indentation settings. `match` and `case` use
+ordinary colon indentation, with no automatic clause alignment.
+
 ## TOML, YAML and Markdown

@@ -514,6 +514,15 @@ impl Foundation {
                 };
                 let newline = if command == EditCommand::Newline && self.settings.auto_indent {
                     self.documents.active().and_then(|doc| {
+                        if crate::state::python_indent::supports(&doc.path)
+                            && let Some(newline) = crate::state::python_indent::newline(
+                                doc.buffer.as_ref()?,
+                                &doc.selections,
+                                &doc.indentation(&self.settings),
+                            )
+                        {
+                            return Some(newline);
+                        }
                         crate::state::indent::newline(
                             doc.buffer.as_ref()?,
                             &doc.selections,

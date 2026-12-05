@@ -278,3 +278,5 @@ pub(crate) mod vue_bridge;
 pub mod frameworks_scenes;
 pub(crate) mod python;
 pub mod python_scenes;
+
+pub(crate) mod python_indent;

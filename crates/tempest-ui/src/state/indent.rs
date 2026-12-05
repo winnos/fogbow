@@ -2,7 +2,7 @@
 use super::{brackets::SCAN_LIMIT, documents::Indentation, pairs::closer};
 use tempest_text::{Buffer, Replacement, Selection, SelectionSet, Transaction, replace_each};
 
-fn leading(buffer: &Buffer, row: usize) -> String {
+pub(super) fn leading(buffer: &Buffer, row: usize) -> String {
     buffer
         .line(row)
         .unwrap()
