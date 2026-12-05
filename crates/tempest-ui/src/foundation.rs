@@ -2056,6 +2056,7 @@ impl Foundation {
         self.npm_action_context(&mut context);
         context.can_check_dependency_vulnerabilities = self.can_check_dependency_vulnerabilities();
         context.local_definition |= self.python_definition_generation().is_some();
+        self.ruff_intention_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {

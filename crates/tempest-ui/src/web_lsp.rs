@@ -634,6 +634,14 @@ impl Foundation {
         self.web_document_server_for(id, kind)
     }
 
+    pub(crate) fn web_document_version_for(
+        &self,
+        kind: ServerKind,
+        key: &DocumentKey,
+    ) -> Option<(u64, i32)> {
+        self.web_lsp.sessions.get(&kind)?.versions.get(key).copied()
+    }
+
     pub(crate) fn web_document_server_for(
         &self,
         id: DocumentId,

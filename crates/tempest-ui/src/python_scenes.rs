@@ -46,6 +46,7 @@ impl Foundation {
                 | PythonScene::ServerMissing => {
                     self.arrange_python_picker(scene, cx);
                 }
+                PythonScene::RuffDiagnostics => self.arrange_ruff_diagnostics(cx),
             }
         }
     }
@@ -61,6 +62,10 @@ impl Foundation {
                 PythonScene::InterpreterPicker
                 | PythonScene::UvNotSynced
                 | PythonScene::ServerMissing => self.python_interpreter_menu_visible(),
+                PythonScene::RuffDiagnostics => self
+                    .intentions
+                    .as_ref()
+                    .is_some_and(|popup| popup.refactor_scene_ready() && popup.list.loaded),
             }
     }
 }
@@ -118,6 +123,7 @@ impl Foundation {
                 }]
             }
             PythonScene::Editor => return,
+            PythonScene::RuffDiagnostics => return,
         };
         self.python.model.replace(entries);
         let anchor = self.python.widget.bounds.get();
@@ -135,4 +141,75 @@ impl Foundation {
 fn method_header(buffer: &Buffer) -> Option<(usize, usize)> {
     let caret = buffer.serialize().find("def baseline(")?;
     Some((buffer.byte_to_line(caret), caret))
+}
+
+impl Foundation {
+    fn arrange_ruff_diagnostics(&mut self, cx: &mut Context<Self>) {
+        use tempest_lsp::{
+            code_action::Action,
+            diagnostics::{Batch, Diagnostic},
+            lifecycle::{Encoding, ServerId},
+            sync::{Range, key_to_uri},
+        };
+        if self.intentions.is_some() {
+            return;
+        }
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let (Some(buffer), Some(key)) = (doc.server_snapshot(), doc.key().cloned()) else {
+            return;
+        };
+        let Some(import) = buffer.serialize().find("import os") else {
+            return;
+        };
+        let caret = import + "import ".len();
+        let id = doc.id;
+        let version = doc.version;
+        let uri = key_to_uri(&key).unwrap();
+        self.select_at(caret, false, false, cx);
+        self.receive_diagnostics(
+            key,
+            Batch {
+                server: ServerId(u64::MAX),
+                uri,
+                version: None,
+                diagnostics: vec![Diagnostic {
+                    range: Range {
+                        start: Encoding::Utf8.position(&buffer, caret),
+                        end: Encoding::Utf8.position(&buffer, caret + "os".len()),
+                    },
+                    severity: Some(2),
+                    code: Some("F401".into()),
+                    source: Some("Ruff".into()),
+                    message: "`os` imported but unused".into(),
+                    tags: Vec::new(),
+                    data: None,
+                }],
+            },
+            version,
+            buffer,
+            Encoding::Utf8,
+        );
+        self.intentions = Some(crate::intentions::IntentionsPopup::new(
+            id,
+            caret,
+            cx.global::<crate::theme_adapter::ThemeAdapter>()
+                .scales
+                .metric
+                .picker_max_rows as usize,
+        ));
+        self.adopt_intentions(
+            vec![Action {
+                title: "Remove unused import".into(),
+                kind: Some("quickfix".into()),
+                preferred: false,
+                edit: None,
+                command: None,
+                raw: serde_json::Value::Null.into(),
+            }],
+            cx,
+        );
+        self.hold_scene_caret(cx);
+    }
 }

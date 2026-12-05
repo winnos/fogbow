@@ -94,7 +94,10 @@ def remove_import(uri, diagnostic):
     edit_range = span(line, 0, len(lines[line]))
     if line + 1 < len(lines) or documents[uri].endswith("\n"):
         edit_range["end"] = {"line": line + 1, "character": 0}
-    return {"changes": {uri: [{"range": edit_range, "newText": ""}]}}
+    changes = {uri: [{"range": edit_range, "newText": ""}]}
+    if (root / "cross-file-fixes").exists():
+        changes[(root / "other.py").as_uri()] = [{"range": span(0, 0, 0), "newText": "# edit\n"}]
+    return {"changes": changes}
 
 
 def definition(uri):

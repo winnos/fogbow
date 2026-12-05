@@ -2282,3 +2282,5 @@ File Watchers follow them as the last rows.
 | `py-uv-not-synced` | Squall Light | The interpreter menu includes the uv environment repair command and Copy. | pending-manager |
 | `py-server-missing` | Squall Dark | The interpreter status and menu show the basedpyright install command and Copy. | pending-manager |
 | `py-server-missing` | Squall Light | The interpreter status and menu show the basedpyright install command and Copy. | pending-manager |
+| `py-ruff-diagnostics` | Squall Dark | The editor underlines the unused import and the context actions popup offers Remove unused import. | pending-manager |
+| `py-ruff-diagnostics` | Squall Light | The editor underlines the unused import and the context actions popup offers Remove unused import. | pending-manager |

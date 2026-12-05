@@ -75,6 +75,7 @@ pub(crate) struct IntentionsPopup {
     preview_bounds: Rc<Cell<Rect>>,
     window: Option<gpui::AnyWindowHandle>,
     npm: Option<npm_intentions::Intention>,
+    ruff: Option<python_ruff_intentions::Intention>,
 }
 
 #[derive(Default)]
@@ -200,6 +201,7 @@ impl IntentionsPopup {
             target: None,
             stylelint_target: None,
             npm: None,
+            ruff: None,
             input: LineInput::default(),
             list: ActionList::new(max_rows, false),
             parent: None,
@@ -324,6 +326,9 @@ impl Foundation {
             return;
         }
         if mode == Mode::Context && self.open_npm_intentions(window, cx) {
+            return;
+        }
+        if mode == Mode::Context && self.open_ruff_intentions(window, cx) {
             return;
         }
         let Some(target) = self.intentions_target() else {
@@ -653,6 +658,9 @@ impl Foundation {
         if let Some(current) = self.ensure_current_npm_intentions(cx) {
             return current;
         }
+        if let Some(current) = self.ensure_current_ruff_intentions(cx) {
+            return current;
+        }
         let Some(previous) = self
             .intentions
             .as_ref()
@@ -888,6 +896,9 @@ impl Foundation {
             return;
         }
         if self.accept_npm_intention(cx) {
+            return;
+        }
+        if self.accept_ruff_intention(cx) {
             return;
         }
         let popup = self.intentions.as_mut().unwrap();
@@ -1172,6 +1183,10 @@ impl Foundation {
         }
         let popup = self.intentions.as_ref().unwrap();
         if popup.npm.is_some() && !self.ensure_current_intentions(cx) {
+            return;
+        }
+        let popup = self.intentions.as_ref().unwrap();
+        if popup.ruff.is_some() && !self.ensure_current_intentions(cx) {
             return;
         }
         let popup = self.intentions.as_ref().unwrap();
@@ -1716,3 +1731,6 @@ pub(crate) mod stylelint_actions;
 
 #[path = "npm_intentions.rs"]
 mod npm_intentions;
+
+#[path = "python_ruff_intentions.rs"]
+mod python_ruff_intentions;

@@ -4,6 +4,7 @@ pub enum PythonScene {
     InterpreterPicker,
     UvNotSynced,
     ServerMissing,
+    RuffDiagnostics,
 }
 
 impl PythonScene {
@@ -18,6 +19,7 @@ impl PythonScene {
         match self {
             Self::Editor => "src/app/models.py",
             Self::InterpreterPicker | Self::UvNotSynced | Self::ServerMissing => "src/app/main.py",
+            Self::RuffDiagnostics => "src/app/main.py",
         }
     }
 }

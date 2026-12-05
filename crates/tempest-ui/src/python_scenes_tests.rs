@@ -96,3 +96,46 @@ fn the_editor_scene_reaches_idle_with_python_highlights_and_a_fold(cx: &mut gpui
         );
     });
 }
+
+#[gpui::test]
+fn the_ruff_scene_opens_the_quick_fix_with_a_seeded_diagnostic(cx: &mut gpui::TestAppContext) {
+    use crate::{state::python_scenes::PythonScene, tree::TreeScene};
+    use tempest_lsp::web::ServerKind;
+
+    let scene = PythonScene::RuffDiagnostics;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(scene.file());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        include_str!("../../../fixtures/python-sample/src/app/main.py"),
+    )
+    .unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.update(|view, window, cx| {
+        view.prepare_python_scene_driver();
+        view.arrange_tree(TreeScene::Python(scene.file()), cx);
+        view.arrange_python_scene(scene, window, cx);
+    });
+    work.until("the Python fixture did not open", |work| {
+        work.read(|view, cx| view.tree_scene_ready(cx) && view.web_document_ready(scene.file()))
+    });
+    work.update(|view, window, cx| view.arrange_python_scene(scene, window, cx));
+    work.until("the Ruff scene did not settle", |work| {
+        work.read(|view, _| view.python_scene_ready(scene))
+    });
+    work.read(|view, _| {
+        assert_eq!(view.active_diagnostic_codes(), ["F401"]);
+        assert_eq!(
+            view.intentions
+                .as_ref()
+                .unwrap()
+                .list
+                .selected()
+                .unwrap()
+                .title,
+            "Remove unused import"
+        );
+        assert!(view.web_server_state(ServerKind::Ruff).is_none());
+    });
+}

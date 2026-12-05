@@ -217,6 +217,7 @@ pub struct ActionContext {
     pub file_watchers_status: bool,
     pub npm_manifest: bool,
     pub can_check_dependency_vulnerabilities: bool,
+    pub ruff_intention: bool,
 }
 
 fn python_interpreter_menu(c: &ActionContext) -> bool {
@@ -855,6 +856,9 @@ fn safe_delete(c: &ActionContext) -> bool {
 }
 
 fn show_context_actions(c: &ActionContext) -> bool {
+    if c.ruff_intention && text_plain(c) && c.document_writable {
+        return true;
+    }
     if c.npm_manifest && text_plain(c) && c.document_writable {
         return true;
     }

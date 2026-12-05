@@ -1041,4 +1041,10 @@ project, only an external PATH installation is eligible. Use the interpreter
 menu for Ruff's status and install command. The `ruff.enabled` setting
 controls the server, and Power Save Mode pauses linting as you type.
 
+### Quick fixes
+
+With Ruff running, press **⌥↵** or choose **Show Context Actions** at a Python
+diagnostic. Choose a Ruff quick fix to edit the active file. One **⌘Z** undoes
+the fix.
+
 ## TOML, YAML and Markdown
