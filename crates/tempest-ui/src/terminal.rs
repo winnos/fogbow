@@ -707,6 +707,7 @@ impl Foundation {
         exits.extend(self.shutdown_local_history());
         exits.extend(self.shutdown_code_style());
         exits.extend(self.file_watchers.shutdown());
+        exits.extend(self.status_items.ports.shutdown_perf_listener(cx));
         exits
     }
 

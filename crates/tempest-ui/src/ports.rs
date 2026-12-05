@@ -1,7 +1,14 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
+use futures::{FutureExt, future::BoxFuture};
 use gpui::{prelude::*, *};
-use tempest_process::ports::{self as native, MAX_PIDS};
+use tempest_process::{
+    Running, Spec,
+    ports::{self as native, MAX_PIDS},
+};
 
 use crate::{
     foundation::Foundation,
@@ -18,6 +25,8 @@ use crate::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const PERF_LISTENER_COUNT: usize = 8;
+const PERF_LISTENER_STARTUP_POLL: Duration = Duration::from_millis(30);
 const EMPTY: &str = "No listening ports from processes Tempest started";
 
 #[derive(Default)]
@@ -26,6 +35,7 @@ pub(crate) struct Host {
     pub(crate) rows: Vec<Row>,
     scheduler: Scheduler,
     timer: Option<Task<()>>,
+    perf_listener: Option<Running>,
     #[cfg(test)]
     test_roots: Vec<u32>,
     #[cfg(test)]
@@ -37,13 +47,52 @@ impl Host {
         self.scheduler.in_flight()
     }
 
-    #[cfg(test)]
     pub(crate) fn scans_started(&self) -> u64 {
         self.scheduler.scans_started
+    }
+
+    pub(crate) fn signal_perf_listener(&self) {
+        if let Some(listener) = &self.perf_listener {
+            listener.killer().kill();
+        }
+    }
+
+    pub(crate) fn shutdown_perf_listener(&mut self, cx: &App) -> Option<BoxFuture<'static, ()>> {
+        let listener = self.perf_listener.take()?;
+        Some(
+            cx.background_executor()
+                .spawn(async move {
+                    listener.killer().kill_now_and_wait(Duration::from_secs(3));
+                })
+                .boxed(),
+        )
     }
 }
 
 impl Foundation {
+    pub(crate) fn start_perf_port_scan(&mut self, cx: &mut Context<Self>) -> Option<()> {
+        let cwd = self.project_root.clone()?;
+        let command = format!(
+            "i=0; while [ \"$i\" -lt {PERF_LISTENER_COUNT} ]; do /usr/bin/nc -l 127.0.0.1 0 & i=$((i + 1)); done; wait"
+        );
+        let listener = tempest_process::spawn(&Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), command.into()],
+            cwd,
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        })
+        .inspect_err(|error| log::error!("cannot start Power Save port fixture: {error}"))
+        .ok()?;
+        self.status_items.ports.perf_listener = Some(listener);
+        self.trigger_perf_port_scan(cx);
+        Some(())
+    }
+
+    pub(crate) fn trigger_perf_port_scan(&mut self, cx: &mut Context<Self>) {
+        self.request_ports_scan(Trigger::RootsChanged, cx);
+    }
+
     fn port_roots(&self, cx: &App) -> Vec<Root> {
         if self.quit_started || self.project_switch_waiting {
             return Vec::new();
@@ -84,6 +133,13 @@ impl Foundation {
                     url: None,
                 });
             }
+        }
+        if let Some(listener) = &self.status_items.ports.perf_listener {
+            roots.push(Root {
+                pid: listener.killer().pid(),
+                source: Source::Perf,
+                url: None,
+            });
         }
         #[cfg(test)]
         roots.extend(self.status_items.ports.test_roots.iter().map(|&pid| Root {
@@ -129,14 +185,17 @@ impl Foundation {
             return;
         }
         let roots = host.roots.clone();
+        let measuring = host.perf_listener.is_some();
         let scan = cx.background_executor().spawn(async move {
+            let started = measuring.then(Instant::now);
             let (rows, live) = scan_ports(&roots);
-            (roots, rows, live)
+            let elapsed_ms = started.map(|start| start.elapsed().as_secs_f64() * 1000.);
+            (roots, rows, live, elapsed_ms)
         });
         cx.spawn(async move |this, cx| {
-            let (roots, rows, live) = scan.await;
+            let (roots, rows, live, elapsed_ms) = scan.await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_ports_scan(roots, rows, live, trigger, cx)
+                this.finish_ports_scan(roots, rows, live, elapsed_ms, trigger, cx)
             });
         })
         .detach();
@@ -147,12 +206,31 @@ impl Foundation {
         roots: Vec<Root>,
         rows: Vec<Row>,
         live: bool,
+        elapsed_ms: Option<f64>,
         trigger: Trigger,
         cx: &mut Context<Self>,
     ) {
         let power_save = self.power_save();
         let host = &mut self.status_items.ports;
         let current = roots == host.roots;
+        let mut interval = POLL_INTERVAL;
+        if let Some(elapsed_ms) = elapsed_ms
+            && current
+            && !power_save
+        {
+            let listeners = rows.iter().filter(|row| row.source == Source::Perf).count();
+            if crate::measurement::record(|m| {
+                m.power_save.as_mut().is_some_and(|readings| {
+                    if listeners == PERF_LISTENER_COUNT {
+                        readings.ports_scan_ms.get_or_insert(elapsed_ms);
+                    }
+                    readings.ports_scan_ms.is_none()
+                })
+            }) == Some(true)
+            {
+                interval = PERF_LISTENER_STARTUP_POLL;
+            }
+        }
         if current
             && (!power_save || trigger == Trigger::Popover)
             && replace_rows(&mut host.rows, rows)
@@ -162,7 +240,7 @@ impl Foundation {
         if let Some(trigger) = host.scheduler.finish() {
             self.request_ports_scan(trigger, cx);
         } else if !power_save && host.scheduler.should_poll(current && live) {
-            let timer = cx.background_executor().timer(POLL_INTERVAL);
+            let timer = cx.background_executor().timer(interval);
             host.timer = Some(cx.spawn(async move |this, cx| {
                 timer.await;
                 let _ = this.update(cx, |this, cx| this.request_ports_scan(Trigger::Timer, cx));
@@ -237,6 +315,7 @@ impl Foundation {
             Source::Terminal => "Terminal",
             Source::Tests => "Tests",
             Source::Debugger => "Debugger",
+            Source::Perf => "Performance workload",
         };
         let url = row.url.clone();
         let copy = url.clone();
@@ -347,6 +426,7 @@ impl Foundation {
             }
             Source::Tests => ToolWindowId::Tests,
             Source::Debugger => ToolWindowId::Debug,
+            Source::Perf => return,
         };
         self.show_tool_window(dock, window, cx);
     }

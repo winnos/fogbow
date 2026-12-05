@@ -1797,10 +1797,13 @@ submitted frame that painted the edited buffer revision.
 |---|---|---|
 | `power_save_off_keystroke_p95` | Typing with parameter hints, TypeScript diagnostics and usage highlights visible | 10 ms |
 | `power_save_on_keystroke_p95` | Typing with TypeScript diagnostics held and hints and usage highlights cleared | 10 ms |
+| `ports_scan_ms` | Background scan that discovers all eight loopback listeners with Power Save off | 10 ms |
+| `power_save_on_port_scans` | Automatic port scans started with Power Save on | 0 scans required |
 
-Both readings are informational and show `NOT MEASURED` when the workload
+The readings are informational and show `NOT MEASURED` when the workload
 is omitted. The harness requires a completed record with 100 valid samples
-in each phase. This workload uses in-memory data and measures editor input
+in each phase, at least one port scan with Power Save off, and zero with Power Save on.
+The editor workload uses a generated in-memory document and measures input
 and rendering with each mode active. Server response times and Power Save
 transition time are outside the measured phases.
 

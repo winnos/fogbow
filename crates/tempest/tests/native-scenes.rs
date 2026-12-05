@@ -49,6 +49,9 @@ impl Scene {
         let fixture = temp.path().join(sample.file_name().unwrap());
         let projectless = matches!(name, "welcome" | "welcome-search" | "welcome-empty");
         let mut command = Command::new(env!("CARGO_BIN_EXE_tempest"));
+        if name == "perf-power-save" {
+            command.env("TEMPEST_MEASURE", "1");
+        }
         if !projectless {
             assert!(
                 Command::new("/bin/cp")
@@ -1201,4 +1204,63 @@ fn status_items_live_fixture_and_children_survive_ready_until_sigterm() {
             "status items group {group} survived SIGTERM"
         );
     }
+}
+
+#[test]
+fn sigterm_reaps_the_power_save_port_fixture() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none()
+        || fs::metadata("/dev/console").unwrap().uid() != unsafe { libc::geteuid() }
+    {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/status-items-sample");
+    let mut scene = Scene::start_fixture("perf-power-save", &fixture);
+    let app = scene.child.id() as i32;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let group = loop {
+        let output = Command::new("/bin/ps")
+            .args(["-axww", "-o", "ppid=,pgid=,command="])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let mut counts = BTreeMap::new();
+        for line in listing.lines() {
+            let mut fields = line.split_whitespace();
+            let parent = fields.next().and_then(|pid| pid.parse::<i32>().ok());
+            let group = fields.next().and_then(|pid| pid.parse::<i32>().ok());
+            if let Some(group) = group
+                && parent == Some(group)
+                && fields.eq(["/usr/bin/nc", "-l", "127.0.0.1", "0"])
+            {
+                *counts.entry(group).or_insert(0) += 1;
+            }
+        }
+        if let Some(group) = counts.into_iter().find_map(|(group, listeners)| {
+            (listeners == 8
+                && listing.lines().any(|line| {
+                    let mut fields = line.split_whitespace();
+                    fields.next().and_then(|pid| pid.parse().ok()) == Some(app)
+                        && fields.next().and_then(|pid| pid.parse().ok()) == Some(group)
+                }))
+            .then_some(group)
+        }) {
+            break group;
+        }
+        assert!(
+            scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "Power Save listener group did not start\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    scene.record_groups();
+    assert!(scene.groups.contains(&group));
+    assert_eq!(unsafe { libc::kill(app, libc::SIGTERM) }, 0);
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "Power Save listener group {group} survived SIGTERM"
+    );
 }

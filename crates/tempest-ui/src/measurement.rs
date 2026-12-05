@@ -3920,15 +3920,19 @@ impl crate::foundation::Foundation {
             version,
         );
 
-        record(|m| m.power_save = Some(PowerSaveReadings::new(id, now())))?;
+        let scans_started = self.status_items.ports.scans_started();
+        record(|m| m.power_save = Some(PowerSaveReadings::new(id, now(), scans_started)))?;
+        self.start_perf_port_scan(cx)?;
         self.place_navigation(id, "consume".len(), cx);
         self.focus_editor(window, cx);
         Some(())
     }
 
     pub fn start_perf_power_save_on(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
-        record(|m| m.power_save.as_mut()?.start_on(now())).flatten()?;
+        let scans_started = self.status_items.ports.scans_started();
+        record(|m| m.power_save.as_mut()?.start_on(now(), scans_started)).flatten()?;
         self.set_power_save(true, cx);
+        self.trigger_perf_port_scan(cx);
         // The seeded hints have no live request owner. Remove them at the
         // same phase boundary at which Power Save retires live hints.
         self.disable_inlay_hints_for_driver();
@@ -3936,8 +3940,6 @@ impl crate::foundation::Foundation {
     }
 
     pub fn perf_power_save_ready(&self, on: bool) -> bool {
-        use crate::state::measurement::PowerSaveReadings;
-
         self.power_save() == on
             && self.active_syntax_ready()
             && self.documents.active().is_some_and(|doc| {
@@ -3957,7 +3959,11 @@ impl crate::foundation::Foundation {
                     && doc.inlay_hints.snapshot().is_empty() == on
                     && doc.usages.ranges.is_empty() == on
             })
-            && record(|m| m.power_save.as_ref().is_some_and(PowerSaveReadings::ready)) == Some(true)
+            && record(|m| {
+                m.power_save
+                    .as_ref()
+                    .is_some_and(|readings| readings.ready() && readings.ports_scan_ms.is_some())
+            }) == Some(true)
     }
 
     pub fn type_perf_power_save(&self) -> Option<()> {
@@ -3971,14 +3977,19 @@ impl crate::foundation::Foundation {
     }
 
     pub fn finish_perf_power_save(&self) -> Option<()> {
-        record(|m| m.power_save.as_mut()?.finish()).flatten()
+        let scans_started = self.status_items.ports.scans_started();
+        record(|m| m.power_save.as_mut()?.finish(scans_started)).flatten()?;
+        self.status_items.ports.signal_perf_listener();
+        Some(())
     }
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn power_save_workload_samples_typing_with_both_settings(cx: &mut gpui::TestAppContext) {
     use crate::{refactor_test_support::Workbench, state::measurement::PowerSaveReadings};
 
+    cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
     let _session = tests::SessionGuard::new();
@@ -3996,6 +4007,15 @@ fn power_save_workload_samples_typing_with_both_settings(cx: &mut gpui::TestAppC
         view.begin_perf_power_save(window, cx).unwrap();
     });
     submit(&mut work);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !work.read(|view, _| view.perf_power_save_ready(false)) {
+        assert!(Instant::now() < deadline, "port fixture never became ready");
+        work.visual
+            .executor()
+            .advance_clock(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(10));
+        submit(&mut work);
+    }
 
     for on in [false, true] {
         if on {
@@ -4014,6 +4034,13 @@ fn power_save_workload_samples_typing_with_both_settings(cx: &mut gpui::TestAppC
         }
     }
     work.read(|view, _| view.finish_perf_power_save().unwrap());
+    record(|m| {
+        let readings = m.power_save.as_ref().unwrap();
+        assert!(readings.ports_scan_ms.unwrap().is_finite());
+        assert!(readings.off_port_scans >= 1);
+        assert_eq!(readings.on_port_scans, 0);
+    })
+    .unwrap();
 }
 
 impl crate::foundation::Foundation {

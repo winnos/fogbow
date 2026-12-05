@@ -927,7 +927,12 @@ EDIT_ASSIST_INFORMATIONAL_ROWS = {
     'paste_history_scroll_frame_p95': 10,
     'move_chooser_filter_keystroke_p95': 10,
 }
-POWER_SAVE_INFORMATIONAL_ROWS = {'power_save_off_keystroke_p95': 10, 'power_save_on_keystroke_p95': 10}
+POWER_SAVE_INFORMATIONAL_ROWS = {
+    'power_save_off_keystroke_p95': 10,
+    'power_save_on_keystroke_p95': 10,
+    'ports_scan_ms': 10,
+    'power_save_on_port_scans': None,
+}
 POSTFIX_INFORMATIONAL_ROWS = dict.fromkeys((
     'postfix_off_reply_to_popup_p50', 'postfix_off_reply_to_popup_p95',
     'postfix_on_reply_to_popup_p50', 'postfix_on_reply_to_popup_p95',
@@ -1485,7 +1490,16 @@ def power_save_readings(record):
     workload = record.get('power_save') if isinstance(record, dict) else None
     if not isinstance(workload, dict) or workload.get('complete') is not True:
         raise RuntimeError('perf-power-save requires a completed workload record')
-    values = {}
+    off_scans = workload.get('off_port_scans')
+    if type(off_scans) is not int or off_scans < 1:
+        raise RuntimeError('perf-power-save requires at least one port scan with Power Save off')
+    on_scans = workload.get('on_port_scans')
+    if type(on_scans) is not int or on_scans != 0:
+        raise RuntimeError('perf-power-save requires zero port scans with Power Save on')
+    scan_ms = workload.get('ports_scan_ms')
+    if not search_timing(scan_ms):
+        raise RuntimeError('ports_scan_ms has an invalid timing')
+    values = {'ports_scan_ms': scan_ms, 'power_save_on_port_scans': on_scans}
     for mode in ('off', 'on'):
         name = f'power_save_{mode}_keystroke_p95'
         samples = workload.get(f'{mode}_keystrokes')
@@ -2070,8 +2084,9 @@ def compare(limits, values, snippet=None):
             note = 'informational'
             unit = {'log_rss_delta_mb': 'MB', 'todo_tree_rss_delta_mb': 'MB',
                     'todo_tree_hit_count': 'hits', 'code_vision_lens_rows': 'rows',
-                    'code_vision_requests_per_screen': 'requests/screen'}.get(name, 'ms')
-            precision = 0 if unit in {'hits', 'rows', 'requests/screen'} else 3
+                    'code_vision_requests_per_screen': 'requests/screen',
+                    'power_save_on_port_scans': 'scans'}.get(name, 'ms')
+            precision = 0 if unit in {'hits', 'rows', 'requests/screen', 'scans'} else 3
             if threshold is not None:
                 note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} {unit}'
             rows.append(f'{name} | informational | {values[name]:.{precision}f} {unit} | {note}')

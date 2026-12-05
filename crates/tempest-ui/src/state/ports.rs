@@ -11,6 +11,7 @@ pub(crate) enum Source {
     Terminal,
     Tests,
     Debugger,
+    Perf,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
