@@ -19,6 +19,7 @@ tree-sitter-css.workspace = true
 tree-sitter-html.workspace = true
 tree-sitter-scss.workspace = true
 tree-sitter-less.workspace = true
+tree-sitter-rust.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -24,6 +24,7 @@ fn language_for_path_maps_all_m1_extensions() {
         ("htm", "html", "html"),
         ("vue", "vue", "vue"),
         ("svelte", "svelte", "svelte"),
+        ("rs", "rust", "rust"),
     ] {
         let language = language_for_path(format!("Dự án thử/source.d.{extension}")).unwrap();
         assert_eq!(language.id, id, "{extension}");
@@ -41,7 +42,7 @@ fn language_for_path_maps_all_m1_extensions() {
 
 #[test]
 fn every_registered_highlight_query_compiles() {
-    assert_eq!(languages().len(), 12);
+    assert_eq!(languages().len(), 13);
     for language in languages() {
         let query = Query::new(&language.grammar, &language.highlight_query).unwrap();
         assert!(query.capture_names().contains(&"string"), "{}", language.id);
@@ -67,7 +68,7 @@ fn every_registered_highlight_query_compiles() {
 
 #[test]
 fn unknown_extension_has_no_language() {
-    for path in ["file.rs", "file", ".ts", "file.ts.bak", "folder.json/file"] {
+    for path in ["file.zig", "file", ".ts", "file.ts.bak", "folder.json/file"] {
         assert!(language_for_path(path).is_none(), "{path}");
     }
 }
@@ -94,7 +95,7 @@ fn registered_grammars_parse_their_languages() {
 #[test]
 fn server_definitions_are_plain_lists_and_json_has_no_server() {
     for language in languages() {
-        if matches!(language.id, "vue" | "svelte") {
+        if matches!(language.id, "vue" | "svelte" | "rust") {
             assert!(language.servers.is_empty(), "{}", language.id);
             continue;
         }
@@ -139,6 +140,7 @@ fn comment_tokens_follow_languages_and_only_the_approved_json_paths() {
         ".tempest/run.json",
         "a.scss",
         "a.less",
+        "a.rs",
     ] {
         let tokens = comment_tokens_for_path(path, None).unwrap();
         assert_eq!(

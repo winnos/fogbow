@@ -985,3 +985,8 @@ Structure and the breadcrumbs use the component's template or markup,
 script, and style blocks. Expand a block to see HTML elements, script
 declarations, or stylesheet rules. The outline is available in untrusted
 folders, and Power Save pauses refreshes after edits.
+
+## Rust
+
+Rust source files (`.rs`) have syntax highlighting. **Toggle Comment**
+uses `//` and **Toggle Block Comment** wraps a selection in `/* … */`.
