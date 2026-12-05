@@ -171,6 +171,16 @@ impl Foundation {
                     this.python.model.replace(entries);
                     this.python.trusted_detection = trusted;
                     this.sync_python_language_server(cx);
+                    if trusted
+                        && this.settings.ruff_enabled
+                        && this
+                            .documents
+                            .tabs
+                            .iter()
+                            .any(|doc| crate::python_status::is_python(&doc.path))
+                    {
+                        this.sync_web_language_servers(trusted, cx);
+                    }
                     this.refresh_python_interpreter_menu(cx);
                     cx.notify();
                 } else if cancelled

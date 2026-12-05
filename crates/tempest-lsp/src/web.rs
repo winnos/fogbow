@@ -23,6 +23,7 @@ pub enum ServerKind {
     Angular,
     Svelte,
     Python,
+    Ruff,
 }
 
 impl ServerKind {
@@ -35,6 +36,7 @@ impl ServerKind {
             Self::Angular => "ngserver",
             Self::Svelte => "svelteserver",
             Self::Python => crate::python::EXECUTABLE,
+            Self::Ruff => crate::python::RUFF_EXECUTABLE,
         }
     }
 
@@ -49,6 +51,7 @@ impl ServerKind {
             Self::Tailwind => "Tailwind CSS language server is not installed in the project",
             Self::Vue | Self::Angular | Self::Svelte => crate::framework::missing_reason(self),
             Self::Python => crate::python::MISSING,
+            Self::Ruff => crate::python::RUFF_MISSING,
         }
     }
 }
@@ -64,6 +67,9 @@ pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> D
     }
     if kind == ServerKind::Python {
         return crate::python::discover(root, None, trusted, path);
+    }
+    if kind == ServerKind::Ruff {
+        return crate::python::discover_ruff(root, None, trusted, path);
     }
     let Ok(root) = root.canonicalize() else {
         return Discovery::NotFound("Project folder is unavailable".into());
@@ -163,6 +169,9 @@ pub fn options(kind: ServerKind, root: PathBuf, root_uri: String, trusted: bool)
     options.settings = Some(settings(kind));
     options.client_capabilities = Some(json!({"workspace": {"configuration": true}}));
     options.external_launch = !trusted;
+    if kind == ServerKind::Ruff {
+        options.direct_args = Some(vec!["server".into()]);
+    }
     if trusted {
         crate::framework::apply_launch_options(kind, None, &mut options);
     }
@@ -175,6 +184,7 @@ pub fn initialization_options(kind: ServerKind) -> Value {
         ServerKind::Tailwind => json!({}),
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
         ServerKind::Python => json!({}),
+        ServerKind::Ruff => json!({}),
     }
 }
 
@@ -211,6 +221,7 @@ fn settings_for(kind: ServerKind, validate: Option<bool>) -> Value {
         }
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
         ServerKind::Python => crate::python::default_settings(),
+        ServerKind::Ruff => json!({}),
     }
 }
 

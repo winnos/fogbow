@@ -752,12 +752,17 @@ impl Foundation {
                 }
                 let stylelint_changed =
                     settings.stylelint_enabled != self.settings.stylelint_enabled;
+                let ruff_changed = settings.ruff_enabled != self.settings.ruff_enabled;
                 let framework_settings_changed = crate::framework_lsp::KINDS.map(|kind| {
                     crate::framework_lsp::setting(&settings, kind)
                         != crate::framework_lsp::setting(&self.settings, kind)
                 });
                 self.settings = settings;
                 self.sync_python_language_server(cx);
+                if ruff_changed {
+                    self.sync_language_server(cx);
+                    self.refresh_python_interpreter_menu(cx);
+                }
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }

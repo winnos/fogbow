@@ -13,6 +13,8 @@ use std::{
 pub const EXECUTABLE: &str = "basedpyright-langserver";
 pub const MISSING: &str = "basedpyright-langserver is not installed";
 pub const TRUST_REQUIRED: &str = "Python language server requires a trusted folder";
+pub const RUFF_EXECUTABLE: &str = "ruff";
+pub const RUFF_MISSING: &str = "Ruff is not installed";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Configuration {
@@ -24,17 +26,55 @@ pub fn discover(root: &Path, env_bin: Option<&Path>, trusted: bool, path: &OsStr
     if !trusted {
         return Discovery::NotFound(TRUST_REQUIRED.into());
     }
+    discover_tool(root, env_bin, trusted, path, EXECUTABLE, MISSING)
+}
+
+pub fn discover_ruff(
+    root: &Path,
+    env_bin: Option<&Path>,
+    trusted: bool,
+    path: &OsStr,
+) -> Discovery {
+    discover_tool(root, env_bin, trusted, path, RUFF_EXECUTABLE, RUFF_MISSING)
+}
+
+fn discover_tool(
+    root: &Path,
+    env_bin: Option<&Path>,
+    trusted: bool,
+    path: &OsStr,
+    executable_name: &str,
+    missing: &str,
+) -> Discovery {
     let Ok(root) = root.canonicalize() else {
         return Discovery::NotFound("Project folder is unavailable".into());
     };
     let locals = [root.join(".venv/bin"), root.join("venv/bin")];
-    let directories = env_bin.map_or_else(|| Vec::from(locals), |bin| vec![root.join(bin)]);
+    let directories = if trusted {
+        env_bin.map_or_else(|| Vec::from(locals), |bin| vec![root.join(bin)])
+    } else {
+        Vec::new()
+    };
+    let path = if trusted {
+        path.to_owned()
+    } else {
+        crate::discovery::external_path(&root, path)
+    };
     let command = directories
         .into_iter()
-        .chain(std::env::split_paths(path).map(|entry| root.join(entry)))
-        .find_map(|directory| executable(directory.join(EXECUTABLE)));
+        .chain(std::env::split_paths(&path).filter(|entry| trusted || entry.is_absolute()))
+        .find_map(|directory| {
+            let command = executable(root.join(directory).join(executable_name))?;
+            if trusted {
+                return Some(command);
+            }
+            command
+                .canonicalize()
+                .ok()
+                .filter(|path| !path.starts_with(&root))
+        });
     command.map_or_else(
-        || Discovery::NotFound(MISSING.into()),
+        || Discovery::NotFound(missing.into()),
         |command| {
             Discovery::Found(Found {
                 command,
@@ -245,5 +285,64 @@ mod tests {
             settings(true, &Configuration::default(), false)["basedpyright"]["analysis"],
             json!({"diagnosticMode": "openFilesOnly", "typeCheckingMode": "standard"})
         );
+    }
+
+    #[test]
+    fn ruff_is_found_in_the_environment_then_on_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let local = root.path().join("chosen/bin");
+        let ruff = |bin: &Path| {
+            let from = server(bin);
+            let to = from.with_file_name(RUFF_EXECUTABLE);
+            fs::rename(from, &to).unwrap();
+            to
+        };
+        let local_ruff = ruff(&local);
+        let external_ruff = ruff(path.path());
+        let discover = || discover_ruff(root.path(), Some(&local), true, path.path().as_os_str());
+        assert_eq!(found(discover()), local_ruff);
+        fs::remove_file(local_ruff).unwrap();
+        assert_eq!(found(discover()), external_ruff);
+    }
+
+    #[test]
+    fn untrusted_ruff_skips_local_path_entries_and_symlinks_into_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let alias = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let local = root.path().join(".venv/bin");
+        let local_server = server(&local);
+        let local_ruff = local_server.with_file_name(RUFF_EXECUTABLE);
+        fs::rename(local_server, &local_ruff).unwrap();
+        std::os::unix::fs::symlink(&local_ruff, alias.path().join(RUFF_EXECUTABLE)).unwrap();
+        let external_server = server(external.path());
+        let external_ruff = external_server.with_file_name(RUFF_EXECUTABLE);
+        fs::rename(external_server, &external_ruff).unwrap();
+        let path = std::env::join_paths([
+            Path::new(".venv/bin"),
+            &local,
+            alias.path(),
+            external.path(),
+        ])
+        .unwrap();
+        let discover = || discover_ruff(root.path(), Some(&local), false, &path);
+        assert_eq!(found(discover()), external_ruff);
+        fs::remove_file(external_ruff).unwrap();
+        assert_eq!(discover(), Discovery::NotFound(RUFF_MISSING.into()));
+    }
+
+    #[test]
+    fn ruff_is_launched_with_the_recorded_arguments() {
+        for trusted in [true, false] {
+            let options = web::options(
+                ServerKind::Ruff,
+                PathBuf::from("/repo"),
+                "file:///repo".into(),
+                trusted,
+            );
+            assert_eq!(options.direct_args, Some(vec!["server".into()]));
+            assert_eq!(options.external_launch, !trusted);
+        }
     }
 }

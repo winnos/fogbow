@@ -11,7 +11,15 @@ fn the_fake_server_speaks_each_personality() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        for (name, arg) in [("basedpyright-langserver", "--stdio"), ("ruff", "server")] {
+        for (name, arg, metadata_file, traffic_file) in [
+            (
+                "basedpyright-langserver",
+                "--stdio",
+                "server.json",
+                "traffic.jsonl",
+            ),
+            ("ruff", "server", "ruff-server.json", "ruff-traffic.jsonl"),
+        ] {
             timeout(Duration::from_secs(10), async {
                 let root = tempfile::tempdir().unwrap();
                 let bin = python_environment(root.path());
@@ -41,7 +49,7 @@ fn the_fake_server_speaks_each_personality() {
                 assert_eq!(answer["result"]["serverInfo"]["name"], name);
                 let capabilities = &answer["result"]["capabilities"];
                 let metadata: Value =
-                    serde_json::from_slice(&fs::read(root.path().join("server.json")).unwrap())
+                    serde_json::from_slice(&fs::read(root.path().join(metadata_file)).unwrap())
                         .unwrap();
                 assert_eq!(metadata["pid"], pid);
                 assert_eq!(metadata["argv"][1], arg);
@@ -50,15 +58,15 @@ fn the_fake_server_speaks_each_personality() {
                     root.path().canonicalize().unwrap().to_str().unwrap()
                 );
 
+                for key in ["child_pid", "grandchild_pid"] {
+                    let descendant = metadata[key].as_i64().unwrap() as i32;
+                    assert_ne!(descendant, pid as i32);
+                    assert_eq!(unsafe { libc::getpgid(descendant) }, pid as i32);
+                }
                 if name == "basedpyright-langserver" {
                     assert_eq!(capabilities["hoverProvider"], true);
                     assert_eq!(capabilities["definitionProvider"], true);
                     assert!(capabilities["completionProvider"].is_object());
-                    for key in ["child_pid", "grandchild_pid"] {
-                        let descendant = metadata[key].as_i64().unwrap() as i32;
-                        assert_ne!(descendant, pid as i32);
-                        assert_eq!(unsafe { libc::getpgid(descendant) }, pid as i32);
-                    }
                 } else {
                     assert_eq!(capabilities["codeActionProvider"]["resolveProvider"], true);
                     assert_eq!(capabilities["documentFormattingProvider"], true);
@@ -76,7 +84,7 @@ fn the_fake_server_speaks_each_personality() {
                     .await
                     .unwrap();
                 assert!(child.wait().await.unwrap().success());
-                let traffic = fs::read_to_string(root.path().join("traffic.jsonl")).unwrap();
+                let traffic = fs::read_to_string(root.path().join(traffic_file)).unwrap();
                 assert_eq!(traffic.lines().count(), 3);
             })
             .await

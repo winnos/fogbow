@@ -1033,4 +1033,12 @@ from a Python editor. A single result opens directly. Multiple results
 open the definition chooser with project-relative paths and line numbers.
 A ready Python server can answer an explicit definition request in Power Save.
 
+### Ruff
+
+Ruff reports lint diagnostics in the editor and Problems. Tempest looks in
+the selected environment before PATH in a trusted project. In an untrusted
+project, only an external PATH installation is eligible. Use the interpreter
+menu for Ruff's status and install command. The `ruff.enabled` setting
+controls the server, and Power Save Mode pauses linting as you type.
+
 ## TOML, YAML and Markdown

@@ -19,6 +19,7 @@ pub(crate) fn setting(settings: &Settings, kind: ServerKind) -> bool {
         ServerKind::Angular => settings.angular_language_server,
         ServerKind::Svelte => settings.svelte_language_server,
         ServerKind::Python => settings.python_language_server_enabled,
+        ServerKind::Ruff => settings.ruff_enabled,
         _ => true,
     }
 }

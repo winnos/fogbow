@@ -26,8 +26,8 @@ configuration = ["basedpyright", "basedpyright.analysis", "python"]
 clean_exit = False
 
 
-def start_interpreter_tree():
-    # A wrapper starts a child which in turn starts an interpreter in the same group.
+def start_process_tree():
+    # Start a descendant in the server group to exercise group cleanup.
     script = """
 import subprocess
 child = subprocess.Popen(["/bin/sleep", "300"], stdout=subprocess.DEVNULL)
@@ -112,13 +112,12 @@ def definition(uri):
 
 
 try:
-    if not is_ruff:
-        launcher = start_interpreter_tree()
-        (root / "python-pids").write_text(
-            " ".join(str(metadata[key]) for key in ("pid", "child_pid", "grandchild_pid"))
-        )
-    (root / "server.json").write_text(json.dumps(metadata))
-    with (root / "traffic.jsonl").open("a", buffering=1) as traffic:
+    launcher = start_process_tree()
+    (root / ("ruff-pids" if is_ruff else "python-pids")).write_text(
+        " ".join(str(metadata[key]) for key in ("pid", "child_pid", "grandchild_pid"))
+    )
+    (root / ("ruff-server.json" if is_ruff else "server.json")).write_text(json.dumps(metadata))
+    with (root / ("ruff-traffic.jsonl" if is_ruff else "traffic.jsonl")).open("a", buffering=1) as traffic:
         while True:
             message = receive()
             if message is None:

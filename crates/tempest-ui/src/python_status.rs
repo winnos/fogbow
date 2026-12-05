@@ -206,7 +206,16 @@ impl Foundation {
                 info("basedpyright is not installed".into()),
             ]);
         }
-        for hint in self.python.model.hints().chain(server_hint) {
+        if let Some(detail) = self.ruff_server_detail() {
+            rows.extend([Row::separator(), info(detail.into())]);
+        }
+        for hint in self
+            .python
+            .model
+            .hints()
+            .chain(server_hint)
+            .chain(self.ruff_server_hint())
+        {
             rows.extend([
                 Row::separator(),
                 info(hint.reason),

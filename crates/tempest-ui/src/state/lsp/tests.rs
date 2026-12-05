@@ -108,6 +108,7 @@ impl Fixture {
             request_timeout: Duration::from_secs(2),
             vue_typescript_plugin: false,
             python: None,
+            ruff_bin: None,
         };
         Self {
             temp,

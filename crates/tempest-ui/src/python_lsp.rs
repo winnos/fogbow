@@ -15,6 +15,23 @@ impl Foundation {
             return;
         }
         let trust = self.python_trust();
+        let ruff_bin = (trust == Some(true) && self.python.trusted_detection_ready())
+            .then(|| {
+                self.python
+                    .model
+                    .selected
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_owned)
+            })
+            .flatten();
+        if !self.settings.ruff_enabled
+            || self.lsp_environment.ruff_bin != ruff_bin
+            || self.python.server_trust != trust
+        {
+            self.retire_web_language_server(ServerKind::Ruff, cx);
+        }
+        self.lsp_environment.ruff_bin = ruff_bin;
         let configuration = (trust == Some(true)
             && self.settings.python_language_server_enabled
             && self.python.trusted_detection_ready())
@@ -81,6 +98,58 @@ impl Foundation {
                 root,
                 target.unwrap_or_else(|| Path::new("python3")),
             ),
+        })
+    }
+
+    pub(crate) fn ruff_server_detail(&self) -> Option<&'static str> {
+        if !self.settings.ruff_enabled {
+            return Some("Ruff is disabled");
+        }
+        match self.web_server_state(ServerKind::Ruff) {
+            Some(State::Starting) => Some("Ruff is starting"),
+            Some(State::Ready { .. }) => Some("Ruff is running"),
+            Some(State::NotFound(reason)) if reason == python::RUFF_MISSING => None,
+            Some(State::NotFound(_) | State::Stopped(_)) => {
+                Some("Ruff failed to start. Install Ruff 0.5.3 or newer.")
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ruff_server_hint(&self) -> Option<Hint> {
+        if !self.settings.ruff_enabled
+            || !matches!(
+                self.web_server_state(ServerKind::Ruff),
+                Some(State::NotFound(reason)) if reason == python::RUFF_MISSING
+            )
+        {
+            return None;
+        }
+        let root = self.project_root.as_deref()?;
+        if self.python_trust() != Some(true) {
+            return Some(Hint {
+                reason: "Ruff is not installed on PATH".into(),
+                command: "pipx install ruff".into(),
+            });
+        }
+        let manager = tools::manager(root);
+        let entry = self.python.model.current();
+        let target = entry.and_then(|entry| entry.selectable());
+        Some(Hint {
+            reason: entry.map_or_else(
+                || python::RUFF_MISSING.into(),
+                |entry| format!("Ruff is not installed in {}", entry.source.label()),
+            ),
+            command: if manager == Manager::Pip && target.is_none() {
+                "python3 -m pip install ruff".into()
+            } else {
+                tools::install_command(
+                    manager,
+                    python::RUFF_EXECUTABLE,
+                    root,
+                    target.unwrap_or_else(|| Path::new("python3")),
+                )
+            },
         })
     }
 }

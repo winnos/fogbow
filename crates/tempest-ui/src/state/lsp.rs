@@ -686,6 +686,7 @@ pub struct Environment {
     pub request_timeout: std::time::Duration,
     pub vue_typescript_plugin: bool,
     pub python: Option<tempest_lsp::python::Configuration>,
+    pub ruff_bin: Option<PathBuf>,
 }
 impl Default for Environment {
     fn default() -> Self {
@@ -693,6 +694,7 @@ impl Default for Environment {
             request_timeout: std::time::Duration::from_secs(10),
             vue_typescript_plugin: false,
             python: None,
+            ruff_bin: None,
             path: std::env::var_os("PATH").unwrap_or_default(),
             log: std::env::var_os("TEMPEST_LSP_LOG").map(PathBuf::from),
             memory_mb: tempest_lsp::lifecycle::memory_override()
@@ -839,6 +841,19 @@ async fn run(
     let typescript = matches!(&launch, Launch::TypeScript(_));
     let python = matches!(&launch, Launch::Python);
     let (discovery, mut options, warning) = match launch {
+        Launch::Web(kind @ tempest_lsp::web::ServerKind::Ruff) => {
+            let discovery = tempest_lsp::python::discover_ruff(
+                &root,
+                environment.ruff_bin.as_deref(),
+                trusted,
+                &environment.path,
+            );
+            (
+                discovery,
+                tempest_lsp::web::options(kind, root, uri, trusted),
+                None,
+            )
+        }
         Launch::TypeScript(tsdk) => {
             let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
                 &root,

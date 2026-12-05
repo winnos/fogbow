@@ -136,6 +136,11 @@ fn web_language(
     trusted: bool,
     canonical_root: Option<&Path>,
 ) -> Option<&'static str> {
+    if kind == ServerKind::Ruff {
+        return primary(&doc.path)
+            .filter(|(kind, _)| *kind == ServerKind::Python)
+            .map(|(_, language)| language);
+    }
     if kind == ServerKind::Angular {
         return crate::angular::language(&doc.path);
     }
@@ -230,8 +235,16 @@ impl Foundation {
                 .into_iter()
                 .chain(tailwind.then_some(ServerKind::Tailwind))
                 .chain(angular.then_some(ServerKind::Angular));
+            let python = primary(&doc.path).is_some_and(|(kind, _)| kind == ServerKind::Python);
+            let kinds = kinds.chain(python.then_some(ServerKind::Ruff));
             let mut attached = false;
             for kind in kinds {
+                if kind == ServerKind::Ruff
+                    && (self.python.server_trust != Some(trusted)
+                        || (trusted && !self.python.trusted_detection_ready()))
+                {
+                    continue;
+                }
                 if kind == ServerKind::Python && trusted && self.lsp_environment.python.is_none() {
                     continue;
                 }
@@ -413,6 +426,8 @@ impl Foundation {
         }
         let python_status_changed =
             kind == ServerKind::Python && matches!(&event, Event::State { .. });
+        let python_status_changed = python_status_changed
+            || (kind == ServerKind::Ruff && matches!(&event, Event::State { .. }));
         let power_save = self.power_save();
         let Some(web) = self.web_lsp.sessions.get_mut(&kind) else {
             return;
@@ -629,6 +644,11 @@ impl Foundation {
         &DocumentKey,
         ServerId,
     )> {
+        if kind == ServerKind::Ruff
+            && (!self.settings.ruff_enabled || self.python_trust().is_none())
+        {
+            return None;
+        }
         if self.lsp_shutdown_started
             || (kind == ServerKind::Tailwind && self.server_trust() != Some(true))
             || (kind == ServerKind::Python

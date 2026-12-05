@@ -1210,6 +1210,10 @@ fn signal_quit_reaps_the_python_language_server_process_group() {
             "basedpyright-langserver",
             include_bytes!("../../tempest-ui/src/python_lsp/fake-python-server.py"),
         ),
+        (
+            "ruff",
+            include_bytes!("../../tempest-ui/src/python_lsp/fake-python-server.py"),
+        ),
     ] {
         let binary = bin.join(name);
         fs::write(&binary, bytes).unwrap();
@@ -1242,47 +1246,56 @@ fn signal_quit_reaps_the_python_language_server_process_group() {
     let mut scene = Scene::start_fixture(route, &root);
     let copied = scene._temp.path().join("python-project");
     let deadline = Instant::now() + Duration::from_secs(35);
-    let pids = loop {
-        if fs::read_to_string(copied.join("traffic.jsonl")).is_ok_and(|traffic| {
-            traffic.contains("\"textDocument/didOpen\"") && traffic.contains("main.py")
-        }) && let Ok(record) = fs::read_to_string(copied.join("python-pids"))
-            && let Ok(pids) = record
-                .split_whitespace()
-                .map(str::parse)
-                .collect::<Result<Vec<i32>, _>>()
-            && let Ok(pids) = <[i32; 3]>::try_from(pids)
-        {
-            break pids;
+    let groups = [
+        ("traffic.jsonl", "python-pids"),
+        ("ruff-traffic.jsonl", "ruff-pids"),
+    ]
+    .map(|(traffic_file, pid_file)| {
+        loop {
+            if fs::read_to_string(copied.join(traffic_file)).is_ok_and(|traffic| {
+                traffic.contains("\"textDocument/didOpen\"") && traffic.contains("main.py")
+            }) && let Ok(record) = fs::read_to_string(copied.join(pid_file))
+                && let Ok(pids) = record
+                    .split_whitespace()
+                    .map(str::parse)
+                    .collect::<Result<Vec<i32>, _>>()
+                && let Ok(pids) = <[i32; 3]>::try_from(pids)
+            {
+                break pids;
+            }
+            assert!(
+                scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "{traffic_file} did not record opening the native editor document\n{}",
+                scene.log()
+            );
+            thread::sleep(Duration::from_millis(20));
         }
-        assert!(
-            scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "Python server did not open the native editor document\n{}",
-            scene.log()
-        );
-        thread::sleep(Duration::from_millis(20));
-    };
-    let group = pids[0];
+    });
     scene.record_groups();
-    assert!(scene.groups.contains(&group));
-    for pid in pids {
-        assert_eq!(unsafe { libc::getpgid(pid) }, group);
+    for pids in groups {
+        let group = pids[0];
+        assert!(scene.groups.contains(&group));
+        for pid in pids {
+            assert_eq!(unsafe { libc::getpgid(pid) }, group);
+        }
+        assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
     }
-    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
     assert_eq!(
         unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
         0
     );
     assert!(scene.wait_for_exit().success(), "{}", scene.log());
     let deadline = Instant::now() + Duration::from_secs(3);
-    while pids
+    while groups
         .into_iter()
+        .flatten()
         .any(|pid| unsafe { libc::kill(pid, 0) } == 0)
     {
         assert!(
             Instant::now() < deadline,
-            "Python server or a descendant survived SIGTERM: {pids:?}"
+            "A Python language server or a descendant survived SIGTERM: {groups:?}"
         );
         thread::sleep(Duration::from_millis(20));
     }
-    assert!(!group_exists(group));
+    assert!(groups.into_iter().all(|pids| !group_exists(pids[0])));
 }

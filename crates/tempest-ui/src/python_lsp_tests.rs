@@ -28,6 +28,7 @@ use crate::{
 const FAKE_SERVER: &[u8] = include_bytes!("python_lsp/fake-python-server.py");
 const MAIN: &str = "from models import Model\nvalue = Model\nFAKE_ERROR\n";
 const MODEL: &str = include_str!("../../../fixtures/python-sample/src/app/models.py");
+const RUFF_MAIN: &str = "import os\n\nx=1\nFAKE_ERROR\n";
 
 pub(crate) struct PythonWorkbench {
     pub(crate) work: Workbench,
@@ -113,6 +114,27 @@ impl PythonWorkbench {
     pub(crate) fn traffic(&self) -> Vec<Value> {
         crate::lsp_trace::complete_records(
             &fs::read(self.work.root.join("traffic.jsonl")).unwrap_or_default(),
+        )
+        .collect()
+    }
+
+    pub(crate) fn install_ruff(&self) -> PathBuf {
+        write_python_tool(self.interpreter.parent().unwrap(), "ruff", FAKE_SERVER)
+    }
+
+    pub(crate) fn ruff_ready(&mut self) {
+        self.work.until("Ruff did not publish F401", |work| {
+            work.read(|view, _| {
+                view.active_diagnostic_codes()
+                    .iter()
+                    .any(|code| code == "F401")
+            })
+        });
+    }
+
+    pub(crate) fn ruff_traffic(&self) -> Vec<Value> {
+        crate::lsp_trace::complete_records(
+            &fs::read(self.work.root.join("ruff-traffic.jsonl")).unwrap_or_default(),
         )
         .collect()
     }
@@ -467,9 +489,13 @@ fn revoking_trust_stops_the_server_and_does_not_start_a_replacement(cx: &mut Tes
 #[gpui::test]
 fn quit_and_project_switch_join_the_python_sessions(cx: &mut TestAppContext) {
     let mut fixture = PythonWorkbench::new(cx, Some("env"), true, false);
+    fixture.install_ruff();
+    fixture.work.write("main.py", RUFF_MAIN);
     fixture.open_main();
     fixture.ready();
+    fixture.ruff_ready();
     let record = fixture.metadata();
+    let ruff = ruff_record(&fixture.work.root);
     let next = fixture.temp.path().join("next");
     fs::create_dir(&next).unwrap();
     let next = next.canonicalize().unwrap();
@@ -489,6 +515,8 @@ fn quit_and_project_switch_join_the_python_sessions(cx: &mut TestAppContext) {
         .unwrap()
     });
     assert_stopped(&record);
+
+    assert_stopped(&ruff);
 
     let mut quitting = PythonWorkbench::new(cx, Some("env"), true, false);
     quitting.open_main();
@@ -609,4 +637,245 @@ fn disabling_the_python_setting_stops_the_running_session(cx: &mut TestAppContex
         Some("disabled")
     );
     cx.quit();
+}
+
+fn ruff_record(directory: &Path) -> Value {
+    serde_json::from_slice(&fs::read(directory.join("ruff-server.json")).unwrap()).unwrap()
+}
+
+#[gpui::test]
+fn a_python_document_attaches_to_both_servers(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, Some("env"), true, false);
+    let ruff = fixture.install_ruff();
+    fixture.work.write("main.py", RUFF_MAIN);
+    fixture.open_main();
+    fixture.ready();
+    fixture.ruff_ready();
+    let record = ruff_record(&fixture.work.root);
+    assert_ruff_executable(&record, &ruff);
+    assert_eq!(
+        record["argv"],
+        serde_json::json!([record["argv"][0], "server"])
+    );
+    fixture.work.read(|view, _| {
+        let id = view.documents.active.unwrap();
+        let ruff = view.web_document_server_for(id, ServerKind::Ruff).unwrap();
+        let python = view
+            .web_document_server_for(id, ServerKind::Python)
+            .unwrap();
+        assert_ne!(ruff.3, python.3);
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn ruff_diagnostics_are_listed_beside_the_type_checker_s(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, Some("env"), true, true);
+    fixture.install_ruff();
+    fixture.work.write("main.py", RUFF_MAIN);
+    fixture.open_main();
+    fixture.ready();
+    fixture.ruff_ready();
+    fixture.work.update(|view, window, cx| {
+        view.toggle_tool_window(ToolWindowId::Problems, window, cx);
+    });
+    fixture.work.read(|view, _| {
+        let tree = view.problems_window.model.tree();
+        for code in ["F401", "reportArgumentType"] {
+            assert!(tree.rows().iter().any(|row| matches!(
+                tree.get(&row.key),
+                Some(ProblemNode::Problem(problem)) if problem.diagnostic.code.as_deref() == Some(code)
+            )));
+        }
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn a_missing_ruff_leaves_the_python_server_running_and_adds_the_hint(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, Some("env"), true, false);
+    fixture.open_main();
+    fixture.ready();
+    fixture
+        .work
+        .until("Ruff missing hint did not settle", |work| {
+            work.read(|view, _| view.ruff_server_hint().is_some())
+        });
+    fixture
+        .work
+        .update(|view, _, cx| view.toggle_python_interpreter_menu(Rect::default(), cx));
+    let index = fixture.work.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(
+            rows.iter()
+                .any(|row| row.title() == "Ruff is not installed in .venv")
+        );
+        let copy = rows.iter().find(|row| row.title() == "Copy").unwrap();
+        copy.choice.unwrap()
+    });
+    fixture
+        .work
+        .update(|view, _, cx| view.pick_python_interpreter_menu(index, cx));
+    fixture.work.visual.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            ".venv/bin/python -m pip install ruff"
+        );
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn power_save_hides_ruff_diagnostics_and_stops_sync_on_type(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, None, true, false);
+    fixture.install_ruff();
+    fixture.work.write("main.py", RUFF_MAIN);
+    fixture.open_main();
+    fixture.ruff_ready();
+    fixture
+        .work
+        .update(|view, _, cx| view.set_power_save(true, cx));
+    fixture.work.keys("end space");
+    assert!(
+        fixture
+            .work
+            .read(|view, _| view.active_diagnostic_codes().is_empty())
+    );
+    assert!(
+        !fixture
+            .ruff_traffic()
+            .iter()
+            .any(|message| message["method"] == "textDocument/didChange")
+    );
+    fixture
+        .work
+        .update(|view, _, cx| view.set_power_save(false, cx));
+    fixture.ruff_ready();
+    assert!(
+        fixture
+            .ruff_traffic()
+            .iter()
+            .any(|message| message["method"] == "textDocument/didChange")
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn a_css_document_gets_no_ruff_session(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, None, true, false);
+    fixture.install_ruff();
+    fixture.work.write("index.css", "body { color: red }");
+    fixture.open("index.css");
+    assert!(
+        fixture
+            .work
+            .read(|view, _| view.web_server_state(ServerKind::Ruff).is_none())
+    );
+    assert!(fixture.ruff_traffic().is_empty());
+    cx.quit();
+}
+
+#[gpui::test]
+fn trust_changes_restart_ruff_between_path_and_the_environment(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, None, false, false);
+    let local = fixture.install_ruff();
+    let external = write_python_tool(&fixture.path, "ruff", FAKE_SERVER);
+    fixture.work.write("main.py", RUFF_MAIN);
+    fixture.open_main();
+    fixture.ruff_ready();
+    let first = ruff_record(&fixture.path);
+    assert_ruff_executable(&first, &external);
+    assert!(!fixture.work.root.join("ruff-server.json").exists());
+
+    let mut answer = |trusted, store: &str| {
+        fixture.work.update(|view, _, cx| {
+            view.begin_folder_trust(fixture.temp.path().join(store), cx);
+        });
+        fixture.work.until("trust prompt did not re-open", |work| {
+            work.read(|view, _| view.trust_dialog_visible())
+        });
+        fixture
+            .work
+            .update(|view, _, cx| view.answer_folder_trust(trusted, cx));
+        fixture.ruff_ready();
+    };
+    answer(true, "support");
+    answer(false, "new-trust-store");
+    let project = ruff_record(&fixture.work.root);
+    assert_ruff_executable(&project, &local);
+    assert_stopped(&first);
+    assert_stopped(&project);
+    assert_ne!(first["pid"], ruff_record(&fixture.path)["pid"]);
+    cx.quit();
+}
+
+#[gpui::test]
+fn changing_the_interpreter_and_ruff_setting_retires_ruff(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, Some("env"), true, false);
+    fixture.install_ruff();
+    let bin = fixture.work.root.join("venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let next = write_python_tool(&bin, "python", b"#!/bin/sh\nexit 0\n");
+    let next_ruff = write_python_tool(&bin, "ruff", FAKE_SERVER);
+    write_python_tool(&bin, EXECUTABLE, FAKE_SERVER);
+    fixture.work.write("main.py", RUFF_MAIN);
+    fixture.open_main();
+    fixture.ruff_ready();
+    let previous = ruff_record(&fixture.work.root);
+    fixture
+        .work
+        .update(|view, _, cx| view.select_python_interpreter(&next, cx));
+    fixture.ruff_ready();
+    let switched = ruff_record(&fixture.work.root);
+    assert_stopped(&previous);
+    assert_ruff_executable(&switched, &next_ruff);
+    let set_ruff = |fixture: &mut PythonWorkbench, enabled| {
+        fixture.work.update(|view, _, cx| {
+            let settings = crate::state::settings::Settings {
+                ruff_enabled: enabled,
+                ..view.settings.clone()
+            };
+            view.apply_settings(Ok(settings), cx);
+        });
+    };
+    set_ruff(&mut fixture, false);
+    fixture.ready();
+    assert_stopped(&switched);
+    fixture.work.read(|view, _| {
+        assert_eq!(view.active_diagnostic_codes(), ["reportArgumentType"]);
+        assert!(view.web_server_state(ServerKind::Ruff).is_none());
+    });
+    let configuration: Value =
+        serde_json::from_slice(&fs::read(fixture.work.root.join("configuration.json")).unwrap())
+            .unwrap();
+    assert!(
+        configuration[1]
+            .get("diagnosticSeverityOverrides")
+            .is_none()
+    );
+    set_ruff(&mut fixture, true);
+    fixture.ruff_ready();
+    cx.quit();
+}
+
+#[gpui::test]
+fn quit_joins_the_ruff_session(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, None, true, false);
+    fixture.install_ruff();
+    fixture.work.write("main.py", RUFF_MAIN);
+    fixture.open_main();
+    fixture.ruff_ready();
+    let record = ruff_record(&fixture.work.root);
+    fixture.work.update(|view, _, cx| view.request_quit(cx));
+    cx.quit();
+    assert_stopped(&record);
+}
+
+fn assert_ruff_executable(record: &Value, executable: &Path) {
+    assert_eq!(
+        Path::new(record["argv"][0].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        executable.canonicalize().unwrap()
+    );
 }
