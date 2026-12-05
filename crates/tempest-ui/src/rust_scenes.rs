@@ -1,10 +1,23 @@
-use crate::{foundation::Foundation, state::rust_scenes::RustScene};
+use crate::{
+    foundation::Foundation,
+    state::{
+        diagnostics::{Diagnostic, Severity},
+        dock::ToolWindowId,
+        problems_window::Filter,
+        rust_scenes::RustScene,
+    },
+    web_completion::scene_answer,
+};
 use gpui::{Context, Window};
 use std::ffi::OsString;
 use tempest_lsp::{
-    lifecycle::State,
+    lifecycle::{Encoding, ServerId, State},
     web::{ServerKind, install_hint},
 };
+use tempest_text::{EditCommand, EditKind};
+
+pub(crate) const RUST_SCENE_SERVER: ServerId = ServerId(3);
+const METHODS: [&str; 2] = ["render", "repeat"];
 
 impl Foundation {
     pub fn prepare_rust_scene_driver(&mut self, run_path: OsString) {
@@ -35,19 +48,32 @@ impl Foundation {
             self.focus_editor(window, cx);
         }
         self.hold_scene_caret(cx);
-        if scene == RustScene::StatusNotInstalled && self.web_document_ready(scene.file()) {
-            if self.web_lsp.scene_status.is_none() {
-                let hint = install_hint(ServerKind::Rust).expect("Rust install hint");
-                self.web_lsp.scene_status = Some((ServerKind::Rust, State::NotFound(hint.into())));
-                cx.notify();
-                return;
-            }
-            if !self.web_language_server_menu_visible() {
-                self.toggle_web_language_server_menu(cx);
-                if let Some(menu) = &mut self.menu {
-                    menu.animate = false;
+        if !self.web_document_ready(scene.file()) {
+            return;
+        }
+        match scene {
+            RustScene::StatusNotInstalled => {
+                if self.web_lsp.scene_status.is_none() {
+                    let hint = install_hint(ServerKind::Rust).expect("Rust install hint");
+                    self.web_lsp.scene_status =
+                        Some((ServerKind::Rust, State::NotFound(hint.into())));
+                    cx.notify();
+                    return;
+                }
+                if !self.web_language_server_menu_visible() {
+                    self.toggle_web_language_server_menu(cx);
+                    if let Some(menu) = &mut self.menu {
+                        menu.animate = false;
+                    }
                 }
             }
+            RustScene::Completion if self.web_lsp.scene_status.is_none() => {
+                self.arrange_rust_completion(window, cx);
+            }
+            RustScene::Diagnostics if self.web_lsp.scene_status.is_none() => {
+                self.arrange_rust_diagnostics(window, cx);
+            }
+            _ => {}
         }
     }
 
@@ -56,7 +82,103 @@ impl Foundation {
             && self.scene_caret_held()
             && self.completion_requests_settled()
             && self.hover_request.is_none()
-            && (scene != RustScene::ServerLive || self.web_lsp_settled())
-            && (scene != RustScene::StatusNotInstalled || self.web_language_server_menu_visible())
+            && match scene {
+                RustScene::Highlight => true,
+                RustScene::ServerLive => self.web_lsp_settled(),
+                RustScene::StatusNotInstalled => self.web_language_server_menu_visible(),
+                RustScene::Completion => METHODS
+                    .iter()
+                    .all(|label| self.json_completion_ready(label, false)),
+                RustScene::Diagnostics => {
+                    let counts = self.problems_window.model.counts;
+                    self.problems_window_showing()
+                        && counts.get(Filter::Errors) == 1
+                        && counts.get(Filter::Warnings) == 1
+                        && self
+                            .diagnostic_targets
+                            .iter()
+                            .filter(|target| target.diagnostic.server == RUST_SCENE_SERVER)
+                            .count()
+                            == 2
+                }
+            }
+    }
+
+    fn arrange_rust_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.documents.active().unwrap();
+        let source = doc.buffer.as_ref().unwrap().to_string();
+        let Some(receiver) = source.find("self.render()") else {
+            return;
+        };
+        let start = receiver + "self.".len();
+        self.focus_editor(window, cx);
+        self.select_at(start, false, false, cx);
+        self.select_at(start + "render()".len(), true, false, cx);
+        self.edit(EditCommand::Insert("re"), EditKind::Isolated, cx);
+        let version = self.documents.active().unwrap().version;
+        self.seed_web_completion(scene_answer(version, &METHODS, 2), start, cx);
+        self.set_rust_scene_ready_status(cx);
+        self.hold_scene_caret(cx);
+    }
+
+    fn arrange_rust_diagnostics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.documents.active().unwrap();
+        let source = doc.buffer.as_ref().unwrap().to_string();
+        let original = "let name = name.trim();";
+        let Some(start) = source.find(original) else {
+            return;
+        };
+        let replacement = "let unused = name.trim();\n        let name: &str = 42;";
+        self.focus_editor(window, cx);
+        self.select_at(start, false, false, cx);
+        self.select_at(start + original.len(), true, false, cx);
+        self.edit(EditCommand::Insert(replacement), EditKind::Isolated, cx);
+        let unused = start + "let ".len();
+        let mismatch = start + replacement.len() - "42;".len();
+        self.select_at(mismatch, false, false, cx);
+        let doc = self
+            .documents
+            .get_mut(self.documents.active.unwrap())
+            .unwrap();
+        doc.diagnostics.receive_local(
+            RUST_SCENE_SERVER,
+            vec![
+                Diagnostic::local(
+                    RUST_SCENE_SERVER,
+                    unused..unused + "unused".len(),
+                    Severity::Warning,
+                    "rust-analyzer",
+                    Some("unused_variables".into()),
+                    "unused variable: `unused`".into(),
+                ),
+                Diagnostic::local(
+                    RUST_SCENE_SERVER,
+                    mismatch..mismatch + "42".len(),
+                    Severity::Error,
+                    "rust-analyzer",
+                    Some("E0308".into()),
+                    "mismatched types: expected `&str`, found integer".into(),
+                ),
+            ],
+            doc.version,
+            doc.version,
+        );
+        self.set_rust_scene_ready_status(cx);
+        if !self.problems_window_showing() {
+            self.toggle_tool_window(ToolWindowId::Problems, window, cx);
+        }
+        self.sync_problems_window();
+        self.hold_scene_caret(cx);
+    }
+
+    fn set_rust_scene_ready_status(&mut self, cx: &mut Context<Self>) {
+        self.web_lsp.scene_status = Some((
+            ServerKind::Rust,
+            State::Ready {
+                encoding: Encoding::Utf8,
+                generation: 1,
+            },
+        ));
+        cx.notify();
     }
 }

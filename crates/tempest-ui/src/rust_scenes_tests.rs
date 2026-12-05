@@ -101,15 +101,94 @@ fn arrange_until_ready(work: &mut Workbench, scene: RustScene) {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         work.update(|view, window, cx| view.arrange_rust_scene(scene, window, cx));
-        work.settle();
-        work.visual.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
+        crate::web_completion_tests::frame(work);
         if work.read(|view, _| view.rust_scene_ready(scene)) {
             return;
         }
         assert!(Instant::now() < deadline, "{scene:?} did not settle");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn rust_scenes_completion_and_diagnostics_settle_in_both_squall_themes(cx: &mut TestAppContext) {
+    use crate::{
+        rust_scenes::RUST_SCENE_SERVER,
+        state::{
+            diagnostics::Severity,
+            problems_window::{Filter, ProblemNode},
+            scenes::{Step, find},
+        },
+    };
+
+    cx.executor().allow_parking();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust-sample");
+    let temporary = tempfile::tempdir().unwrap();
+    let linked_root = temporary.path().join("Rust sample");
+    std::os::unix::fs::symlink(fixture.canonicalize().unwrap(), &linked_root).unwrap();
+
+    for (name, scene) in [
+        ("rust-completion", RustScene::Completion),
+        ("rust-diagnostics", RustScene::Diagnostics),
+    ] {
+        let registered = find(name).unwrap();
+        assert!(registered.tree_required);
+        assert_eq!(
+            registered.steps,
+            &[Step::ShowShell, Step::MainTree, Step::Rust(scene)]
+        );
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let mut work = Workbench::new(&linked_root, cx);
+            work.update(|view, window, cx| {
+                window.activate_window();
+                cx.set_global(ThemeAdapter::new(appearance));
+                view.prepare_rust_scene_driver("/usr/bin:/bin".into());
+            });
+            arrange_until_ready(&mut work, scene);
+            work.read(|view, cx| {
+                assert_eq!(cx.global::<ThemeAdapter>().theme.appearance, appearance);
+                assert_eq!(view.web_server_status_label().as_deref(), Some("Rust"));
+                assert!(view.scene_caret_held());
+                assert!(view.completion_requests_settled());
+                let doc = view.documents.active().unwrap();
+                assert!(doc.matches_file_path(&work.root.join("src/lib.rs")));
+                if scene == RustScene::Completion {
+                    let list = doc.completion.showing.as_ref().unwrap();
+                    let mut labels: Vec<_> = list
+                        .view
+                        .iter()
+                        .map(|row| list.payload[row.item as usize].label.as_str())
+                        .collect();
+                    labels.sort_unstable();
+                    assert_eq!(labels, ["render", "repeat"]);
+                } else {
+                    assert_eq!(doc.diagnostics.entries.len(), 2);
+                    let source = doc.buffer.as_ref().unwrap().to_string();
+                    for (entry, (severity, token)) in doc
+                        .diagnostics
+                        .entries
+                        .iter()
+                        .zip([(Severity::Warning, "unused"), (Severity::Error, "42")])
+                    {
+                        assert_eq!(entry.server, RUST_SCENE_SERVER);
+                        assert_eq!(entry.severity, severity);
+                        assert_eq!(&source[entry.range.clone()], token);
+                    }
+                    let model = &view.problems_window.model;
+                    assert_eq!(model.counts.get(Filter::Errors), 1);
+                    assert_eq!(model.counts.get(Filter::Warnings), 1);
+                    let tree = model.tree();
+                    assert_eq!(tree.rows().len(), 2);
+                    assert!(tree.rows().iter().all(|row| {
+                        matches!(tree.get(&row.key), Some(ProblemNode::Problem(problem))
+                            if problem.document == doc.id && problem.diagnostic.server == RUST_SCENE_SERVER)
+                    }));
+                }
+            });
+            work.update(|view, _, _| {
+                assert!(view.take_web_language_servers_for_shutdown().is_empty());
+            });
+            assert!(linked_root.join(scene.file()).is_file());
+        }
     }
 }

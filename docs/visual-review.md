@@ -2278,3 +2278,7 @@ File Watchers follow them as the last rows.
 | `rust-highlight` | Squall Light | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
 | `rust-status-not-installed` | Squall Dark | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
 | `rust-status-not-installed` | Squall Light | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
+| `rust-completion` | Squall Dark | Member completion at `self.re` shows `render` and `repeat`, with Project and the ready Rust status visible. | pending-manager |
+| `rust-completion` | Squall Light | Member completion at `self.re` shows `render` and `repeat`, with Project and the ready Rust status visible. | pending-manager |
+| `rust-diagnostics` | Squall Dark | Error and warning squiggles are visible in `src/lib.rs`. Problems counts one error and one warning. | pending-manager |
+| `rust-diagnostics` | Squall Light | Error and warning squiggles are visible in `src/lib.rs`. Problems counts one error and one warning. | pending-manager |

@@ -4869,6 +4869,26 @@ pub const SCENES: &[Scene] = &[
             Step::Rust(super::rust_scenes::RustScene::StatusNotInstalled),
         ],
     },
+    Scene {
+        name: "rust-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Completion),
+        ],
+    },
+    Scene {
+        name: "rust-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Diagnostics),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

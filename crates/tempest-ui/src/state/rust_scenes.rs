@@ -3,6 +3,8 @@ pub enum RustScene {
     Highlight,
     ServerLive,
     StatusNotInstalled,
+    Completion,
+    Diagnostics,
 }
 
 impl RustScene {
@@ -11,6 +13,8 @@ impl RustScene {
             Self::Highlight => "src/lib.rs",
             Self::ServerLive => "src/lib.rs",
             Self::StatusNotInstalled => "src/lib.rs",
+            Self::Completion => "src/lib.rs",
+            Self::Diagnostics => "src/lib.rs",
         }
     }
 }
