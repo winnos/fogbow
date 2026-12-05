@@ -1252,7 +1252,21 @@ impl Foundation {
     }
 
     fn completion_current(&self) -> Option<Current> {
-        let mut current = self.signature_current()?;
+        let Some(mut current) = self.signature_current() else {
+            // Seeded completion can still render when there is no signature session.
+            if !self.web_lsp.seeded_features {
+                return None;
+            }
+            let doc = self.documents.active()?;
+            let (session, generation) = self.web_feature_identity(doc.id)?;
+            return Some(Current {
+                session,
+                generation: Some(generation),
+                document: Some(doc.id),
+                version: doc.version,
+                anchor: crate::state::requests::Anchor::Selections(doc.selections.clone()),
+            });
+        };
         let id = current.document?;
         if let Some(doc) = self.documents.get(id)
             && let Some((server, generation)) = self
