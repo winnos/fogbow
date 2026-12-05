@@ -14,6 +14,9 @@ use gpui::{AppContext, Context};
 
 impl Foundation {
     fn framework_definition_target(&self, id: DocumentId) -> Option<Target<'_>> {
+        if self.web_action_server_kind(id).is_some() {
+            return self.language_action_target(id);
+        }
         let doc = self.documents.get(id)?;
         let (kind, _) = primary(&doc.path)?;
         tempest_lsp::framework::name(kind)?;
@@ -48,9 +51,10 @@ impl Foundation {
         let Some(doc) = self.documents.active() else {
             return false;
         };
-        if primary(&doc.path)
-            .and_then(|(kind, _)| tempest_lsp::framework::name(kind))
-            .is_none()
+        if self.web_action_server_kind(doc.id).is_none()
+            && primary(&doc.path)
+                .and_then(|(kind, _)| tempest_lsp::framework::name(kind))
+                .is_none()
             && !self.web_lsp.angular.angular(&doc.path)
         {
             return false;
@@ -72,10 +76,12 @@ impl Foundation {
         let Some(generation) = target.definition_generation() else {
             return false;
         };
+        let web_origin = self.web_action_server_kind(id).and(target.origin);
         let incoming = target.send(doc.version, Query::Definitions { byte });
-        let Some(request) = self.navigation.request(&self.documents, generation) else {
+        let Some(mut request) = self.navigation.request(&self.documents, generation) else {
             return false;
         };
+        request.web_origin = web_origin;
         self.tooltips.hide_on_input();
         self.definition_pending += 1;
         cx.spawn(async move |this, cx| {

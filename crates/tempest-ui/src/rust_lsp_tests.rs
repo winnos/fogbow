@@ -2,6 +2,7 @@ use crate::{
     foundation::Foundation,
     project_switch::{build_root, install},
     state::{
+        actions::ActionId,
         completion::ResolveState,
         dock::ToolWindowId,
         documents::DocumentId,
@@ -11,12 +12,13 @@ use crate::{
     },
     theme_adapter::ThemeAdapter,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext, WindowHandle};
 use gpui_component::Root;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
     time::{Duration, Instant},
 };
 use tempest_lsp::{lifecycle::State, sync::path_to_uri, web::ServerKind};
@@ -161,6 +163,216 @@ fn assert_reaped((server, cargo, descendant): (i32, i32, i32)) {
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::ESRCH)
     );
+}
+
+fn location(path: &Path, start: u32, end: u32) -> Value {
+    json!({
+        "uri": path_to_uri(path).unwrap(),
+        "range": {
+            "start": {"line": 0, "character": start},
+            "end": {"line": 0, "character": end},
+        }
+    })
+}
+
+fn configure_typescript(work: &Workbench, capabilities: Value, method: &str, result: Value) {
+    let server = &work.fixture.server;
+    let source = fs::read_to_string(server)
+        .unwrap()
+        .replace(
+            "result=dict(capabilities={})",
+            &format!(
+                "result=dict(capabilities=json.loads({:?}))",
+                capabilities.to_string()
+            ),
+        )
+        .replace(
+            "    if method == 'shutdown':",
+            &format!(
+                "    if method == {method:?}: send(dict(id=message['id'], result=json.loads({:?})))\n    if method == 'shutdown':",
+                result.to_string()
+            ),
+        );
+    fs::write(server, source).unwrap();
+}
+
+impl Workbench {
+    fn focus_editor(&self, cx: &mut TestAppContext) {
+        VisualTestContext::from_window(self.window.into(), cx).update(|window, cx| {
+            window.activate_window();
+            self.owner
+                .update(cx, |view, cx| view.focus_editor(window, cx));
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn select(&self, byte: usize, cx: &mut TestAppContext) {
+        self.owner
+            .update(cx, |view, cx| view.select_at(byte, false, false, cx));
+    }
+
+    fn caret_is(&self, name: &str, byte: usize, cx: &mut TestAppContext) -> bool {
+        self.owner.read_with(cx, |view, _| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.name() == name && doc.selections.selections[0].head == byte)
+        })
+    }
+
+    fn definitions(&self, result: Value) {
+        fs::write(
+            self.fixture.root.join("rust-definitions.json"),
+            result.to_string(),
+        )
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn rust_lsp_definition_navigates_in_rust_and_typescript_and_works_in_power_save(
+    cx: &mut TestAppContext,
+) {
+    let work = Workbench::new(cx, true, false);
+    let root = work.fixture.root.canonicalize().unwrap();
+    configure_typescript(
+        &work,
+        json!({"definitionProvider": true}),
+        "textDocument/definition",
+        location(&root.join("script.ts"), 13, 14),
+    );
+    work.open("script.ts", cx);
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.language_server_documents_synced())
+    });
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    work.focus_editor(cx);
+    work.select(23, cx);
+    work.definitions(location(&root.join("src/lib.rs"), 3, 10));
+    work.owner.update(cx, |view, cx| {
+        assert!(
+            ActionId::GoToDefinition
+                .spec()
+                .enabled(&view.action_context(), true)
+        );
+        assert!(view.go_to_definition(cx));
+    });
+    wait(cx, |cx| work.caret_is("lib.rs", 3, cx));
+    assert_eq!(work.messages("textDocument/definition").len(), 1);
+    assert!(
+        !work
+            .fixture
+            .messages()
+            .iter()
+            .any(|frame| frame["method"] == "textDocument/definition")
+    );
+
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(true, cx));
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(Some(0..0), " ", window, cx);
+        });
+    });
+    work.select(24, cx);
+    work.definitions(location(&root.join("src/other.rs"), 3, 8));
+    work.owner
+        .update(cx, |view, cx| assert!(view.go_to_definition(cx)));
+    wait(cx, |cx| work.caret_is("other.rs", 3, cx));
+    let definitions = work.messages("textDocument/definition");
+    assert_eq!(definitions.len(), 2);
+    assert_eq!(definitions[1]["params"]["position"]["character"], 24);
+    assert!(!work.messages("textDocument/didChange").is_empty());
+
+    work.open("script.ts", cx);
+    work.select(0, cx);
+    work.owner
+        .update(cx, |view, cx| assert!(view.go_to_definition(cx)));
+    wait(cx, |cx| work.caret_is("script.ts", 13, cx));
+    assert_eq!(work.messages("textDocument/definition").len(), 2);
+    assert_eq!(
+        work.fixture
+            .messages()
+            .iter()
+            .filter(|frame| frame["method"] == "textDocument/definition")
+            .count(),
+        1
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_definition_opens_a_chooser_with_relative_paths(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true);
+    let root = work.fixture.root.canonicalize().unwrap();
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    work.select(23, cx);
+    work.focus_editor(cx);
+    work.definitions(json!([
+        location(&root.join("src/lib.rs"), 3, 10),
+        location(&root.join("src/other.rs"), 3, 8),
+    ]));
+    work.owner
+        .update(cx, |view, cx| assert!(view.go_to_definition(cx)));
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.popup
+                .as_ref()
+                .and_then(|popup| popup.symbols.as_ref())
+                .is_some_and(|symbols| {
+                    symbols
+                        .rows
+                        .iter()
+                        .map(|row| row.name.as_str())
+                        .eq(["src/lib.rs:1", "src/other.rs:1"])
+                })
+        })
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_definition_drops_a_reply_after_an_edit(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let root = work.fixture.root.canonicalize().unwrap();
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    work.select(23, cx);
+    work.focus_editor(cx);
+    work.definitions(location(&root.join("src/other.rs"), 3, 8));
+    let pause = root.join("pause-rust-definition");
+    fs::write(&pause, "").unwrap();
+    let version = work.owner.update(cx, |view, cx| {
+        assert!(view.go_to_definition(cx));
+        view.documents.active().unwrap().version
+    });
+    wait(cx, |_| !work.messages("textDocument/definition").is_empty());
+    VisualTestContext::from_window(work.window.into(), cx).update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(Some(0..0), " ", window, cx);
+            assert!(view.documents.active().unwrap().version > version);
+        });
+    });
+    fs::remove_file(pause).unwrap();
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| !view.definition_pending())
+    });
+    work.owner.read_with(cx, |view, _| {
+        assert_eq!(view.documents.active().unwrap().name(), "lib.rs");
+        assert!(
+            !view
+                .documents
+                .tabs
+                .iter()
+                .any(|doc| doc.name() == "other.rs")
+        );
+    });
+    cx.quit();
 }
 
 #[gpui::test]

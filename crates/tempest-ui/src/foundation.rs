@@ -1834,6 +1834,10 @@ impl Foundation {
 
     pub(crate) fn action_context(&self) -> ActionContext {
         let trash_locked = self.active_document_is_trashing();
+        let target = self
+            .documents
+            .active
+            .and_then(|id| self.language_action_target(id));
         let mut context = ActionContext {
             has_comment_token: self.documents.active().is_some_and(|doc| {
                 tempest_syntax::comment_tokens_for_path(
@@ -1908,10 +1912,7 @@ impl Foundation {
                     .history
                     .target(crate::state::navigation::Direction::Forward)
                     .is_some(),
-            server_ready: self.language_server_ready()
-                && self.documents.active().is_some_and(|doc| {
-                    self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
-                }),
+            server_ready: target.is_some(),
             server_connected: self.language_server_ready(),
             can_complete: self.completion_server_available(),
             json_schema: self
@@ -1935,18 +1936,27 @@ impl Foundation {
             web_language_document: self.active_web_server_kind().is_some(),
             web_servers_restartable: self.web_servers_restartable(),
             local_definition: self.local_definition_available(),
+            web_action_document: self
+                .documents
+                .active
+                .is_some_and(|id| self.web_action_server_kind(id).is_some()),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
         if let Some(connection) = &self.lsp_status.connection {
             let capabilities = &connection.capabilities;
-            context.can_hover = capabilities.hover;
-            context.can_signature = capabilities.signature_help.is_some();
-            context.can_type_definition = capabilities.type_definition;
-            context.can_implementation = capabilities.implementation;
-            context.can_references = capabilities.references;
-            context.can_document_symbols = capabilities.document_symbol;
             context.can_workspace_symbols = capabilities.workspace_symbol;
+            if !context.web_action_document {
+                context.can_hover = capabilities.hover;
+                context.can_signature = capabilities.signature_help.is_some();
+                context.can_type_definition = capabilities.type_definition;
+                context.can_implementation = capabilities.implementation;
+                context.can_document_symbols = capabilities.document_symbol;
+            }
+        }
+        if let Some(target) = target {
+            let capabilities = &target.connection.capabilities;
+            context.can_references = capabilities.references;
             context.can_code_action =
                 capabilities.code_action.is_some() && self.server_trust() == Some(true);
         }

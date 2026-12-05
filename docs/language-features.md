@@ -1014,3 +1014,6 @@ server is ready and adds **starting**, **not installed**, **needs trust**,
 or **failed** as appropriate. Open the segment for details. When the
 server is missing, **Copy** copies the rustup command shown in the menu,
 including the project toolchain if rustup identified it.
+
+**Go to Definition** jumps to a Rust symbol's definition. When rust-analyzer
+returns several locations, choose a destination from the list.

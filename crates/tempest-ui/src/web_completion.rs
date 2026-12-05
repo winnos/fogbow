@@ -28,9 +28,9 @@ pub(crate) fn completion_swatch(item: &ItemPayload) -> Option<tempest_syntax::co
 }
 
 pub(crate) struct Target<'a> {
-    session: &'a Session,
-    connection: &'a Connection,
-    key: Option<&'a DocumentKey>,
+    pub(crate) session: &'a Session,
+    pub(crate) connection: &'a Connection,
+    pub(crate) key: Option<&'a DocumentKey>,
     pub(crate) origin: Option<WebOrigin>,
 }
 

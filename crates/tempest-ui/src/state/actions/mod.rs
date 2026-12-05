@@ -218,6 +218,7 @@ pub struct ActionContext {
     pub npm_manifest: bool,
     pub can_check_dependency_vulnerabilities: bool,
     pub rust_analyzer_install_available: bool,
+    pub web_action_document: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -281,6 +282,7 @@ impl ActionSpec {
             && handler_present
             && (self.id != ActionId::RunTestsWithCoverage || context.tests_can_rerun_with_coverage)
             && (self.enabled_rule.is_some_and(|rule| rule(context))
+                && !(self.id == ActionId::GoToDefinition && context.web_action_document)
                 || self.id == ActionId::GoToDefinition && context.local_definition)
     }
 
@@ -574,7 +576,10 @@ fn find_usages(c: &ActionContext) -> bool {
 }
 
 fn show_usages(c: &ActionContext) -> bool {
-    caret_command(c) && !c.large_file && (c.server_ready && c.can_references || c.server_starting)
+    caret_command(c)
+        && !c.large_file
+        && !c.web_action_document
+        && (c.server_ready && c.can_references || c.server_starting)
 }
 
 fn breakpoint_toggle(c: &ActionContext) -> bool {
@@ -712,7 +717,7 @@ fn reformat(c: &ActionContext) -> bool {
 }
 
 fn optimize_imports(c: &ActionContext) -> bool {
-    text_command(c) && c.server_ready && c.can_code_action
+    text_command(c) && c.server_ready && c.can_code_action && !c.web_action_document
 }
 
 fn save_actions_running(c: &ActionContext) -> bool {

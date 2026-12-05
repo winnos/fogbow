@@ -6,6 +6,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 
 
 def send(**message):
@@ -40,6 +41,7 @@ while header := sys.stdin.buffer.readline():
             "textDocumentSync": {"openClose": True, "change": 2, "save": True},
             "completionProvider": {"resolveProvider": True, "triggerCharacters": [".", ":"]},
             "hoverProvider": True,
+            "definitionProvider": True,
         }})
     elif method == "textDocument/didOpen":
         doc = message["params"]["textDocument"]
@@ -75,6 +77,12 @@ while header := sys.stdin.buffer.readline():
         send(id=message["id"], result={
             "contents": {"kind": "markdown", "value": "**Rust hover**"},
         })
+    elif method == "textDocument/definition":
+        assert message["params"]["textDocument"]["uri"] in documents
+        deadline = time.monotonic() + 2
+        while Path("pause-rust-definition").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        send(id=message["id"], result=json.loads(Path("rust-definitions.json").read_text()))
     elif method == "shutdown":
         if not Path("stall-rust-shutdown").exists():
             send(id=message["id"], result=None)
