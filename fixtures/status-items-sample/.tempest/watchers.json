@@ -4,7 +4,7 @@
       "name": "Compile SCSS",
       "files": ["**/*.scss"],
       "program": "/bin/sh",
-      "args": ["-c", "exec /bin/sleep 60"],
+      "args": ["-c", "exec /usr/bin/tail -f /dev/null"],
       "debounce_ms": 0
     }
   ]

@@ -1190,7 +1190,10 @@ fn status_items_live_fixture_and_children_survive_ready_until_sigterm() {
             (group, String::from_utf8(output.stdout).unwrap())
         })
         .collect();
-    for expected in ["/usr/bin/nc -lk 127.0.0.1 47831", "/bin/sleep 60"] {
+    for expected in [
+        "/usr/bin/nc -lk 127.0.0.1 47831",
+        "/usr/bin/tail -f /dev/null",
+    ] {
         assert!(
             commands.values().any(|command| command.trim() == expected),
             "missing {expected}: {commands:?}"
