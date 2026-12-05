@@ -1880,3 +1880,225 @@ fn rust_lsp_reformat_on_save_uses_the_web_setting(cx: &mut TestAppContext) {
     );
     cx.quit();
 }
+
+const CANCEL_FLYCHECK: &str = "rust-analyzer/cancelFlycheck";
+const CLEAR_FLYCHECK: &str = "rust-analyzer/clearFlycheck";
+const RUN_FLYCHECK: &str = "rust-analyzer/runFlycheck";
+const DID_CHANGE: &str = "textDocument/didChange";
+
+impl Workbench {
+    fn validation_messages(&self, from: usize) -> Vec<Value> {
+        self.server_log()
+            .into_iter()
+            .skip(from)
+            .filter(|message| {
+                matches!(
+                    message["method"].as_str(),
+                    Some(CONFIGURE | CANCEL_FLYCHECK | CLEAR_FLYCHECK | RUN_FLYCHECK | DID_CHANGE)
+                )
+            })
+            .collect()
+    }
+
+    fn rust_connection(
+        &self,
+        cx: &mut TestAppContext,
+    ) -> Option<(tempest_lsp::lifecycle::ServerId, u64)> {
+        self.owner.read_with(cx, |view, _| {
+            let (_, connection, server) = view.web_ready_session(ServerKind::Rust)?;
+            Some((server, connection.generation))
+        })
+    }
+}
+
+#[gpui::test]
+fn rust_lsp_power_save_pauses_diagnostics_and_runs_one_check_after_resync(cx: &mut TestAppContext) {
+    let work = Workbench::with_settings(cx, true, false, |root, support| {
+        fs::write(root.join("rust-publish-during-power-save"), "").unwrap();
+        fs::write(
+            support.join("settings.json"),
+            r#"{"rust.checkOnSave.command":"clippy","rust.cargo.features":"serde, cli"}"#,
+        )
+        .unwrap();
+    });
+    work.open("src/other.rs", cx);
+    let mut visual = work.reformat_ready(cx);
+    let process = work.rust_connection(cx).unwrap();
+    let root = work.fixture.root.canonicalize().unwrap();
+    let has_rust_rows = |view: &Foundation| {
+        let tree = view.problems_window.model.tree();
+        tree.rows().iter().any(|row| {
+            matches!(tree.get(&row.key), Some(ProblemNode::File { label, .. })
+                if label == "src/lib.rs")
+        })
+    };
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.toggle_tool_window(ToolWindowId::Problems, window, cx);
+            view.problems_window.model.tab = Tab::Project;
+            view.sync_problems_window();
+            assert!(has_rust_rows(view));
+        });
+    });
+    work.focus_editor(cx);
+    let from = work.server_log().len();
+    work.owner.update(cx, |view, cx| {
+        view.set_power_save(true, cx);
+        assert!(!has_rust_rows(view));
+    });
+    let disabled = json!({
+        "checkOnSave": false,
+        "check": {"command": "clippy"},
+        "cargo": {"features": ["serde", "cli"]},
+        "diagnostics": {"enable": false},
+    });
+    wait(cx, |_| {
+        work.server_log().iter().any(|message| {
+            message["id"] == "rust-paused-diagnostic-barrier"
+                && message["result"] == json!([disabled])
+        })
+    });
+    let paused = work.validation_messages(from);
+    assert_eq!(
+        paused
+            .iter()
+            .map(|frame| frame["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [CONFIGURE, CANCEL_FLYCHECK, CLEAR_FLYCHECK]
+    );
+    assert_eq!(paused[0]["params"]["settings"]["rust-analyzer"], disabled);
+    assert_eq!(paused[1].get("params"), Some(&Value::Null));
+    assert_eq!(paused[2].get("params"), Some(&Value::Null));
+    work.owner.read_with(cx, |view, _| {
+        assert!(!has_rust_rows(view));
+        for doc in &view.documents.tabs {
+            assert!(doc.diagnostics.entries.is_empty());
+            assert!(doc.held.entries.is_empty());
+        }
+    });
+    assert_eq!(work.rust_connection(cx), Some(process));
+
+    work.definitions(location(&root.join("src/lib.rs"), 3, 7));
+    work.select(10, cx);
+    visual.simulate_keystrokes("f12");
+    wait(cx, |cx| work.caret_is("lib.rs", 3, cx));
+    assert_eq!(work.messages("textDocument/definition").len(), 1);
+    work.select(14, cx);
+    visual.simulate_keystrokes("ctrl-space");
+    wait(cx, |cx| {
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        work.owner.read_with(cx, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .completion
+                .showing
+                .as_ref()
+                .is_some_and(|list| list.payload.iter().any(|item| item.label == "HashMap"))
+        })
+    });
+    assert_eq!(work.messages("textDocument/completion").len(), 1);
+    visual.simulate_keystrokes("escape");
+    work.format_response(&[(9, 19, " { let x = 1; }")]);
+    visual.simulate_keystrokes("alt-cmd-l");
+    let formatted = "fn main() { let x = 1; }\n";
+    wait(cx, |cx| work.action_text(cx) == formatted);
+    assert_eq!(work.messages(RUST_FORMAT).len(), 1);
+
+    let from = work.server_log().len();
+    work.owner.update(cx, |view, cx| {
+        view.set_power_save(false, cx);
+        view.set_power_save(false, cx);
+    });
+    work.ready(cx);
+    let resumed = work.validation_messages(from);
+    assert_eq!(
+        resumed
+            .iter()
+            .map(|frame| frame["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [CONFIGURE, DID_CHANGE, DID_CHANGE, RUN_FLYCHECK]
+    );
+    let mut enabled = disabled;
+    enabled["checkOnSave"] = json!(true);
+    enabled["diagnostics"]["enable"] = json!(true);
+    assert_eq!(resumed[0]["params"]["settings"]["rust-analyzer"], enabled);
+    for (path, text) in [
+        ("src/lib.rs", formatted),
+        ("src/other.rs", "fn other() {}\n"),
+    ] {
+        let uri = path_to_uri(&root.join(path)).unwrap();
+        assert!(
+            resumed[1..3].iter().any(|frame| {
+                frame["params"]["textDocument"]["uri"] == uri
+                    && frame["params"]["contentChanges"] == json!([{"text": text}])
+            }),
+            "missing full-text resync for {path}"
+        );
+    }
+    assert_eq!(resumed[3]["params"], json!({"textDocument": null}));
+    assert_eq!(work.messages(RUN_FLYCHECK).len(), 1);
+    assert_eq!(work.rust_connection(cx), Some(process));
+    assert_eq!(work.messages("initialize").len(), 1);
+    work.owner
+        .read_with(cx, |view, _| assert!(has_rust_rows(view)));
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_power_save_reapplies_paused_configuration_after_a_crash(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let id = work.open("src/lib.rs", cx);
+    work.ready(cx);
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(true, cx));
+    wait(cx, |_| work.messages(CLEAR_FLYCHECK).len() == 1);
+
+    let before = work.rust_connection(cx).unwrap();
+    let from = work.server_log().len();
+    work.owner.read_with(cx, |view, _| {
+        let (session, connection, _) = view.web_ready_session(ServerKind::Rust).unwrap();
+        session.send(crate::state::lsp::Command::Notify {
+            method: "tempest-test/crash",
+            params: Value::Null,
+            generation: connection.generation,
+        });
+    });
+    wait(cx, |cx| {
+        work.rust_connection(cx)
+            .is_some_and(|(server, generation)| server == before.0 && generation > before.1)
+            && work.messages(CLEAR_FLYCHECK).len() == 2
+    });
+    let reconnected: Vec<_> = work.server_log().into_iter().skip(from).collect();
+    let initialize = reconnected
+        .iter()
+        .position(|frame| frame["method"] == "initialize")
+        .unwrap();
+    // Ready reapplies the stored settings after the restart handshake.
+    let configure = reconnected
+        .iter()
+        .rposition(|frame| frame["method"] == CONFIGURE)
+        .unwrap();
+    let open = reconnected
+        .iter()
+        .position(|frame| frame["method"] == "textDocument/didOpen")
+        .unwrap();
+    assert!(initialize < configure && configure < open);
+    let config = &reconnected[configure]["params"]["settings"]["rust-analyzer"];
+    assert_eq!(config["checkOnSave"], false);
+    assert_eq!(config["diagnostics"]["enable"], false);
+    assert_eq!(work.messages("initialize").len(), 2);
+    assert!(work.messages(RUN_FLYCHECK).is_empty());
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.power_save());
+        assert!(
+            view.documents
+                .get(id)
+                .unwrap()
+                .diagnostics
+                .entries
+                .is_empty()
+        );
+    });
+    cx.quit();
+}

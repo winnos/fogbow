@@ -1036,3 +1036,7 @@ Rust project detection starts with `Cargo.toml` in the opened folder and in
 its immediate subfolders. Opening a Rust file in a deeper crate adds its nearest
 `Cargo.toml` alongside those manifests. If an ancestor declares a Cargo
 workspace, Tempest leaves the crate to that workspace.
+
+Power Save keeps rust-analyzer running and pauses native diagnostics and
+check-on-save. Tempest clears Rust diagnostics. When you leave Power Save,
+Tempest resynchronizes open Rust files and runs one workspace check.

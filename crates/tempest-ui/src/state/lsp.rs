@@ -1331,7 +1331,7 @@ async fn sync_documents(
                         if let Some(connection) = current_connection(&documents, server)
                             .filter(|connection| connection.generation == generation)
                         {
-                            connection.router.notify(method, params).await
+                            connection.router.notify_with_params(method, params).await
                         } else {
                             Ok(())
                         }

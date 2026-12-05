@@ -16,6 +16,19 @@ def send(**message):
     sys.stdout.buffer.flush()
 
 
+def publish_diagnostic(doc):
+    send(method="textDocument/publishDiagnostics", params={
+        "uri": doc["uri"],
+        "version": doc["version"],
+        "diagnostics": [{
+            "range": {"start": position, "end": {"line": 0, "character": 2}},
+            "severity": 2,
+            "source": "rust-analyzer",
+            "message": "Rust test diagnostic",
+        }],
+    })
+
+
 def rename_ranges(doc):
     return [
         {"start": {"line": line, "character": match.start()},
@@ -85,16 +98,7 @@ while header := sys.stdin.buffer.readline():
         doc = message["params"]["textDocument"]
         assert doc["languageId"] == "rust"
         documents[doc["uri"]] = doc
-        send(method="textDocument/publishDiagnostics", params={
-            "uri": doc["uri"],
-            "version": doc["version"],
-            "diagnostics": [{
-                "range": {"start": position, "end": {"line": 0, "character": 2}},
-                "severity": 2,
-                "source": "rust-analyzer",
-                "message": "Rust test diagnostic",
-            }],
-        })
+        publish_diagnostic(doc)
     elif method == "textDocument/didClose":
         del documents[message["params"]["textDocument"]["uri"]]
     elif method == "textDocument/completion":
@@ -211,3 +215,14 @@ while header := sys.stdin.buffer.readline():
             send(id=message["id"], result=json.loads(Path("rust-format-edits.json").read_text()))
     elif method == "workspace/executeCommand":
         raise AssertionError("rust-analyzer has no executeCommandProvider")
+    elif method in ("rust-analyzer/cancelFlycheck", "rust-analyzer/clearFlycheck"):
+        assert message["params"] is None, message
+        if method == "rust-analyzer/clearFlycheck" and Path("rust-publish-during-power-save").exists():
+            for doc in documents.values():
+                publish_diagnostic(doc)
+            send(id="rust-paused-diagnostic-barrier", method="workspace/configuration",
+                 params={"items": [{"section": "rust-analyzer"}]})
+    elif method == "rust-analyzer/runFlycheck":
+        assert message["params"] == {"textDocument": None}, message
+        for doc in documents.values():
+            publish_diagnostic(doc)

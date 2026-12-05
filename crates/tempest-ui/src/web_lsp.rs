@@ -82,6 +82,7 @@ struct WebSession {
     resync: HashSet<DocumentId>,
     events: Task<()>,
     rust_linked_projects: crate::rust_lsp::LinkedProjects,
+    rust_flycheck_pending: bool,
 }
 
 impl WebSession {
@@ -128,6 +129,17 @@ impl WebSession {
             resync: HashSet::new(),
             events,
             rust_linked_projects: Default::default(),
+            rust_flycheck_pending: false,
+        }
+    }
+
+    fn run_pending_rust_flycheck(&mut self) {
+        if self.rust_flycheck_pending
+            && self.resync.is_empty()
+            && let Some(connection) = &self.status.connection
+        {
+            crate::rust_lsp::run_flycheck(&self.session, connection.generation);
+            self.rust_flycheck_pending = false;
         }
     }
 }
@@ -326,6 +338,10 @@ impl Foundation {
                 doc.web_edits = None;
             }
         }
+        // Queue flycheck after all full-text document updates.
+        if !power_save && let Some(web) = self.web_lsp.sessions.get_mut(&ServerKind::Rust) {
+            web.run_pending_rust_flycheck();
+        }
     }
 
     pub(crate) fn set_web_validation_power_save(&mut self, on: bool) {
@@ -338,6 +354,10 @@ impl Foundation {
                     &self.settings,
                     !on,
                 );
+                web.rust_flycheck_pending = !on;
+                if on && let Some(connection) = &web.status.connection {
+                    crate::rust_lsp::pause_flycheck(&web.session, connection.generation);
+                }
             } else {
                 web.session.send(Command::ConfigureWeb(
                     tempest_lsp::web::validation_settings(kind, !on),
@@ -483,6 +503,12 @@ impl Foundation {
                     web.published.clear();
                     for doc in &mut self.documents.tabs {
                         remove_diagnostics(doc, server);
+                    }
+                } else if kind == ServerKind::Rust {
+                    if !power_save {
+                        web.run_pending_rust_flycheck();
+                    } else if let Some(connection) = &web.status.connection {
+                        crate::rust_lsp::pause_flycheck(&web.session, connection.generation);
                     }
                 }
             }

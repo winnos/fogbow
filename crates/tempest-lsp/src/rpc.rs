@@ -323,9 +323,17 @@ impl Router {
     }
     /// Resolves after the complete frame is written, including for exit at shutdown.
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), Error> {
+        self.send_notification(call(method, params)).await
+    }
+    /// Sends a notification with an explicit params field, including JSON null.
+    pub async fn notify_with_params(&self, method: &str, params: Value) -> Result<(), Error> {
+        self.send_notification(json!({"jsonrpc":"2.0", "method":method, "params":params}))
+            .await
+    }
+    async fn send_notification(&self, message: Value) -> Result<(), Error> {
         let (sent, rx) = oneshot::channel();
         self.state.enqueue(Outgoing {
-            message: call(method, params),
+            message,
             sent: Some(sent),
         })?;
         rx.await.unwrap_or(Err(Error::Closed))
