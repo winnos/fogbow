@@ -338,6 +338,8 @@
     "distraction-free.max-width": 960,
     "presentation.font-size": 24
     ,
-    "quick-switch.width": 360
+    "quick-switch.width": 360,
+    "status-item.slot.width": 24,
+    "status-item.count-slot.width": 44
   }
 }

@@ -284,6 +284,7 @@ pub struct Foundation {
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) npm_hints: crate::npm_hints::Host,
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
+    pub(crate) status_items: crate::status_items::Widget,
 }
 
 impl Foundation {
@@ -566,6 +567,7 @@ impl Foundation {
             angular_targets: Vec::new(),
             npm_hints: Default::default(),
             angular_run_refresh: Default::default(),
+            status_items: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -3448,7 +3450,8 @@ impl Render for Foundation {
                                     .child(text)
                             }))
                             .children(self.vcs_sync_status(a))
-                            .children(self.untracked_status_element(a)),
+                            .children(self.untracked_status_element(a))
+                            .children(self.status_items_element(a, cx)),
                     ),
             )
             .when(
@@ -3871,7 +3874,14 @@ mod large_file_tests {
             .expect("actual painted highlighting widget");
         let position = visual.debug_bounds("caret-position").unwrap();
         let gap = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_4);
-        assert!((f32::from(position.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
+        let cluster = visual.debug_bounds("status-items").unwrap();
+        let keep_awake = visual.debug_bounds("status-item-keep-awake").unwrap();
+        assert!((f32::from(cluster.right() - bar.right()) + padding).abs() < 0.1);
+        let cluster_gap = f32::from(keep_awake.left() - position.right());
+        assert!(
+            (cluster_gap - gap).abs() < 0.1,
+            "gap from caret to status items: expected {gap}, got {cluster_gap}",
+        );
         let notice_gap = f32::from(widget.left() - notice.right());
         assert!(
             (notice_gap - gap).abs() < 0.1,
