@@ -530,7 +530,7 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
-fn project_relative(text: &str) -> Option<&Path> {
+pub fn project_relative(text: &str) -> Option<&Path> {
     let path = Path::new(text);
     (!text.is_empty()
         && !text.contains(['\\', '\0'])

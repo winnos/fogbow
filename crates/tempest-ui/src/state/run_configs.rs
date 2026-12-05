@@ -121,6 +121,8 @@ pub enum Invalid {
     AngularCli,
     PythonScript,
     PythonInterpreter,
+    PythonModule,
+    PythonArguments,
 }
 
 impl Invalid {
@@ -138,6 +140,8 @@ impl Invalid {
             Self::AngularCli => "Angular CLI is not installed. Run `npm i -D @angular/cli`",
             Self::PythonScript => "Select a Python script inside the project",
             Self::PythonInterpreter => "Select a Python interpreter",
+            Self::PythonModule => "Enter a module name with dotted Python identifiers",
+            Self::PythonArguments => "Enter valid arguments with balanced quotes",
         }
     }
 }
@@ -191,9 +195,24 @@ pub fn validity(
             }
         }
         Target::Python(run) => {
-            contained(root, &run.cwd).ok_or(Invalid::WorkingDirectory)?;
-            if let tempest_run::PythonEntry::Script(script) = &run.entry {
-                contained(root, script).ok_or(Invalid::PythonScript)?;
+            contained(root, &run.cwd)
+                .filter(|path| path.is_dir())
+                .ok_or(Invalid::WorkingDirectory)?;
+            match &run.entry {
+                tempest_run::PythonEntry::Script(path) => {
+                    contained(root, path)
+                        .filter(|path| path.is_file())
+                        .ok_or(Invalid::PythonScript)?;
+                }
+                tempest_run::PythonEntry::Module(module)
+                    if !tempest_run::valid_python_module(module) =>
+                {
+                    return Err(Invalid::PythonModule);
+                }
+                tempest_run::PythonEntry::Module(_) => {}
+            }
+            if run.args.iter().any(|arg| arg.contains('\0')) {
+                return Err(Invalid::PythonArguments);
             }
         }
     }

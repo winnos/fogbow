@@ -9,6 +9,7 @@ pub enum PythonScene {
     Structure,
     DebugHint,
     DebugLive,
+    RunDialog,
 }
 
 impl PythonScene {
@@ -32,6 +33,7 @@ impl PythonScene {
             Self::Tests => "tests/test_models.py",
             Self::Structure => "src/app/models.py",
             Self::DebugHint | Self::DebugLive => "src/app/main.py",
+            Self::RunDialog => "src/app/main.py",
         }
     }
 }

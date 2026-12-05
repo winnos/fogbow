@@ -23,7 +23,7 @@ pub enum PythonLauncher {
     Uv,
 }
 
-pub(crate) fn valid_module(module: &str) -> bool {
+pub fn valid_module(module: &str) -> bool {
     module.split('.').all(|part| {
         let mut chars = part.chars();
         chars

@@ -295,3 +295,10 @@ The `interpreter` launcher follows the current Python Interpreter selection.
 The `uv` launcher finds `uv` on PATH and uses `uv run SCRIPT` or
 `uv run -m MODULE`. uv may sync the environment as part of the run.
 A run requires a trusted folder and streams output to the Run window.
+
+In **Run Configurations**, choose the **Python** type and select **Script**
+or **Module** as the entry point. Enter the script path or module, the
+working directory, and optional arguments. Quotes group words into one
+argument. Tempest passes the arguments directly to the selected launcher.
+Choose **Interpreter** to use the active Python interpreter, or **uv** to
+use the project's uv workflow.

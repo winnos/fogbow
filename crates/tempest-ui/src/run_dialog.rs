@@ -9,8 +9,8 @@ use std::{
 
 use gpui::{prelude::*, *};
 use tempest_run::{
-    Browser, ConfigurationFile, ConfigurationsError, Detected, Package, RunConfiguration,
-    command_line, detect,
+    Browser, ConfigurationFile, ConfigurationsError, Detected, Package, PythonLauncher,
+    RunConfiguration, command_line, detect,
 };
 use tempest_text::{Buffer, SelectionSet};
 
@@ -45,7 +45,7 @@ pub(crate) struct Form {
     revision: u64,
     generation: u64,
     scroll: Cell<f32>,
-    anchors: Rc<Cell<[Rect; 6]>>,
+    anchors: Rc<Cell<[Rect; Choice::PythonLauncher as usize + 1]>>,
     pub scene: Option<crate::state::scenes::Step>,
 }
 
@@ -328,7 +328,7 @@ impl Foundation {
         let form = self.run_dialog.as_ref().unwrap();
         let row = |(index, label)| Row::choice(label, index);
         let rows = match choice {
-            Choice::Type => ["Script", "Command", "JavaScript Debug"]
+            Choice::Type => ["Script", "Command", "JavaScript Debug", "Python"]
                 .into_iter()
                 .map(str::to_owned)
                 .enumerate()
@@ -381,6 +381,18 @@ impl Foundation {
                 .enumerate()
                 .map(row)
                 .collect(),
+            Choice::PythonEntryKind => ["Script", "Module"]
+                .into_iter()
+                .map(str::to_owned)
+                .enumerate()
+                .map(row)
+                .collect(),
+            Choice::PythonLauncher => ["Interpreter", "uv"]
+                .into_iter()
+                .map(str::to_owned)
+                .enumerate()
+                .map(row)
+                .collect(),
         };
         if !rows.is_empty() {
             self.open_choice_menu(rows, form.anchors.get()[choice as usize], cx);
@@ -405,6 +417,7 @@ impl Foundation {
                         0 => Kind::Script,
                         1 => Kind::Command,
                         2 => Kind::JavaScriptDebug,
+                        3 => Kind::Python,
                         _ => return,
                     },
                     packages,
@@ -418,6 +431,9 @@ impl Foundation {
                 Choice::Script => model.set_script(index, packages),
                 Choice::Browser | Choice::Request | Choice::BeforeLaunch => {
                     model.set_browser_choice(choice, index)
+                }
+                Choice::PythonEntryKind | Choice::PythonLauncher => {
+                    model.set_python_choice(choice, index)
                 }
             },
             window,
@@ -494,6 +510,24 @@ impl Foundation {
             }
             "escape" => self.close_run_dialog(window, cx),
             "enter" if marked => self.commit_run_dialog_mark(window, cx),
+            "tab"
+                if marked
+                    && self
+                        .run_dialog
+                        .as_ref()
+                        .unwrap()
+                        .model
+                        .current()
+                        .is_some_and(|entry| entry.kind() == Kind::Python)
+                    && matches!(
+                        focus,
+                        Focus::Text(
+                            Field::PythonEntry | Field::PythonArguments | Field::WorkingDirectory
+                        )
+                    ) =>
+            {
+                self.commit_run_dialog_mark(window, cx);
+            }
             "enter" | "space" if !matches!(focus, Focus::Text(_)) => match focus {
                 Focus::Choice(choice) => self.open_run_dialog_choice(choice, window, cx),
                 Focus::Button(button) => self.press_run_dialog_button(button, window, cx),
@@ -738,7 +772,71 @@ impl Foundation {
                                 ))),
                         );
                 }
-                Kind::Python => {}
+                Kind::Python => {
+                    let run = entry.python_run().unwrap();
+                    let column = |field| div().flex_1().min_w(length(s.space.step_0)).child(field);
+                    fields = fields
+                        .child(
+                            div()
+                                .flex()
+                                .gap(length(s.space.step_2))
+                                .child(column(self.run_dialog_choice(
+                                    Choice::PythonEntryKind,
+                                    "Entry point",
+                                    if run.module { "Module" } else { "Script" }.into(),
+                                    None,
+                                    a,
+                                    cx,
+                                )))
+                                .child(column(
+                                    self.run_dialog_choice(
+                                        Choice::PythonLauncher,
+                                        "Launcher",
+                                        match run.launcher {
+                                            PythonLauncher::Interpreter => "Interpreter",
+                                            PythonLauncher::Uv => "uv",
+                                        }
+                                        .into(),
+                                        None,
+                                        a,
+                                        cx,
+                                    ),
+                                )),
+                        )
+                        .child(self.run_dialog_field(
+                            Field::PythonEntry,
+                            if run.module { "Module" } else { "Script path" },
+                            if run.module {
+                                "package.module"
+                            } else {
+                                "src/main.py"
+                            },
+                            invalid,
+                            a,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(length(s.space.step_2))
+                                .child(column(self.run_dialog_field(
+                                    Field::PythonArguments,
+                                    "Arguments",
+                                    "Optional",
+                                    invalid,
+                                    a,
+                                    cx,
+                                )))
+                                .child(column(self.run_dialog_field(
+                                    Field::WorkingDirectory,
+                                    "Working directory",
+                                    ".",
+                                    invalid,
+                                    a,
+                                    cx,
+                                ))),
+                        );
+                }
             }
         }
         let can_save = form.can_save() && self.run_configs.load_error.is_none();
@@ -990,6 +1088,11 @@ impl Foundation {
                     | (Field::WorkingDirectory, Invalid::WorkingDirectory)
                     | (Field::Url, Invalid::Url)
                     | (Field::Port, Invalid::Port)
+                    | (
+                        Field::PythonEntry,
+                        Invalid::PythonScript | Invalid::PythonModule
+                    )
+                    | (Field::PythonArguments, Invalid::PythonArguments)
             )
         });
         let s = &a.scales;
@@ -999,6 +1102,8 @@ impl Foundation {
             Field::WorkingDirectory => "run-dialog-directory",
             Field::Url => "run-dialog-url",
             Field::Port => "run-dialog-port",
+            Field::PythonEntry => "run-dialog-python-entry",
+            Field::PythonArguments => "run-dialog-python-arguments",
         };
         let mut control = field_control(focused, invalid, a)
             .id(id)
@@ -1100,6 +1205,8 @@ impl Foundation {
                 Choice::Browser => "run-dialog-browser".into(),
                 Choice::Request => "run-dialog-request".into(),
                 Choice::BeforeLaunch => "run-dialog-before-launch".into(),
+                Choice::PythonEntryKind => "run-dialog-python-entry-kind".into(),
+                Choice::PythonLauncher => "run-dialog-python-launcher".into(),
                 _ => format!("run-dialog-choice-{}", choice as usize),
             })
             .relative()
@@ -1338,6 +1445,36 @@ impl Foundation {
             self.replace_and_mark_text_in_range(Some(0..3), "chạy thử", None, window, cx);
         }
         false
+    }
+
+    pub(crate) fn arrange_python_run_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use tempest_run::{PythonEntry, PythonRun, Target};
+
+        if self.run_dialog.is_some() || !self.can_edit_configurations() || self.dialog.is_some() {
+            return;
+        }
+        let root = self.canonical_file_operation_root.as_ref().unwrap();
+        self.run_configs.saved = vec![RunConfiguration {
+            name: "App".into(),
+            target: Target::Python(Box::new(PythonRun {
+                entry: PythonEntry::Module("app".into()),
+                args: vec!["--label".into(), "two words".into()],
+                cwd: root.join("src"),
+                launcher: PythonLauncher::Interpreter,
+                interpreter: None,
+            })),
+        }];
+        self.run_configs.selected = Some(Selection::Saved(0));
+        self.show_run_dialog(false, HashMap::new(), window, cx);
+        self.change_run_dialog(
+            |model, _, _| model.focus = Focus::Text(Field::PythonEntry),
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn arrange_manager_editor(

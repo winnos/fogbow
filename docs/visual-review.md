@@ -2292,3 +2292,5 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 | `py-structure` | Squall Light | Structure lists module constants, classes and their methods in `models.py`. | pending-manager |
 | `py-debug-hint` | Squall Dark | Debug is disabled for the selected Python configuration and the interpreter menu shows the debugpy reason, command and Copy. | pending-manager |
 | `py-debug-hint` | Squall Light | Debug is disabled for the selected Python configuration and the interpreter menu shows the debugpy reason, command and Copy. | pending-manager |
+| `py-run-dialog` | Squall Dark | Run Configurations shows a Python module named app, with arguments, working directory and launcher. | pending-manager |
+| `py-run-dialog` | Squall Light | Run Configurations shows a Python module named app, with arguments, working directory and launcher. | pending-manager |

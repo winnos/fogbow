@@ -61,6 +61,10 @@ impl Foundation {
                         self.debug_selected(window, cx);
                     }
                 }
+                PythonScene::RunDialog => {
+                    self.arrange_python_run_dialog(window, cx);
+                    self.hold_scene_caret(cx);
+                }
             }
         }
     }
@@ -97,6 +101,18 @@ impl Foundation {
                         && self.debug_disabled_reason() == Some(crate::python_debug::MISSING)
                 }
                 PythonScene::DebugLive => self.debug.controller.live(),
+                PythonScene::RunDialog => {
+                    self.input.line_bounds.is_some()
+                        && self
+                            .run_dialog
+                            .as_ref()
+                            .and_then(|form| form.model.current())
+                            .is_some_and(|draft| {
+                                use crate::state::run_dialog::Field;
+                                draft.python_run().is_some_and(|run| run.module)
+                                    && draft.text(Field::PythonEntry) == "app"
+                            })
+                }
             }
     }
 }
@@ -158,6 +174,7 @@ impl Foundation {
             PythonScene::Tests => return,
             PythonScene::Structure => return,
             PythonScene::DebugHint | PythonScene::DebugLive => return,
+            PythonScene::RunDialog => return,
         };
         self.python.model.replace(entries);
         let anchor = self.python.widget.bounds.get();
