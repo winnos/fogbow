@@ -40,6 +40,9 @@ const PLAYWRIGHT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
 const REMOTE_KILL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
+#[path = "pytest.rs"]
+pub mod pytest;
+
 pub struct TestRequest<'a> {
     pub project_root: &'a Path,
     pub package_dir: &'a Path,
@@ -336,6 +339,12 @@ fn run_inner(
     } {
         return Err(TestError::EmptyFailedSelection.into());
     }
+    if request.runner == Some(RunnerKind::Pytest) {
+        if remote.is_some() {
+            return Err(RemoteTestError::RunnerUnsupported(RunnerKind::Pytest));
+        }
+        return pytest::run_pytest(request, root, trust_directory);
+    }
     let runner = match request.runner {
         None => detect(&root, request.package_dir),
         Some(kind) => detect_all(&root, request.package_dir)
@@ -367,6 +376,7 @@ fn run_inner(
             RunnerKind::Karma | RunnerKind::Playwright | RunnerKind::Cypress => {
                 return Err(TestError::CoverageUnavailable(runner.kind).into());
             }
+            RunnerKind::Pytest => return Err(TestError::CoverageUnavailable(runner.kind).into()),
         }
     } else {
         (None, false)

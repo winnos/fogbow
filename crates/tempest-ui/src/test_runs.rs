@@ -1679,3 +1679,7 @@ fn trace_argument(path: &Path, package: &Path) -> Option<String> {
     let quoted = relative.replace('\'', "'\\''");
     Some(format!("'{quoted}'"))
 }
+
+#[cfg(test)]
+#[path = "python_test_run_shutdown_tests.rs"]
+mod python_test_run_shutdown_tests;

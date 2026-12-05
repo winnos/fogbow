@@ -35,3 +35,6 @@ pub use tree::{
     Failure, FileNode, Location, Modifier, NodeKind, StackLine, Status, TestEvent, TestNode,
     TestTree, TreeNode,
 };
+
+#[cfg(unix)]
+pub use run::pytest;

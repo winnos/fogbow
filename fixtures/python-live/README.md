@@ -112,3 +112,13 @@ Hello, Tempest!
 
 `uv run --offline --no-sync -m app` and `uv run --offline --no-sync app.py`
 both exited 0.
+
+### P17 pytest
+
+pytest 8.4.1 loaded the staged Tempest reporter with `-p` and
+`PYTHONPATH`. Its framed records and JSON report carried canonical file
+paths, parameter IDs, outcomes, durations, source lines and failure text.
+The probe used a `pytest.ini` above the Tempest project and ran both
+cases. From a symlink to the project, the absolute node ID selected only
+the case whose bracketed ID contained spaces and `::`. The selected case
+failed as expected. The pinned version used the reporter's original hooks.

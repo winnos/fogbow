@@ -7308,6 +7308,7 @@ dependencies = [
  "tempest-project",
  "tempest-syntax",
  "tempfile",
+ "toml 0.8.23",
  "tree-sitter",
 ]
 

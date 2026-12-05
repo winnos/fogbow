@@ -430,3 +430,17 @@ Vitest 5.1 matches positional file filters by prefix or substring. Debugging
 `a.test.ts` can also execute tests named the same way in
 `a.test.ts.extra.test.ts`. The whole-file fallback can also execute that second
 file.
+
+## pytest
+
+Tempest recognizes pytest projects from `pytest.ini`, `conftest.py`,
+`[tool.pytest.ini_options]` in `pyproject.toml`, or pytest installed in the
+selected environment. Static discovery looks for `test_*.py` and `*_test.py`.
+It lists `test_*` functions and methods on `Test*` classes, as well as test
+methods on `unittest.TestCase` subclasses. Discovery reads the source.
+Custom `python_files` patterns are outside static discovery.
+
+Runs require a trusted folder and use the selected Python to run
+`python -m pytest`. Parametrized cases appear under the function after a
+run. **Rerun Failed** selects their exact pytest node IDs, including the
+parameter IDs. pytest coverage is unavailable.

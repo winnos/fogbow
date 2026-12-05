@@ -1919,6 +1919,7 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
         }
         RunnerKind::Karma => unreachable!("Karma has a browser cancellation test"),
         RunnerKind::Cypress => unreachable!("Cypress has its own browser tests"),
+        RunnerKind::Pytest => unreachable!("pytest has its own runner tests"),
     };
     let file = root.join("src/gate.test.js");
     fs::write(

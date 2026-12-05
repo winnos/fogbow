@@ -161,6 +161,7 @@ fn skeleton(
         RunnerKind::Karma | RunnerKind::Mocha => format!("it({description});"),
         RunnerKind::Playwright => format!("test.fixme({description}, () => {{}});"),
         RunnerKind::Cypress => format!("it.skip({description}, () => {{}});"),
+        RunnerKind::Pytest => return None,
     };
     Some(format!(
         "{framework_import}{source_import}\n\n{declaration}\n"
