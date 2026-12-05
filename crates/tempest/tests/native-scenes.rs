@@ -1299,3 +1299,92 @@ fn signal_quit_reaps_the_python_language_server_process_group() {
     }
     assert!(groups.into_iter().all(|pids| !group_exists(pids[0])));
 }
+
+#[test]
+fn signal_quit_reaps_the_python_debug_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("python-debug");
+    let file = root.join("src/app/main.py");
+    let interpreter = root.join(".venv/bin/python");
+    let debugpy = root.join(".venv/lib/python3.12/site-packages/debugpy");
+    for dir in [
+        file.parent().unwrap(),
+        interpreter.parent().unwrap(),
+        &debugpy,
+        &root.join(".tempest"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(file, "answer = 42\n").unwrap();
+    fs::write(debugpy.join("__init__.py"), "").unwrap();
+    fs::write(root.join("debugpy-mode"), "normal").unwrap();
+    fs::write(root.join(".tempest/run.json"), r#"{"configurations":[{"name":"App","type":"python","script":"src/app/main.py","args":[],"cwd":".","launcher":"interpreter"}]}"#).unwrap();
+    fs::write(
+        root.join("fake_debugpy_adapter.py"),
+        include_bytes!("../../tempest-dap/src/bridge/fake_debugpy_adapter.py"),
+    )
+    .unwrap();
+    fs::write(
+        &interpreter,
+        include_bytes!("../../tempest-ui/src/python_debug/fake-python.sh"),
+    )
+    .unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+    for tool in ["basedpyright-langserver", "ruff"] {
+        let binary = interpreter.with_file_name(tool);
+        fs::write(&binary, b"#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut scene = Scene::start_fixture("python-debug-live", &root);
+    let copied = scene._temp.path().join("python-debug");
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let pids = ["bridge", "adapter", "debuggee"].map(|name| {
+        loop {
+            if let Ok(record) = fs::read_to_string(copied.join(name))
+                && let Ok(pid) = record.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            assert!(
+                scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "{name} did not start\n{}",
+                scene.log()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+    scene.record_groups();
+    let [bridge, adapter, debuggee] = pids;
+    assert_eq!(unsafe { libc::getpgid(adapter) }, bridge);
+    assert_eq!(unsafe { libc::getpgid(debuggee) }, debuggee);
+    assert_ne!(bridge, debuggee);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for pid in [bridge, adapter, debuggee, -bridge, -debuggee] {
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "debug process or group {pid} survived SIGTERM"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+}

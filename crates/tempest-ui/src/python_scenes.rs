@@ -55,6 +55,12 @@ impl Foundation {
                     }
                     self.hold_scene_caret(cx);
                 }
+                PythonScene::DebugHint => self.arrange_python_debug_hint(cx),
+                PythonScene::DebugLive => {
+                    if self.can_debug_selected() && self.debug.controller.failure.is_none() {
+                        self.debug_selected(window, cx);
+                    }
+                }
             }
         }
     }
@@ -86,6 +92,11 @@ impl Foundation {
                         .showing(crate::state::dock::ToolWindowId::Structure)
                         && self.structure_presentation_ready()
                 }
+                PythonScene::DebugHint => {
+                    self.python_interpreter_menu_visible()
+                        && self.debug_disabled_reason() == Some(crate::python_debug::MISSING)
+                }
+                PythonScene::DebugLive => self.debug.controller.live(),
             }
     }
 }
@@ -146,8 +157,52 @@ impl Foundation {
             PythonScene::RuffDiagnostics => return,
             PythonScene::Tests => return,
             PythonScene::Structure => return,
+            PythonScene::DebugHint | PythonScene::DebugLive => return,
         };
         self.python.model.replace(entries);
+        let anchor = self.python.widget.bounds.get();
+        if anchor.width > 0. {
+            self.toggle_python_interpreter_menu(anchor, cx);
+            if let Some(menu) = self.menu.as_mut() {
+                menu.animate = false;
+            }
+        } else {
+            cx.notify();
+        }
+    }
+}
+
+impl Foundation {
+    fn arrange_python_debug_hint(&mut self, cx: &mut Context<Self>) {
+        use tempest_python::detect::{Interpreter, Source};
+        use tempest_run::{PythonEntry, PythonLauncher, PythonRun, RunConfiguration, Target};
+
+        let root = self.project_root.as_ref().unwrap();
+        let path = root.join(".venv/bin/python");
+        self.python.debugpy.insert(path.clone(), false);
+        self.python.model.replace(vec![Interpreter {
+            source: Source::Uv,
+            path: Some(path),
+            version: Some("3.12".into()),
+            unavailable: None,
+        }]);
+        self.run_configs.saved = vec![RunConfiguration {
+            name: "App".into(),
+            target: Target::Python(Box::new(PythonRun {
+                entry: PythonEntry::Module("app".into()),
+                args: Vec::new(),
+                cwd: self
+                    .canonical_file_operation_root
+                    .as_ref()
+                    .unwrap_or(root)
+                    .join("src"),
+                launcher: PythonLauncher::Uv,
+                interpreter: None,
+            })),
+        }];
+        self.run_configs
+            .select_matching(|entry| entry.name == "App");
+        self.recheck_run_selection();
         let anchor = self.python.widget.bounds.get();
         if anchor.width > 0. {
             self.toggle_python_interpreter_menu(anchor, cx);

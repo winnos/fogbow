@@ -464,3 +464,8 @@ The interpreter’s site-packages can be checked without starting Python. For
 interpreters that need a runtime check, Tempest can run an isolated, bounded
 `find_spec` probe outside the project. The adapter’s own import error is
 reported if it still fails to start.
+
+Choose a saved Python configuration in the Run selector, then use **Debug**.
+For **uv** configurations, Debug uses the project's `.venv/bin/python`.
+When debugpy is missing, the interpreter menu shows the command and **Copy**.
+Run remains available and uses the configuration's original launcher.

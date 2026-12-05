@@ -68,3 +68,11 @@ pub(crate) fn pytest_hint(root: &Path, interpreter: &Path, reason: &str) -> Hint
         command: tools::install_command(tools::manager(root), "pytest", root, interpreter),
     }
 }
+
+pub(crate) fn debugpy_hint(root: &Path, interpreter: &Path, environment: &str) -> Hint {
+    use tempest_python::tools;
+    Hint {
+        reason: format!("debugpy is not installed in {environment}"),
+        command: tools::install_command(tools::manager(root), "debugpy", root, interpreter),
+    }
+}

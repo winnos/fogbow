@@ -59,7 +59,9 @@ pub fn start(
         view.update(cx, |view, _| view.prepare_scopes_scene_driver());
     }
     let python_scene = python_kind(scene);
-    if python_scene.is_some() {
+    if python_scene
+        .is_some_and(|kind| kind != tempest_ui::state::python_scenes::PythonScene::DebugLive)
+    {
         view.update(cx, |view, _| view.prepare_python_scene_driver());
     }
     profiler::set_trace_enabled(true);

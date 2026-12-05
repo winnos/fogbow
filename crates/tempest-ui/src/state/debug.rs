@@ -142,6 +142,11 @@ pub enum LaunchKind {
         port: u16,
     },
     Browser(BrowserLaunch),
+    Python {
+        interpreter: PathBuf,
+        entry: tempest_run::PythonEntry,
+        probe: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1078,6 +1083,13 @@ impl DebugController {
 
     pub fn live(&self) -> bool {
         self.phase != Phase::Idle
+    }
+
+    pub(crate) fn python_interpreter(&self) -> Option<&std::path::Path> {
+        match &self.launch.as_ref()?.target {
+            LaunchKind::Python { interpreter, .. } => Some(interpreter),
+            _ => None,
+        }
     }
 
     pub(crate) fn attach_target(&self) -> Option<(&str, u16)> {

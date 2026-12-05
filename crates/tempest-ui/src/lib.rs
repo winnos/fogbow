@@ -706,6 +706,7 @@ mod python_run;
 
 mod python_tests;
 
+mod python_debug;
 mod python_outline;
 #[cfg(test)]
 mod python_outline_tests;

@@ -4909,9 +4909,34 @@ pub const SCENES: &[Scene] = &[
             Step::Python(super::python_scenes::PythonScene::Structure),
         ],
     },
+    Scene {
+        name: "py-debug-hint",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::DebugHint),
+        ],
+    },
 ];
 
+// The native shutdown test uses a live session. This route is outside the capture inventory.
+static PYTHON_DEBUG_LIVE: Scene = Scene {
+    name: "python-debug-live",
+    tree_required: true,
+    tooltip_required: false,
+    steps: &[
+        Step::ShowShell,
+        Step::MainTree,
+        Step::Python(super::python_scenes::PythonScene::DebugLive),
+    ],
+};
+
 pub fn find(name: &str) -> Result<&'static Scene, String> {
+    if cfg!(debug_assertions) && name == PYTHON_DEBUG_LIVE.name {
+        return Ok(&PYTHON_DEBUG_LIVE);
+    }
     SCENES
         .iter()
         .find(|scene| scene.name == name)

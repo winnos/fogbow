@@ -65,6 +65,7 @@ impl Foundation {
         self.project_root.as_ref()?;
         let model = &self.python.model;
         if !model.has_project_environment()
+            && self.python_debug_hint().is_none()
             && !self
                 .documents
                 .active()
@@ -216,6 +217,7 @@ impl Foundation {
             .chain(server_hint)
             .chain(self.ruff_server_hint())
             .chain(self.pytest_hint())
+            .chain(self.python_debug_hint())
         {
             rows.extend([
                 Row::separator(),

@@ -1,5 +1,6 @@
 //! Owns interpreter discovery and joins the cancellable probe during shutdown.
 use std::{
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -29,6 +30,7 @@ pub(crate) struct Host {
     probe: Arc<Mutex<PoetryProbe>>,
     poetry_environment: Option<PathBuf>,
     stopped: bool,
+    pub(crate) debugpy: HashMap<PathBuf, bool>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -39,6 +41,7 @@ struct Request {
     path: OsString,
     probe: bool,
     trusted: bool,
+    check_debugpy: bool,
 }
 
 struct Job {
@@ -80,6 +83,7 @@ impl Foundation {
             path: self.lsp_environment.path.clone(),
             probe: trusted && !self.power_save(),
             trusted,
+            check_debugpy: !self.power_save(),
         };
         if !refresh && self.python.requested.as_ref() == Some(&request) {
             return;
@@ -87,6 +91,7 @@ impl Foundation {
         if let Some(previous) = &self.python.requested {
             if previous.root != request.root {
                 self.python.model = Model::default();
+                self.python.debugpy.clear();
             }
             if previous.root != request.root || !trusted {
                 self.python.trusted_detection = false;
@@ -142,8 +147,24 @@ impl Foundation {
                     &request.path,
                 )
             });
+            let debugpy = entries
+                .as_ref()
+                .filter(|_| request.check_debugpy)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|entry| entry.source != tempest_python::detect::Source::System)
+                        .filter_map(|entry| entry.selectable())
+                        .map(|path| {
+                            (
+                                path.to_owned(),
+                                tempest_python::tools::has_module(path, "debugpy"),
+                            )
+                        })
+                        .collect()
+                });
             let _ = done.send(());
-            let _ = result.send((entries, poetry));
+            let _ = result.send((entries, poetry, debugpy));
         };
         cx.background_executor()
             .spawn(async move {
@@ -163,12 +184,15 @@ impl Foundation {
                 }
                 let cancelled = cancelled.load(Ordering::Acquire);
                 this.python.job = None;
-                if let Ok((Some(entries), poetry)) = result
+                if let Ok((Some(entries), poetry, debugpy)) = result
                     && !cancelled
                     && !this.web_lsp.seeded_features
                 {
                     this.python.poetry_environment = poetry;
                     this.python.model.replace(entries);
+                    if let Some(debugpy) = debugpy {
+                        this.python.debugpy = debugpy;
+                    }
                     this.python.trusted_detection = trusted;
                     this.sync_python_language_server(cx);
                     this.recheck_run_selection();

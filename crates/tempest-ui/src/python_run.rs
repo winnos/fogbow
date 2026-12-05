@@ -4,8 +4,6 @@ use tempest_run::{PythonEntry, PythonLauncher, Target};
 
 use crate::{foundation::Foundation, state::run_configs::Invalid};
 
-pub(crate) const DEBUG_UNAVAILABLE: &str = "Debugging Python configurations is not supported yet";
-
 pub(crate) fn resolve(mut target: Target, interpreter: Option<&Path>) -> Target {
     if let Target::Python(run) = &mut target
         && run.launcher == PythonLauncher::Interpreter

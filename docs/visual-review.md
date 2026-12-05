@@ -2290,3 +2290,5 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 | `py-tests` | Squall Light | The Tests window shows the three `test_scale` cases under the function, with `[3-7]` failed. | pending-manager |
 | `py-structure` | Squall Dark | Structure lists module constants, classes and their methods in `models.py`. | pending-manager |
 | `py-structure` | Squall Light | Structure lists module constants, classes and their methods in `models.py`. | pending-manager |
+| `py-debug-hint` | Squall Dark | Debug is disabled for the selected Python configuration and the interpreter menu shows the debugpy reason, command and Copy. | pending-manager |
+| `py-debug-hint` | Squall Light | Debug is disabled for the selected Python configuration and the interpreter menu shows the debugpy reason, command and Copy. | pending-manager |
