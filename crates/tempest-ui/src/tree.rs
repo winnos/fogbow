@@ -42,6 +42,7 @@ pub enum TreeScene {
     Web(&'static str),
     Frameworks(&'static str),
     SvelteKitRoutes,
+    Rust(&'static str),
 }
 #[derive(Default)]
 struct RowText {
@@ -1012,6 +1013,20 @@ impl ProjectTree {
                     self.state.select(row.key);
                     self.scene_ready = true;
                 }
+            }
+            Some(TreeScene::Rust(file)) => {
+                let relative = Path::new(file);
+                if let Some(parent) = relative.parent().and_then(Path::to_str)
+                    && !parent.is_empty()
+                    && !self.expand_path(parent, cx)
+                {
+                    return;
+                }
+                let Some(key) = self.state.key_for_path(&self.root.join(relative)) else {
+                    return;
+                };
+                self.state.select(key);
+                self.scene_ready = true;
             }
         }
     }

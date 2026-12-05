@@ -70,6 +70,10 @@ def scene_project(scene, directory):
     if scene.startswith('scopes-'):
         fixture = 'scopes-sample'
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture, symlinks=True)
+    if scene.startswith('rust-'):
+        fixture = 'rust-sample'
+        return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,
+                               symlinks=True, ignore=shutil.ignore_patterns('target'))
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 
@@ -119,6 +123,10 @@ def capture(destination, scene, appearance, identity, inherited):
             settings['TEMPEST_LSP_LOG'] = str(protocol_path)
         if scene in ('status-not-found', 'structure-no-server'):
             settings['PATH'] = '/usr/bin:/bin'
+        if scene.startswith('rust-'):
+            bin_dir = Path(directory) / 'bin'
+            bin_dir.mkdir()
+            settings['PATH'] = os.pathsep.join((str(bin_dir), '/usr/bin', '/bin'))
         provenance = {**identity, 'inherited_names': inherited, 'settings': settings}
         log_path.with_suffix('.environment.json').write_text(json.dumps(provenance, indent=2) + '\n')
         with log_path.with_suffix('.stdout').open('xb') as out, log_path.with_suffix('.stderr').open('xb') as err:

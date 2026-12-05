@@ -681,3 +681,7 @@ mod npm_hints_tests;
 mod dependency_audit;
 #[cfg(test)]
 mod dependency_audit_tests;
+
+mod rust_scenes;
+#[cfg(test)]
+mod rust_scenes_tests;

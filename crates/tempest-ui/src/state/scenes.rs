@@ -96,6 +96,7 @@ pub enum Step {
     NavWorkbench(NavWorkbenchScene),
     Frameworks(super::frameworks_scenes::FrameworksScene),
     Scopes(ScopesScene),
+    Rust(super::rust_scenes::RustScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {
@@ -4836,6 +4837,16 @@ pub const SCENES: &[Scene] = &[
             Step::ShowShell,
             Step::MainTree,
             Step::Scopes(ScopesScene::FindPicker),
+        ],
+    },
+    Scene {
+        name: "rust-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Highlight),
         ],
     },
 ];

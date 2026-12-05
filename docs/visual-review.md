@@ -2269,3 +2269,10 @@ File Watchers follow them as the last rows.
 | `fw-npm-safe-candidate-hover` | Squall Light | The hover shows candidate 18.3.1 with “no advisories in the last check” and the check date. | pending-manager |
 | `fw-npm-safe-candidate-fix` | Squall Dark | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
 | `fw-npm-safe-candidate-fix` | Squall Light | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
+
+## Rust
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `rust-highlight` | Squall Dark | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
+| `rust-highlight` | Squall Light | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
