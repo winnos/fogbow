@@ -495,5 +495,7 @@ pub mod emmet_context;
 pub mod html_tags;
 pub mod sfc;
 
+pub mod rust_symbols;
+
 #[cfg(any(test, feature = "test-support"))]
 pub use parse::parser_bytes_read;

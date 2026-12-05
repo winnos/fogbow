@@ -43,6 +43,9 @@ fn supported(doc: &Document) -> bool {
     if crate::sfc_outline::supports(&doc.path) {
         return doc.mode.language_features_enabled() && doc.valid_utf8;
     }
+    if tempest_syntax::rust_symbols::supports(&doc.path) {
+        return doc.mode.language_features_enabled() && doc.valid_utf8;
+    }
     doc.mode.language_features_enabled() && doc.valid_utf8 && web_symbols::supports(&doc.path)
 }
 
@@ -152,6 +155,10 @@ pub(crate) fn build_web_outline(path: &std::path::Path, source: &str) -> Outline
     if crate::sfc_outline::supports(path) {
         return crate::sfc_outline::build(path, source);
     }
+    if tempest_syntax::rust_symbols::supports(path) {
+        let (symbols, truncated) = tempest_syntax::rust_symbols::outline(path, source);
+        return outline_data(symbols, truncated);
+    }
     let (symbols, truncated) = web_symbols::outline(path, source);
     outline_data(symbols, truncated)
 }
@@ -169,6 +176,13 @@ pub(crate) fn outline_data(symbols: Vec<web_symbols::Symbol>, truncated: bool) -
                     Kind::Property => 7,
                     Kind::Variable => 13,
                     Kind::Mixin | Kind::Function => 12,
+                    Kind::Struct => 23,
+                    Kind::Enum => 10,
+                    Kind::Trait => 11,
+                    Kind::Impl => 5,
+                    Kind::Module => 2,
+                    Kind::Constant => 14,
+                    Kind::Method => 6,
                 },
                 deprecated: false,
                 range: symbol.range,

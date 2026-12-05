@@ -146,3 +146,71 @@ fn w2_scenes_paint_structure_and_the_shared_chooser_in_both_themes(cx: &mut Test
         }
     }
 }
+
+#[gpui::test]
+fn rust_outline_powers_structure_and_breadcrumbs_with_power_save(cx: &mut TestAppContext) {
+    use crate::state::outline::Status;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let source = "mod tools { impl Tool { fn run(&self) { let value = 1; } } }\n";
+    let path = work.write("lib.rs", source);
+    work.update(|view, _, cx| view.set_power_save(true, cx));
+    let doc = work.open(&path);
+    work.update(|view, _, cx| view.select_at(source.find("value").unwrap(), false, false, cx));
+    work.until("Rust breadcrumbs without a server", |work| {
+        work.read(|view, _| view.breadcrumb_path_ready("run"))
+    });
+
+    work.keys("cmd-7");
+    work.until("Rust Structure is ready", |work| {
+        work.read(|view, _| view.structure_presentation_ready())
+    });
+    assert!(work.bounds("structure-list").is_some());
+    work.read(|view, _| {
+        assert!(view.lsp_session.is_none());
+        let (status, outline) = view.active_outline();
+        assert_eq!(status, Status::Ready);
+        let outline = outline.unwrap();
+        let crumbs: Vec<_> = view
+            .breadcrumb_symbol_nodes(outline)
+            .iter()
+            .map(|&index| outline.data.nodes[index as usize].name.as_str())
+            .collect();
+        assert_eq!(crumbs, ["tools", "impl Tool", "run"]);
+    });
+
+    work.update(|view, window, cx| {
+        view.focus_editor(window, cx);
+        let start = source.find("run").unwrap();
+        view.select_at(start, false, false, cx);
+        view.select_at(start + "run".len(), true, false, cx);
+        view.edit(EditCommand::Insert("execute"), EditKind::Isolated, cx);
+    });
+    work.settle();
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(350));
+    work.settle();
+    work.read(|view, _| {
+        let outline = view.active_outline().1.unwrap();
+        assert!(outline.version < view.documents.active().unwrap().version);
+        assert_eq!(outline.data.nodes[2].name, "run");
+    });
+
+    work.update(|view, _, cx| view.save_document(doc, cx));
+    work.until("Rust file saved", |work| {
+        work.read(|view, _| !view.documents.active().unwrap().dirty)
+    });
+    work.visual
+        .executor()
+        .advance_clock(Duration::from_millis(350));
+    work.until("Rust outline refreshed on save", |work| {
+        work.read(|view, _| {
+            view.active_outline().1.is_some_and(|outline| {
+                outline.version == view.documents.active().unwrap().version
+                    && outline.data.nodes[2].name == "execute"
+            })
+        })
+    });
+}

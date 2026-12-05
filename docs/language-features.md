@@ -990,3 +990,9 @@ folders, and Power Save pauses refreshes after edits.
 
 Rust source files (`.rs`) have syntax highlighting. **Toggle Comment**
 uses `//` and **Toggle Block Comment** wraps a selection in `/* … */`.
+
+Structure and breadcrumbs show functions, structs, enums, traits,
+implementations, inline modules, constants, and methods. Methods appear under
+their trait or implementation, and items appear under their inline module.
+The outline works without a language server. In Power Save, the outline
+refreshes when you save.
