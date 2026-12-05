@@ -29,14 +29,18 @@ pub(crate) fn analyzer(settings: &Settings) -> tempest_lsp::rust::Settings {
             .map(Into::into)
             .collect(),
         check_command: settings.rust_check_command.name().into(),
-        features: settings
-            .rust_cargo_features
-            .split(|ch: char| ch.is_whitespace() || ch == ',')
-            .filter(|feature| !feature.is_empty())
-            .map(str::to_owned)
-            .collect(),
+        features: cargo_features(settings),
         linked_projects: Vec::new(),
     }
+}
+
+pub(crate) fn cargo_features(settings: &Settings) -> Vec<String> {
+    settings
+        .rust_cargo_features
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter(|feature| !feature.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

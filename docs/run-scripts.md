@@ -263,3 +263,24 @@ the same package-manager selection as Run.
 Save your files before debugging so breakpoint line numbers in the editor match
 the files Node executes. Switching projects, closing the workbench window or
 quitting requests that the debugging session disconnect.
+
+## Cargo
+
+In a trusted project, the Run selector shows Cargo rows after saved,
+temporary and Angular configurations. Tempest looks for `Cargo.toml` at the
+project root and for the nearest manifest to an open Rust file. It lists
+`cargo run`, `cargo build`, `cargo test` and `cargo check` in each discovered
+workspace, followed by its binary and example targets. Choose a discovered
+row to run it as a temporary Command configuration. Use **Save Configuration**
+to keep it.
+
+Discovery runs `cargo metadata --format-version 1 --no-deps --offline` with
+a 10-second timeout and a 32 MiB stdout limit. Tempest asks rustup to skip
+automatic toolchain installs during discovery. Rustup versions older than
+1.28 can ignore this request and download a pinned toolchain. Power Save
+defers background discovery until
+you open the Run selector or leave Power Save.
+
+**Settings → Languages → Rust → Cargo features** applies the same feature set
+to all discovered commands. Enter feature names separated by spaces or commas,
+or enter `all` to pass `--all-features`.

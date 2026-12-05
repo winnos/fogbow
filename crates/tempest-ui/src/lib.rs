@@ -693,3 +693,7 @@ mod rust_lsp_tests;
 mod rust_settings_page;
 #[cfg(test)]
 mod rust_settings_page_tests;
+
+mod cargo_run;
+#[cfg(test)]
+mod cargo_run_tests;

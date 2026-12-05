@@ -829,13 +829,32 @@ fn signal_quit_reaps_rust_analyzer_and_its_cargo_group() {
         )
         .unwrap();
         fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+        let metadata = bin.join("cargo");
+        fs::write(
+            &metadata,
+            "#!/bin/sh\ntest \"$1\" = metadata || exit 1\nprintf '%s' \"$$\" > cargo-metadata.pid\nexec /bin/sleep 60\n",
+        )
+        .unwrap();
+        fs::set_permissions(&metadata, fs::Permissions::from_mode(0o755)).unwrap();
         if forced {
             fs::write(root.join("stall-rust-shutdown"), "").unwrap();
         }
         let mut scene = Scene::start_fixture("rust-server-live", &root);
         scene.wait_ready();
-        scene.record_groups();
         let project = scene._temp.path().join("rust-project");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let metadata = loop {
+            if let Some(pid) = fs::read_to_string(project.join("cargo-metadata.pid"))
+                .ok()
+                .and_then(|text| text.parse::<i32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "Cargo metadata did not start");
+            thread::sleep(Duration::from_millis(10));
+        };
+        scene.record_groups();
+        assert!(scene.groups.contains(&metadata));
         let analyzer = fs::read_to_string(project.join("rust-analyzer-started"))
             .unwrap()
             .parse::<i32>()
@@ -855,6 +874,7 @@ fn signal_quit_reaps_rust_analyzer_and_its_cargo_group() {
         assert!(status.success(), "SIGTERM: {status}\n{}", scene.log());
         assert!(!group_exists(analyzer), "rust-analyzer survived SIGTERM");
         assert!(!group_exists(cargo), "Cargo group survived SIGTERM");
+        assert!(!group_exists(metadata), "Cargo metadata survived SIGTERM");
         assert_eq!(unsafe { libc::kill(descendant, 0) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
         let log = fs::read_to_string(project.join("rust-analyzer.jsonl")).unwrap();

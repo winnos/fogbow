@@ -47,6 +47,10 @@ impl Foundation {
         self.angular_run_choices().nth(index)
     }
 
+    pub(crate) fn angular_run_choice_count(&self) -> usize {
+        self.angular_run_choices().count()
+    }
+
     pub(crate) fn arrange_angular_run_scene(&mut self, cx: &mut Context<Self>) {
         if self.angular_targets.is_empty() || self.run_menu_target {
             return;

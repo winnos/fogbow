@@ -1622,7 +1622,7 @@ fn rust_lsp_linked_projects_are_cleared_on_project_switch(cx: &mut TestAppContex
     );
 
     let next = root.with_file_name("next");
-    write_rust_crate(&next, "", "other_project");
+    fs::create_dir(&next).unwrap();
     let support = work.fixture.temp.path().join("support");
     tempest_project::TrustStore::load(&support)
         .trust(&next)
@@ -1642,6 +1642,7 @@ fn rust_lsp_linked_projects_are_cleared_on_project_switch(cx: &mut TestAppContex
     let owner = foundation(work.window, cx);
     owner.update(cx, |view, cx| {
         view.run_environment = Some(work.fixture.temp.path().join("rust-bin").into_os_string());
+        write_rust_crate(&next, "", "other_project");
         view.open_document(next.join("src/lib.rs"), cx);
     });
     wait(cx, |cx| {

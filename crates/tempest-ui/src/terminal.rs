@@ -693,6 +693,7 @@ impl Foundation {
         exits.extend(self.shutdown_local_history());
         exits.extend(self.shutdown_code_style());
         exits.extend(self.file_watchers.shutdown());
+        exits.extend(self.shutdown_cargo_run());
         exits
     }
 

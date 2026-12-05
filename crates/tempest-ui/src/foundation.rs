@@ -284,6 +284,7 @@ pub struct Foundation {
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) npm_hints: crate::npm_hints::Host,
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
+    pub(crate) cargo_run: crate::cargo_run::CargoRun,
 }
 
 impl Foundation {
@@ -563,6 +564,7 @@ impl Foundation {
             angular_targets: Vec::new(),
             npm_hints: Default::default(),
             angular_run_refresh: Default::default(),
+            cargo_run: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -757,9 +759,11 @@ impl Foundation {
                 let rust_launch_changed = settings.rust_analyzer_path
                     != self.settings.rust_analyzer_path
                     || settings.rust_analyzer_arguments != self.settings.rust_analyzer_arguments;
+                let cargo_features_changed =
+                    settings.rust_cargo_features != self.settings.rust_cargo_features;
                 let rust_configuration_changed = settings.rust_check_command
                     != self.settings.rust_check_command
-                    || settings.rust_cargo_features != self.settings.rust_cargo_features;
+                    || cargo_features_changed;
                 self.settings = settings;
                 if stylelint_changed {
                     self.sync_stylelint(cx);
@@ -769,6 +773,9 @@ impl Foundation {
                     self.retire_web_language_server(tempest_lsp::web::ServerKind::Rust, cx);
                 } else if rust_configuration_changed {
                     self.configure_rust_language_server();
+                }
+                if cargo_features_changed && !self.cargo_run.workspaces.is_empty() {
+                    self.refresh_open_cargo_run_menu(cx);
                 }
                 if tailwind_lint_changed {
                     self.sync_tailwind_unknown_classes(cx);
@@ -1016,6 +1023,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.attach_cargo_run(&project, cx);
         self.project = Some(project);
         self.attach_nav_workbench_project(cx);
         cx.notify();

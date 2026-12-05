@@ -207,6 +207,7 @@ impl Foundation {
                 self.cancel_code_vision_outline_requests();
             } else {
                 self.sync_language_server(cx);
+                self.refresh_pending_cargo_run(false, cx);
             }
             self.sync_npm_policy();
             cx.notify();
