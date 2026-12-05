@@ -40,3 +40,59 @@ fn every_python_scene_uses_the_project_tree_and_the_driver_hook() {
         }
     }
 }
+
+#[gpui::test]
+fn the_editor_scene_reaches_idle_with_python_highlights_and_a_fold(cx: &mut gpui::TestAppContext) {
+    use crate::tree::TreeScene;
+    use tempest_syntax::Token;
+
+    let scene = crate::state::python_scenes::PythonScene::Editor;
+    let source = include_str!("../../../fixtures/python-sample/src/app/models.py");
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(scene.file());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, source).unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.update(|view, window, cx| {
+        view.prepare_python_scene_driver();
+        view.arrange_tree(TreeScene::Python(scene.file()), cx);
+        view.arrange_python_scene(scene, window, cx);
+    });
+    work.until("the Python editor did not finish highlighting", |work| {
+        work.read(|view, cx| view.tree_scene_ready(cx) && view.web_document_ready(scene.file()))
+    });
+    work.update(|view, window, cx| view.arrange_python_scene(scene, window, cx));
+    work.until("the folded Python editor did not settle", |work| {
+        work.read(|view, _| view.python_scene_ready(scene))
+    });
+    work.read(|view, _| {
+        assert!(
+            view.scene_caret_held(),
+            "the editor caret is still blinking"
+        );
+        let document = view.documents.active().unwrap();
+        for (text, offset, token) in [
+            ("class Model", 0, Token::Keyword),
+            ("@dataclass", 0, Token::Function),
+            ("def baseline", 4, Token::Function),
+            ("model:", 0, Token::String),
+        ] {
+            let range = source.find(text).unwrap() + offset;
+            assert!(
+                document
+                    .syntax
+                    .spans
+                    .iter()
+                    .any(|span| span.token == token && span.range.contains(&range)),
+                "{text}"
+            );
+        }
+        let buffer = document.buffer.as_ref().unwrap();
+        let caret = source.find("def baseline(").unwrap();
+        let last = source.find("return cls(DEFAULT_NAME)").unwrap();
+        assert_eq!(
+            document.folds.outer_header(buffer.byte_to_line(last)),
+            Some(buffer.byte_to_line(caret))
+        );
+    });
+}

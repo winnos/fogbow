@@ -93,3 +93,9 @@ folding a selection, recursive fold commands, unfolding to a level, a
 fold-doc-comments command, and hover previews of hidden text are outside
 this feature. Controls are in the palette, keymap and gutter. There is no
 folding menu or fold-on-open setting.
+
+## Python
+
+Python's folding grammar covers classes, functions, compound statements,
+multiline collections and multiline strings. A decorated definition keeps
+the `def` or `class` header visible. The body folds through its last line.

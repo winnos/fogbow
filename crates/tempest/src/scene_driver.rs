@@ -1246,7 +1246,9 @@ fn arrange(
             Step::TestDebug(_) => {}
             Step::NavWorkbench(_) => {}
             Step::Scopes(_) => {}
-            Step::Python(_) => {}
+            Step::Python(kind) => {
+                view.arrange_tree(tempest_ui::tree::TreeScene::Python(kind.file()), cx);
+            }
             Step::Frameworks(kind) => {
                 if matches!(
                     kind,

@@ -2274,3 +2274,5 @@ File Watchers follow them as the last rows.
 
 | Scene | Appearance | Check | Result |
 | --- | --- | --- | --- |
+| `py-editor` | Squall Dark | Keywords, strings, decorators and functions are highlighted in `models.py` and the `baseline` method is folded. | pending-manager |
+| `py-editor` | Squall Light | Keywords, strings, decorators and functions are highlighted in `models.py` and the `baseline` method is folded. | pending-manager |

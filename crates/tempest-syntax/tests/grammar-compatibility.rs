@@ -35,6 +35,10 @@ fn grammars_load_in_tree_sitter_0_27() {
         ("sample.html", r#"<main class="card">Hello</main>"#),
         ("sample.vue", "<template><main>Hello</main></template>"),
         ("sample.svelte", "<main>Hello</main>"),
+        (
+            "models.py",
+            include_str!("../../../fixtures/python-sample/src/app/models.py"),
+        ),
     ]
     .map(|(path, source)| {
         let config = tempest_syntax::language_for_path(path).expect(path);

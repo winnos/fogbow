@@ -60,6 +60,7 @@ pub fn eligible_row_candidate(
 enum FoldKinds {
     Script,
     Json,
+    Python,
 }
 
 impl FoldKinds {
@@ -67,6 +68,7 @@ impl FoldKinds {
         match language {
             "typescript" | "tsx" | "javascript" => Some(Self::Script),
             id if is_json_family(id) => Some(Self::Json),
+            "python" => Some(Self::Python),
             _ => None,
         }
     }
@@ -90,6 +92,41 @@ impl FoldKinds {
 }
 
 fn node_candidate(kinds: &FoldKinds, node: Node<'_>, buffer: &Buffer) -> Option<FoldCandidate> {
+    if matches!(kinds, FoldKinds::Python) {
+        let folds = matches!(
+            node.kind(),
+            "function_definition"
+                | "class_definition"
+                | "if_statement"
+                | "elif_clause"
+                | "else_clause"
+                | "for_statement"
+                | "while_statement"
+                | "with_statement"
+                | "try_statement"
+                | "except_clause"
+                | "finally_clause"
+                | "match_statement"
+                | "case_clause"
+                | "list"
+                | "tuple"
+                | "set"
+                | "dictionary"
+                | "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+                | "string"
+        );
+        return (folds && node.start_position().row < node.end_position().row).then(|| {
+            FoldCandidate {
+                start: node.start_byte(),
+                end: node.end_byte(),
+                closer: None,
+                group: true,
+            }
+        });
+    }
     let token = kinds.closer(node.kind())?;
     if node.start_position().row == node.end_position().row {
         return None;
@@ -209,6 +246,7 @@ pub fn fold_at(
         })
     };
     let group = import_group_at(tree, byte).or_else(|| import_group_at(tree, tail));
+    let group = group.filter(|_| matches!(kinds, FoldKinds::Script));
     let regions = regions::candidates(tree, buffer, language);
     let first_on_row = regions.partition_point(|candidate| candidate.start < start);
     let next_row = buffer.line_to_byte(row + 1);
@@ -565,6 +603,9 @@ pub fn indentation_level(
     row: usize,
     language: &str,
 ) -> Option<usize> {
+    if language == "python" {
+        return None;
+    }
     let line = buffer.line(row)?.to_string();
     let body = line.trim_start_matches([' ', '\t']);
     let byte = buffer.line_to_byte(row) + line.len() - body.len();

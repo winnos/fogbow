@@ -4839,6 +4839,16 @@ pub const SCENES: &[Scene] = &[
             Step::Scopes(ScopesScene::FindPicker),
         ],
     },
+    Scene {
+        name: "py-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::Editor),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

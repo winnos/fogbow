@@ -80,7 +80,7 @@ fn javascript_config(lsp_language_id: &'static str) -> LanguageConfig {
 
 static JSX: LazyLock<LanguageConfig> = LazyLock::new(|| javascript_config("javascriptreact"));
 
-static LANGUAGES: LazyLock<[LanguageConfig; 12]> = LazyLock::new(|| {
+static LANGUAGES: LazyLock<[LanguageConfig; 13]> = LazyLock::new(|| {
     let javascript = tree_sitter_javascript::HIGHLIGHT_QUERY;
     let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
     let typescript = tree_sitter_typescript::HIGHLIGHTS_QUERY;
@@ -199,6 +199,19 @@ static LANGUAGES: LazyLock<[LanguageConfig; 12]> = LazyLock::new(|| {
             lsp_language_id: "svelte",
             grammar: tree_sitter_html::LANGUAGE.into(),
             highlight_query: tree_sitter_html::HIGHLIGHTS_QUERY.to_owned(),
+            servers: &[],
+        },
+        LanguageConfig {
+            id: "python",
+            comment_tokens: Some(CommentTokens {
+                line: "#",
+                block_open: "",
+                block_close: "",
+            }),
+            extensions: &["py", "pyi", "pyw"],
+            lsp_language_id: "python",
+            grammar: tree_sitter_python::LANGUAGE.into(),
+            highlight_query: tree_sitter_python::HIGHLIGHTS_QUERY.to_owned(),
             servers: &[],
         },
     ]

@@ -992,4 +992,11 @@ Open [the Python sample](../fixtures/python-sample) for a small training
 project with Python source, pytest tests and data-format examples. Tempest
 requires folder trust to launch project-local interpreters and tools.
 
+### Highlighting, comments and folding
+
+Tempest highlights `.py`, `.pyi` and `.pyw` with Tree-sitter. Both comment
+commands toggle `#` at the start of the selected lines. Definitions, compound
+statements, multiline collections and multiline strings can fold through
+their final row. Reindent Lines preserves Python's significant whitespace.
+
 ## TOML, YAML and Markdown

@@ -1004,6 +1004,11 @@ impl super::documents::Document {
             }
             SyntaxCommand::ReindentLines => {
                 if let Some(tx) = Some(&*self).and_then(|doc| {
+                    if tempest_syntax::language_for_path(&doc.path)
+                        .is_some_and(|language| language.id == "python")
+                    {
+                        return None;
+                    }
                     let buffer = doc.buffer.as_ref()?;
                     let indentation = doc.indentation(settings);
                     let tree = doc.syntax.tree(doc.version);
@@ -1043,6 +1048,11 @@ impl super::documents::Document {
                 if let Some(tx) = Some(&*self).and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;
                     let tokens = tempest_syntax::comment_tokens_for_path(&doc.path, paths)?;
+                    let id = if tokens.block_open.is_empty() && tokens.block_close.is_empty() {
+                        SyntaxCommand::ToggleComment
+                    } else {
+                        id
+                    };
                     if id == SyntaxCommand::ToggleBlockComment {
                         tempest_text::lines::toggle_block_comments(
                             buffer,
