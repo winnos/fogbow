@@ -1017,3 +1017,5 @@ including the project toolchain if rustup identified it.
 
 **Go to Definition** jumps to a Rust symbol's definition. When rust-analyzer
 returns several locations, choose a destination from the list.
+**Find Usages** groups references by file and shows project-relative paths
+for files inside the project.

@@ -5,16 +5,17 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        completion::{identifier_grapheme, word_start},
-        documents::{DocumentId, Documents},
+        completion::{WebOrigin, identifier_grapheme, word_start},
+        documents::DocumentId,
         find_results::{FileNode, GroupKind, SessionId, Source, Summary},
         find_usages::{
             AliasUsageSpellings, Scope, UsageFile, UsageQuery, classify, classify_with_spellings,
             groups,
         },
-        lsp::{Answer, Command, Query},
+        lsp::{Answer, Query},
         scopes::{Dynamic, Registry, rename, resolve},
     },
+    web_completion::Target,
 };
 use gpui::{Context, Div, Stateful, Task, Window, prelude::*};
 use std::{
@@ -61,22 +62,35 @@ pub(crate) fn register(
 pub(crate) struct UsageRequest {
     document: DocumentId,
     version: u64,
-    generation: u64,
-    server_epoch: u64,
+    origin: UsageOrigin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsageOrigin {
+    TypeScript { generation: u64, epoch: u64 },
+    Web(WebOrigin),
+}
+
+impl UsageOrigin {
+    fn new(target: &Target<'_>, epoch: u64) -> Self {
+        match target.origin {
+            Some(origin) => Self::Web(origin),
+            None => Self::TypeScript {
+                generation: target.connection.generation,
+                epoch,
+            },
+        }
+    }
 }
 
 impl UsageRequest {
-    pub(crate) fn is_current(
-        &self,
-        documents: &Documents,
-        generation: Option<u64>,
-        server_epoch: u64,
-    ) -> bool {
-        self.server_epoch == server_epoch
-            && Some(self.generation) == generation
-            && documents
-                .get(self.document)
-                .is_some_and(|doc| doc.version == self.version)
+    pub(crate) fn is_current(&self, view: &Foundation) -> bool {
+        view.documents
+            .get(self.document)
+            .is_some_and(|doc| doc.version == self.version)
+            && view
+                .language_action_target(self.document)
+                .is_some_and(|target| self.origin == UsageOrigin::new(&target, view.lsp_epoch))
     }
 }
 
@@ -97,16 +111,10 @@ pub(crate) enum UsageResult {
 }
 
 impl UsageDelivery {
-    pub fn into_result(
-        self,
-        documents: &Documents,
-        generation: Option<u64>,
-        server_epoch: u64,
-        cx: &gpui::App,
-    ) -> Result<UsageResult, String> {
+    pub fn into_result(self, view: &Foundation, cx: &gpui::App) -> Result<UsageResult, String> {
         if self
             .request
-            .is_some_and(|request| !request.is_current(documents, generation, server_epoch))
+            .is_some_and(|request| !request.is_current(view))
         {
             return Err(stale_message(cx));
         }
@@ -320,7 +328,7 @@ impl Foundation {
             .canonical_file_operation_root
             .clone()
             .ok_or_else(|| stale_message(cx))?;
-        let doc = self
+        let id = self
             .documents
             .tabs
             .iter()
@@ -332,24 +340,25 @@ impl Foundation {
                     .as_ref()
                     == Some(&query.symbol)
             })
+            .map(|doc| doc.id)
             .ok_or_else(|| SYMBOL_MOVED.to_owned())?;
-        let connection = self
-            .lsp_status
-            .connection
-            .as_ref()
+        if self.web_action_server_kind(id).is_some() {
+            self.sync_web_document_for_action(id, cx);
+        }
+        let doc = self
+            .documents
+            .get(id)
+            .ok_or_else(|| SYMBOL_MOVED.to_owned())?;
+        let target = self
+            .language_action_target(id)
             .ok_or_else(|| UNSUPPORTED.to_owned())?;
-        if !connection.capabilities.references {
+        if !target.connection.capabilities.references {
             return Err(UNSUPPORTED.into());
         }
-        let session = self
-            .lsp_session
-            .as_ref()
-            .ok_or_else(|| UNSUPPORTED.to_owned())?;
         let request = UsageRequest {
-            document: doc.id,
+            document: id,
             version: doc.version,
-            generation: connection.generation,
-            server_epoch: self.lsp_epoch,
+            origin: UsageOrigin::new(&target, self.lsp_epoch),
         };
         let open = self
             .documents
@@ -358,20 +367,16 @@ impl Foundation {
             .filter(|doc| doc.view.is_none() && doc.valid_utf8)
             .filter_map(|doc| Some((doc.key()?.clone(), doc.buffer.as_ref()?.snapshot())))
             .collect();
-        let (reply, incoming) = tokio::sync::oneshot::channel();
         let started = Instant::now();
-        session.send(Command::Request {
-            key: Some(query.origin.clone()),
-            version: doc.version,
-            generation: request.generation,
-            query: Query::References { byte: query.byte },
-            reply,
-        });
+        let incoming = target.send(doc.version, Query::References { byte: query.byte });
         let stale = stale_message(cx);
         let symbol = query.symbol.clone();
-        let alias_lookup = self
-            .alias_project()
-            .map(|project| (project, query.clone(), connection.encoding));
+        let alias_lookup = if target.origin.is_none() {
+            self.alias_project()
+                .map(|project| (project, query.clone(), target.connection.encoding))
+        } else {
+            None
+        };
         let task = cx.background_executor().spawn(async move {
             match incoming.await {
                 Ok(Ok(Answer::References {

@@ -6,6 +6,7 @@ use crate::{
         completion::ResolveState,
         dock::ToolWindowId,
         documents::DocumentId,
+        find_results::Status,
         lsp::tests::{Fixture, process_group_alive},
         problems_window::{ProblemNode, Tab},
         theme::Appearance,
@@ -372,6 +373,181 @@ fn rust_lsp_definition_drops_a_reply_after_an_edit(cx: &mut TestAppContext) {
                 .any(|doc| doc.name() == "other.rs")
         );
     });
+    cx.quit();
+}
+
+const REFERENCES: &str = "textDocument/references";
+
+impl Workbench {
+    fn find_usages(&self, cx: &mut TestAppContext) {
+        VisualTestContext::from_window(self.window.into(), cx).update(|window, cx| {
+            self.owner
+                .update(cx, |view, cx| view.find_usages(window, cx));
+        });
+    }
+
+    fn wait_for_usages(&self, cx: &mut TestAppContext) {
+        wait(cx, |cx| {
+            cx.executor().advance_clock(Duration::from_millis(25));
+            self.owner.read_with(cx, |view, _| {
+                view.find_window.window.active().is_some_and(|session| {
+                    matches!(session.run.status, Status::Done(_) | Status::Failed(_))
+                })
+            })
+        });
+    }
+
+    fn assert_usage_actions(&self, references: bool, code_actions: bool, cx: &mut TestAppContext) {
+        self.owner.read_with(cx, |view, _| {
+            let context = view.action_context();
+            assert!(context.server_ready);
+            assert_eq!(
+                ActionId::FindUsages.spec().enabled(&context, true),
+                references
+            );
+            assert_eq!(
+                ActionId::ShowContextActions.spec().enabled(&context, true),
+                code_actions
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn rust_lsp_find_usages_groups_relative_paths_under_a_symlink(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true);
+    let lib = "fn example() { let _ = Has; let _ = Has; }\n";
+    let other = "fn other() { let _ = Has; }\n";
+    let root = &work.fixture.root;
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    fs::write(root.join("src/other.rs"), other).unwrap();
+    let link = work.fixture.temp.path().join("linked-project");
+    let targets: Vec<_> = [("src/lib.rs", lib), ("src/other.rs", other)]
+        .into_iter()
+        .flat_map(|(file, source)| {
+            let path = link.join(file);
+            source
+                .match_indices("Has")
+                .map(move |(byte, _)| location(&path, byte as u32, byte as u32 + 3))
+        })
+        .collect();
+    fs::write(
+        root.join("rust-references.json"),
+        json!(targets).to_string(),
+    )
+    .unwrap();
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    work.focus_editor(cx);
+    work.select(23, cx);
+    work.assert_usage_actions(true, true, cx);
+    work.find_usages(cx);
+    work.wait_for_usages(cx);
+    work.owner.read_with(cx, |view, _| {
+        assert_eq!(view.project_root.as_deref(), Some(link.as_path()));
+        let session = view.find_window.window.active().unwrap();
+        assert!(matches!(&session.run.status, Status::Done(summary) if summary.matches == 3));
+        let rows: Vec<_> = session
+            .tree
+            .files()
+            .map(|file| {
+                assert!(
+                    file.occurrences
+                        .iter()
+                        .all(|occurrence| occurrence.kind.is_none())
+                );
+                (file.label.as_ref(), file.occurrences.len())
+            })
+            .collect();
+        assert_eq!(rows, [("src/lib.rs", 2), ("src/other.rs", 1)]);
+    });
+    assert_eq!(work.messages(REFERENCES).len(), 1);
+    assert!(work.fixture.messages().is_empty());
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_find_usages_uses_each_servers_capabilities_and_rejects_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let work = Workbench::new(cx, true, false);
+    let root = work.fixture.root.canonicalize().unwrap();
+    configure_typescript(
+        &work,
+        json!({"referencesProvider": true, "codeActionProvider": true}),
+        REFERENCES,
+        json!([location(&root.join("script.ts"), 13, 14)]),
+    );
+    work.open("script.ts", cx);
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.language_server_documents_synced())
+    });
+    let capabilities = root.join("rust-action-capabilities.json");
+    fs::write(&capabilities, r#"{"referencesProvider":true}"#).unwrap();
+    let rust = work.open("src/lib.rs", cx);
+    work.ready(cx);
+    work.focus_editor(cx);
+    work.select(23, cx);
+    work.assert_usage_actions(true, false, cx);
+
+    let origin = |cx: &mut TestAppContext| {
+        work.owner.read_with(cx, |view, _| {
+            view.language_action_target(rust).unwrap().origin.unwrap()
+        })
+    };
+    let before = origin(cx);
+    fs::write(root.join("rust-references.json"), "[]").unwrap();
+    let pause = root.join("pause-rust-references");
+    fs::write(&pause, "").unwrap();
+    work.find_usages(cx);
+    wait(cx, |_| work.messages(REFERENCES).len() == 1);
+    fs::write(&capabilities, r#"{"codeActionProvider":true}"#).unwrap();
+    work.owner
+        .update(cx, |view, cx| view.restart_web_language_servers(cx));
+    fs::remove_file(pause).unwrap();
+    work.ready(cx);
+    let after = origin(cx);
+    assert_ne!(before.0, after.0);
+    assert_eq!(before.1, after.1);
+    work.wait_for_usages(cx);
+    work.owner.read_with(cx, |view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert!(matches!(&session.run.status, Status::Failed(error) if error.starts_with("The file changed")));
+    });
+
+    work.focus_editor(cx);
+    work.assert_usage_actions(false, true, cx);
+    work.owner.update(cx, |view, cx| view.start_find_usages(cx));
+    work.wait_for_usages(cx);
+    work.owner.read_with(cx, |view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert!(matches!(&session.run.status, Status::Failed(error) if error == crate::find_usages::UNSUPPORTED));
+    });
+
+    work.open("script.ts", cx);
+    work.focus_editor(cx);
+    work.select(13, cx);
+    work.assert_usage_actions(true, true, cx);
+    work.find_usages(cx);
+    work.wait_for_usages(cx);
+    work.owner.read_with(cx, |view, _| {
+        let session = view.find_window.window.active().unwrap();
+        assert!(matches!(&session.run.status, Status::Done(summary) if summary.matches == 1));
+        assert_eq!(
+            session.tree.files().next().unwrap().label.as_ref(),
+            "script.ts"
+        );
+    });
+    assert_eq!(work.messages(REFERENCES).len(), 1);
+    assert_eq!(
+        work.fixture
+            .messages()
+            .iter()
+            .filter(|frame| frame["method"] == REFERENCES)
+            .count(),
+        1
+    );
     cx.quit();
 }
 

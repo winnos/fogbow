@@ -37,11 +37,16 @@ while header := sys.stdin.buffer.readline():
         log.write(json.dumps(message) + "\n")
     method = message.get("method")
     if method == "initialize":
+        action_capabilities = Path("rust-action-capabilities.json")
+        actions = {"referencesProvider": True, "codeActionProvider": True}
+        if action_capabilities.exists():
+            actions = json.loads(action_capabilities.read_text())
         send(id=message["id"], result={"capabilities": {
             "textDocumentSync": {"openClose": True, "change": 2, "save": True},
             "completionProvider": {"resolveProvider": True, "triggerCharacters": [".", ":"]},
             "hoverProvider": True,
             "definitionProvider": True,
+            **actions,
         }})
     elif method == "textDocument/didOpen":
         doc = message["params"]["textDocument"]
@@ -77,12 +82,15 @@ while header := sys.stdin.buffer.readline():
         send(id=message["id"], result={
             "contents": {"kind": "markdown", "value": "**Rust hover**"},
         })
-    elif method == "textDocument/definition":
+    elif method in ("textDocument/definition", "textDocument/references"):
         assert message["params"]["textDocument"]["uri"] in documents
+        request = method.split("/")[1]
+        pause = Path(f"pause-rust-{request}")
+        result = "rust-definitions.json" if request == "definition" else "rust-references.json"
         deadline = time.monotonic() + 2
-        while Path("pause-rust-definition").exists() and time.monotonic() < deadline:
+        while pause.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        send(id=message["id"], result=json.loads(Path("rust-definitions.json").read_text()))
+        send(id=message["id"], result=json.loads(Path(result).read_text()))
     elif method == "shutdown":
         if not Path("stall-rust-shutdown").exists():
             send(id=message["id"], result=None)

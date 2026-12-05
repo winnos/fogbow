@@ -188,7 +188,11 @@ fn classify_file(
     let mut ranges = byte_ranges(buffer, targets[0].encoding, &positions);
     ranges.sort_unstable_by_key(|range| (range.start, range.end));
     ranges.dedup();
-    let kinds = usage_kinds(path, buffer, &ranges);
+    let kinds = if tempest_syntax::language_for_path(path).is_some_and(|lang| lang.id == "rust") {
+        vec![None; ranges.len()]
+    } else {
+        usage_kinds(path, buffer, &ranges)
+    };
     let mut last_line = None;
     let mut line_hash = 0;
     let mut ordinal = 0;
