@@ -336,6 +336,7 @@ impl Foundation {
         })
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
+            crate::keep_awake::release(cx);
             this.flush_dock_layout();
             this.flush_analysis();
             let mut exits = std::mem::take(&mut this.child_exits);
@@ -352,7 +353,9 @@ impl Foundation {
             async {}
         });
         // The platform can retain the terminal input handler after the workbench is released.
-        cx.on_release(|this, cx| {
+        let workbench = cx.entity_id();
+        cx.on_release(move |this, cx| {
+            crate::keep_awake::forget(workbench, cx);
             drop(this.kill_child_processes(cx));
         })
         .detach();
@@ -755,6 +758,7 @@ impl Foundation {
                         != crate::framework_lsp::setting(&self.settings, kind)
                 });
                 self.settings = settings;
+                self.sync_keep_awake(Some(self.settings.keep_awake_mode), cx);
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }
@@ -2155,6 +2159,7 @@ impl Render for Foundation {
         self.restart_for_pending_tsdk(cx);
         self.sync_sveltekit_routes(cx);
         self.sync_file_watchers(window, cx);
+        self.sync_status_items(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_symbol_rename(cx);

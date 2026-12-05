@@ -670,6 +670,9 @@ mod file_watchers_status;
 #[cfg(test)]
 mod file_watchers_status_tests;
 
+mod keep_awake;
+mod status_items;
+
 mod aliases;
 #[cfg(test)]
 mod aliases_tests;

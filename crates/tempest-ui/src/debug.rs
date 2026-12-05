@@ -595,6 +595,7 @@ impl Foundation {
         }
         self.sync_debug_inline_values();
         let previous_location = self.debug.controller.paused_location();
+        let was_active = self.debug.session_active();
         let commands = match update.payload {
             Payload::Event(event) => {
                 if matches!(
@@ -681,6 +682,9 @@ impl Foundation {
                 }
             }
         };
+        if was_active != self.debug.session_active() {
+            self.sync_status_items(cx);
+        }
         self.arm_inline_hold(cx);
         self.send_debug_commands(commands, cx);
         let location = self.debug.controller.paused_location();
@@ -894,6 +898,7 @@ impl Foundation {
             shutdown: shutdown.clone(),
             exit: exit.map(|_| ()).boxed().shared(),
         });
+        self.sync_status_items(cx);
         thread::spawn(move || {
             match futures::executor::block_on(select(cancellation, path)) {
                 Either::Left(_) => outgoing.post(Payload::Event(SessionEvent::Ended {
@@ -960,6 +965,10 @@ impl Foundation {
 }
 
 impl Host {
+    pub(crate) fn session_active(&self) -> bool {
+        self.worker.is_some()
+    }
+
     pub(crate) fn new(cx: &Context<Foundation>) -> Self {
         let mut controller = DebugController::default();
         controller.inline_values.set_enabled(true);

@@ -300,6 +300,7 @@ impl Foundation {
             console.restart = false;
             process.stop();
             self.runs.model.set_state(id, State::Stopping);
+            self.sync_status_items(cx);
             cx.notify();
         }
     }
@@ -321,6 +322,7 @@ impl Foundation {
             console.restart = true;
             process.stop();
             self.runs.model.set_state(id, State::Stopping);
+            self.sync_status_items(cx);
             cx.notify();
         } else {
             self.spawn_run(id, cx);
@@ -403,6 +405,7 @@ impl Foundation {
             self.runs.closed.push(exit);
         }
         self.poll_before_launch(id, cx);
+        self.sync_status_items(cx);
         cx.notify();
     }
 
@@ -482,6 +485,7 @@ impl Foundation {
             }
         })
         .detach();
+        self.sync_status_items(cx);
         cx.notify();
     }
 
@@ -521,9 +525,15 @@ impl Foundation {
                     return;
                 }
                 self.poll_before_launch(id, cx);
+                self.sync_status_items(cx);
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_run_finished(&mut self, id: RunId, state: State, cx: &mut Context<Self>) {
+        self.update_run(id, Update::Finished(state), cx);
     }
 
     #[cfg(test)]

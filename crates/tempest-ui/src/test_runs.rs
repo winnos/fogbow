@@ -562,6 +562,7 @@ impl Foundation {
             self.tests.state.projects.clear();
         }
         let epoch = self.tests.state.begin(request.clone());
+        self.sync_status_items(cx);
         let coverage_started_at = self.tests.state.coverage_started_at;
         self.tests.last_runner = Some(kind);
         self.tests_panel.open_on_render = true;
@@ -906,6 +907,7 @@ impl Foundation {
         }
         if self.tests.state.running {
             self.tests.state.stop();
+            self.sync_status_items(cx);
             cx.notify();
         }
     }
@@ -944,6 +946,7 @@ impl Foundation {
         }
         if !self.tests.state.running {
             self.tests.worker.take();
+            self.sync_status_items(cx);
         }
         if coverage_epoch != self.tests.state.coverage.epoch {
             self.sync_coverage_documents(cx);
