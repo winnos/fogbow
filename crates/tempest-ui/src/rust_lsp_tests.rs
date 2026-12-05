@@ -1,5 +1,6 @@
 use crate::{
     foundation::Foundation,
+    intentions::PreviewState,
     project_switch::{build_root, install},
     state::{
         actions::ActionId,
@@ -29,6 +30,9 @@ const RUST_RENAME_CALLER: &str = "fn other() { crate::old(); }\n";
 const RUST_RENAME: &str = "textDocument/rename";
 const INLAY_HINT: &str = "textDocument/inlayHint";
 const CONFIGURE: &str = "workspace/didChangeConfiguration";
+const CODE_ACTION: &str = "textDocument/codeAction";
+const RESOLVE_ACTION: &str = "codeAction/resolve";
+const RUST_ACTION_RESULT: &str = "fn old() { new(); }\n";
 
 struct Workbench {
     fixture: Fixture,
@@ -1150,5 +1154,219 @@ fn rust_lsp_project_switch_waits_for_forced_cleanup(cx: &mut TestAppContext) {
     assert_reaped(pids);
     assert_eq!(work.messages("shutdown").len(), 1);
     assert!(work.messages("exit").is_empty());
+    cx.quit();
+}
+
+impl Workbench {
+    fn code_action_ready(&self, case: &str, byte: usize, cx: &mut TestAppContext) -> DocumentId {
+        fs::write(self.fixture.root.join("rust-code-action"), case).unwrap();
+        let id = self.rename_ready(cx);
+        self.select(byte, cx);
+        id
+    }
+
+    fn code_action_enabled(&self, cx: &mut TestAppContext) -> bool {
+        self.owner.read_with(cx, |view, _| {
+            let context = view.action_context();
+            assert!(context.server_ready);
+            ActionId::ShowContextActions.spec().enabled(&context, true)
+        })
+    }
+
+    fn open_code_action(&self, cx: &mut TestAppContext) -> VisualTestContext {
+        assert!(self.code_action_enabled(cx));
+        let mut visual = VisualTestContext::from_window(self.window.into(), cx);
+        visual.simulate_keystrokes("alt-enter");
+        wait(cx, |cx| {
+            self.owner.read_with(cx, |view, _| {
+                view.intentions
+                    .as_ref()
+                    .is_some_and(|popup| popup.list.loaded)
+            })
+        });
+        self.owner.read_with(cx, |view, _| {
+            let popup = view.intentions.as_ref().unwrap();
+            assert_eq!(popup.list.selected().unwrap().title, "Repair Rust call");
+        });
+        visual
+    }
+
+    fn action_text(&self, cx: &mut TestAppContext) -> String {
+        self.owner.read_with(cx, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string()
+        })
+    }
+
+    fn accept_code_action(&self, cx: &mut TestAppContext) {
+        let mut visual = self.open_code_action(cx);
+        visual.simulate_keystrokes("enter");
+        wait(cx, |cx| {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            self.action_text(cx) == RUST_ACTION_RESULT
+        });
+        assert!(self.messages("workspace/executeCommand").is_empty());
+    }
+}
+
+#[gpui::test]
+fn rust_lsp_intentions_apply_inline_and_follow_the_active_servers_capabilities(
+    cx: &mut TestAppContext,
+) {
+    let work = Workbench::new(cx, true, false);
+    configure_typescript(
+        &work,
+        json!({"codeActionProvider": false}),
+        CODE_ACTION,
+        json!([]),
+    );
+    work.open("script.ts", cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.language_action_target(view.documents.active.unwrap())
+                .is_some()
+        })
+    });
+    work.focus_editor(cx);
+    assert!(!work.code_action_enabled(cx));
+    work.code_action_ready("inline", 4, cx);
+    work.accept_code_action(cx);
+    assert!(work.messages(RESOLVE_ACTION).is_empty());
+    assert!(
+        !work
+            .fixture
+            .messages()
+            .iter()
+            .any(|message| message["method"] == CODE_ACTION)
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_intentions_resolve_an_assist_and_drop_an_unknown_client_command(
+    cx: &mut TestAppContext,
+) {
+    let work = Workbench::new(cx, true, false);
+    work.code_action_ready("unknown", 4, cx);
+    work.accept_code_action(cx);
+    assert_eq!(work.messages(RESOLVE_ACTION).len(), 1);
+    assert!(work.messages("textDocument/prepareRename").is_empty());
+    assert!(work.messages("textDocument/signatureHelp").is_empty());
+    assert!(work.fixture.messages().is_empty());
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_intentions_start_inline_rename_after_applying_the_edit(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let id = work.code_action_ready("rename", 4, cx);
+    let mut visual = work.open_code_action(cx);
+    wait(cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        work.owner.read_with(cx, |view, _| {
+            matches!(
+                view.intentions.as_ref().map(|popup| &popup.preview),
+                Some(PreviewState::Ready(_))
+            )
+        })
+    });
+    assert!(work.messages("textDocument/prepareRename").is_empty());
+    assert_eq!(work.action_text(cx), RUST_RENAME_SOURCE);
+    visual.simulate_keystrokes("enter");
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| view.rename.holds(id))
+    });
+    assert_eq!(work.action_text(cx), RUST_ACTION_RESULT);
+    let prepare = work.messages("textDocument/prepareRename");
+    assert_eq!(prepare.len(), 1);
+    assert_eq!(
+        prepare[0]["params"]["position"],
+        json!({"line": 0, "character": 4})
+    );
+    assert!(work.messages("workspace/executeCommand").is_empty());
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_intentions_show_signature_help_after_applying_the_edit(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    work.code_action_ready("signature", 15, cx);
+    work.accept_code_action(cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.signature
+                .showing
+                .as_ref()
+                .is_some_and(|showing| showing.help.signatures[0].label == "fn new()")
+        })
+    });
+    let requests = work.messages("textDocument/signatureHelp");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["params"]["position"],
+        json!({"line": 0, "character": 15})
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_intentions_refuse_a_stale_edit_under_a_symlink(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true);
+    work.code_action_ready("stale", 4, cx);
+    let mut visual = work.open_code_action(cx);
+    visual.simulate_keystrokes("enter");
+    wait(cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        work.owner.read_with(cx, |view, _| {
+            view.dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.title == "Context action failed")
+        })
+    });
+    assert_eq!(work.action_text(cx), RUST_RENAME_SOURCE);
+    work.owner.read_with(cx, |view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().body,
+            "Document version is stale: src/lib.rs"
+        );
+    });
+    assert_eq!(work.messages(RESOLVE_ACTION).len(), 1);
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_intentions_pause_only_automatic_checks_in_power_save(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    work.code_action_ready("inline", 4, cx);
+    let automatic = || {
+        work.messages(CODE_ACTION)
+            .into_iter()
+            .filter(|message| message["params"]["context"]["triggerKind"] == 2)
+            .count()
+    };
+    wait(cx, |cx| {
+        cx.executor().advance_clock(Duration::from_millis(25));
+        automatic() > 0
+    });
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(true, cx));
+    let before = automatic();
+    work.select(15, cx);
+    VisualTestContext::from_window(work.window.into(), cx)
+        .update(|window, cx| window.simulate_next_frame(cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    work.accept_code_action(cx);
+    assert_eq!(automatic(), before);
+    assert!(
+        work.messages(CODE_ACTION)
+            .iter()
+            .any(|message| { message["params"]["context"]["triggerKind"] == 1 })
+    );
     cx.quit();
 }

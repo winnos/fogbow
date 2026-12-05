@@ -25,6 +25,14 @@ def rename_ranges(doc):
     ]
 
 
+def action_edit(doc, stale=False):
+    return {"documentChanges": [{
+        "textDocument": {"uri": doc["uri"], "version": doc["version"] - int(stale)},
+        "edits": [{"range": {"start": {"line": 0, "character": 11},
+                             "end": {"line": 0, "character": 14}}, "newText": "new"}],
+    }]}
+
+
 assert not sys.argv[1:], sys.argv
 with open("rust-analyzer-started", "w") as marker:
     marker.write(str(os.getpid()))
@@ -48,7 +56,7 @@ while header := sys.stdin.buffer.readline():
     method = message.get("method")
     if method == "initialize":
         action_capabilities = Path("rust-action-capabilities.json")
-        actions = {"referencesProvider": True, "codeActionProvider": True}
+        actions = {"referencesProvider": True, "codeActionProvider": {"resolveProvider": True}}
         if action_capabilities.exists():
             actions = json.loads(action_capabilities.read_text())
         send(id=message["id"], result={"capabilities": {
@@ -60,7 +68,10 @@ while header := sys.stdin.buffer.readline():
             "renameProvider": {"prepareProvider": True},
             "documentHighlightProvider": True,
             "inlayHintProvider": True,
+            "signatureHelpProvider": {},
         }})
+        experimental = message["params"]["capabilities"].get("experimental", {})
+        client_commands = experimental.get("commands", {}).get("commands", [])
     elif method == "textDocument/didOpen":
         doc = message["params"]["textDocument"]
         assert doc["languageId"] == "rust"
@@ -149,3 +160,37 @@ while header := sys.stdin.buffer.readline():
         assert params["textDocument"]["uri"] in documents
         reply = Path("rust-inlay-hints.json")
         send(id=message["id"], result=json.loads(reply.read_text()) if reply.exists() else [])
+    elif method == "textDocument/codeAction":
+        doc = documents[message["params"]["textDocument"]["uri"]]
+        scenario = Path("rust-code-action")
+        actions = []
+        if scenario.exists():
+            case = scenario.read_text()
+            action = {
+                "title": "Repair Rust call",
+                "kind": {"inline": "quickfix", "rename": "refactor.extract",
+                         "signature": "refactor.rewrite"}.get(case, ""),
+            }
+            if case == "inline":
+                action["edit"] = action_edit(doc)
+            else:
+                action["data"] = {"case": case, "uri": doc["uri"], "version": doc["version"]}
+            actions.append(action)
+        send(id=message["id"], result=actions)
+    elif method == "codeAction/resolve":
+        action = message["params"]
+        data = action.pop("data")
+        doc = documents[data["uri"]]
+        assert doc["version"] == data["version"]
+        case = data["case"]
+        action["edit"] = action_edit(doc, stale=case == "stale")
+        command = {"rename": "rust-analyzer.rename", "signature": "rust-analyzer.triggerParameterHints",
+                   "unknown": "rust-analyzer.unknown"}.get(case)
+        if command in client_commands or case == "unknown":
+            action["command"] = {"title": command, "command": command}
+        send(id=message["id"], result=action)
+    elif method == "textDocument/signatureHelp":
+        assert message["params"]["textDocument"]["uri"] in documents
+        send(id=message["id"], result={"signatures": [{"label": "fn new()", "parameters": []}]})
+    elif method == "workspace/executeCommand":
+        raise AssertionError("rust-analyzer has no executeCommandProvider")

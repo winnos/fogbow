@@ -229,9 +229,15 @@ pub fn options(root: PathBuf, root_uri: String, settings: &Settings) -> Options 
     options.settings = Some(self::settings(settings, true));
     options.client_capabilities = Some(json!({
         "workspace": {"configuration": true},
-        "textDocument": {"completion": {"completionItem": {"resolveSupport": {
-            "properties": ["documentation", "detail", "additionalTextEdits"]
-        }}}}
+        "textDocument": {
+            "completion": {"completionItem": {"resolveSupport": {
+                "properties": ["documentation", "detail", "additionalTextEdits"]
+            }}},
+            "codeAction": {"resolveSupport": {"properties": ["edit", "command"]}}
+        },
+        "experimental": {"commands": {"commands": [
+            crate::code_action::RUST_RENAME, crate::code_action::RUST_PARAMETER_HINTS
+        ]}}
     }));
     options
 }

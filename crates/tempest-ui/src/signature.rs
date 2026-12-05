@@ -35,9 +35,18 @@ impl Foundation {
     }
     pub(crate) fn signature_current(&self) -> Option<Current> {
         let doc = self.documents.active()?;
+        let (session, generation) = if self.web_action_server_kind(doc.id).is_some() {
+            let (server, generation) = self.language_action_target(doc.id)?.origin?;
+            (server.0, Some(generation))
+        } else {
+            (
+                self.lsp_epoch,
+                self.lsp_status.connection.as_ref().map(|c| c.generation),
+            )
+        };
         Some(Current {
-            session: self.lsp_epoch,
-            generation: self.lsp_status.connection.as_ref().map(|c| c.generation),
+            session,
+            generation,
             document: Some(doc.id),
             version: doc.version,
             anchor: Anchor::Selections(doc.selections.clone()),
@@ -55,6 +64,10 @@ impl Foundation {
         {
             return false;
         }
+        self.show_signature_help(cx)
+    }
+
+    pub(crate) fn show_signature_help(&mut self, cx: &mut Context<Self>) -> bool {
         self.flush_pending_command(cx);
         self.sync_language_server(cx);
         let Some(current) = self.signature_current() else {
@@ -73,9 +86,24 @@ impl Foundation {
             return;
         };
         let doc = self.documents.active().unwrap();
-        let automatic =
-            self.settings.parameter_hints && self.analysis_allows(Passive::AutoSignature, doc);
-        let connection = self.lsp_status.connection.as_ref();
+        let web = self.web_action_server_kind(doc.id).is_some();
+        let automatic = !web
+            && self.settings.parameter_hints
+            && self.analysis_allows(Passive::AutoSignature, doc);
+        let web_capabilities = if web {
+            self.language_action_target(doc.id)
+                .map(|target| target.connection.capabilities.clone())
+        } else {
+            None
+        };
+        let capabilities = if web {
+            web_capabilities.as_deref()
+        } else {
+            self.lsp_status
+                .connection
+                .as_ref()
+                .map(|c| c.capabilities.as_ref())
+        };
         let valid_owner = self.signature.seen.as_ref().is_none_or(|seen| {
             seen.session == current.session
                 && seen.generation == current.generation
@@ -89,7 +117,7 @@ impl Foundation {
             || doc.selections.selections.len() != 1
             || (!automatic && !self.signature.manual)
             || (self.diagnostic_hover.caret_anchored() && self.diagnostic_hover.shown())
-            || connection.is_none()
+            || capabilities.is_none()
             || !doc.mode.language_features_enabled()
         {
             self.close_signature();
@@ -99,11 +127,11 @@ impl Foundation {
         if self.composition().is_some() || doc.syntax.pending_command.is_some() {
             return;
         }
-        let Some(options) = connection.and_then(|c| c.capabilities.signature_help.as_ref()) else {
+        let Some(options) = capabilities.and_then(|c| c.signature_help.as_ref()) else {
             self.close_signature();
             return;
         };
-        if !self.lsp_attached.contains_key(&doc.id) {
+        if !web && !self.lsp_attached.contains_key(&doc.id) {
             return;
         }
         self.signature.decide(
@@ -125,34 +153,46 @@ impl Foundation {
             return;
         }
         self.sync_language_server(cx);
-        let Some(doc) = self.documents.active() else {
+        let Some(id) = self.documents.active else {
             return;
         };
-        let Some(key) = self.lsp_attached.get(&doc.id).cloned() else {
-            return;
-        };
-        let Some(session) = &self.lsp_session else {
-            return;
+        let (session, key) = if self.web_action_server_kind(id).is_some() {
+            self.sync_web_document_for_action(id, cx);
+            let Some(target) = self.language_action_target(id) else {
+                return;
+            };
+            let Some(key) = target.key else {
+                return;
+            };
+            (target.session, key.clone())
+        } else {
+            let (Some(session), Some(key)) = (&self.lsp_session, self.lsp_attached.get(&id)) else {
+                return;
+            };
+            (session, key.clone())
         };
         let Request {
             ticket,
             byte,
             trigger,
             active,
-            invoked,
-        } = self.signature.queued.take().unwrap();
+            ..
+        } = self.signature.queued.as_ref().unwrap();
         let (reply, incoming) = tokio::sync::oneshot::channel();
         session.send(crate::state::lsp::Command::Request {
             key: Some(key),
             version: ticket.version,
             generation: ticket.generation,
             query: crate::state::lsp::Query::Signature {
-                byte,
-                trigger,
-                active,
+                byte: *byte,
+                trigger: *trigger,
+                active: active.clone(),
             },
             reply,
         });
+        let Request {
+            ticket, invoked, ..
+        } = self.signature.queued.take().unwrap();
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         self.signature_cancel = Some(cancel);
         let markdown = crate::state::markdown::Caller::current();

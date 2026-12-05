@@ -16,6 +16,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::time::Duration;
 use tempest_lsp::code_action::{Action, Trigger};
+use tempest_lsp::web::ServerKind;
 
 const IDLE: Duration = Duration::from_millis(250);
 const BUTTON: &str = "intention-bulb";
@@ -29,7 +30,7 @@ pub(crate) struct IntentionBulb {
 }
 
 impl IntentionBulb {
-    fn refresh_severity(&mut self, doc: &Document) {
+    fn refresh_severity(&mut self, doc: &Document, server: Option<ServerKind>) {
         let revision = doc.diagnostics.revision;
         if self.visible_diagnostics_revision == Some(revision) {
             return;
@@ -39,7 +40,7 @@ impl IntentionBulb {
             && let Some(buffer) = &doc.buffer
         {
             let severity = gutter_marker(&doc.diagnostics.entries, buffer, probe.caret.line);
-            probe.bulb = Bulb::from_actions(actions, severity);
+            probe.bulb = Bulb::from_actions(actions, severity, server);
             self.visible_diagnostics_revision = Some(revision);
         }
     }
@@ -55,6 +56,7 @@ impl Foundation {
     }
 
     pub(crate) fn refresh_intention_bulb(&mut self, target: &Target, actions: &[Action]) {
+        let server = self.web_action_server_kind(target.document);
         let Some(probe) = self.intention_bulb.probe.as_mut() else {
             return;
         };
@@ -62,11 +64,11 @@ impl Foundation {
             return;
         };
         if &probe.caret.target == target
-            && probe.caret.diagnostics_revision == doc.typescript_diagnostics_revision
+            && probe.caret.diagnostics_revision == diagnostics_revision(doc, server)
         {
             probe.actions = Some(actions.to_vec());
             self.intention_bulb.visible_diagnostics_revision = None;
-            self.intention_bulb.refresh_severity(doc);
+            self.intention_bulb.refresh_severity(doc, server);
         }
     }
 
@@ -79,16 +81,19 @@ impl Foundation {
             return None;
         }
         let target = self.intentions_target()?;
-        let version = self
-            .lsp_versions
-            .get(&(self.lsp_status.server?, target.key.clone()))?
-            .0;
+        let server = self.web_action_server_kind(doc.id);
+        let (version, _) = match server {
+            Some(kind) => self.web_document_version(kind, &target.key)?,
+            None => *self
+                .lsp_versions
+                .get(&(self.lsp_status.server?, target.key.clone()))?,
+        };
         if target.version != version {
             return None;
         }
         Some(Caret {
             line: doc.buffer.as_ref()?.byte_to_line(target.selection.head),
-            diagnostics_revision: doc.typescript_diagnostics_revision,
+            diagnostics_revision: diagnostics_revision(doc, server),
             target,
         })
     }
@@ -137,7 +142,8 @@ impl Foundation {
                 bulb: None,
             });
         } else if let Some(doc) = self.documents.active() {
-            self.intention_bulb.refresh_severity(doc);
+            let server = self.web_action_server_kind(doc.id);
+            self.intention_bulb.refresh_severity(doc, server);
         }
         if self.intention_bulb_blocked() {
             self.intention_bulb.task = None;
@@ -327,6 +333,13 @@ impl Foundation {
             .is_some_and(|(_, _, current)| current == kind)
             && self.tooltips.has_target(BUTTON)
     }
+}
+
+fn diagnostics_revision(doc: &Document, server: Option<ServerKind>) -> u64 {
+    if server.is_some() {
+        return doc.diagnostics.revision;
+    }
+    doc.typescript_diagnostics_revision
 }
 
 impl Bulb {

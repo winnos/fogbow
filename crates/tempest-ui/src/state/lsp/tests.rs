@@ -1753,6 +1753,7 @@ impl ReferencePeer {
                                 query,
                                 version,
                                 &[],
+                                None,
                             );
                             tokio::spawn(async move {
                                 let result =
@@ -2385,6 +2386,7 @@ pub(crate) fn memory_events(sizes_mb: &[u64]) -> Vec<Event> {
                 output,
                 &environment,
                 Arc::new(ApplyCommands::default()),
+                None,
                 None,
             );
             match select(Box::pin(session), Box::pin(collect)).await {

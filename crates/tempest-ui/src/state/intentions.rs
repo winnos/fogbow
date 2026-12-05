@@ -4,6 +4,7 @@ use super::popup::{Effect, Item, Popup};
 use std::collections::HashSet;
 use tempest_format::TextEdit;
 use tempest_lsp::code_action::Action;
+use tempest_lsp::web::ServerKind;
 
 #[derive(Clone)]
 pub(crate) struct EslintAction {
@@ -120,7 +121,12 @@ impl Entry {
     }
 }
 
-fn entries(actions: &[Action], collapse: bool, label_families: bool) -> Vec<Entry> {
+fn entries(
+    actions: &[Action],
+    collapse: bool,
+    label_families: bool,
+    server: Option<ServerKind>,
+) -> Vec<Entry> {
     let mut seen = HashSet::new();
     let mut ordered: Vec<_> = actions
         .iter()
@@ -131,7 +137,7 @@ fn entries(actions: &[Action], collapse: bool, label_families: bool) -> Vec<Entr
                 .or_else(|| raw.get("command"))
                 .or_else(|| raw.get("data"));
             let arguments = raw.get("arguments").filter(|_| raw["command"].is_string());
-            action.is_supported()
+            action.is_supported_for(server)
                 && seen.insert((
                     action.kind.as_deref(),
                     action.title.as_str(),
@@ -194,6 +200,7 @@ pub(crate) struct ActionList {
     pub(crate) project_file: bool,
     pub(crate) eslint_loading: bool,
     pub(crate) local: Vec<ActionId>,
+    pub(crate) server: Option<ServerKind>,
 }
 
 impl ActionList {
@@ -210,13 +217,14 @@ impl ActionList {
             project_file: false,
             eslint_loading: false,
             local: Vec::new(),
+            server: None,
         }
     }
 
     pub(crate) fn replace(&mut self, actions: Vec<Action>, query: &str) {
         let selected = self.selected().map(Entry::identity);
         let eslint = self.entries.split_off(self.eslint_start());
-        self.entries = entries(&actions, !self.scopes, self.refactor_families);
+        self.entries = entries(&actions, !self.scopes, self.refactor_families, self.server);
         if self.rename {
             self.entries.push(Entry {
                 title: super::actions::ActionId::RenameSymbol.spec().title.into(),

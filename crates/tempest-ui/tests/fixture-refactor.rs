@@ -1241,6 +1241,7 @@ fn assert_converted_refactor(
         edit,
         source: edit_source,
         rename,
+        client_followup: None,
     } = delivery
     else {
         panic!("{} did not deliver an edit: {delivery:?}", case.action);
@@ -2071,6 +2072,7 @@ mod move_symbol {
             edit,
             source: EditSource::TsserverRequest,
             rename: None,
+            client_followup: None,
         } = result
         else {
             panic!("move did not stage its edits: {result:?}");

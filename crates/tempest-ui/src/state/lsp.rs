@@ -25,6 +25,7 @@ use tempest_lsp::{
     rpc::{TraceRecord, TraceSink},
     signature,
     sync::{Documents, uri_to_key},
+    web::ServerKind,
 };
 use tempest_project::DocumentKey;
 use tempest_text::{AppliedTransaction, Buffer};
@@ -850,6 +851,12 @@ async fn run(
         }
     };
     let typescript = matches!(&launch, Launch::TypeScript(_));
+    let kind = match &launch {
+        Launch::TypeScript(_) => None,
+        Launch::Web(kind) => Some(*kind),
+        Launch::Vue(_) => Some(ServerKind::Vue),
+        Launch::Rust(..) => Some(ServerKind::Rust),
+    };
     let (discovery, mut options, warning) = match launch {
         Launch::TypeScript(tsdk) => {
             let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
@@ -964,6 +971,7 @@ async fn run(
         &environment,
         apply_commands,
         command_trace,
+        kind,
     ));
     if let Either::Right((_, session)) = select(session, quit).await {
         // Give queued save notifications time to reach the server. Keep most
@@ -995,6 +1003,7 @@ async fn sync_documents(
     environment: &Environment,
     apply_commands: Arc<ApplyCommands>,
     command_trace: Option<TraceSink>,
+    kind: Option<ServerKind>,
 ) {
     let request_timeout = environment.request_timeout;
     let mut style_sync = super::style_sync::StyleSync::default();
@@ -1236,6 +1245,7 @@ async fn sync_documents(
                                         query,
                                         version,
                                         &diagnostics,
+                                        kind,
                                     );
                                     if let Some(style_request) = style_request {
                                         style_request.write(request).await
@@ -1625,7 +1635,7 @@ async fn request(
     buffer: Option<Buffer>,
     query: Query,
 ) -> Result<Answer, tempest_lsp::rpc::Error> {
-    request_at_version(connection, key, buffer, query, 0, &[]).await
+    request_at_version(connection, key, buffer, query, 0, &[], None).await
 }
 
 async fn request_at_version(
@@ -1635,6 +1645,7 @@ async fn request_at_version(
     query: Query,
     version: u64,
     diagnostics: &[Diagnostic],
+    kind: Option<ServerKind>,
 ) -> Result<Answer, tempest_lsp::rpc::Error> {
     let encoding = connection.encoding;
     if let Query::WorkspaceSymbols { text } = query {
@@ -1843,11 +1854,18 @@ async fn request_at_version(
                 code_action::request(connection, &uri, range, diagnostics, &only, trigger).await?,
             )
         }
-        Query::Deliver { action, purpose } => {
-            Answer::Delivered(code_action::deliver(connection, &uri, &action, purpose).await?)
-        }
+        Query::Deliver { action, purpose } => Answer::Delivered(
+            code_action::deliver_for_server(connection, &uri, &action, purpose, kind).await?,
+        ),
         Query::ApplyAction { action, .. } => Answer::Delivered(
-            code_action::deliver(connection, &uri, &action, code_action::Purpose::Apply).await?,
+            code_action::deliver_for_server(
+                connection,
+                &uri,
+                &action,
+                code_action::Purpose::Apply,
+                kind,
+            )
+            .await?,
         ),
         Query::Followup { command, .. } => {
             code_action::execute_followup(connection, &command).await?;

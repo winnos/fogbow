@@ -1026,3 +1026,8 @@ open in Refactor Preview and can be undone together after applying.
 Rust inlay hints use rust-analyzer's hint kinds. Use `editor.inlayHints.enabled`
 or **Toggle Inlay Hints** to hide or show them. The four hint kind settings
 apply to TypeScript and JavaScript. Power Save pauses Rust inlay hints.
+
+**Show Context Actions** previews and applies rust-analyzer's quick fixes
+and assists. An assist can start inline rename or show signature help at
+the caret after the edit. Power Save pauses automatic checks for Rust
+context actions. You can still open them on demand.
