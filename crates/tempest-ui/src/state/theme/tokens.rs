@@ -496,6 +496,8 @@ tokens!(Metric {
     quick_switch_width: f32 => "quick-switch.width",
     status_item_slot_width: f32 => "status-item.slot.width",
     status_item_count_slot_width: f32 => "status-item.count-slot.width",
+    status_popover_width: f32 => "status-popover.width",
+    status_popover_max_rows: f32 => "status-popover.max-rows",
 });
 
 tokens!(UiFont {

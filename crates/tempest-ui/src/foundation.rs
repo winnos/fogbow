@@ -3177,6 +3177,10 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
+                if event.keystroke.key == "escape" && this.close_status_popover(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.evaluate_focused() {
                     if this.evaluate_panel_key(event, window, cx) {
                         cx.stop_propagation();
@@ -3479,6 +3483,7 @@ impl Render for Foundation {
             .children(self.render_run_dialog(a, cx))
             .children(self.render_settings_dialog(a, window, cx))
             .children(self.render_menu(a, window, cx))
+            .children(self.render_ports_popover(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),
                 |el, tooltip| el.child(tooltip),

@@ -83,7 +83,7 @@ impl Foundation {
                 .h(height)
                 .children(keep_awake.then(|| self.keep_awake_item(a, cx)))
                 .children(terminals.then(|| self.terminals_item(a, cx)))
-                .children(ports.then(|| self.ports_item(a)))
+                .children(ports.then(|| self.ports_item(a, cx)))
                 .into_any_element()
         });
         Some(
@@ -242,7 +242,7 @@ impl Foundation {
         self.toggle_status_item_menu(Item::Terminals, TERMINALS, rows, cx);
     }
 
-    fn ports_item(&self, a: &ThemeAdapter) -> Stateful<Div> {
+    fn ports_item(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
         let count = self.status_items.ports.rows.len();
         let tint = color(if count > 0 {
             a.theme.color.text_primary
@@ -259,7 +259,10 @@ impl Foundation {
             .flex_shrink_0()
             .w(length(a.scales.metric.status_item_count_slot_width))
             .h_full()
+            .cursor_pointer()
             .text_color(tint)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_ports_popover(cx)))
             .child(
                 svg()
                     .path("icons/plug.svg")

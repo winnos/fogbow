@@ -1,14 +1,23 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use gpui::{App, Context, Task};
+use gpui::{prelude::*, *};
 use tempest_process::ports::{self as native, MAX_PIDS};
 
 use crate::{
     foundation::Foundation,
-    state::ports::{Decision, Root, Row, Scheduler, Source, Trigger, merge, replace_rows},
+    state::{
+        dock::ToolWindowId,
+        label::single_line,
+        ports::{Decision, Root, Row, Scheduler, Source, Trigger, merge, replace_rows},
+        url_scan,
+    },
+    status_items::PORTS,
+    status_popover::Panel,
+    theme_adapter::{ThemeAdapter, color, length},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const EMPTY: &str = "No listening ports from processes Tempest started";
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -16,8 +25,11 @@ pub(crate) struct Host {
     pub(crate) rows: Vec<Row>,
     scheduler: Scheduler,
     timer: Option<Task<()>>,
+    popover: Option<Panel>,
     #[cfg(test)]
     test_roots: Vec<u32>,
+    #[cfg(test)]
+    rows_built: usize,
 }
 
 impl Foundation {
@@ -42,10 +54,12 @@ impl Foundation {
                 }),
         );
         if let Some(panel) = &self.terminal {
-            roots.extend(panel.read(cx).live().map(|(_, pid)| Root {
-                pid: pid as u32,
-                source: Source::Terminal,
-                url: None,
+            roots.extend(panel.read(cx).sessions.iter().filter_map(|session| {
+                Some(Root {
+                    pid: session.live_group()? as u32,
+                    source: Source::Terminal,
+                    url: None,
+                })
             }));
         }
         for (pid, source) in [
@@ -125,6 +139,214 @@ impl Foundation {
             }));
         }
     }
+
+    pub(crate) fn toggle_ports_popover(&mut self, cx: &mut Context<Self>) {
+        if self.close_status_popover(cx) || self.action_context().dialog_open {
+            return;
+        }
+        let Some(anchor) = self.tooltips.bounds_for(PORTS) else {
+            return;
+        };
+        self.commit_composition();
+        self.tooltips.hide_on_input();
+        self.status_items.ports.popover = Some(Panel::new(anchor));
+        self.request_ports_scan(Trigger::Popover, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_status_popover(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.status_items.ports.popover.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn render_ports_popover(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let host = &self.status_items.ports;
+        Some(host.popover.as_ref()?.render(
+            a,
+            window,
+            host.rows.len(),
+            EMPTY,
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                #[cfg(test)]
+                {
+                    this.status_items.ports.rows_built += range.len();
+                }
+                let a = cx.global::<ThemeAdapter>();
+                range
+                    .filter_map(|index| {
+                        this.status_items
+                            .ports
+                            .rows
+                            .get(index)
+                            .map(|row| (index, row))
+                    })
+                    .map(|(index, row)| this.port_row(index, row, a, cx))
+                    .collect()
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.close_status_popover(cx);
+                cx.stop_propagation();
+            }),
+        ))
+    }
+
+    fn port_row(
+        &self,
+        index: usize,
+        row: &Row,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let port = row.port;
+        let source = row.source;
+        let root_pid = row.root_pid;
+        let source_label = match source {
+            Source::Run(_) => "Run",
+            Source::Watcher(_) => "Watcher",
+            Source::Terminal => "Terminal",
+            Source::Tests => "Tests",
+            Source::Debugger => "Debugger",
+        };
+        let url = row.url.clone();
+        let copy = url.clone();
+        div()
+            .id(("ports-row", index))
+            .debug_selector(move || format!("ports-row-{index}"))
+            .flex()
+            .items_center()
+            .h(length(s.metric.menu_row_height))
+            .w_full()
+            .px(length(s.metric.menu_row_padding_x))
+            .gap(length(s.space.step_1))
+            .rounded(length(s.radius.sm))
+            .text_size(length(s.typography.ui_sm.size))
+            .text_color(color(c.text_primary))
+            .hover(|style| style.bg(color(c.fill_hover)))
+            .child(
+                div()
+                    .id(("ports-source", index))
+                    .debug_selector(move || format!("ports-source-{index}"))
+                    .flex()
+                    .flex_1()
+                    .min_w(Pixels::ZERO)
+                    .h_full()
+                    .items_center()
+                    .gap(length(s.space.step_2))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_port_source(source, root_pid, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_features(crate::theme_adapter::tabular_figures())
+                            .child(format!(":{port}")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(Pixels::ZERO)
+                            .truncate()
+                            .child(single_line(&row.process)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(color(c.text_muted))
+                            .child(format!("{} · {source_label}", row.pid)),
+                    ),
+            )
+            .child(
+                port_action("ports-open", index, "Open in Browser", a).on_click(move |_, _, cx| {
+                    if let Some(url) = url_scan::browser_url(&url) {
+                        cx.open_url(&url);
+                    }
+                }),
+            )
+            .child(
+                port_action("ports-copy", index, "Copy URL", a).on_click(move |_, _, cx| {
+                    crate::clipboard_history::write(ClipboardItem::new_string(copy.clone()), cx);
+                }),
+            )
+            .when_some(
+                match source {
+                    Source::Run(id) => Some(id),
+                    _ => None,
+                },
+                |el, id| {
+                    el.child(
+                        port_action("ports-stop", index, "Stop", a).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                // A paused row may belong to a Run that has since restarted.
+                                if this.runs.run_pids().any(|root| root == (id, root_pid)) {
+                                    this.stop_run(id, cx);
+                                }
+                            },
+                        )),
+                    )
+                },
+            )
+    }
+
+    fn focus_port_source(
+        &mut self,
+        source: Source,
+        root_pid: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_status_popover(cx);
+        let dock = match source {
+            Source::Run(id) | Source::Watcher(Some(id)) => {
+                self.runs.model.activate(id);
+                ToolWindowId::Run
+            }
+            Source::Watcher(None) => ToolWindowId::Run,
+            Source::Terminal => {
+                let index = self.terminal.as_ref().and_then(|panel| {
+                    panel.read(cx).sessions.iter().position(|session| {
+                        session.live_group().map(|pid| pid as u32) == Some(root_pid)
+                    })
+                });
+                if let Some(index) = index {
+                    self.activate_terminal_session(index, window, cx);
+                }
+                ToolWindowId::Terminal
+            }
+            Source::Tests => ToolWindowId::Tests,
+            Source::Debugger => ToolWindowId::Debug,
+        };
+        self.show_tool_window(dock, window, cx);
+    }
+}
+
+fn port_action(
+    selector: &'static str,
+    index: usize,
+    label: &'static str,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    div()
+        .id((selector, index))
+        .debug_selector(move || format!("{selector}-{index}"))
+        .flex_shrink_0()
+        .px(length(a.scales.space.step_1))
+        .rounded(length(a.scales.radius.sm))
+        .cursor_pointer()
+        .text_color(color(a.theme.color.text_secondary))
+        .hover(|style| style.bg(color(a.theme.color.fill_active)))
+        .child(label)
 }
 
 fn scan_ports(roots: &[Root]) -> (Vec<Row>, bool) {

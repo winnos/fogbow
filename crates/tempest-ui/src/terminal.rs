@@ -218,6 +218,11 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn live_group(&self) -> Option<libc::pid_t> {
+        let process = self.process.as_ref()?;
+        (!process.exited.load(Ordering::Acquire)).then(|| process.handle.child_group())
+    }
+
     pub(crate) fn scene(title: &str, emulator: Emulator) -> Self {
         Self::scene_with_output(title, emulator, &[])
     }
@@ -307,11 +312,9 @@ pub(crate) struct TerminalPanel {
 
 impl TerminalPanel {
     pub(crate) fn live(&self) -> impl Iterator<Item = (String, libc::pid_t)> + '_ {
-        self.sessions.iter().filter_map(|session| {
-            let process = session.process.as_ref()?;
-            (!process.exited.load(Ordering::Acquire))
-                .then(|| (session.title(), process.handle.child_group()))
-        })
+        self.sessions
+            .iter()
+            .filter_map(|session| session.live_group().map(|pid| (session.title(), pid)))
     }
 
     fn start(

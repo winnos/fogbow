@@ -675,6 +675,7 @@ mod ports;
 mod status_items;
 #[cfg(test)]
 mod status_items_tests;
+mod status_popover;
 
 mod aliases;
 #[cfg(test)]

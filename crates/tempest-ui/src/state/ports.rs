@@ -88,6 +88,7 @@ pub(crate) fn replace_rows(rows: &mut Vec<Row>, next: Vec<Row>) -> bool {
 pub(crate) enum Trigger {
     RootsChanged,
     Timer,
+    Popover,
 }
 
 #[derive(Debug, Eq, PartialEq)]

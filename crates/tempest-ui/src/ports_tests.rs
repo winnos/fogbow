@@ -102,6 +102,55 @@ fn scheduler_coalesces_triggers_until_the_scan_completes() {
     assert!(scheduler.should_poll(true));
 }
 
+#[gpui::test]
+fn ports_popover_shows_an_empty_state_and_builds_only_the_visible_rows(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{ports::EMPTY, refactor_test_support::Workbench, status_items::PORTS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    work.click(PORTS);
+    assert!(work.bounds(EMPTY).is_some());
+    assert!(work.bounds("status-popover").unwrap().bottom() < work.bounds(PORTS).unwrap().top());
+    work.update(|view, _, cx| {
+        let root = Root {
+            pid: 1,
+            source: Source::Tests,
+            url: None,
+        };
+        view.status_items.ports.rows = merge(
+            (1..=200)
+                .rev()
+                .map(|port| socket(1, port, "127.0.0.1"))
+                .collect(),
+            &BTreeMap::from([(1, &root)]),
+        );
+        view.status_items.ports.rows_built = 0;
+        cx.notify();
+    });
+    work.settle();
+    work.read(|view, _| {
+        let host = &view.status_items.ports;
+        assert_eq!(host.rows.len(), 200);
+        assert_eq!(host.rows[0].port, 1);
+        assert_eq!(host.rows[199].port, 200);
+        assert!(
+            (1..200).contains(&host.rows_built),
+            "built {} rows",
+            host.rows_built
+        );
+    });
+    assert!(work.bounds("ports-row-0").is_some());
+    assert!(work.bounds("ports-row-199").is_none());
+    work.keys("escape");
+    assert!(work.bounds("status-popover").is_none());
+    work.click(PORTS);
+    assert!(work.bounds(EMPTY).is_some());
+    work.click("statusbar");
+    assert!(work.bounds("status-popover").is_none());
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{
@@ -109,16 +158,25 @@ mod macos {
         net::{Ipv4Addr, TcpListener},
     };
 
-    use gpui::{TestAppContext, size};
+    use gpui::{TestAppContext, VisualTestContext, size};
     use tempest_process::{ChildPid, SpawnStdin, Spec, spawn_clean};
 
     use crate::{
-        refactor_test_support::Workbench, state::tooltip::Content, status_items::PORTS,
+        refactor_test_support::Workbench,
+        run_tests,
+        state::{dock::ToolWindowId, ports::Source, runs::State, tooltip::Content},
+        status_items::PORTS,
+        terminal::Environment,
         theme_adapter::length,
     };
 
     const FIXTURE: &str = "TEMPEST_UI_PORTS_FIXTURE";
     const COUNT: &str = "status-item-ports-count";
+    const FIXTURE_ARGS: [&str; 3] = [
+        "--exact",
+        "ports::tests::macos::listener_fixture",
+        "--nocapture",
+    ];
 
     struct ListenerChild(Option<ChildPid>, u16);
 
@@ -136,13 +194,7 @@ mod macos {
             let child = spawn_clean(
                 &Spec {
                     program: std::env::current_exe().unwrap(),
-                    args: [
-                        "--exact",
-                        "ports::tests::macos::listener_fixture",
-                        "--nocapture",
-                    ]
-                    .map(Into::into)
-                    .into(),
+                    args: FIXTURE_ARGS.map(Into::into).into(),
                     cwd: std::env::temp_dir(),
                     env: vec![(FIXTURE.into(), "1".into())],
                     env_remove: Vec::new(),
@@ -185,7 +237,9 @@ mod macos {
             return;
         }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        println!("\nListening on {}", listener.local_addr().unwrap().port());
+        let port = listener.local_addr().unwrap().port();
+        println!("\nListening on {port}");
+        println!("Local: http://localhost:{port}/from-run");
         loop {
             std::thread::park();
         }
@@ -225,5 +279,132 @@ mod macos {
             assert!(view.status_items.ports.rows.is_empty());
             assert!(view.status_items.ports.timer.is_none());
         });
+    }
+
+    fn click(visual: &mut VisualTestContext, selector: &'static str) {
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        crate::git_gutter_tests::click(visual, bounds.center());
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn ports_popover_routes_browser_copy_focus_and_stop_to_the_selected_source(
+        cx: &mut TestAppContext,
+    ) {
+        let other_listener = ListenerChild::start();
+        let fixture = run_tests::Fixture::new(cx, true);
+        let executable = std::env::current_exe().unwrap();
+        let executable = executable.to_str().unwrap().replace('\'', "'\\''");
+        fixture.manager(&format!(
+            "if [ \"$2\" = test ]; then exec /bin/sleep 60; fi\n\
+             trap '' TERM\nexec /usr/bin/env {FIXTURE}=1 '{executable}' {}",
+            FIXTURE_ARGS.join(" ")
+        ));
+        let id = fixture.start("build", cx).unwrap();
+        let other_run = fixture.start("test", cx).unwrap();
+        let view = fixture.view(cx);
+        view.update(cx, |view, cx| {
+            view.status_items
+                .ports
+                .test_roots
+                .push(other_listener.0.as_ref().unwrap().id());
+            cx.notify();
+        });
+        run_tests::wait(cx, |cx| {
+            view.read_with(cx, |view, _| {
+                view.status_items.ports.rows.len() == 2
+                    && view
+                        .status_items
+                        .ports
+                        .rows
+                        .iter()
+                        .any(|row| row.source == Source::Run(id) && row.url.ends_with("/from-run"))
+            })
+        });
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        visual.simulate_resize(size(length(1440.), length(900.)));
+        visual.run_until_parked();
+        let (run, url) = view.read_with(cx, |view, _| {
+            let rows = &view.status_items.ports.rows;
+            assert!(rows[0].port < rows[1].port);
+            let run = rows
+                .iter()
+                .position(|row| row.source == Source::Run(id))
+                .unwrap();
+            (run, rows[run].url.clone())
+        });
+        let stop = ["ports-stop-0", "ports-stop-1"];
+        let open = ["ports-open-0", "ports-open-1"];
+        let first = ["ports-row-0", "ports-row-1"];
+        click(&mut visual, PORTS);
+        assert!(visual.debug_bounds(first[run]).is_some());
+        assert!(visual.debug_bounds(stop[run]).is_some());
+        assert!(visual.debug_bounds(stop[1 - run]).is_none());
+        click(&mut visual, open[run]);
+        assert_eq!(cx.opened_url().as_deref(), Some(url.as_str()));
+        click(&mut visual, open[1 - run]);
+        assert_eq!(
+            cx.opened_url(),
+            Some(format!("http://localhost:{}", other_listener.1))
+        );
+        click(&mut visual, ["ports-copy-0", "ports-copy-1"][run]);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard().unwrap().text()),
+            Some(url)
+        );
+
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.runs.model.current().unwrap().id, other_run);
+        });
+        click(&mut visual, ["ports-source-0", "ports-source-1"][run]);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.runs.model.current().unwrap().id, id);
+            assert!(view.tool_window_focused(ToolWindowId::Run));
+        });
+        click(&mut visual, PORTS);
+        click(&mut visual, stop[run]);
+        assert_eq!(fixture.state(id, cx), State::Stopping);
+        assert!(view.read_with(cx, |view, _| view.runs.run_pids().all(|(run, _)| run != id)));
+        cx.quit();
+    }
+
+    #[gpui::test]
+    fn clicking_a_terminal_port_focuses_the_owning_tab(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let mut work = Workbench::new(dir.path(), cx);
+        work.update(|view, window, cx| {
+            view.terminal_environment = Environment {
+                shell: std::env::current_exe().unwrap(),
+                args: FIXTURE_ARGS.map(Into::into).into(),
+                env: vec![(FIXTURE.into(), "1".into())],
+            };
+            view.new_shell_session(window, cx);
+            view.terminal_environment = Environment {
+                shell: "/bin/sh".into(),
+                args: vec!["-c".into(), "exec /bin/sleep 60".into()],
+                env: Vec::new(),
+            };
+            view.new_shell_session(window, cx);
+        });
+        work.until("terminal listener did not appear", |work| {
+            work.visual
+                .executor()
+                .advance_clock(super::super::POLL_INTERVAL);
+            work.read(|view, _| view.status_items.ports.rows.len() == 1)
+        });
+        assert_eq!(
+            work.read(|view, cx| view.terminal.as_ref().unwrap().read(cx).active),
+            1
+        );
+        work.click(PORTS);
+        work.click("ports-source-0");
+        work.read(|view, cx| {
+            assert!(view.tool_window_focused(ToolWindowId::Terminal));
+            assert_eq!(view.terminal.as_ref().unwrap().read(cx).active, 0);
+        });
+        cx.quit();
     }
 }
