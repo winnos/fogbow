@@ -754,11 +754,22 @@ impl Foundation {
                     crate::framework_lsp::setting(&settings, kind)
                         != crate::framework_lsp::setting(&self.settings, kind)
                 });
+                let rust_launch_changed = settings.rust_analyzer_path
+                    != self.settings.rust_analyzer_path
+                    || settings.rust_analyzer_arguments != self.settings.rust_analyzer_arguments;
+                let rust_configuration_changed = settings.rust_check_command
+                    != self.settings.rust_check_command
+                    || settings.rust_cargo_features != self.settings.rust_cargo_features;
                 self.settings = settings;
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }
                 self.framework_settings_changed(framework_settings_changed, cx);
+                if rust_launch_changed {
+                    self.retire_web_language_server(tempest_lsp::web::ServerKind::Rust, cx);
+                } else if rust_configuration_changed {
+                    self.configure_rust_language_server();
+                }
                 if tailwind_lint_changed {
                     self.sync_tailwind_unknown_classes(cx);
                 }

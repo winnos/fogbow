@@ -42,6 +42,15 @@ struct Workbench {
 
 impl Workbench {
     fn new(cx: &mut TestAppContext, trusted: bool, linked: bool) -> Self {
+        Self::with_settings(cx, trusted, linked, |_, _| {})
+    }
+
+    fn with_settings(
+        cx: &mut TestAppContext,
+        trusted: bool,
+        linked: bool,
+        arrange: impl FnOnce(&Path, &Path),
+    ) -> Self {
         cx.executor().allow_parking();
         let fixture = Fixture::new(false);
         let root = fixture.root.canonicalize().unwrap();
@@ -65,6 +74,7 @@ impl Workbench {
                 .trust(&root)
                 .unwrap();
         }
+        arrange(&root, &support);
         let opened = if linked {
             let link = fixture.temp.path().join("linked-project");
             symlink(&root, &link).unwrap();
@@ -79,7 +89,8 @@ impl Workbench {
             install(support.clone(), &opened, |_| {}, app);
         });
         let window = cx.add_window(|window, cx| {
-            let owner = build_root(window, cx, opened, None, support, Ok(Default::default()));
+            let settings = crate::foundation::read_settings(&support);
+            let owner = build_root(window, cx, opened, None, support, settings);
             owner.update(cx, |view, _| {
                 view.settings.eslint_enabled = false;
                 view.settings.project_errors = false;
@@ -113,10 +124,15 @@ impl Workbench {
     }
 
     fn messages(&self, method: &str) -> Vec<Value> {
-        let log = fs::read(self.fixture.root.join("rust-analyzer.jsonl")).unwrap_or_default();
-        crate::lsp_trace::complete_records(&log)
+        self.server_log()
+            .into_iter()
             .filter(|message| message["method"] == method)
             .collect()
+    }
+
+    fn server_log(&self) -> Vec<Value> {
+        let log = fs::read(self.fixture.root.join("rust-analyzer.jsonl")).unwrap_or_default();
+        crate::lsp_trace::complete_records(&log).collect()
     }
 
     fn process_ids(&self, cx: &mut TestAppContext) -> (i32, i32, i32) {
@@ -1367,6 +1383,107 @@ fn rust_lsp_intentions_pause_only_automatic_checks_in_power_save(cx: &mut TestAp
         work.messages(CODE_ACTION)
             .iter()
             .any(|message| { message["params"]["context"]["triggerKind"] == 1 })
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_settings_restart_launch_and_update_configuration_in_place(cx: &mut TestAppContext) {
+    let mut settings = json!({
+        "rust.cargo.features": "serde, cli",
+        "eslint.enabled": false,
+        "problems.projectErrors": false,
+    });
+    let work = Workbench::with_settings(cx, true, false, |root, support| {
+        let configured = root.join("custom analyzer");
+        for executable in [&configured, &root.join("replacement analyzer")] {
+            fs::write(executable, include_bytes!("rust_lsp/fake-rust-analyzer.py")).unwrap();
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        settings["rust.analyzer.path"] = json!(configured);
+        fs::write(support.join("settings.json"), settings.to_string()).unwrap();
+    });
+    let root = &work.fixture.root;
+    let configured = settings["rust.analyzer.path"].clone();
+    let replacement = root.canonicalize().unwrap().join("replacement analyzer");
+    let reload = |settings: &Value, cx: &mut TestAppContext| {
+        work.owner.update(cx, |view, cx| {
+            let support = view.config_directory.as_ref().unwrap();
+            fs::write(support.join("settings.json"), settings.to_string()).unwrap();
+            let loaded = crate::foundation::read_settings(support);
+            view.apply_settings(loaded, cx);
+            assert!(view.settings_error.is_none());
+        });
+    };
+    let argv = || -> Value {
+        serde_json::from_slice(&fs::read(root.join("rust-analyzer-argv.json")).unwrap()).unwrap()
+    };
+    let received_configuration = |expected: &Value| {
+        work.server_log().iter().any(|message| {
+            message["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("rust-config-"))
+                && message["result"] == json!([expected])
+        })
+    };
+
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    let initial = json!({
+        "checkOnSave": true,
+        "check": {"command": "check"},
+        "cargo": {"features": ["serde", "cli"]},
+        "diagnostics": {"enable": true},
+    });
+    assert_eq!(argv(), json!([configured]));
+    assert_eq!(
+        work.messages("initialize")[0]["params"]["initializationOptions"],
+        initial
+    );
+    wait(cx, |_| received_configuration(&initial));
+    let first = work.process_ids(cx);
+
+    settings["rust.analyzer.arguments"] = json!("--log-file 'server log'");
+    fs::remove_file(root.join("rust-cargo-pids")).unwrap();
+    reload(&settings, cx);
+    work.ready(cx);
+    let second = work.process_ids(cx);
+    assert_ne!(first.0, second.0);
+    assert_reaped(first);
+    assert_eq!(argv(), json!([configured, "--log-file", "server log"]));
+    let configuration_count = work.messages(CONFIGURE).len();
+
+    let mut updated = initial;
+    settings["rust.checkOnSave.command"] = json!("clippy");
+    updated["check"]["command"] = json!("clippy");
+    reload(&settings, cx);
+    wait(cx, |_| received_configuration(&updated));
+    assert_eq!(
+        work.messages(CONFIGURE)[configuration_count]["params"]["settings"]["rust-analyzer"],
+        updated
+    );
+
+    settings["rust.cargo.features"] = json!("all");
+    updated["cargo"]["features"] = json!("all");
+    reload(&settings, cx);
+    wait(cx, |_| received_configuration(&updated));
+    assert_eq!(
+        work.messages(CONFIGURE)[configuration_count + 1]["params"]["settings"]["rust-analyzer"],
+        updated
+    );
+    assert_eq!(work.process_ids(cx), second);
+    assert_eq!(work.messages("initialize").len(), 2);
+
+    settings["rust.analyzer.path"] = json!(replacement);
+    fs::remove_file(root.join("rust-cargo-pids")).unwrap();
+    reload(&settings, cx);
+    work.ready(cx);
+    assert_ne!(work.process_ids(cx).0, second.0);
+    assert_reaped(second);
+    assert_eq!(argv(), json!([replacement, "--log-file", "server log"]));
+    assert_eq!(
+        work.messages("initialize")[2]["params"]["initializationOptions"],
+        updated
     );
     cx.quit();
 }

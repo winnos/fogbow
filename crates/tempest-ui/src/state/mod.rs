@@ -278,3 +278,4 @@ pub(crate) mod vue_bridge;
 pub mod frameworks_scenes;
 
 pub mod rust_scenes;
+pub mod rust_settings;

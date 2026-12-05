@@ -10,6 +10,7 @@ pub(crate) fn start(
     trusted: bool,
     environment: Environment,
     login_path: Option<Lookup>,
+    settings: tempest_lsp::rust::Settings,
 ) -> (Session, mpsc::UnboundedReceiver<Event>) {
-    Session::start_rust(root, trusted, environment, login_path, Default::default())
+    Session::start_rust(root, trusted, environment, login_path, settings)
 }

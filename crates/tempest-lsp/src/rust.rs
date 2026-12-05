@@ -203,7 +203,7 @@ fn rustup_which(
 }
 
 pub fn configuration(settings: &Settings, diagnostics: bool) -> Value {
-    let features = if settings.features.iter().any(|feature| feature == "all") {
+    let features = if settings.features == ["all"] {
         json!("all")
     } else {
         json!(settings.features)

@@ -33,7 +33,9 @@ def action_edit(doc, stale=False):
     }]}
 
 
-assert not sys.argv[1:], sys.argv
+if Path(sys.argv[0]).name == "rust-analyzer":
+    assert not sys.argv[1:], sys.argv
+Path("rust-analyzer-argv.json").write_text(json.dumps(sys.argv))
 with open("rust-analyzer-started", "w") as marker:
     marker.write(str(os.getpid()))
 cargo = subprocess.Popen(
@@ -45,6 +47,7 @@ cargo = subprocess.Popen(
 )
 documents = {}
 position = {"line": 0, "character": 0}
+configuration_requests = 0
 
 while header := sys.stdin.buffer.readline():
     length = int(header.split(b":", 1)[1])
@@ -72,6 +75,10 @@ while header := sys.stdin.buffer.readline():
         }})
         experimental = message["params"]["capabilities"].get("experimental", {})
         client_commands = experimental.get("commands", {}).get("commands", [])
+    elif method in ("initialized", "workspace/didChangeConfiguration"):
+        configuration_requests += 1
+        send(id=f"rust-config-{configuration_requests}", method="workspace/configuration",
+             params={"items": [{"section": "rust-analyzer"}]})
     elif method == "textDocument/didOpen":
         doc = message["params"]["textDocument"]
         assert doc["languageId"] == "rust"

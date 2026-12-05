@@ -102,6 +102,10 @@ use their defaults. For example:
 | `frameworks.angular.languageServer` | `true` | Start the Angular language server automatically in trusted folders. |
 | `frameworks.svelte.languageServer` | `true` | Start the Svelte language server automatically in trusted folders. |
 | `npm.checkRegistry` | `false` | Check the npm registry for newer dependency versions. |
+| `rust.analyzer.path` | `""` | Path to rust-analyzer. An empty string uses automatic discovery. |
+| `rust.analyzer.arguments` | `""` | Arguments to pass to rust-analyzer, with shell-style quoting. |
+| `rust.checkOnSave.command` | `"check"` | Use `"check"` or `"clippy"` for Rust diagnostics on save. |
+| `rust.cargo.features` | `""` | Cargo feature names separated by spaces or commas. Use `all` on its own to enable all features. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -591,6 +595,7 @@ expanded when recent projects are available.
 | `FileWatchersSettings` | File Watchers… | Unbound | Built |
 | `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
 | `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
+| `CopyRustAnalyzerInstallCommand` | Copy rust-analyzer Install Command | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1195,3 +1200,14 @@ project-relative bundler config in Manual mode. The selection is stored in
 Open **Scopes** in the Settings sidebar to add, duplicate, edit or remove named
 sets of project files. A live count previews the selected pattern. Apply saves
 the list to the project's configuration. [Named scopes](scopes.md)
+
+## Rust
+
+Changing `rust.analyzer.path` or `rust.analyzer.arguments` restarts rust-analyzer.
+Leave the path empty to discover the server automatically. Use quotes around
+arguments that contain spaces.
+
+`rust.checkOnSave.command` selects `cargo check` or `cargo clippy` for diagnostics
+on save. Set `rust.cargo.features` to feature names separated by spaces or commas,
+or use `all` to enable all features. These two settings take effect in the
+running server.

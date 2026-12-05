@@ -90,10 +90,17 @@ impl WebSession {
         trusted: bool,
         environment: Environment,
         login_path: Option<crate::run_environment::Lookup>,
+        settings: &crate::state::settings::Settings,
         cx: &mut Context<Foundation>,
     ) -> Self {
         let (session, mut incoming) = if kind == ServerKind::Rust {
-            crate::rust_lsp::start(root, trusted, environment, login_path)
+            crate::rust_lsp::start(
+                root,
+                trusted,
+                environment,
+                login_path,
+                crate::state::rust_settings::analyzer(settings),
+            )
         } else {
             Session::start_web(kind, root, trusted, environment)
         };
@@ -260,6 +267,7 @@ impl Foundation {
                             trusted,
                             self.lsp_environment.clone(),
                             login_path,
+                            settings,
                             cx,
                         ))
                     }
@@ -309,9 +317,15 @@ impl Foundation {
     pub(crate) fn set_web_validation_power_save(&mut self, on: bool) {
         self.set_vue_guest_power_save(on);
         for (&kind, web) in &mut self.web_lsp.sessions {
-            web.session.send(Command::ConfigureWeb(
-                tempest_lsp::web::validation_settings(kind, !on),
-            ));
+            let configuration = if kind == ServerKind::Rust {
+                tempest_lsp::rust::settings(
+                    &crate::state::rust_settings::analyzer(&self.settings),
+                    !on,
+                )
+            } else {
+                tempest_lsp::web::validation_settings(kind, !on)
+            };
+            web.session.send(Command::ConfigureWeb(configuration));
             web.published.clear();
             if !on {
                 web.resync.extend(web.attached.keys().copied());
@@ -328,6 +342,16 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn configure_rust_language_server(&self) {
+        if let Some(web) = self.web_lsp.sessions.get(&ServerKind::Rust) {
+            web.session
+                .send(Command::ConfigureWeb(tempest_lsp::rust::settings(
+                    &crate::state::rust_settings::analyzer(&self.settings),
+                    !self.power_save(),
+                )));
+        }
+    }
+
     pub(crate) fn start_detected_tailwind(&mut self, cx: &mut Context<Self>) {
         let kind = ServerKind::Tailwind;
         if !self.web_lsp.tailwind.detected
@@ -339,7 +363,15 @@ impl Foundation {
         }
         if let Some(root) = self.project_root.clone() {
             self.web_lsp.sessions.entry(kind).or_insert_with(|| {
-                WebSession::start(kind, root, true, self.lsp_environment.clone(), None, cx)
+                WebSession::start(
+                    kind,
+                    root,
+                    true,
+                    self.lsp_environment.clone(),
+                    None,
+                    &self.settings,
+                    cx,
+                )
             });
         }
     }

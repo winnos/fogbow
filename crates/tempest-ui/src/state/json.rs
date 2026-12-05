@@ -546,6 +546,9 @@ mod config_schemas {
                         "additionalProperties": false,
                     },
                 }),
+                SettingType::RustCheckCommand => {
+                    json!({"type": "string", "enum": ["check", "clippy"]})
+                }
             };
             property["default"] = (spec.default)();
             property["description"] = json!(spec.description);
