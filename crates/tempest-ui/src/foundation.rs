@@ -284,6 +284,7 @@ pub struct Foundation {
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) npm_hints: crate::npm_hints::Host,
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
+    pub(crate) python: crate::python::Host,
 }
 
 impl Foundation {
@@ -563,6 +564,7 @@ impl Foundation {
             angular_targets: Vec::new(),
             npm_hints: Default::default(),
             angular_run_refresh: Default::default(),
+            python: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1007,6 +1009,7 @@ impl Foundation {
         .detach();
         self.project = Some(project);
         self.attach_nav_workbench_project(cx);
+        self.sync_python_interpreters(false, cx);
         cx.notify();
     }
 
@@ -2347,6 +2350,7 @@ impl Render for Foundation {
             .map(|el| crate::file_watchers_status::register(el, &context, cx))
             .map(|el| crate::refactor_gen::register(el, &context, cx))
             .map(|el| crate::dependency_audit::register(el, &context, cx))
+            .map(|el| crate::python_status::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

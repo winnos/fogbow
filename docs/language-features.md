@@ -999,4 +999,16 @@ commands toggle `#` at the start of the selected lines. Definitions, compound
 statements, multiline collections and multiline strings can fold through
 their final row. Reindent Lines preserves Python's significant whitespace.
 
+### Interpreters
+
+Click the Python status item or run **Python Interpreter** from the Command
+Palette. Tempest checks a saved choice, `.venv` (including uv and Poetry
+environments), `venv`, Poetry, the configured `python.condaEnvironmentPath`
+and system `python3`, in that order. The current row is checked. The choice
+is stored per project under `python/v1` in Tempest's application data.
+
+If a uv project has no environment yet, use **Copy** beside `uv sync`.
+Broken virtualenv links have a repair command. A project interpreter
+requires folder trust, and Power Save pauses the Poetry probe.
+
 ## TOML, YAML and Markdown

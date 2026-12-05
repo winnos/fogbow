@@ -4849,6 +4849,26 @@ pub const SCENES: &[Scene] = &[
             Step::Python(super::python_scenes::PythonScene::Editor),
         ],
     },
+    Scene {
+        name: "py-interpreter-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::InterpreterPicker),
+        ],
+    },
+    Scene {
+        name: "py-uv-not-synced",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::UvNotSynced),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

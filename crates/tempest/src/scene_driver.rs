@@ -425,6 +425,10 @@ pub fn start(
                         view.answer_folder_trust(false, cx);
                         return false;
                     }
+                    if python_scene.is_some_and(|kind| kind.requires_folder_trust()) && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                        return false;
+                    }
                     if python_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(false, cx);
                         return false;

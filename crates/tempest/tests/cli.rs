@@ -62,7 +62,7 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
-    let python_scenes = b"py-editor\n";
+    let python_scenes = b"py-editor\npy-interpreter-picker\npy-uv-not-synced\n";
     assert!(output.stdout.ends_with(python_scenes));
     output
         .stdout

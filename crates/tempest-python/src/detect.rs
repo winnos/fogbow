@@ -312,3 +312,7 @@ fn poetry_marker(root: &Path) -> Option<PathBuf> {
         .is_table()
         .then_some(path)
 }
+
+pub fn is_poetry_project(root: &Path) -> bool {
+    poetry_marker(root).is_some()
+}

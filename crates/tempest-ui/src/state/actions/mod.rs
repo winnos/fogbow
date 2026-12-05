@@ -219,6 +219,10 @@ pub struct ActionContext {
     pub can_check_dependency_vulnerabilities: bool,
 }
 
+fn python_interpreter_menu(c: &ActionContext) -> bool {
+    c.has_project && !c.dialog_open && !c.popup_open
+}
+
 pub type EnabledRule = fn(&ActionContext) -> bool;
 
 #[derive(Debug)]

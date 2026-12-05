@@ -7368,6 +7368,7 @@ dependencies = [
  "tempest-npm",
  "tempest-process",
  "tempest-project",
+ "tempest-python",
  "tempest-resolve",
  "tempest-run",
  "tempest-runany",

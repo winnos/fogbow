@@ -276,4 +276,5 @@ pub(crate) mod sveltekit;
 pub(crate) mod vue_bridge;
 
 pub mod frameworks_scenes;
+pub(crate) mod python;
 pub mod python_scenes;

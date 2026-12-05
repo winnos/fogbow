@@ -29,6 +29,7 @@ impl Foundation {
         if self.lsp_shutdown_started {
             return;
         }
+        self.sync_python_interpreters(false, cx);
         let Some(trusted) = self.server_trust() else {
             return;
         };

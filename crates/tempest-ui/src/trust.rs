@@ -13,6 +13,7 @@ impl Foundation {
         };
         self.begin_git_trust(directory.clone());
         self.folder_trust = None;
+        self.sync_python_interpreters(false, cx);
         let root = folder.clone();
         let task = cx
             .background_executor()

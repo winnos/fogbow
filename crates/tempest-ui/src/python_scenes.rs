@@ -41,6 +41,9 @@ impl Foundation {
                     }
                     self.hold_scene_caret(cx);
                 }
+                PythonScene::InterpreterPicker | PythonScene::UvNotSynced => {
+                    self.arrange_python_picker(scene, cx);
+                }
             }
         }
     }
@@ -53,7 +56,66 @@ impl Foundation {
                     method_header(doc.buffer.as_ref().unwrap())
                         .is_some_and(|(row, _)| doc.folds.header(row).is_some())
                 }),
+                PythonScene::InterpreterPicker | PythonScene::UvNotSynced => {
+                    self.python_interpreter_menu_visible()
+                }
             }
+    }
+}
+
+impl Foundation {
+    fn arrange_python_picker(&mut self, scene: PythonScene, cx: &mut Context<Self>) {
+        use tempest_python::detect::{Interpreter, Source, Unavailable};
+        if self.python_interpreter_menu_visible() {
+            return;
+        }
+        let root = self.project_root.as_ref().unwrap();
+        let system = Interpreter {
+            source: Source::System,
+            path: Some("/usr/bin/python3".into()),
+            version: Some("3.12".into()),
+            unavailable: None,
+        };
+        let entries = match scene {
+            PythonScene::InterpreterPicker => [
+                (".venv", Source::DotVenv),
+                ("venv", Source::Venv),
+                (".cache/poetry", Source::Poetry),
+                (".conda", Source::Conda),
+            ]
+            .into_iter()
+            .map(|(directory, source)| Interpreter {
+                source,
+                path: Some(root.join(directory).join("bin/python")),
+                version: Some("3.12".into()),
+                unavailable: None,
+            })
+            .chain(Some(system))
+            .collect(),
+            PythonScene::UvNotSynced => vec![
+                Interpreter {
+                    source: Source::Uv,
+                    path: None,
+                    version: None,
+                    unavailable: Some(Unavailable {
+                        reason: "uv environment not created",
+                        repair: "uv sync".into(),
+                    }),
+                },
+                system,
+            ],
+            PythonScene::Editor => return,
+        };
+        self.python.model.replace(entries);
+        let anchor = self.python.widget.bounds.get();
+        if anchor.width > 0. {
+            self.toggle_python_interpreter_menu(anchor, cx);
+            if let Some(menu) = self.menu.as_mut() {
+                menu.animate = false;
+            }
+        } else {
+            cx.notify();
+        }
     }
 }
 

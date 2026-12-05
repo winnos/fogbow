@@ -102,6 +102,7 @@ use their defaults. For example:
 | `frameworks.angular.languageServer` | `true` | Start the Angular language server automatically in trusted folders. |
 | `frameworks.svelte.languageServer` | `true` | Start the Svelte language server automatically in trusted folders. |
 | `npm.checkRegistry` | `false` | Check the npm registry for newer dependency versions. |
+| `python.condaEnvironmentPath` | `""` | Path to a conda environment for Python interpreter discovery. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -591,6 +592,7 @@ expanded when recent projects are available.
 | `FileWatchersSettings` | File Watchers… | Unbound | Built |
 | `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
 | `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
+| `PythonInterpreterMenu` | Python Interpreter | Unbound | Built |
 
 <!-- /actions -->
 

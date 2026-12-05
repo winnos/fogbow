@@ -2276,3 +2276,7 @@ File Watchers follow them as the last rows.
 | --- | --- | --- | --- |
 | `py-editor` | Squall Dark | Keywords, strings, decorators and functions are highlighted in `models.py` and the `baseline` method is folded. | pending-manager |
 | `py-editor` | Squall Light | Keywords, strings, decorators and functions are highlighted in `models.py` and the `baseline` method is folded. | pending-manager |
+| `py-interpreter-picker` | Squall Dark | The interpreter menu lists .venv, venv, Poetry, conda and System. | pending-manager |
+| `py-interpreter-picker` | Squall Light | The interpreter menu lists .venv, venv, Poetry, conda and System. | pending-manager |
+| `py-uv-not-synced` | Squall Dark | The interpreter menu includes the uv environment repair command and Copy. | pending-manager |
+| `py-uv-not-synced` | Squall Light | The interpreter menu includes the uv environment repair command and Copy. | pending-manager |
