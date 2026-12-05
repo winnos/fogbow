@@ -98,6 +98,7 @@ pub struct Options {
     pub external_launch: bool,
     pub launch_args: Vec<std::ffi::OsString>,
     pub typescript_plugins: Vec<Value>,
+    pub direct_args: Option<Vec<std::ffi::OsString>>,
 }
 impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
@@ -113,6 +114,7 @@ impl Options {
             external_launch: false,
             launch_args: Vec::new(),
             typescript_plugins: Vec::new(),
+            direct_args: None,
         }
     }
 }
@@ -352,6 +354,34 @@ enum End {
 
 fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> {
     let (root, path) = (&options.root, &options.path);
+    if let Some(args) = &options.direct_args {
+        let mut command = if options.external_launch {
+            let root = root.canonicalize()?;
+            let executable = found.command.canonicalize()?;
+            if executable.starts_with(&root) {
+                return Err(io::Error::other(
+                    "Language server is inside untrusted folder",
+                ));
+            }
+            let mut command = Command::new(&executable);
+            command
+                .current_dir(
+                    executable
+                        .parent()
+                        .ok_or_else(|| io::Error::other("Language server parent is unavailable"))?,
+                )
+                .env("PATH", crate::discovery::external_path(&root, path))
+                .env_remove("NODE_OPTIONS")
+                .env_remove("NODE_PATH");
+            command
+        } else {
+            let mut command = Command::new(&found.command);
+            command.current_dir(root).env("PATH", path);
+            command
+        };
+        command.args(args);
+        return Ok(command);
+    }
     let mut command = if options.external_launch || found.forced_tsserver_path.is_some() {
         let root = root.canonicalize()?;
         let path = crate::discovery::external_path(&root, path);

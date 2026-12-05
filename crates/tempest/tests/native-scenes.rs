@@ -1184,3 +1184,105 @@ fn python_scene_roots_outlive_the_ready_line() {
         );
     }
 }
+
+#[test]
+fn signal_quit_reaps_the_python_language_server_process_group() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("python-project");
+    let bin = root.join(".venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(root.join("main.py"), "value = 42\nFAKE_ERROR\n").unwrap();
+    for (name, bytes) in [
+        ("python", b"#!/bin/sh\nexit 0\n".as_slice()),
+        (
+            "basedpyright-langserver",
+            include_bytes!("../../tempest-ui/src/python_lsp/fake-python-server.py"),
+        ),
+    ] {
+        let binary = bin.join(name);
+        fs::write(&binary, bytes).unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Reuse a trusted live editor route. The alias resolves to the Python file
+    // through the normal document open path, outside the seeded capture scenes.
+    let route = "web-css-completion-live";
+    let target = tempest_ui::state::scenes::find(route)
+        .unwrap()
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            tempest_ui::state::scenes::Step::Web(kind) => Some(kind.file()),
+            _ => None,
+        })
+        .unwrap();
+    let alias = root.join(target);
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let relative = std::path::Path::new(target)
+        .parent()
+        .unwrap()
+        .components()
+        .fold(std::path::PathBuf::new(), |mut relative, _| {
+            relative.push("..");
+            relative
+        });
+    symlink(relative.join("main.py"), &alias).unwrap();
+
+    let mut scene = Scene::start_fixture(route, &root);
+    let copied = scene._temp.path().join("python-project");
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let pids = loop {
+        if fs::read_to_string(copied.join("traffic.jsonl")).is_ok_and(|traffic| {
+            traffic.contains("\"textDocument/didOpen\"") && traffic.contains("main.py")
+        }) && let Ok(record) = fs::read_to_string(copied.join("python-pids"))
+            && let Ok(pids) = record
+                .split_whitespace()
+                .map(str::parse)
+                .collect::<Result<Vec<i32>, _>>()
+            && let Ok(pids) = <[i32; 3]>::try_from(pids)
+        {
+            break pids;
+        }
+        assert!(
+            scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "Python server did not open the native editor document\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    let group = pids[0];
+    scene.record_groups();
+    assert!(scene.groups.contains(&group));
+    for pid in pids {
+        assert_eq!(unsafe { libc::getpgid(pid) }, group);
+    }
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pids
+        .into_iter()
+        .any(|pid| unsafe { libc::kill(pid, 0) } == 0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "Python server or a descendant survived SIGTERM: {pids:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!group_exists(group));
+}

@@ -1961,3 +1961,98 @@ fn a_typescript_session_without_plugins_sends_none() {
             .is_none()
     );
 }
+
+#[test]
+fn direct_args_replace_stdio_and_skip_the_node_launcher() {
+    let root = tempfile::tempdir().unwrap();
+    let binary = root.path().join("tool");
+    let found = Found {
+        command: binary.clone(),
+        tsserver_path: None,
+        forced_tsserver_path: Some(root.path().join("unused")),
+    };
+    let mut options = Options::new(root.path().into(), "file:///unused".into());
+    options.path.clear();
+    options.direct_args = Some(vec!["server".into()]);
+    let command = super::launch_command(&found, &options).unwrap();
+    assert_eq!(command.as_std().get_program(), binary.as_os_str());
+    assert!(command.as_std().get_args().eq(["server"]));
+}
+
+#[test]
+fn a_web_session_without_direct_args_still_gets_stdio() {
+    let root = tempfile::tempdir().unwrap();
+    let found = Found {
+        command: root.path().join("tool"),
+        tsserver_path: None,
+        forced_tsserver_path: None,
+    };
+    let mut options = Options::new(root.path().into(), "file:///unused".into());
+    options.launch_args = vec!["existing".into()];
+    assert!(
+        super::launch_command(&found, &options)
+            .unwrap()
+            .as_std()
+            .get_args()
+            .eq(["--stdio", "existing"])
+    );
+}
+
+#[test]
+fn an_untrusted_direct_launch_gets_only_the_external_path() {
+    let root = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let internal = root.path().join("bin");
+    std::fs::create_dir(&internal).unwrap();
+    let binary = tools.path().join("tool");
+    std::fs::write(&binary, "").unwrap();
+    let found = Found {
+        command: binary.clone(),
+        tsserver_path: None,
+        forced_tsserver_path: None,
+    };
+    let mut options = Options::new(root.path().into(), "file:///unused".into());
+    options.external_launch = true;
+    options.direct_args = Some(vec!["server".into()]);
+    options.path =
+        std::env::join_paths([internal.as_path(), std::path::Path::new("."), tools.path()])
+            .unwrap();
+    let command = super::launch_command(&found, &options).unwrap();
+    let command = command.as_std();
+    let tools = tools.path().canonicalize().unwrap();
+    assert_eq!(
+        command.get_program(),
+        binary.canonicalize().unwrap().as_os_str()
+    );
+    assert_eq!(command.get_current_dir(), Some(tools.as_path()));
+    let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+    assert_eq!(env[std::ffi::OsStr::new("PATH")], Some(tools.as_os_str()));
+    for name in ["NODE_OPTIONS", "NODE_PATH"] {
+        assert_eq!(env[std::ffi::OsStr::new(name)], None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_untrusted_direct_launch_refuses_a_command_inside_the_root() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let project_alias = tools.path().join("project");
+    symlink(root.path(), &project_alias).unwrap();
+    let command = tools.path().join("tool");
+    let internal = root.path().join("tool");
+    std::fs::write(&internal, "").unwrap();
+    symlink(&internal, &command).unwrap();
+    let found = Found {
+        command,
+        tsserver_path: None,
+        forced_tsserver_path: None,
+    };
+    let mut options = Options::new(project_alias, "file:///unused".into());
+    options.external_launch = true;
+    options.direct_args = Some(vec![]);
+    let error = super::launch_command(&found, &options).unwrap_err();
+    assert!(error.to_string().contains("inside untrusted folder"));
+}

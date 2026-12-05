@@ -124,7 +124,7 @@ fn a_project_with_only_system_python_shows_no_item_until_a_py_file_is_active(
     work.open(&file);
     assert_eq!(
         work.read(|view, _| view.python_status_label()).as_deref(),
-        Some("Python (System)")
+        Some("Python (System) · needs trust")
     );
 }
 
@@ -168,7 +168,7 @@ fn the_menu_lists_every_entry_with_relative_paths(cx: &mut TestAppContext) {
     open_picker(&mut work);
     work.read(|view, _| {
         let rows = rows(view);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.iter().filter(|row| row.choice.is_some()).count(), 5);
         for (row, path) in rows.iter().zip([
             ".venv/bin/python",
             "venv/bin/python",

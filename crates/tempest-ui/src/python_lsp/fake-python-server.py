@@ -112,6 +112,9 @@ def definition(uri):
 try:
     if not is_ruff:
         launcher = start_interpreter_tree()
+        (root / "python-pids").write_text(
+            " ".join(str(metadata[key]) for key in ("pid", "child_pid", "grandchild_pid"))
+        )
     (root / "server.json").write_text(json.dumps(metadata))
     with (root / "traffic.jsonl").open("a", buffering=1) as traffic:
         while True:

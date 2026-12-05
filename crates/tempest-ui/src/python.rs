@@ -22,6 +22,8 @@ use crate::{foundation::Foundation, state::python::Model};
 pub(crate) struct Host {
     pub(crate) model: Model,
     pub(crate) widget: crate::python_status::Widget,
+    pub(crate) server_trust: Option<bool>,
+    trusted_detection: bool,
     requested: Option<Request>,
     job: Option<Job>,
     probe: Arc<Mutex<PoetryProbe>>,
@@ -47,6 +49,12 @@ struct Job {
 impl Drop for Job {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+impl Host {
+    pub(crate) fn trusted_detection_ready(&self) -> bool {
+        self.trusted_detection
     }
 }
 
@@ -80,6 +88,9 @@ impl Foundation {
             if previous.root != request.root {
                 self.python.model = Model::default();
             }
+            if previous.root != request.root || !trusted {
+                self.python.trusted_detection = false;
+            }
             if previous.root != request.root || previous.path != request.path || !trusted {
                 self.python.poetry_environment = None;
             }
@@ -104,6 +115,7 @@ impl Foundation {
         let worker_cancelled = cancelled.clone();
         let (result, task) = oneshot::channel();
         let probe_root = request.probe.then(|| request.root.clone());
+        let trusted = request.trusted;
         let detect = move |probe_project| {
             let selected = request
                 .directory
@@ -157,6 +169,8 @@ impl Foundation {
                 {
                     this.python.poetry_environment = poetry;
                     this.python.model.replace(entries);
+                    this.python.trusted_detection = trusted;
+                    this.sync_python_language_server(cx);
                     this.refresh_python_interpreter_menu(cx);
                     cx.notify();
                 } else if cancelled
@@ -185,6 +199,7 @@ impl Foundation {
             return;
         }
         self.python.model.selected = Some(path.to_owned());
+        self.sync_python_language_server(cx);
         self.sync_python_interpreters(true, cx);
         cx.notify();
     }

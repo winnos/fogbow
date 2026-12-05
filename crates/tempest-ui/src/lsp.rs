@@ -30,6 +30,7 @@ impl Foundation {
             return;
         }
         self.sync_python_interpreters(false, cx);
+        self.sync_python_language_server(cx);
         let Some(trusted) = self.server_trust() else {
             return;
         };

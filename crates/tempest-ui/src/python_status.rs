@@ -62,7 +62,7 @@ pub(crate) fn register(
 
 impl Foundation {
     pub(crate) fn python_status_label(&self) -> Option<String> {
-        let root = self.project_root.as_deref()?;
+        self.project_root.as_ref()?;
         let model = &self.python.model;
         if !model.has_project_environment()
             && !self
@@ -72,12 +72,12 @@ impl Foundation {
         {
             return None;
         }
-        let Some(entry) = model.current() else {
-            return Some("Python · no interpreter".into());
-        };
-        let mut text = label(entry);
-        if self.python_trust() != Some(true) && requires_trust(root, entry) {
-            text.push_str(" · needs trust");
+        let mut text = model
+            .current()
+            .map_or_else(|| "Python · no interpreter".into(), label);
+        if let Some(suffix) = self.python_server_suffix() {
+            text.push_str(" · ");
+            text.push_str(suffix);
         }
         Some(text)
     }
@@ -192,11 +192,21 @@ impl Foundation {
             rows.push(row);
             commands.push(Command::Select(path.to_owned()));
         }
-        let mut hints = self.python.model.hints().peekable();
-        if rows.is_empty() && hints.peek().is_none() {
+        let server_hint = self.python_server_hint();
+        if rows.is_empty() && self.python.model.hints().next().is_none() {
             rows.push(info("No Python interpreter found".into()));
         }
-        for hint in hints {
+        if let Some(detail) = self.python_server_detail() {
+            rows.extend([Row::separator(), info(detail.into())]);
+        } else if server_hint.is_none()
+            && self.python_server_suffix() == Some("server not installed")
+        {
+            rows.extend([
+                Row::separator(),
+                info("basedpyright is not installed".into()),
+            ]);
+        }
+        for hint in self.python.model.hints().chain(server_hint) {
             rows.extend([
                 Row::separator(),
                 info(hint.reason),
@@ -205,6 +215,14 @@ impl Foundation {
             ]);
             commands.push(Command::Copy(hint.command));
         }
+        rows.extend([
+            Row::separator(),
+            Row::action(
+                ActionId::RestartWebLanguageServers,
+                &self.action_context(),
+                true,
+            ),
+        ]);
         (rows, commands)
     }
 

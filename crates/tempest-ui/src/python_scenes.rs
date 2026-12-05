@@ -41,7 +41,9 @@ impl Foundation {
                     }
                     self.hold_scene_caret(cx);
                 }
-                PythonScene::InterpreterPicker | PythonScene::UvNotSynced => {
+                PythonScene::InterpreterPicker
+                | PythonScene::UvNotSynced
+                | PythonScene::ServerMissing => {
                     self.arrange_python_picker(scene, cx);
                 }
             }
@@ -56,9 +58,9 @@ impl Foundation {
                     method_header(doc.buffer.as_ref().unwrap())
                         .is_some_and(|(row, _)| doc.folds.header(row).is_some())
                 }),
-                PythonScene::InterpreterPicker | PythonScene::UvNotSynced => {
-                    self.python_interpreter_menu_visible()
-                }
+                PythonScene::InterpreterPicker
+                | PythonScene::UvNotSynced
+                | PythonScene::ServerMissing => self.python_interpreter_menu_visible(),
             }
     }
 }
@@ -104,6 +106,17 @@ impl Foundation {
                 },
                 system,
             ],
+            PythonScene::ServerMissing => {
+                use tempest_lsp::{lifecycle::State, python::MISSING, web::ServerKind};
+                self.web_lsp.scene_status =
+                    Some((ServerKind::Python, State::NotFound(MISSING.into())));
+                vec![Interpreter {
+                    source: Source::DotVenv,
+                    path: Some(root.join(".venv/bin/python")),
+                    version: Some("3.12".into()),
+                    unavailable: None,
+                }]
+            }
             PythonScene::Editor => return,
         };
         self.python.model.replace(entries);

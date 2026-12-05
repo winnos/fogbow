@@ -94,3 +94,49 @@ pub(crate) fn shell_word(path: &Path) -> String {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
+
+pub fn has_language_server_config(root: &Path) -> bool {
+    if root.join("pyrightconfig.json").is_file() {
+        return true;
+    }
+    let Ok(bytes) = tempest_project::read_bounded(&root.join("pyproject.toml"), 1024 * 1024) else {
+        return false;
+    };
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|source| toml::from_str::<toml::Table>(source).ok())
+        .is_some_and(|config| {
+            config
+                .get("tool")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|tool| {
+                    ["basedpyright", "pyright"]
+                        .into_iter()
+                        .any(|name| tool.get(name).is_some_and(toml::Value::is_table))
+                })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_config_owns_language_server_analysis_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let pyproject = root.path().join("pyproject.toml");
+        fs::write(&pyproject, "[project]\nname = 'sample'\n[tool.ruff]\n").unwrap();
+        assert!(!has_language_server_config(root.path()));
+        for name in ["pyright", "basedpyright"] {
+            fs::write(
+                &pyproject,
+                format!("[tool.{name}]\ntypeCheckingMode = 'strict'\n"),
+            )
+            .unwrap();
+            assert!(has_language_server_config(root.path()));
+        }
+        fs::remove_file(pyproject).unwrap();
+        fs::write(root.path().join("pyrightconfig.json"), "{}").unwrap();
+        assert!(has_language_server_config(root.path()));
+    }
+}

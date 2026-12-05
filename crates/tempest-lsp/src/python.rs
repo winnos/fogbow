@@ -1,0 +1,249 @@
+//! Discovery and configuration for the Python language server.
+use crate::{
+    discovery::{Discovery, Found},
+    lifecycle::Options,
+    web::{self, ServerKind},
+};
+use serde_json::{Value, json};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
+
+pub const EXECUTABLE: &str = "basedpyright-langserver";
+pub const MISSING: &str = "basedpyright-langserver is not installed";
+pub const TRUST_REQUIRED: &str = "Python language server requires a trusted folder";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Configuration {
+    pub interpreter: Option<PathBuf>,
+    pub ruff_enabled: bool,
+}
+
+pub fn discover(root: &Path, env_bin: Option<&Path>, trusted: bool, path: &OsStr) -> Discovery {
+    if !trusted {
+        return Discovery::NotFound(TRUST_REQUIRED.into());
+    }
+    let Ok(root) = root.canonicalize() else {
+        return Discovery::NotFound("Project folder is unavailable".into());
+    };
+    let locals = [root.join(".venv/bin"), root.join("venv/bin")];
+    let directories = env_bin.map_or_else(|| Vec::from(locals), |bin| vec![root.join(bin)]);
+    let command = directories
+        .into_iter()
+        .chain(std::env::split_paths(path).map(|entry| root.join(entry)))
+        .find_map(|directory| executable(directory.join(EXECUTABLE)));
+    command.map_or_else(
+        || Discovery::NotFound(MISSING.into()),
+        |command| {
+            Discovery::Found(Found {
+                command,
+                tsserver_path: None,
+                forced_tsserver_path: None,
+            })
+        },
+    )
+}
+
+fn executable(path: PathBuf) -> Option<PathBuf> {
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+pub fn options(
+    root: PathBuf,
+    uri: String,
+    trusted: bool,
+    configuration: &Configuration,
+    project_has_config: bool,
+) -> Options {
+    let settings = settings(trusted, configuration, project_has_config);
+    let mut options = web::options(ServerKind::Python, root, uri, trusted);
+    options.settings = Some(settings);
+    options.direct_args = Some(vec!["--stdio".into()]);
+    options
+}
+
+pub(crate) fn default_settings() -> Value {
+    json!({"basedpyright": {"analysis": {"diagnosticMode": "openFilesOnly"}}, "python": {}})
+}
+
+fn settings(trusted: bool, configuration: &Configuration, project_has_config: bool) -> Value {
+    let mut settings = default_settings();
+    if trusted
+        && let Some(interpreter) = configuration.interpreter.as_deref().and_then(Path::to_str)
+    {
+        settings["python"]["pythonPath"] = json!(interpreter);
+    }
+    if trusted && !project_has_config {
+        let analysis = &mut settings["basedpyright"]["analysis"];
+        analysis["typeCheckingMode"] = json!("standard");
+        if configuration.ruff_enabled {
+            analysis["diagnosticSeverityOverrides"] =
+                json!({"reportUnusedImport": "none", "reportUnusedVariable": "none"});
+        }
+    }
+    settings
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn server(bin: &Path) -> PathBuf {
+        fs::create_dir_all(bin).unwrap();
+        let path = bin.join(EXECUTABLE);
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    fn found(discovery: Discovery) -> PathBuf {
+        match discovery {
+            Discovery::Found(found) => found.command.canonicalize().unwrap(),
+            Discovery::NotFound(reason) => panic!("{reason}"),
+        }
+    }
+
+    #[test]
+    fn the_selected_environment_wins_over_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let env_bin = root.path().join("env/bin");
+        let selected = server(&env_bin);
+        server(&root.path().join(".venv/bin"));
+        let fallback = server(path.path());
+        assert_eq!(
+            found(discover(
+                root.path(),
+                Some(&env_bin),
+                true,
+                path.path().as_os_str()
+            )),
+            selected
+        );
+        fs::remove_file(selected).unwrap();
+        assert_eq!(
+            found(discover(
+                root.path(),
+                Some(&env_bin),
+                true,
+                path.path().as_os_str()
+            )),
+            fallback
+        );
+    }
+
+    #[test]
+    fn dot_venv_then_venv_then_path_without_a_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let dot = server(&root.path().join(".venv/bin"));
+        let venv = server(&root.path().join("venv/bin"));
+        let external = server(path.path());
+        let discover = || found(discover(root.path(), None, true, path.path().as_os_str()));
+        assert_eq!(discover(), dot);
+        fs::remove_file(dot).unwrap();
+        assert_eq!(discover(), venv);
+        fs::remove_file(venv).unwrap();
+        assert_eq!(discover(), external);
+    }
+
+    #[test]
+    fn an_untrusted_folder_does_not_use_a_path_or_environment_install() {
+        let root = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let env_bin = root.path().join(".venv/bin");
+        server(&env_bin);
+        server(path.path());
+        assert_eq!(
+            discover(root.path(), Some(&env_bin), false, path.path().as_os_str()),
+            Discovery::NotFound(TRUST_REQUIRED.into())
+        );
+    }
+
+    #[test]
+    fn an_untrusted_folder_passes_no_interpreter() {
+        let root = tempfile::tempdir().unwrap();
+        let configuration = Configuration {
+            interpreter: Some(root.path().join(".venv/bin/python")),
+            ruff_enabled: true,
+        };
+        let settings = settings(false, &configuration, false);
+        assert!(settings["python"].get("pythonPath").is_none());
+    }
+
+    #[test]
+    fn discovery_does_not_need_node() {
+        let root = tempfile::tempdir().unwrap();
+        let path = tempfile::tempdir().unwrap();
+        let external = server(path.path());
+        assert_eq!(
+            found(web::discover(
+                ServerKind::Python,
+                root.path(),
+                true,
+                path.path().as_os_str()
+            )),
+            external
+        );
+    }
+
+    #[test]
+    fn missing_executable_has_a_distinct_reason() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            discover(root.path(), None, true, OsStr::new("")),
+            Discovery::NotFound(MISSING.into())
+        );
+    }
+
+    #[test]
+    fn settings_keep_the_environment_path_and_apply_default_analysis() {
+        let root = tempfile::tempdir().unwrap();
+        let interpreter = root.path().join(".venv/bin/python");
+        fs::create_dir_all(interpreter.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/python3", &interpreter).unwrap();
+        let config = Configuration {
+            interpreter: Some(interpreter.clone()),
+            ruff_enabled: true,
+        };
+        let settings = settings(true, &config, false);
+        assert_eq!(settings["python"]["pythonPath"], json!(interpreter));
+        assert_eq!(
+            settings["basedpyright"]["analysis"],
+            json!({
+                "typeCheckingMode": "standard",
+                "diagnosticMode": "openFilesOnly",
+                "diagnosticSeverityOverrides": {"reportUnusedImport": "none", "reportUnusedVariable": "none"}
+            })
+        );
+    }
+
+    #[test]
+    fn the_project_config_and_ruff_toggle_control_analysis_defaults() {
+        let config = Configuration {
+            ruff_enabled: true,
+            ..Configuration::default()
+        };
+        assert_eq!(
+            settings(true, &config, true)["basedpyright"]["analysis"],
+            json!({"diagnosticMode": "openFilesOnly"})
+        );
+        assert_eq!(
+            settings(true, &Configuration::default(), false)["basedpyright"]["analysis"],
+            json!({"diagnosticMode": "openFilesOnly", "typeCheckingMode": "standard"})
+        );
+    }
+}

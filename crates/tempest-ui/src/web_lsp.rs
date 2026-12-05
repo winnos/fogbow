@@ -232,6 +232,9 @@ impl Foundation {
                 .chain(angular.then_some(ServerKind::Angular));
             let mut attached = false;
             for kind in kinds {
+                if kind == ServerKind::Python && trusted && self.lsp_environment.python.is_none() {
+                    continue;
+                }
                 if !crate::framework_lsp::setting(settings, kind) {
                     continue;
                 }
@@ -408,6 +411,8 @@ impl Foundation {
             }
             self.stop_hover_documentation();
         }
+        let python_status_changed =
+            kind == ServerKind::Python && matches!(&event, Event::State { .. });
         let power_save = self.power_save();
         let Some(web) = self.web_lsp.sessions.get_mut(&kind) else {
             return;
@@ -480,6 +485,9 @@ impl Foundation {
                 self.invalidate_tailwind_unknown_classes();
             }
             self.sync_tailwind_unknown_classes(cx);
+        }
+        if python_status_changed {
+            self.refresh_python_interpreter_menu(cx);
         }
         cx.notify();
     }
@@ -623,6 +631,9 @@ impl Foundation {
     )> {
         if self.lsp_shutdown_started
             || (kind == ServerKind::Tailwind && self.server_trust() != Some(true))
+            || (kind == ServerKind::Python
+                && (self.python_trust() != Some(true)
+                    || !self.settings.python_language_server_enabled))
         {
             return None;
         }

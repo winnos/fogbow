@@ -2280,3 +2280,5 @@ File Watchers follow them as the last rows.
 | `py-interpreter-picker` | Squall Light | The interpreter menu lists .venv, venv, Poetry, conda and System. | pending-manager |
 | `py-uv-not-synced` | Squall Dark | The interpreter menu includes the uv environment repair command and Copy. | pending-manager |
 | `py-uv-not-synced` | Squall Light | The interpreter menu includes the uv environment repair command and Copy. | pending-manager |
+| `py-server-missing` | Squall Dark | The interpreter status and menu show the basedpyright install command and Copy. | pending-manager |
+| `py-server-missing` | Squall Light | The interpreter status and menu show the basedpyright install command and Copy. | pending-manager |

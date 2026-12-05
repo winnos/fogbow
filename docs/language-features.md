@@ -1011,4 +1011,19 @@ If a uv project has no environment yet, use **Copy** beside `uv sync`.
 Broken virtualenv links have a repair command. A project interpreter
 requires folder trust, and Power Save pauses the Poetry probe.
 
+### Language server
+
+Tempest looks for `basedpyright-langserver` in the selected interpreter's
+environment and then on PATH. With no interpreter selection it tries
+`.venv/bin` and `venv/bin` before PATH. Choosing a different interpreter
+restarts the server and points it at the new Python executable.
+
+The interpreter status carries the server's state. When basedpyright is
+missing, open the menu and use **Copy** beside the installation command.
+The server requires a trusted folder. Use
+`python.languageServer.enabled` to turn it off. A project without a
+Pyright configuration starts in standard type-checking mode. Ruff owns
+unused-import and unused-variable diagnostics when enabled, and project
+type-checker configuration takes precedence.
+
 ## TOML, YAML and Markdown

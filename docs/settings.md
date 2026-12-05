@@ -103,6 +103,8 @@ use their defaults. For example:
 | `frameworks.svelte.languageServer` | `true` | Start the Svelte language server automatically in trusted folders. |
 | `npm.checkRegistry` | `false` | Check the npm registry for newer dependency versions. |
 | `python.condaEnvironmentPath` | `""` | Path to a conda environment for Python interpreter discovery. |
+| `python.languageServer.enabled` | `true` | Start basedpyright in trusted Python projects. |
+| `ruff.enabled` | `true` | Use Ruff for Python lint diagnostics. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

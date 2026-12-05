@@ -757,6 +757,7 @@ impl Foundation {
                         != crate::framework_lsp::setting(&self.settings, kind)
                 });
                 self.settings = settings;
+                self.sync_python_language_server(cx);
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }
