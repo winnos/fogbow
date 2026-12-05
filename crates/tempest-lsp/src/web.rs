@@ -22,6 +22,8 @@ pub enum ServerKind {
     Vue,
     Angular,
     Svelte,
+    #[cfg(unix)]
+    Rust,
 }
 
 impl ServerKind {
@@ -33,6 +35,8 @@ impl ServerKind {
             Self::Vue => "vue-language-server",
             Self::Angular => "ngserver",
             Self::Svelte => "svelteserver",
+            #[cfg(unix)]
+            Self::Rust => "rust-analyzer",
         }
     }
 
@@ -46,11 +50,17 @@ impl ServerKind {
             }
             Self::Tailwind => "Tailwind CSS language server is not installed in the project",
             Self::Vue | Self::Angular | Self::Svelte => crate::framework::missing_reason(self),
+            #[cfg(unix)]
+            Self::Rust => crate::rust::MISSING,
         }
     }
 }
 
 pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> Discovery {
+    #[cfg(unix)]
+    if kind == ServerKind::Rust {
+        return crate::rust::discover(root, trusted, path, &crate::rust::Settings::default());
+    }
     if kind == ServerKind::Tailwind && !trusted {
         return Discovery::NotFound(
             "Tailwind CSS language server requires a trusted folder".into(),
@@ -137,6 +147,10 @@ fn found(command: PathBuf) -> Discovery {
 }
 
 pub fn install_hint(kind: ServerKind) -> Option<&'static str> {
+    #[cfg(unix)]
+    if kind == ServerKind::Rust {
+        return Some(kind.missing_reason());
+    }
     crate::framework::name(kind).map(|_| kind.missing_reason())
 }
 
@@ -152,6 +166,10 @@ fn vue_discovery(root: &Path, command: PathBuf) -> Discovery {
 
 /// Use the same root and trust decision as discovery.
 pub fn options(kind: ServerKind, root: PathBuf, root_uri: String, trusted: bool) -> Options {
+    #[cfg(unix)]
+    if kind == ServerKind::Rust {
+        return crate::rust::options(root, root_uri, &crate::rust::Settings::default());
+    }
     let mut options = Options::new(root, root_uri);
     options.initialization_options = Some(initialization_options(kind));
     options.settings = Some(settings(kind));
@@ -168,6 +186,8 @@ pub fn initialization_options(kind: ServerKind) -> Value {
         ServerKind::Css | ServerKind::Html => json!({"provideFormatter": true}),
         ServerKind::Tailwind => json!({}),
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
+        #[cfg(unix)]
+        ServerKind::Rust => crate::rust::configuration(&crate::rust::Settings::default(), true),
     }
 }
 
@@ -203,6 +223,8 @@ fn settings_for(kind: ServerKind, validate: Option<bool>) -> Value {
             settings
         }
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
+        #[cfg(unix)]
+        ServerKind::Rust => crate::rust::settings(&crate::rust::Settings::default(), enabled),
     }
 }
 

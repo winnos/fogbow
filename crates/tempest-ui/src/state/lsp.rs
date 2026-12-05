@@ -709,6 +709,7 @@ enum Launch {
     TypeScript(Option<PathBuf>),
     Web(tempest_lsp::web::ServerKind),
     Vue(Arc<std::sync::OnceLock<String>>),
+    Rust(crate::run_environment::Lookup),
 }
 
 impl Session {
@@ -787,6 +788,23 @@ impl Session {
         Self::spawn(root, trusted, environment, Launch::Web(kind))
     }
 
+    pub(crate) fn start_rust(
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+        login_path: crate::run_environment::Lookup,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        if !trusted {
+            return Self::start_web(
+                tempest_lsp::web::ServerKind::Rust,
+                root,
+                trusted,
+                environment,
+            );
+        }
+        Self::spawn(root, trusted, environment, Launch::Rust(login_path))
+    }
+
     pub(crate) fn vue_plugin_status(&self) -> Option<&str> {
         self.vue_plugin_status.as_ref()?.get().map(String::as_str)
     }
@@ -821,7 +839,7 @@ async fn run(
     launch: Launch,
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
-    quit: oneshot::Receiver<()>,
+    mut quit: oneshot::Receiver<()>,
 ) {
     let uri = match tempest_lsp::sync::path_to_uri(&root) {
         Ok(uri) => uri,
@@ -860,6 +878,33 @@ async fn run(
             let options =
                 tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
             (discovery, options, None)
+        }
+        Launch::Rust(login_path) => {
+            use tempest_lsp::rust;
+
+            match select(&mut quit, login_path).await {
+                Either::Left(_) => return,
+                Either::Right((resolved, _)) => environment.path = resolved.path,
+            }
+            let settings = rust::Settings::default();
+            let quit_signal = std::cell::RefCell::new(&mut quit);
+            let cancelled = || {
+                !matches!(
+                    quit_signal.borrow_mut().try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                )
+            };
+            let discovery = rust::discover_cancellable(
+                &root,
+                trusted,
+                &environment.path,
+                &settings,
+                &cancelled,
+            );
+            if cancelled() {
+                return;
+            }
+            (discovery, rust::options(root, uri, &settings), None)
         }
     };
     if typescript

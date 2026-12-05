@@ -1946,6 +1946,34 @@ fn typescript_plugins_reach_initialization_options() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn rust_launch_uses_stdio_without_a_flag_and_advertises_completion_resolution() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = crate::rust::Settings {
+        args: vec!["--log-file".into(), "analyzer.log".into()],
+        ..Default::default()
+    };
+    let options = crate::rust::options(root.path().into(), "file:///test".into(), &settings);
+    let mut found = found();
+    found.command = root.path().join("rust-analyzer");
+    let command = super::launch_command(&found, &options).unwrap();
+    assert_eq!(
+        command.as_std().get_args().collect::<Vec<_>>(),
+        ["--log-file", "analyzer.log"]
+    );
+    let params = initialize_params(&options, &found);
+    assert_eq!(params["capabilities"]["workspace"]["configuration"], true);
+    assert_eq!(
+        params["capabilities"]["textDocument"]["completion"]["completionItem"]["resolveSupport"]["properties"],
+        json!(["documentation", "detail", "additionalTextEdits"])
+    );
+    assert_eq!(
+        params["initializationOptions"],
+        crate::rust::configuration(&settings, true)
+    );
+}
+
 #[test]
 fn a_typescript_session_without_plugins_sends_none() {
     let root = tempfile::tempdir().unwrap();

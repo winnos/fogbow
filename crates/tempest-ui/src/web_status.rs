@@ -35,6 +35,7 @@ pub(crate) fn server_name(kind: ServerKind) -> &'static str {
         ServerKind::Vue => "Vue",
         ServerKind::Angular => "Angular",
         ServerKind::Svelte => "Svelte",
+        ServerKind::Rust => "Rust",
     }
 }
 

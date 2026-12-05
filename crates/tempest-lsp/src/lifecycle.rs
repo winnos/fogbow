@@ -98,6 +98,8 @@ pub struct Options {
     pub external_launch: bool,
     pub launch_args: Vec<std::ffi::OsString>,
     pub typescript_plugins: Vec<Value>,
+    /// Append the conventional `--stdio` flag when the server requires it.
+    pub stdio_flag: bool,
 }
 impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
@@ -113,6 +115,7 @@ impl Options {
             external_launch: false,
             launch_args: Vec::new(),
             typescript_plugins: Vec::new(),
+            stdio_flag: true,
         }
     }
 }
@@ -376,7 +379,9 @@ fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> 
         command.current_dir(root).env("PATH", path);
         command
     };
-    command.arg("--stdio");
+    if options.stdio_flag {
+        command.arg("--stdio");
+    }
     command.args(&options.launch_args);
     Ok(command)
 }

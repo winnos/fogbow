@@ -89,9 +89,14 @@ impl WebSession {
         root: PathBuf,
         trusted: bool,
         environment: Environment,
+        login_path: Option<crate::run_environment::Lookup>,
         cx: &mut Context<Foundation>,
     ) -> Self {
-        let (session, mut incoming) = Session::start_web(kind, root, trusted, environment);
+        let (session, mut incoming) = if let Some(login_path) = login_path {
+            Session::start_rust(root, trusted, environment, login_path)
+        } else {
+            Session::start_web(kind, root, trusted, environment)
+        };
         let events = cx.spawn(async move |this, cx| {
             while let Some(event) = incoming.recv().await {
                 if this
@@ -242,11 +247,19 @@ impl Foundation {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(_) if power_save => continue,
                     std::collections::hash_map::Entry::Vacant(entry) => {
+                        let login_path = (kind == ServerKind::Rust && trusted).then(|| {
+                            crate::run_environment::path(
+                                self.run_environment.as_ref(),
+                                &mut self.runs.path_probe,
+                                cx,
+                            )
+                        });
                         entry.insert(WebSession::start(
                             kind,
                             root.clone(),
                             trusted,
                             self.lsp_environment.clone(),
+                            login_path,
                             cx,
                         ))
                     }
@@ -326,7 +339,7 @@ impl Foundation {
         }
         if let Some(root) = self.project_root.clone() {
             self.web_lsp.sessions.entry(kind).or_insert_with(|| {
-                WebSession::start(kind, root, true, self.lsp_environment.clone(), cx)
+                WebSession::start(kind, root, true, self.lsp_environment.clone(), None, cx)
             });
         }
     }

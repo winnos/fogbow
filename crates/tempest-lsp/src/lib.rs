@@ -40,3 +40,6 @@ pub mod signature_edits;
 pub mod web;
 
 pub mod framework;
+
+#[cfg(unix)]
+pub mod rust;
