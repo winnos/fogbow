@@ -1,4 +1,4 @@
-use super::{keep_awake::Held, settings::Settings};
+use super::{keep_awake::Held, menu::Row, settings::Settings};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Item {
@@ -8,19 +8,66 @@ pub(crate) enum Item {
     BackgroundTasks,
 }
 
+impl Item {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::KeepAwake,
+        Self::Terminals,
+        Self::Ports,
+        Self::BackgroundTasks,
+    ];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::KeepAwake => "Keep Awake",
+            Self::Terminals => "Terminals",
+            Self::Ports => "Ports",
+            Self::BackgroundTasks => "Background Tasks",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::KeepAwake => "statusBar.items.keepAwake",
+            Self::Terminals => "statusBar.items.terminals",
+            Self::Ports => "statusBar.items.ports",
+            Self::BackgroundTasks => "statusBar.items.backgroundTasks",
+        }
+    }
+
+    pub(crate) fn is_enabled(self, settings: &Settings) -> bool {
+        match self {
+            Self::KeepAwake => settings.status_bar_items_keep_awake,
+            Self::Terminals => settings.status_bar_items_terminals,
+            Self::Ports => settings.status_bar_items_ports,
+            Self::BackgroundTasks => settings.status_bar_items_background_tasks,
+        }
+    }
+}
+
 pub(crate) fn enabled(settings: &Settings) -> Vec<Item> {
-    [
-        (Item::KeepAwake, settings.status_bar_items_keep_awake),
-        (Item::Terminals, settings.status_bar_items_terminals),
-        (Item::Ports, settings.status_bar_items_ports),
-        (
-            Item::BackgroundTasks,
-            settings.status_bar_items_background_tasks,
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(item, enabled)| enabled.then_some(item))
-    .collect()
+    Item::ALL
+        .into_iter()
+        .filter(|item| item.is_enabled(settings))
+        .collect()
+}
+
+pub(crate) fn visibility_rows(settings: &Settings, held: Held) -> Vec<Row> {
+    Item::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let mut row = Row::choice(item.title().into(), index);
+            row.checked = item.is_enabled(settings);
+            if item == Item::KeepAwake && !row.checked {
+                row.annotation = match held {
+                    Held::On => Some("On"),
+                    Held::Active => Some("Active"),
+                    _ => None,
+                };
+            }
+            row
+        })
+        .collect()
 }
 
 pub(crate) fn count_label(count: usize) -> String {

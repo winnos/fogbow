@@ -9,9 +9,11 @@ use crate::{
         keep_awake::{Held, Mode},
         menu::Row,
         runs::Run,
-        settings_write::edit_keep_awake_mode,
-        status_items::{Item, TerminalCounts, count_label, enabled, keep_awake_tooltip},
-        tooltip::Content,
+        settings_write::{edit_keep_awake_mode, edit_status_item},
+        status_items::{
+            Item, TerminalCounts, count_label, enabled, keep_awake_tooltip, visibility_rows,
+        },
+        tooltip::{Content, Rect},
     },
     theme_adapter::{ThemeAdapter, color, length},
     typescript::SettingWrite,
@@ -28,9 +30,15 @@ const KEEP_AWAKE_CHOICES: [(Mode, &str); 3] = [
 
 #[derive(Default)]
 pub(crate) struct Widget {
-    menu: Option<(usize, Item)>,
+    menu: Option<(usize, Menu)>,
     pub(crate) ports: crate::ports::Host,
     pub(crate) popover: Option<crate::status_popover::Panel>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Item(Item),
+    Visibility,
 }
 
 impl Foundation {
@@ -303,7 +311,7 @@ impl Foundation {
             return;
         };
         if self.status_item_menu_visible()
-            && self.status_items.menu == Some((self.menu_generation, item))
+            && self.status_items.menu == Some((self.menu_generation, Menu::Item(item)))
         {
             self.dismiss_menu(cx);
             return;
@@ -313,7 +321,29 @@ impl Foundation {
         }
         self.commit_composition();
         self.open_choice_menu(rows, anchor, cx);
-        self.status_items.menu = Some((self.menu_generation, item));
+        self.status_items.menu = Some((self.menu_generation, Menu::Item(item)));
+    }
+
+    pub(crate) fn open_status_items_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let context = self.action_context();
+        if context.dialog_open || context.popup_open {
+            return;
+        }
+        self.commit_composition();
+        self.open_choice_menu(
+            visibility_rows(&self.settings, keep_awake::held(cx)),
+            Rect {
+                x: position.x.into(),
+                y: position.y.into(),
+                ..Rect::default()
+            },
+            cx,
+        );
+        self.status_items.menu = Some((self.menu_generation, Menu::Visibility));
     }
 
     pub(crate) fn status_item_menu_visible(&self) -> bool {
@@ -330,22 +360,41 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, item)) = self.status_items.menu else {
+        let Some((_, target)) = self.status_items.menu else {
             return;
         };
         self.clear_menu(cx);
-        match (item, index) {
-            (Item::KeepAwake, _) => {
+        match (target, index) {
+            (Menu::Item(Item::KeepAwake), _) => {
                 if let Some(&(mode, _)) = KEEP_AWAKE_CHOICES.get(index) {
                     self.choose_keep_awake_mode(mode, cx);
                 }
             }
-            (Item::Terminals, 0) => {
+            (Menu::Item(Item::Terminals), 0) => {
                 self.show_tool_window(ToolWindowId::Terminal, window, cx);
                 self.ensure_shell_session(window, cx);
             }
-            (Item::Terminals, 1) => self.show_tool_window(ToolWindowId::Run, window, cx),
+            (Menu::Item(Item::Terminals), 1) => {
+                self.show_tool_window(ToolWindowId::Run, window, cx)
+            }
+            (Menu::Visibility, _) => {
+                if let Some(&item) = Item::ALL.get(index) {
+                    self.toggle_status_item_visibility(item, cx);
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn toggle_status_item_visibility(&mut self, item: Item, cx: &mut Context<Self>) {
+        let visible = !item.is_enabled(&self.settings);
+        if let Err((title, detail)) = self.write_setting(
+            |source| edit_status_item(source, item.key(), visible),
+            SettingWrite::Setting(item.title()),
+            cx,
+        ) {
+            self.replace_dialog(Some(Dialog::notice(title.into(), detail)));
+            cx.notify();
         }
     }
 

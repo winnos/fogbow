@@ -1,6 +1,6 @@
 use std::{fs, time::Instant};
 
-use gpui::{TestAppContext, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, size};
 use tempest_process::ExitStatus;
 use tempest_run::Target;
 
@@ -11,7 +11,7 @@ use crate::{
         dock::ToolWindowId,
         keep_awake::{Held, Mode},
         runs::{Identity, State},
-        settings::Settings,
+        settings::{self, Settings},
         status_items::{Item, count_label, enabled, keep_awake_tooltip},
         tooltip::Content,
     },
@@ -183,6 +183,121 @@ fn keep_awake_tooltips_explain_every_state_and_the_sleep_limits() {
         assert!(tooltip.contains("closing the lid"), "{tooltip}");
     }
     assert!(keep_awake_tooltip(Held::Failed).contains("retry"));
+}
+
+fn right_click(work: &mut Workbench, selector: &'static str) {
+    let at = work
+        .bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"))
+        .center();
+    work.visual
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    work.visual
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    work.settle();
+}
+
+#[gpui::test]
+fn the_status_bar_checkbox_menu_persists_visibility_and_opens_from_old_segments(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    work.update(|view, _, _| view.config_directory = Some(config.path().into()));
+    let path = work.write("note.json", "{\"enabled\": true}\n");
+    work.open(&path);
+    resize(&mut work, 1440.);
+
+    right_click(&mut work, "statusbar");
+    work.read(|view, _| {
+        assert!(view.status_item_menu_visible());
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows.iter().map(|row| (row.title(), row.checked)).eq([
+            ("Keep Awake", true),
+            ("Terminals", true),
+            ("Ports", true),
+            ("Background Tasks", true),
+        ]));
+    });
+    work.click("menu-row-0-2");
+    assert!(work.bounds(PORTS).is_none());
+    let path = config.path().join("settings.json");
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains("\"statusBar.items.ports\": false"));
+    assert!(
+        !settings::load(&Settings::default(), Some(&written))
+            .unwrap()
+            .status_bar_items_ports
+    );
+
+    right_click(&mut work, "highlighting-level");
+    work.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(rows[2].title(), "Ports");
+        assert!(!rows[2].checked);
+    });
+    work.click("menu-row-0-2");
+    assert!(work.bounds(PORTS).is_some());
+    let written = fs::read_to_string(path).unwrap();
+    assert!(
+        settings::load(&Settings::default(), Some(&written))
+            .unwrap()
+            .status_bar_items_ports
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_hidden_keep_awake_checkbox_shows_the_current_assertion(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    work.update(|view, _, cx| {
+        view.apply_settings(
+            Ok(Settings {
+                keep_awake_mode: Mode::On,
+                status_bar_items_keep_awake: false,
+                ..Settings::default()
+            }),
+            cx,
+        );
+    });
+    resize(&mut work, 1440.);
+    right_click(&mut work, "statusbar");
+    work.read(|view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+        assert_eq!((row.checked, row.annotation), (false, Some("On")));
+    });
+
+    work.update(|view, _, cx| {
+        view.clear_menu(cx);
+        view.runs
+            .model
+            .start(
+                Identity::Saved("Server".into()),
+                "Server",
+                Target::Command {
+                    line: "true".into(),
+                    cwd: dir.path().into(),
+                },
+                cx.background_executor().now(),
+            )
+            .unwrap();
+        view.apply_settings(
+            Ok(Settings {
+                keep_awake_mode: Mode::WhileRunning,
+                status_bar_items_keep_awake: false,
+                ..Settings::default()
+            }),
+            cx,
+        );
+    });
+    work.settle();
+    right_click(&mut work, "statusbar");
+    work.read(|view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+        assert_eq!((row.checked, row.annotation), (false, Some("Active")));
+    });
 }
 
 fn terminals_tooltip(work: &Workbench) -> Option<Content> {

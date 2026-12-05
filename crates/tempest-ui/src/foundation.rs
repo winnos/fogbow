@@ -3370,6 +3370,12 @@ impl Render for Foundation {
                 div()
                     .id("statusbar")
                     .debug_selector(|| "statusbar".into())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.open_status_items_context_menu(event.position, cx)
+                        }),
+                    )
                     .flex_shrink_0()
                     .h(length(a.scales.metric.statusbar_height))
                     .border_t(length(a.scales.border.hairline))
