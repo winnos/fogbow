@@ -698,3 +698,19 @@ fn hiding_every_item_survives_a_reload_and_the_status_bar_menu_restores_one(
     let settings = settings::load(&Settings::default(), Some(&written)).unwrap();
     assert_eq!(enabled(&settings), [Item::BackgroundTasks]);
 }
+
+#[gpui::test]
+fn opening_quick_open_closes_the_status_popover(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    resize(&mut work, 1440.);
+    work.click(BACKGROUND_TASKS);
+    assert!(work.bounds("status-popover").is_some());
+
+    work.keys("cmd-p");
+    work.read(|view, _| assert!(view.popup.is_some()));
+    assert!(work.bounds("status-popover").is_none());
+
+    work.keys("escape");
+    work.read(|view, _| assert!(view.popup.is_none()));
+}

@@ -541,6 +541,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.clear_menu(cx);
+        self.close_status_popover(cx);
         self.diagnostic_hover.hide();
         self.tooltips.hide_on_input();
         if with_input {
