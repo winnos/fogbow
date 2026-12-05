@@ -125,6 +125,7 @@ fn system_locale() -> Option<String> {
 struct Process {
     handle: pty::Handle,
     killed: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
     exit: Option<oneshot::Receiver<()>>,
     display: Arc<Mutex<(TerminalPalette, WindowSize)>>,
     title: Arc<Mutex<Option<String>>>,
@@ -305,6 +306,14 @@ pub(crate) struct TerminalPanel {
 }
 
 impl TerminalPanel {
+    pub(crate) fn live(&self) -> impl Iterator<Item = (String, libc::pid_t)> + '_ {
+        self.sessions.iter().filter_map(|session| {
+            let process = session.process.as_ref()?;
+            (!process.exited.load(Ordering::Acquire))
+                .then(|| (session.title(), process.handle.child_group()))
+        })
+    }
+
     fn start(
         &mut self,
         env: &Environment,
@@ -317,6 +326,7 @@ impl TerminalPanel {
         let grid = Grid::new(emulator);
         let handle = session.handle();
         let killed = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
         let display = Arc::new(Mutex::new((
             TerminalPalette::new(&cx.global::<ThemeAdapter>().theme.color),
             WindowSize {
@@ -327,7 +337,7 @@ impl TerminalPanel {
             },
         )));
         let (wake, mut wakes) = mpsc::unbounded();
-        let (exited, exit) = oneshot::channel();
+        let (exit_sender, exit) = oneshot::channel();
         let (input, writes) = thread_channel::channel();
         let writer = handle.clone();
         thread::spawn(move || write_input(writes, |chunk| writer.write(chunk)));
@@ -335,6 +345,7 @@ impl TerminalPanel {
         let drain_grid = grid.clone();
         let drain_display = display.clone();
         let drain_killed = killed.clone();
+        let drain_exited = exited.clone();
         let drain_handle = handle.clone();
         let offer = Arc::new(Mutex::new(OfferState {
             shell_group: Some(handle.child_group()),
@@ -370,13 +381,12 @@ impl TerminalPanel {
                         let _ = replies.send(Input::Bytes(text.into_bytes()));
                     }
                 },
-                |_| {
-                    let _ = exited.send(());
-                },
+                |_| {},
             );
-            if drain_offer.lock().unwrap().clear() {
-                let _ = wake.unbounded_send(());
-            }
+            drain_offer.lock().unwrap().clear();
+            drain_exited.store(true, Ordering::Release);
+            let _ = exit_sender.send(());
+            let _ = wake.unbounded_send(());
             let _ = replies.send(Input::Exited);
         });
         cx.spawn(async move |panel, cx| {
@@ -404,6 +414,7 @@ impl TerminalPanel {
             process: Some(Process {
                 handle,
                 killed,
+                exited,
                 exit: Some(exit),
                 display,
                 title,

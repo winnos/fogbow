@@ -31,6 +31,28 @@ pub(crate) fn count_label(count: usize) -> String {
     }
 }
 
+pub(crate) struct TerminalCounts {
+    pub(crate) shells: usize,
+    pub(crate) runs: usize,
+}
+
+impl TerminalCounts {
+    pub(crate) fn total(&self) -> usize {
+        self.shells + self.runs
+    }
+
+    pub(crate) fn labels(&self) -> [String; 2] {
+        [
+            format!("Terminal — {} live", self.shells),
+            format!("Run — {} running", self.runs),
+        ]
+    }
+
+    pub(crate) fn tooltip(&self) -> String {
+        self.labels().join(" · ")
+    }
+}
+
 pub(crate) fn keep_awake_tooltip(held: Held) -> String {
     let state = match held {
         Held::Off => "Keep Awake is off.",
