@@ -13,21 +13,23 @@ use crate::{
         lsp::{Answer, Command, InlayHint, Query},
         measurement::{InlayReadings, InlayViewport, measure_inlay_labels, take_inlay_labels},
         requests::{Anchor, Current, Slot},
+        web_lsp::primary,
     },
     theme_adapter::ThemeAdapter,
+    web_completion::Target,
 };
 use gpui::{Context, Div, Stateful, Task, Window as EditorWindow, prelude::*};
 use std::{collections::HashMap, ops::Range, time::Duration};
 use tempest_lsp::{
     inlay_hints::{Kind, Preferences},
-    lifecycle::State,
+    lifecycle::{ServerId, State},
 };
 use tempest_project::DocumentKey;
 use tempest_text::{AppliedTransaction, Buffer};
 
 #[derive(Default)]
 pub(crate) struct Host {
-    connection: Option<(u64, u64)>,
+    typescript_connection: Option<Origin>,
     configured: Preferences,
     documents: HashMap<DocumentId, Pending>,
     // The file and language each tab's published hints were answered for.
@@ -38,8 +40,27 @@ pub(crate) struct Host {
     wanted: Preferences,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Origin {
+    server: ServerId,
+    generation: u64,
+}
+
+impl Origin {
+    fn current(self, doc: &Document) -> Current {
+        Current {
+            session: self.server.0,
+            generation: Some(self.generation),
+            document: Some(doc.id),
+            version: doc.version,
+            anchor: Anchor::None,
+        }
+    }
+}
+
 struct Pending {
+    origin: Origin,
+    key: DocumentKey,
     slot: Slot,
     version: Option<u64>,
     window: Option<Window>,
@@ -48,6 +69,26 @@ struct Pending {
     timer: Option<(Delay, Task<()>)>,
     request: Option<Task<()>>,
     failures: u32,
+}
+
+impl Pending {
+    fn new(origin: Origin, key: DocumentKey) -> Self {
+        Self {
+            origin,
+            key,
+            slot: Slot::default(),
+            version: None,
+            window: None,
+            requested: None,
+            timer: None,
+            request: None,
+            failures: 0,
+        }
+    }
+
+    fn matches(&self, origin: Origin, target: &Target<'_>) -> bool {
+        self.origin == origin && target.key == Some(&self.key)
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -113,15 +154,19 @@ impl Foundation {
         }
         let wanted = self.inlay_preferences();
         if self.inlay.wanted != wanted {
-            for doc in &mut self.documents.tabs {
+            for doc in self
+                .documents
+                .tabs
+                .iter_mut()
+                .filter(|doc| server_language(doc).is_some())
+            {
                 doc.inlay_hints.remove_disabled(&self.inlay.wanted, &wanted);
             }
             self.inlay.wanted = wanted.clone();
         }
-        let connection = self.inlay_connection();
-        if self.inlay.connection != connection {
-            self.inlay.connection = connection;
-            self.inlay.documents.clear();
+        let connection = self.inlay_typescript_connection();
+        if self.inlay.typescript_connection != connection {
+            self.inlay.typescript_connection = connection;
             // The handshake sends the full configuration with every kind off.
             self.inlay.configured = Preferences::default();
         }
@@ -131,39 +176,49 @@ impl Foundation {
         {
             session.send(Command::Configure(wanted.clone()));
             self.inlay.configured = wanted.clone();
-            self.inlay.documents.clear();
+            self.inlay
+                .documents
+                .retain(|_, pending| Some(pending.origin) != connection);
         }
-        if wanted == Preferences::default()
-            || self.lsp_shutdown_started
-            || matches!(
-                self.lsp_status.state,
-                Some(State::Stopped(_) | State::NotFound(_))
-            )
-        {
+        if !self.inlay_enabled() || self.lsp_shutdown_started {
             self.inlay.documents.clear();
+            self.inlay.hinted.clear();
             for doc in &mut self.documents.tabs {
                 doc.inlay_hints.clear();
             }
+            return;
         }
-        self.inlay.documents.retain(|id, _| {
-            self.lsp_attached.contains_key(id)
-                && self
-                    .documents
-                    .get(*id)
-                    .is_some_and(|doc| document_allows(Passive::InlayHints, doc))
+        let mut documents = std::mem::take(&mut self.inlay.documents);
+        documents.retain(|&id, pending| {
+            self.inlay_current(id)
+                .is_some_and(|(origin, picked)| pending.matches(origin, &picked))
         });
+        self.inlay.documents = documents;
+        let typescript_disabled = wanted == Preferences::default()
+            || matches!(
+                self.lsp_status.state,
+                Some(State::Stopped(_) | State::NotFound(_))
+            );
         // Retargeting keeps the tab's document, so drop what the old file answered.
         for (id, (key, language)) in std::mem::take(&mut self.inlay.hinted) {
-            let Some(doc) = self.documents.get_mut(id) else {
+            let Some(doc) = self.documents.get(id) else {
                 continue;
             };
+            let unavailable = match self.web_action_server_kind(id) {
+                Some(kind) => matches!(
+                    self.web_server_state(kind),
+                    Some(State::Stopped(_) | State::NotFound(_))
+                ),
+                None => typescript_disabled,
+            };
             if doc.key() == Some(&key)
-                && server_language(doc) == Some(language)
+                && self.inlay_language(doc) == Some(language)
                 && document_allows(Passive::InlayHints, doc)
+                && !unavailable
             {
                 self.inlay.hinted.insert(id, (key, language));
             } else {
-                doc.inlay_hints.clear();
+                self.documents.get_mut(id).unwrap().inlay_hints.clear();
                 self.inlay.documents.remove(&id);
             }
         }
@@ -180,18 +235,22 @@ impl Foundation {
             self.perf_inlay_layout(document, rows, cx);
             return;
         }
-        if self.composition().is_some()
-            || self.documents.active != Some(document)
-            || self.inlay_current(document).is_none()
-        {
+        if self.composition().is_some() || self.documents.active != Some(document) {
             return;
         }
+        let Some((origin, _)) = self.inlay_current(document) else {
+            return;
+        };
         let Some((first, last)) = rows else { return };
         let doc = self.documents.get(document).unwrap();
         let Some(buffer) = &doc.buffer else { return };
         let folds = doc.folds.map();
         let visible = folds.to_display(first)..folds.to_display(last) + 1;
-        let pending = self.inlay.documents.entry(document).or_default();
+        let pending = self
+            .inlay
+            .documents
+            .entry(document)
+            .or_insert_with(|| Pending::new(origin, doc.key().unwrap().clone()));
         let edited = pending
             .version
             .replace(doc.version)
@@ -268,42 +327,61 @@ impl Foundation {
         ));
     }
 
-    fn inlay_connection(&self) -> Option<(u64, u64)> {
+    fn inlay_typescript_connection(&self) -> Option<Origin> {
         let connection = self.lsp_status.connection.as_ref()?;
-        connection
-            .capabilities
-            .inlay_hint
-            .then_some((self.lsp_epoch, connection.generation))
+        connection.capabilities.inlay_hint.then_some(Origin {
+            server: self.lsp_status.server?,
+            generation: connection.generation,
+        })
+    }
+
+    fn inlay_enabled(&self) -> bool {
+        self.settings.inlay_enabled && !self.inlay.session_disabled
     }
 
     fn inlay_preferences(&self) -> Preferences {
         preferences(&self.settings, !self.inlay.session_disabled).unwrap_or_default()
     }
 
-    fn inlay_current(&self, document: DocumentId) -> Option<Current> {
-        let (session, generation) = self.inlay_connection()?;
+    fn inlay_language(&self, doc: &Document) -> Option<&'static str> {
+        server_language(doc).or_else(|| {
+            self.web_action_server_kind(doc.id)?;
+            primary(&doc.path).map(|(_, language)| language)
+        })
+    }
+
+    fn inlay_current(&self, document: DocumentId) -> Option<(Origin, Target<'_>)> {
         let doc = self.documents.get(document)?;
         if self.lsp_shutdown_started
+            || !self.inlay_enabled()
             || !self.analysis_allows(Passive::InlayHints, doc)
-            || self.inlay_preferences() == Preferences::default()
-            || server_language(doc).is_none()
-            || self.lsp_attached.get(&document) != Some(doc.key()?)
         {
             return None;
         }
-        Some(Current {
-            session,
-            generation: Some(generation),
-            document: Some(document),
-            version: doc.version,
-            anchor: Anchor::None,
-        })
+        let picked = self.language_action_target(document)?;
+        if !picked.connection.capabilities.inlay_hint {
+            return None;
+        }
+        let origin = match picked.origin {
+            Some((server, generation)) => Origin { server, generation },
+            None if self.inlay_preferences() != Preferences::default() => {
+                self.inlay_typescript_connection()?
+            }
+            None => return None,
+        };
+        Some((origin, picked))
     }
 
     fn start_inlay_request(&mut self, document: DocumentId, cx: &mut Context<Self>) {
         let current = self
             .inlay_current(document)
-            .filter(|_| self.documents.active == Some(document) && self.composition().is_none());
+            .filter(|_| self.documents.active == Some(document) && self.composition().is_none())
+            .and_then(|(origin, picked)| {
+                let pending = self.inlay.documents.get(&document)?;
+                pending
+                    .matches(origin, &picked)
+                    .then(|| origin.current(self.documents.get(document).unwrap()))
+            });
         let Some(pending) = self.inlay.documents.get_mut(&document) else {
             return;
         };
@@ -312,9 +390,7 @@ impl Foundation {
         else {
             return;
         };
-        let Some(key) = self.lsp_attached.get(&document).cloned() else {
-            return;
-        };
+        let key = pending.key.clone();
         let Some(window) = pending.window.clone() else {
             return;
         };
@@ -328,26 +404,21 @@ impl Foundation {
             for range in &window.ranges {
                 let reply = this
                     .update(cx, |this, _| {
-                        let current = this.inlay_current(document)?;
+                        let (origin, picked) = this.inlay_current(document)?;
+                        let current = origin.current(this.documents.get(document)?);
                         let pending = this.inlay.documents.get(&document)?;
                         if !pending.slot.accepts(&ticket, &current)
                             || this.composition().is_some()
-                            || this.lsp_attached.get(&document) != Some(&key)
+                            || picked.key != Some(&key)
                         {
                             return None;
                         }
-                        let session = this.lsp_session.as_ref()?;
-                        let (reply, incoming) = tokio::sync::oneshot::channel();
-                        session.send(Command::Request {
-                            key: Some(key.clone()),
-                            version: ticket.version,
-                            generation: ticket.generation,
-                            query: Query::InlayHints {
+                        Some(picked.send(
+                            ticket.version,
+                            Query::InlayHints {
                                 range: range.clone(),
                             },
-                            reply,
-                        });
-                        Some(incoming)
+                        ))
                     })
                     .ok()
                     .flatten();
@@ -364,7 +435,10 @@ impl Foundation {
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                let current = this.inlay_current(document);
+                let current = this.inlay_current(document).and_then(|(origin, picked)| {
+                    (picked.key == Some(&key))
+                        .then(|| origin.current(this.documents.get(document).unwrap()))
+                });
                 let composing = this.composition().is_some();
                 let Some(pending) = this.inlay.documents.get_mut(&document) else {
                     return;
@@ -378,10 +452,7 @@ impl Foundation {
                 if composing {
                     pending.requested = None;
                 }
-                if composing
-                    || !pending.slot.accepts(&ticket, &current)
-                    || this.lsp_attached.get(&document) != Some(&key)
-                {
+                if composing || !pending.slot.accepts(&ticket, &current) {
                     return;
                 }
                 if !complete {
@@ -402,13 +473,16 @@ impl Foundation {
                 let Some((first, last)) = window.ranges.first().zip(window.ranges.last()) else {
                     return;
                 };
-                let Some(doc) = this.documents.get_mut(document) else {
+                let Some(language) = this
+                    .documents
+                    .get(document)
+                    .and_then(|doc| this.inlay_language(doc))
+                else {
                     return;
                 };
+                let doc = this.documents.get_mut(document).unwrap();
                 let Some(buffer) = &doc.buffer else { return };
-                if let Some(language) = server_language(doc) {
-                    this.inlay.hinted.insert(document, (key.clone(), language));
-                }
+                this.inlay.hinted.insert(document, (key, language));
                 let before = doc.inlay_hints.snapshot();
                 doc.inlay_hints.replace_visible(
                     buffer,
@@ -446,18 +520,34 @@ impl Foundation {
     }
 
     pub(crate) fn inlay_refresh_requested(&mut self, generation: u64, cx: &mut Context<Self>) {
-        let connection = Some((self.lsp_epoch, generation));
-        if self.inlay.connection != connection || self.inlay_connection() != connection {
-            return;
+        if let Some(server) = self.lsp_status.server {
+            self.inlay_refresh_for_server(server, generation, cx);
         }
-        let active = self
+    }
+
+    pub(crate) fn inlay_refresh_for_server(
+        &mut self,
+        server: ServerId,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = Origin { server, generation };
+        let active = self.documents.active;
+        self.inlay
             .documents
-            .active()
-            .filter(|doc| self.analysis_allows(Passive::InlayHints, doc))
-            .map(|doc| doc.id);
-        self.inlay.documents.retain(|id, _| Some(*id) == active);
-        let Some(document) = active else { return };
-        let Some(pending) = self.inlay.documents.get_mut(&document) else {
+            .retain(|id, pending| pending.origin != origin || Some(*id) == active);
+        let Some(document) = active.filter(|&id| {
+            self.inlay_current(id)
+                .is_some_and(|(current, _)| current == origin)
+        }) else {
+            return;
+        };
+        let Some(pending) = self
+            .inlay
+            .documents
+            .get_mut(&document)
+            .filter(|pending| pending.origin == origin)
+        else {
             return;
         };
         if matches!(pending.timer, Some((Delay::Edit, _))) {

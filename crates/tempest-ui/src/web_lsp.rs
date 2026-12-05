@@ -483,6 +483,9 @@ impl Foundation {
                     cx,
                 );
             }
+            Event::InlayHintRefresh { server, generation } if kind == ServerKind::Rust => {
+                self.inlay_refresh_for_server(server, generation, cx);
+            }
             _ => return,
         }
         if kind == ServerKind::Tailwind {

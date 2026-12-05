@@ -59,6 +59,7 @@ while header := sys.stdin.buffer.readline():
             **actions,
             "renameProvider": {"prepareProvider": True},
             "documentHighlightProvider": True,
+            "inlayHintProvider": True,
         }})
     elif method == "textDocument/didOpen":
         doc = message["params"]["textDocument"]
@@ -94,6 +95,10 @@ while header := sys.stdin.buffer.readline():
         send(id=message["id"], result={
             "contents": {"kind": "markdown", "value": "**Rust hover**"},
         })
+        refresh = Path("refresh-rust-inlay")
+        if refresh.exists():
+            refresh.unlink()
+            send(id="rust-inlay-refresh", method="workspace/inlayHint/refresh", params=None)
     elif method in ("textDocument/definition", "textDocument/references"):
         assert message["params"]["textDocument"]["uri"] in documents
         request = method.split("/")[1]
@@ -139,3 +144,8 @@ while header := sys.stdin.buffer.readline():
                 if (edits := rename_ranges(opened))
             ]
             send(id=request, result={"documentChanges": changes})
+    elif method == "textDocument/inlayHint":
+        params = message["params"]
+        assert params["textDocument"]["uri"] in documents
+        reply = Path("rust-inlay-hints.json")
+        send(id=message["id"], result=json.loads(reply.read_text()) if reply.exists() else [])

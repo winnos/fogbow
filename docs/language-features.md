@@ -1022,3 +1022,7 @@ for files inside the project.
 
 **Rename Symbol** starts linked editing at a Rust symbol. Multi-file changes
 open in Refactor Preview and can be undone together after applying.
+
+Rust inlay hints use rust-analyzer's hint kinds. Use `editor.inlayHints.enabled`
+or **Toggle Inlay Hints** to hide or show them. The four hint kind settings
+apply to TypeScript and JavaScript. Power Save pauses Rust inlay hints.

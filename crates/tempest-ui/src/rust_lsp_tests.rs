@@ -27,6 +27,8 @@ use tempest_lsp::{lifecycle::State, sync::path_to_uri, web::ServerKind};
 const RUST_RENAME_SOURCE: &str = "fn old() { old(); }\n";
 const RUST_RENAME_CALLER: &str = "fn other() { crate::old(); }\n";
 const RUST_RENAME: &str = "textDocument/rename";
+const INLAY_HINT: &str = "textDocument/inlayHint";
+const CONFIGURE: &str = "workspace/didChangeConfiguration";
 
 struct Workbench {
     fixture: Fixture,
@@ -896,6 +898,198 @@ fn rust_lsp_rename_preserves_telex_composition(cx: &mut TestAppContext) {
     assert_eq!(work.rename_text(id, cx), "fn tiếng() { tiếng(); }\n");
     assert!(work.messages(RUST_RENAME).is_empty());
     assert!(work.messages("textDocument/didChange").is_empty());
+    cx.quit();
+}
+
+impl Workbench {
+    fn draw_editor(&self, cx: &mut TestAppContext) {
+        VisualTestContext::from_window(self.window.into(), cx).update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+    }
+
+    fn inlay_labels(&self, id: DocumentId, cx: &mut TestAppContext) -> Vec<String> {
+        self.owner.read_with(cx, |view, _| {
+            view.documents
+                .get(id)
+                .unwrap()
+                .inlay_hints
+                .snapshot()
+                .on_row(0..=usize::MAX)
+                .iter()
+                .map(|hint| hint.label.to_string())
+                .collect()
+        })
+    }
+
+    fn expect_inlay_labels(&self, id: DocumentId, expected: &[&str], cx: &mut TestAppContext) {
+        wait(cx, |cx| {
+            self.draw_editor(cx);
+            self.inlay_labels(id, cx)
+                .iter()
+                .map(String::as_str)
+                .eq(expected.iter().copied())
+        });
+    }
+
+    fn rust_inlay_response(&self, label: &str) {
+        let reply = json!([{"position":{"line":0,"character":8},"kind":1,"label":label}]);
+        fs::write(
+            self.fixture.root.join("rust-inlay-hints.json"),
+            reply.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn set_inlay_settings(
+        &self,
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut crate::state::settings::Settings),
+    ) {
+        self.owner.update(cx, |view, cx| {
+            let mut settings = view.settings.clone();
+            change(&mut settings);
+            view.apply_settings(Ok(settings), cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn rust_lsp_inlay_works_without_typescript_and_pauses_on_setting_or_power_save(
+    cx: &mut TestAppContext,
+) {
+    let work = Workbench::new(cx, true, false);
+    fs::remove_file(
+        work.fixture
+            .root
+            .join("node_modules/.bin/typescript-language-server"),
+    )
+    .unwrap();
+    work.open("script.ts", cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            matches!(view.lsp_status.state, Some(State::NotFound(_)))
+        })
+    });
+    fs::write(
+        work.fixture.root.join("src/lib.rs"),
+        format!(
+            "fn example() {{\n{}}}\n",
+            "    let value = 1;\n".repeat(400)
+        ),
+    )
+    .unwrap();
+    work.rust_inlay_response(": i32");
+    let rust = work.open("src/lib.rs", cx);
+    work.focus_editor(cx);
+    work.expect_inlay_labels(rust, &[": i32"], cx);
+    let visible = work.owner.read_with(cx, |view, _| {
+        view.documents
+            .get(rust)
+            .unwrap()
+            .viewport
+            .borrow()
+            .visible
+            .clone()
+    });
+    assert_eq!(visible.start, 0);
+    assert!(visible.len() > 1 && visible.end < 200);
+    assert_eq!(
+        work.messages(INLAY_HINT)[0]["params"]["range"],
+        json!({
+            "start":{"line":0,"character":0},
+            "end":{"line":visible.len()*2,"character":0}
+        })
+    );
+
+    let requests = work.messages(INLAY_HINT).len();
+    work.set_inlay_settings(cx, |settings| settings.inlay_enabled = false);
+    work.expect_inlay_labels(rust, &[], cx);
+    assert_eq!(work.messages(INLAY_HINT).len(), requests);
+    work.set_inlay_settings(cx, |settings| settings.inlay_enabled = true);
+    work.expect_inlay_labels(rust, &[": i32"], cx);
+    assert_eq!(work.messages(INLAY_HINT).len(), requests + 1);
+
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(true, cx));
+    work.expect_inlay_labels(rust, &[], cx);
+    assert_eq!(work.messages(INLAY_HINT).len(), requests + 1);
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(false, cx));
+    work.expect_inlay_labels(rust, &[": i32"], cx);
+    assert_eq!(work.messages(INLAY_HINT).len(), requests + 2);
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_inlay_refresh_and_typescript_kind_settings_stay_scoped(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    configure_typescript(
+        &work,
+        json!({"inlayHintProvider": true}),
+        INLAY_HINT,
+        json!([{"position":{"line":0,"character":13},"kind":2,"label":"TS:"}]),
+    );
+    let ts = work.open("script.ts", cx);
+    work.focus_editor(cx);
+    work.expect_inlay_labels(ts, &["TS:"], cx);
+    let ts_configurations = || {
+        work.fixture
+            .messages()
+            .into_iter()
+            .filter(|m| m["method"] == CONFIGURE)
+            .count()
+    };
+    let before = ts_configurations();
+
+    work.rust_inlay_response(": i32");
+    let rust = work.open("src/lib.rs", cx);
+    work.focus_editor(cx);
+    work.expect_inlay_labels(rust, &[": i32"], cx);
+    assert_eq!(ts_configurations(), before);
+
+    work.set_inlay_settings(cx, |settings| {
+        settings.inlay_parameter_names = false;
+        settings.inlay_variable_types = false;
+        settings.inlay_return_types = false;
+        settings.inlay_enum_values = false;
+    });
+    work.expect_inlay_labels(ts, &[], cx);
+    assert_eq!(work.inlay_labels(rust, cx), [": i32"]);
+    wait(cx, |_| ts_configurations() == before + 1);
+
+    let requests = work.messages(INLAY_HINT).len();
+    work.rust_inlay_response(": u32");
+    fs::write(work.fixture.root.join("refresh-rust-inlay"), "").unwrap();
+    work.select(4, cx);
+    work.owner
+        .update(cx, |view, cx| assert!(view.show_hover(cx)));
+    work.expect_inlay_labels(rust, &[": u32"], cx);
+    let wire = work.fixture.root.join("rust-analyzer.jsonl");
+    wait(cx, |_| {
+        crate::lsp_trace::complete_records(&fs::read(&wire).unwrap()).any(|message| {
+            message["id"] == "rust-inlay-refresh"
+                && message.get("result").is_some_and(Value::is_null)
+        })
+    });
+    let hints = work.messages(INLAY_HINT);
+    assert_eq!(hints.len(), requests + 1);
+    assert_eq!(hints[requests]["params"], hints[0]["params"]);
+    assert!(work.messages(CONFIGURE).iter().all(|message| {
+        message["params"]["settings"].get("typescript").is_none()
+            && message["params"]["settings"].get("javascript").is_none()
+    }));
+
+    work.open("script.ts", cx);
+    work.focus_editor(cx);
+    work.set_inlay_settings(cx, |settings| settings.inlay_parameter_names = true);
+    work.expect_inlay_labels(ts, &["TS:"], cx);
+    assert_eq!(ts_configurations(), before + 2);
+    work.open("src/lib.rs", cx);
+    work.expect_inlay_labels(rust, &[": u32"], cx);
+    assert_eq!(ts_configurations(), before + 2);
+    assert_eq!(work.messages(INLAY_HINT).len(), requests + 1);
     cx.quit();
 }
 
