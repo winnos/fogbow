@@ -676,6 +676,7 @@ mod background_tasks_tests;
 mod keep_awake;
 mod ports;
 mod status_items;
+mod status_items_scenes;
 #[cfg(test)]
 mod status_items_tests;
 mod status_popover;

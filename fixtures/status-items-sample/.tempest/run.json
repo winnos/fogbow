@@ -1,0 +1,10 @@
+{
+  "configurations": [
+    {
+      "name": "dev",
+      "type": "command",
+      "cwd": ".",
+      "command": "printf 'http://127.0.0.1:47831/\\n'; exec /usr/bin/nc -lk 127.0.0.1 47831"
+    }
+  ]
+}

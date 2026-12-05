@@ -54,6 +54,7 @@ pub fn start(
     {
         view.update(cx, |view, _| view.prepare_frameworks_scene_driver());
     }
+    let status_items_scene = status_items_kind(scene);
     let scopes_scene = scopes_kind(scene);
     if scopes_scene.is_some() {
         view.update(cx, |view, _| view.prepare_scopes_scene_driver());
@@ -321,6 +322,7 @@ pub fn start(
         let mut nav_workbench_ready_frame = None;
         let mut frameworks_ready_frame = None;
         let mut scopes_ready_frame = None;
+        let mut status_items_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -418,6 +420,10 @@ pub fn start(
                     }
                     if scopes_scene.is_some() && view.trust_dialog_visible() {
                         view.answer_folder_trust(false, cx);
+                        return false;
+                    }
+                    if status_items_scene.is_some() && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
                         return false;
                     }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
@@ -1009,7 +1015,22 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
-            let arranged = arranged && frameworks_ready && scopes_ready;
+            let status_items_ready = status_items_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| advance_status_items_scene(kind, view, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    status_items_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *status_items_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && frameworks_ready && scopes_ready && status_items_ready;
             // The sync scene keeps presenting frames while its spinner is running.
             let animated_ready = git_ready_frame.filter(|_| {
                 git_scene == Some(tempest_ui::state::scenes::GitScene::SyncProgress)
@@ -1087,8 +1108,11 @@ pub fn start(
                     eprintln!("tempest-scene-fold-incomplete arranged={} matched={}", fold_arranged_at.is_some(), fold_frame.is_some());
                 }
                 let state = cx.update(|window, cx| {
-                    let view=view.read(cx);
                     let active = window.is_window_active();
+                    if let Some(kind) = status_items_scene {
+                        eprintln!("tempest-scene-status-items {}", view.update(cx, |view, cx| view.status_items_scene_evidence(kind, cx)));
+                    }
+                    let view=view.read(cx);
                     if completion_scene && completion_arranged { eprintln!("tempest-scene-incomplete active={} {}", window.is_window_active(), view.arrange_completion_scene_evidence()); }
                     format!("active={active} language-arranged={language_arranged} language-ready={language_ready} completion-arranged={completion_arranged} completion-ready={completion_ready} steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
                 });
@@ -1221,6 +1245,7 @@ fn arrange(
             Step::TestDebug(_) => {}
             Step::NavWorkbench(_) => {}
             Step::Scopes(_) => {}
+            Step::StatusItems(_) => {}
             Step::Frameworks(kind) => {
                 if matches!(
                     kind,
@@ -1735,6 +1760,28 @@ fn advance_scopes_scene(
         view.arrange_scopes_scene(kind, window, cx);
     }
     view.scopes_scene_ready(kind)
+}
+
+fn status_items_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::StatusItemsScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::StatusItems(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_status_items_scene(
+    kind: tempest_ui::state::scenes::StatusItemsScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.status_items_scene_ready(kind, cx) {
+        view.arrange_status_items_scene(kind, window, cx);
+    }
+    view.status_items_scene_ready(kind, cx)
 }
 
 pub fn chrome_kind(scene: &Scene) -> Option<ChromeScene> {

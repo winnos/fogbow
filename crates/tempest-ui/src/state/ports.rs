@@ -140,6 +140,10 @@ impl Scheduler {
         self.pending.take()
     }
 
+    pub(crate) fn in_flight(&self) -> bool {
+        self.in_flight
+    }
+
     pub(crate) fn should_poll(&self, has_live_roots: bool) -> bool {
         has_live_roots && !self.in_flight && !self.power_save
     }

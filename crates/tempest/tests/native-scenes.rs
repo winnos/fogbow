@@ -1135,3 +1135,70 @@ fn sigterm_reaps_a_running_file_watcher_program() {
         "file watcher group {pid} survived SIGTERM"
     );
 }
+
+#[test]
+fn status_items_live_fixture_and_children_survive_ready_until_sigterm() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none()
+        || fs::metadata("/dev/console").unwrap().uid() != unsafe { libc::geteuid() }
+    {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/status-items-sample");
+    let mut scene = Scene::start_fixture("status-items", &fixture);
+    scene.wait_ready();
+    let root = scene._temp.path().join("status-items-sample");
+    thread::sleep(Duration::from_secs(1));
+    for file in [
+        ".tempest/run.json",
+        ".tempest/watchers.json",
+        "styles/app.scss",
+    ] {
+        assert_eq!(
+            fs::read(root.join(file)).unwrap(),
+            fs::read(fixture.join(file)).unwrap()
+        );
+    }
+    assert!(scene.child.try_wait().unwrap().is_none());
+    let app = scene.child.id() as i32;
+    let assertions = Command::new("/usr/bin/pmset")
+        .args(["-g", "assertions"])
+        .output()
+        .unwrap();
+    assert!(assertions.status.success());
+    assert!(
+        String::from_utf8_lossy(&assertions.stdout)
+            .lines()
+            .any(|line| {
+                line.contains(&format!("pid {app}("))
+                    && line.contains("PreventUserIdleSystemSleep")
+                    && line.contains("Tempest is keeping this Mac awake")
+            })
+    );
+    scene.record_groups();
+    let commands: BTreeMap<_, _> = scene
+        .groups
+        .iter()
+        .map(|&group| {
+            let output = Command::new("/bin/ps")
+                .args(["-ww", "-o", "command=", "-p", &group.to_string()])
+                .output()
+                .unwrap();
+            (group, String::from_utf8(output.stdout).unwrap())
+        })
+        .collect();
+    for expected in ["/usr/bin/nc -lk 127.0.0.1 47831", "/bin/sleep 60"] {
+        assert!(
+            commands.values().any(|command| command.trim() == expected),
+            "missing {expected}: {commands:?}"
+        );
+    }
+    assert_eq!(unsafe { libc::kill(app, libc::SIGTERM) }, 0);
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    for group in commands.keys() {
+        assert!(
+            !group_exists(*group),
+            "status items group {group} survived SIGTERM"
+        );
+    }
+}

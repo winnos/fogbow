@@ -32,8 +32,12 @@ pub(crate) struct Host {
     rows_built: usize,
 }
 
-#[cfg(test)]
 impl Host {
+    pub(crate) fn scan_in_flight(&self) -> bool {
+        self.scheduler.in_flight()
+    }
+
+    #[cfg(test)]
     pub(crate) fn scans_started(&self) -> u64 {
         self.scheduler.scans_started
     }

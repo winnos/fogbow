@@ -96,12 +96,20 @@ pub enum Step {
     NavWorkbench(NavWorkbenchScene),
     Frameworks(super::frameworks_scenes::FrameworksScene),
     Scopes(ScopesScene),
+    StatusItems(StatusItemsScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {
     Settings,
     SettingsInvalid,
     FindPicker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusItemsScene {
+    Live,
+    Idle,
+    Narrow,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -4838,6 +4846,36 @@ pub const SCENES: &[Scene] = &[
             Step::Scopes(ScopesScene::FindPicker),
         ],
     },
+    Scene {
+        name: "status-items",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::Live),
+        ],
+    },
+    Scene {
+        name: "status-items-idle",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::Idle),
+        ],
+    },
+    Scene {
+        name: "status-items-narrow",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::Narrow),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4853,6 +4891,24 @@ pub fn find(name: &str) -> Result<&'static Scene, String> {
 }
 pub fn names() -> Vec<&'static str> {
     SCENES.iter().map(|scene| scene.name).collect()
+}
+
+#[test]
+fn status_items_scenes_are_registered_at_the_end_with_the_tree() {
+    let expected = [
+        ("status-items", StatusItemsScene::Live),
+        ("status-items-idle", StatusItemsScene::Idle),
+        ("status-items-narrow", StatusItemsScene::Narrow),
+    ];
+    let tail = &SCENES[SCENES.len() - expected.len()..];
+    for (scene, (name, kind)) in tail.iter().zip(expected) {
+        assert_eq!(scene.name, name);
+        assert!(scene.tree_required, "{name}");
+        assert!(matches!(
+            scene.steps,
+            [Step::ShowShell, Step::MainTree, Step::StatusItems(actual)] if *actual == kind
+        ));
+    }
 }
 
 #[cfg(test)]

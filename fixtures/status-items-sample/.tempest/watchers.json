@@ -1,0 +1,11 @@
+{
+  "watchers": [
+    {
+      "name": "Compile SCSS",
+      "files": ["**/*.scss"],
+      "program": "/bin/sh",
+      "args": ["-c", "exec /bin/sleep 60"],
+      "debounce_ms": 0
+    }
+  ]
+}
