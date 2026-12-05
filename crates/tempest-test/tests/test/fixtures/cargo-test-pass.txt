@@ -1,0 +1,32 @@
+   Compiling rust-sample v0.1.0 (<capture>/sample)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/build/rust-sample/ed6adf3e6174aef4/out/rust_sample-ed6adf3e6174aef4)
+
+running 1 test
+test tests::blank_name_uses_the_default ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/rust-sample/0f4fc265149b1240/out/rust_sample-0f4fc265149b1240)
+
+running 2 tests
+test tests::greets_rust_by_default ... ok
+test tests::greets_the_given_name ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/it.rs (target/debug/build/rust-sample/2b3927b7d0a7a2ed/out/it-2b3927b7d0a7a2ed)
+
+running 1 test
+test trims_and_repeats_the_greeting ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests rust_sample
+
+running 1 test
+test src/lib.rs - Greeting (line 7) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.00s; merged doctests compilation took 0.00s

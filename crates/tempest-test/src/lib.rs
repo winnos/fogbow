@@ -35,3 +35,5 @@ pub use tree::{
     Failure, FileNode, Location, Modifier, NodeKind, StackLine, Status, TestEvent, TestNode,
     TestTree, TreeNode,
 };
+
+pub mod libtest;
