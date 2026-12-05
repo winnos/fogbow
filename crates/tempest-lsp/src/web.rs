@@ -40,7 +40,7 @@ impl ServerKind {
         }
     }
 
-    fn missing_reason(self) -> &'static str {
+    pub fn missing_reason(self) -> &'static str {
         match self {
             Self::Css => {
                 "CSS language server is not installed. Run `npm i -g vscode-langservers-extracted`"

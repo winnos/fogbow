@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 use tempest_format::{ToolError, Unavailable, prettier_format_if_declared};
-use tempest_lsp::formatting::FormattingOptions;
+use tempest_lsp::{formatting::FormattingOptions, web::ServerKind};
 use tempest_text::{LineEnding, Transaction};
 
 use crate::{
@@ -22,6 +22,7 @@ use crate::{
         reformat::{apply_text_edits, format_changes},
         settings::Settings,
         test_subject::is_script_path,
+        web_lsp::primary,
     },
 };
 
@@ -62,6 +63,10 @@ fn formattable(doc: &Document) -> bool {
         && doc.mode.language_features_enabled()
         && doc.buffer.is_some()
         && (is_script_path(&doc.path) || crate::state::web_lsp::primary(&doc.path).is_some())
+}
+
+fn uses_rust_formatter(doc: &Document) -> bool {
+    matches!(primary(&doc.path), Some((ServerKind::Rust, _)))
 }
 
 pub(crate) fn options(doc: &Document, settings: &Settings) -> FormattingOptions {
@@ -158,7 +163,8 @@ impl Foundation {
     }
 
     pub(crate) fn prettier_selected_for(&self, doc: &Document) -> bool {
-        self.settings.prettier_enabled
+        !uses_rust_formatter(doc)
+            && self.settings.prettier_enabled
             && self.code_quality.prettier.root == self.canonical_file_operation_root
             && self
                 .code_quality
@@ -166,6 +172,12 @@ impl Foundation {
                 .documents
                 .get(&doc.id)
                 .is_some_and(|(path, declared)| *declared && *path == doc.path)
+    }
+
+    pub(crate) fn rust_reformat_disabled_reason(&self) -> Option<&str> {
+        let doc = self.documents.active()?;
+        (formattable(doc) && uses_rust_formatter(doc) && self.web_document_server(doc.id).is_none())
+            .then(|| self.web_formatter_unavailable(ServerKind::Rust))
     }
 
     /// Compute an edit without applying it. The caller can cancel a local tool run.
@@ -202,7 +214,10 @@ impl Foundation {
                 None,
             );
         };
-        if !self.settings.prettier_enabled || self.canonical_file_operation_root.is_none() {
+        if self.documents.get(id).is_some_and(uses_rust_formatter)
+            || !self.settings.prettier_enabled
+            || self.canonical_file_operation_root.is_none()
+        {
             return (
                 self.server_format_edit(id, selection, include_cleanup, cx),
                 None,
@@ -343,16 +358,13 @@ impl Foundation {
     ) -> Task<Result<ComputedEdit, StepFailure>> {
         self.sync_language_server(cx);
         self.sync_web_document_for_action(id, cx);
-        let web = self
+        let kind = self
             .documents
             .get(id)
-            .is_some_and(|doc| crate::state::web_lsp::primary(&doc.path).is_some());
+            .and_then(|doc| primary(&doc.path).map(|(kind, _)| kind));
+        let web = kind.is_some();
         let unavailable = || {
-            let reason = if web {
-                crate::web_reformat::UNAVAILABLE
-            } else {
-                UNAVAILABLE
-            };
+            let reason = kind.map_or(UNAVAILABLE, |kind| self.web_formatter_unavailable(kind));
             Task::ready(Err(StepFailure::Unavailable(reason.into())))
         };
         let Some(doc) = self.documents.get(id) else {

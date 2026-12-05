@@ -1211,3 +1211,6 @@ arguments that contain spaces.
 on save. Set `rust.cargo.features` to feature names separated by spaces or commas,
 or use `all` to enable all features. These two settings take effect in the
 running server.
+
+Enable `actionsOnSave.reformatWeb` to reformat Rust files with rust-analyzer
+when saving with ⌘S.

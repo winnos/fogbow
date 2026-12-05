@@ -72,6 +72,8 @@ while header := sys.stdin.buffer.readline():
             "documentHighlightProvider": True,
             "inlayHintProvider": True,
             "signatureHelpProvider": {},
+            "documentFormattingProvider": True,
+            "documentRangeFormattingProvider": Path("rust-range-formatting").exists(),
         }})
         experimental = message["params"]["capabilities"].get("experimental", {})
         client_commands = experimental.get("commands", {}).get("commands", [])
@@ -199,5 +201,13 @@ while header := sys.stdin.buffer.readline():
     elif method == "textDocument/signatureHelp":
         assert message["params"]["textDocument"]["uri"] in documents
         send(id=message["id"], result={"signatures": [{"label": "fn new()", "parameters": []}]})
+    elif method in ("textDocument/formatting", "textDocument/rangeFormatting"):
+        assert message["params"]["textDocument"]["uri"] in documents
+        if method == "textDocument/rangeFormatting":
+            assert Path("rust-range-formatting").exists()
+        if Path("rust-format-error").exists():
+            send(id=message["id"], error={"code": -32603, "message": "rustfmt component is missing"})
+        else:
+            send(id=message["id"], result=json.loads(Path("rust-format-edits.json").read_text()))
     elif method == "workspace/executeCommand":
         raise AssertionError("rust-analyzer has no executeCommandProvider")

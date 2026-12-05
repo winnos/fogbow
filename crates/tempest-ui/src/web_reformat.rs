@@ -1,10 +1,22 @@
 //! Formatter availability for an attached web document.
 use crate::{foundation::Foundation, state::documents::Document};
+use tempest_lsp::{lifecycle::State, web::ServerKind};
 
 pub(crate) const UNAVAILABLE: &str = "The web language server cannot format this file";
 pub(crate) const NO_RANGE_FORMATTING: &str = "The web language server cannot format a selection";
 
 impl Foundation {
+    pub(crate) fn web_formatter_unavailable(&self, kind: ServerKind) -> &str {
+        if kind == ServerKind::Rust {
+            match self.web_server_state(kind) {
+                Some(State::NotFound(reason)) => return reason,
+                Some(State::Ready { .. }) => (),
+                _ => return kind.missing_reason(),
+            }
+        }
+        UNAVAILABLE
+    }
+
     pub(crate) fn web_formatter_available(&self, doc: &Document) -> bool {
         self.web_document_server(doc.id)
             .is_some_and(|(_, connection, _, _)| {

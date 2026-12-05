@@ -1659,3 +1659,224 @@ fn rust_lsp_linked_projects_are_cleared_on_project_switch(cx: &mut TestAppContex
     assert_eq!(linked_configurations(messages), [Value::Null]);
     cx.quit();
 }
+
+const RUST_FORMAT: &str = "textDocument/formatting";
+const RUST_RANGE_FORMAT: &str = "textDocument/rangeFormatting";
+const RUST_FORMAT_SOURCE: &str = "fn main(){let x=1;}\n";
+
+impl Workbench {
+    fn reformat_ready(&self, cx: &mut TestAppContext) -> VisualTestContext {
+        cx.update(|app| app.bind_keys(crate::actions::key_bindings(app)));
+        fs::write(self.fixture.root.join("src/lib.rs"), RUST_FORMAT_SOURCE).unwrap();
+        self.open("src/lib.rs", cx);
+        self.ready(cx);
+        self.focus_editor(cx);
+        VisualTestContext::from_window(self.window.into(), cx)
+    }
+
+    fn format_response(&self, edits: &[(usize, usize, &str)]) {
+        let edits: Vec<_> = edits
+            .iter()
+            .map(|(start, end, text)| {
+                json!({
+                    "range": {
+                        "start": {"line": 0, "character": start},
+                        "end": {"line": 0, "character": end},
+                    },
+                    "newText": text,
+                })
+            })
+            .collect();
+        fs::write(
+            self.fixture.root.join("rust-format-edits.json"),
+            json!(edits).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn reformat_enabled(&self, cx: &mut TestAppContext) -> bool {
+        self.owner.read_with(cx, |view, _| {
+            ActionId::ReformatCode
+                .spec()
+                .enabled(&view.action_context(), true)
+        })
+    }
+}
+
+#[gpui::test]
+fn rust_lsp_reformat_applies_one_undo_step_and_surfaces_server_errors(cx: &mut TestAppContext) {
+    let work = Workbench::with_settings(cx, true, false, |root, _| {
+        fs::write(
+            root.join("package.json"),
+            r#"{"devDependencies":{"prettier":"3.9.0"}}"#,
+        )
+        .unwrap();
+        let prettier = root.join("node_modules/.bin/prettier");
+        fs::write(&prettier, "#!/bin/sh\nprintf 'wrong formatter\\n'\n").unwrap();
+        fs::set_permissions(prettier, fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    let mut visual = work.reformat_ready(cx);
+    assert!(work.reformat_enabled(cx));
+    work.format_response(&[(9, 10, " { "), (15, 16, " = "), (18, 19, " }")]);
+    visual.simulate_keystrokes("alt-cmd-l");
+    wait(cx, |cx| {
+        work.action_text(cx) == "fn main() { let x = 1; }\n"
+    });
+    assert_eq!(work.messages(RUST_FORMAT).len(), 1);
+    visual.simulate_keystrokes("cmd-z");
+    assert_eq!(work.action_text(cx), RUST_FORMAT_SOURCE);
+
+    fs::write(work.fixture.root.join("rust-format-error"), "").unwrap();
+    visual.simulate_keystrokes("alt-cmd-l");
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            view.code_quality.notice.as_ref().is_some_and(|notice| {
+                notice.0 == "Could not reformat the file. rustfmt component is missing."
+            })
+        })
+    });
+    assert_eq!(work.action_text(cx), RUST_FORMAT_SOURCE);
+    assert_eq!(work.messages(RUST_FORMAT).len(), 2);
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_reformat_selection_requires_range_capability(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let mut visual = work.reformat_ready(cx);
+    work.select(10, cx);
+    work.owner
+        .update(cx, |view, cx| view.select_at(18, true, false, cx));
+    assert!(!work.reformat_enabled(cx));
+    visual.simulate_keystrokes("alt-cmd-l");
+    assert!(work.messages(RUST_FORMAT).is_empty());
+    assert!(work.messages(RUST_RANGE_FORMAT).is_empty());
+    assert_eq!(work.action_text(cx), RUST_FORMAT_SOURCE);
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_reformat_selection_uses_advertised_range_capability(cx: &mut TestAppContext) {
+    let work = Workbench::with_settings(cx, true, false, |root, _| {
+        fs::write(root.join("rust-range-formatting"), "").unwrap();
+    });
+    let mut visual = work.reformat_ready(cx);
+    work.select(10, cx);
+    work.owner
+        .update(cx, |view, cx| view.select_at(18, true, false, cx));
+    assert!(work.reformat_enabled(cx));
+    work.format_response(&[(10, 18, "let x = 1;")]);
+    visual.simulate_keystrokes("alt-cmd-l");
+    wait(cx, |cx| work.action_text(cx) == "fn main(){let x = 1;}\n");
+    let ranges = work.messages(RUST_RANGE_FORMAT);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(
+        ranges[0]["params"]["range"],
+        json!({"start":{"line":0,"character":10},"end":{"line":0,"character":18}})
+    );
+    assert!(work.messages(RUST_FORMAT).is_empty());
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_reformat_missing_server_shows_the_install_hint(cx: &mut TestAppContext) {
+    let work = Workbench::with_settings(cx, true, false, |root, _| {
+        let bin = root.parent().unwrap().join("rust-bin");
+        fs::remove_file(bin.join("rust-analyzer")).unwrap();
+        let rustup = bin.join("rustup");
+        fs::write(&rustup, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(rustup, fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    work.open("src/lib.rs", cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| {
+            matches!(
+                view.web_server_state(ServerKind::Rust),
+                Some(State::NotFound(_))
+            )
+        })
+    });
+    work.focus_editor(cx);
+    assert!(!work.reformat_enabled(cx));
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner
+            .update(cx, |view, cx| view.open_palette(window, cx));
+    });
+    visual.simulate_input("Reformat Code");
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    work.owner.read_with(cx, |view, _| {
+        let popup = view.popup.as_ref().unwrap();
+        let row = popup
+            .state
+            .filtered
+            .iter()
+            .position(|item| popup.actions[item.index] == ActionId::ReformatCode)
+            .unwrap();
+        assert!(!popup.state.items[popup.state.filtered[row].index].enabled);
+        assert_eq!(
+            view.tooltips
+                .content_for(&format!("picker-row-{row}"))
+                .unwrap()
+                .lines(),
+            ["rust-analyzer is not installed. Run `rustup component add rust-analyzer`"]
+        );
+    });
+    assert!(!work.fixture.root.join("rust-analyzer-started").exists());
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_reformat_on_save_uses_the_web_setting(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let mut visual = work.reformat_ready(cx);
+    let file = work.fixture.root.join("src/lib.rs");
+    work.owner.update(cx, |view, cx| {
+        view.settings.actions_on_save_reformat = true;
+        assert!(!view.settings.actions_on_save_reformat_web);
+        view.select_at(RUST_FORMAT_SOURCE.len(), false, false, cx);
+        view.edit(
+            tempest_text::EditCommand::Insert("// saved\n"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+    });
+    work.format_response(&[(9, 19, " { let x = 1; }")]);
+    visual.simulate_keystrokes("cmd-s");
+    wait(cx, |_| work.messages("textDocument/didSave").len() == 1);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "fn main(){let x=1;}\n// saved\n"
+    );
+    assert!(work.messages(RUST_FORMAT).is_empty());
+
+    work.owner.update(cx, |view, cx| {
+        view.settings.actions_on_save_reformat = false;
+        view.settings.actions_on_save_reformat_web = true;
+        view.edit(
+            tempest_text::EditCommand::Insert("// formatted\n"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+    });
+    visual.simulate_keystrokes("cmd-s");
+    wait(cx, |_| work.messages("textDocument/didSave").len() == 2);
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        "fn main() { let x = 1; }\n// saved\n// formatted\n"
+    );
+    let methods: Vec<_> = work
+        .server_log()
+        .into_iter()
+        .filter_map(|message| match message["method"].as_str()? {
+            RUST_FORMAT => Some(RUST_FORMAT),
+            "textDocument/didSave" => Some("textDocument/didSave"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        ["textDocument/didSave", RUST_FORMAT, "textDocument/didSave"]
+    );
+    cx.quit();
+}
