@@ -3,18 +3,27 @@ use std::ops::Range;
 use gpui::{prelude::*, *};
 
 use crate::{
+    foundation::Foundation,
     state::tooltip::Rect,
     theme_adapter::{ThemeAdapter, color, length, shadow},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Ports,
+    BackgroundTasks,
+}
+
 pub(crate) struct Panel {
+    kind: Kind,
     anchor: Rect,
     scroll: UniformListScrollHandle,
 }
 
 impl Panel {
-    pub(crate) fn new(anchor: Rect) -> Self {
+    fn new(kind: Kind, anchor: Rect) -> Self {
         Self {
+            kind,
             anchor,
             scroll: UniformListScrollHandle::new(),
         }
@@ -93,5 +102,53 @@ impl Panel {
                     .child(panel),
             )
             .into_any_element()
+    }
+}
+
+impl Foundation {
+    pub(crate) fn toggle_status_popover(
+        &mut self,
+        kind: Kind,
+        anchor: Rect,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.action_context().dialog_open {
+            return false;
+        }
+        if self
+            .status_items
+            .popover
+            .as_ref()
+            .is_some_and(|panel| panel.kind == kind)
+        {
+            self.close_status_popover(cx);
+            return false;
+        }
+        self.commit_composition();
+        self.clear_menu(cx);
+        self.status_items.popover = Some(Panel::new(kind, anchor));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn close_status_popover(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.status_items.popover.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn render_status_popover(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let panel = self.status_items.popover.as_ref()?;
+        Some(match panel.kind {
+            Kind::Ports => self.render_ports_popover(panel, a, window, cx),
+            Kind::BackgroundTasks => self.render_background_tasks_popover(panel, a, window, cx),
+        })
     }
 }

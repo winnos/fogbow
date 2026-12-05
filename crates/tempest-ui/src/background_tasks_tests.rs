@@ -203,3 +203,78 @@ fn an_index_walk_on_another_root_is_counted_and_removed(cx: &mut TestAppContext)
     assert!(work.bounds(COUNT).is_some());
     assert_count(&mut work, 0);
 }
+
+#[gpui::test]
+fn background_task_popover_lists_each_kind_and_only_the_watcher_opens_its_output(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::dock::ToolWindowId;
+    use tempest_lsp::web::ServerKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real_root = dir.path().join("project");
+    let alias = dir.path().join("alias");
+    fs::create_dir(&real_root).unwrap();
+    std::os::unix::fs::symlink(&real_root, &alias).unwrap();
+    let mut work = Workbench::new(&alias, cx);
+    widen(&mut work);
+    work.click(BACKGROUND_TASKS);
+    assert!(work.bounds("No background tasks").is_some());
+    assert!(
+        work.bounds("status-popover").unwrap().bottom()
+            < work.bounds(BACKGROUND_TASKS).unwrap().top()
+    );
+    work.keys("escape");
+    assert!(work.bounds("status-popover").is_none());
+
+    let root = work.root.clone();
+    start_watcher(&mut work, &root);
+    work.update(|view, _, cx| {
+        view.web_lsp.scene_status = Some((ServerKind::Vue, State::Starting));
+        view.receive_language_event(view.lsp_epoch, ready(), cx);
+        view.receive_language_event(
+            view.lsp_epoch,
+            Event::Progress(Progress {
+                percentage: Some(40),
+                ..progress()
+            }),
+            cx,
+        );
+    });
+    work.click(BACKGROUND_TASKS);
+    let index = root.join("indexed");
+    fs::create_dir(&index).unwrap();
+    work.update(|view, _, cx| view.ensure_quick_open_index(index, None, cx));
+    work.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    for title in [
+        "background-task-title:Indexing files — indexed",
+        "background-task-title:Vue server starting",
+        "background-task-title:TypeScript: Initializing JS/TS features 40%",
+        "background-task-title:Watcher: Compile SCSS",
+    ] {
+        assert!(work.bounds(title).is_some(), "{title}");
+    }
+    assert!(
+        work.bounds("background-task-path:styles/app.scss")
+            .is_some()
+    );
+    work.settle();
+    assert!(
+        work.bounds("background-task-title:Indexing files — indexed")
+            .is_none()
+    );
+    for row in ["background-task-row-0", "background-task-row-1"] {
+        work.click(row);
+        assert!(work.bounds("status-popover").is_some());
+        work.read(|view, _| assert!(!view.tool_window_focused(ToolWindowId::Run)));
+    }
+    work.click("background-task-row-2");
+    assert!(work.bounds("status-popover").is_none());
+    work.read(|view, _| {
+        assert!(view.tool_window_focused(ToolWindowId::Run));
+        assert_eq!(view.runs.model.current().unwrap().label, WATCHER);
+    });
+}

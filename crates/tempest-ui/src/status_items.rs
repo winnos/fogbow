@@ -30,6 +30,7 @@ const KEEP_AWAKE_CHOICES: [(Mode, &str); 3] = [
 pub(crate) struct Widget {
     menu: Option<(usize, Item)>,
     pub(crate) ports: crate::ports::Host,
+    pub(crate) popover: Option<crate::status_popover::Panel>,
 }
 
 impl Foundation {

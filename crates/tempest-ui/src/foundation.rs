@@ -3483,7 +3483,7 @@ impl Render for Foundation {
             .children(self.render_run_dialog(a, cx))
             .children(self.render_settings_dialog(a, window, cx))
             .children(self.render_menu(a, window, cx))
-            .children(self.render_ports_popover(a, window, cx))
+            .children(self.render_status_popover(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),
                 |el, tooltip| el.child(tooltip),

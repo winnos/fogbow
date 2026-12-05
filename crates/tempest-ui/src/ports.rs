@@ -9,10 +9,11 @@ use crate::{
         dock::ToolWindowId,
         label::single_line,
         ports::{Decision, Root, Row, Scheduler, Source, Trigger, merge, replace_rows},
+        tooltip::Rect,
         url_scan,
     },
     status_items::PORTS,
-    status_popover::Panel,
+    status_popover::{Kind, Panel},
     theme_adapter::{ThemeAdapter, color, length},
 };
 
@@ -25,7 +26,6 @@ pub(crate) struct Host {
     pub(crate) rows: Vec<Row>,
     scheduler: Scheduler,
     timer: Option<Task<()>>,
-    popover: Option<Panel>,
     #[cfg(test)]
     test_roots: Vec<u32>,
     #[cfg(test)]
@@ -167,35 +167,26 @@ impl Foundation {
     }
 
     pub(crate) fn toggle_ports_popover(&mut self, cx: &mut Context<Self>) {
-        if self.close_status_popover(cx) || self.action_context().dialog_open {
-            return;
+        if let Some(anchor) = self.tooltips.bounds_for(PORTS) {
+            self.toggle_ports_popover_at(anchor, cx);
         }
-        let Some(anchor) = self.tooltips.bounds_for(PORTS) else {
-            return;
-        };
-        self.commit_composition();
-        self.tooltips.hide_on_input();
-        self.status_items.ports.popover = Some(Panel::new(anchor));
-        self.request_ports_scan(Trigger::Popover, cx);
-        cx.notify();
     }
 
-    pub(crate) fn close_status_popover(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.status_items.ports.popover.take().is_none() {
-            return false;
+    pub(crate) fn toggle_ports_popover_at(&mut self, anchor: Rect, cx: &mut Context<Self>) {
+        if self.toggle_status_popover(Kind::Ports, anchor, cx) {
+            self.request_ports_scan(Trigger::Popover, cx);
         }
-        cx.notify();
-        true
     }
 
     pub(crate) fn render_ports_popover(
         &self,
+        panel: &Panel,
         a: &ThemeAdapter,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         let host = &self.status_items.ports;
-        Some(host.popover.as_ref()?.render(
+        panel.render(
             a,
             window,
             host.rows.len(),
@@ -221,7 +212,7 @@ impl Foundation {
                 this.close_status_popover(cx);
                 cx.stop_propagation();
             }),
-        ))
+        )
     }
 
     fn port_row(
