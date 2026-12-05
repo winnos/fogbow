@@ -24,6 +24,10 @@ use std::{
 };
 use tempest_lsp::{lifecycle::State, sync::path_to_uri, web::ServerKind};
 
+const RUST_RENAME_SOURCE: &str = "fn old() { old(); }\n";
+const RUST_RENAME_CALLER: &str = "fn other() { crate::old(); }\n";
+const RUST_RENAME: &str = "textDocument/rename";
+
 struct Workbench {
     fixture: Fixture,
     window: WindowHandle<Root>,
@@ -687,7 +691,7 @@ fn rust_lsp_completion_hover_diagnostics_and_save_in_a_mixed_project(cx: &mut Te
 }
 
 #[gpui::test]
-fn rust_lsp_untrusted_project_does_not_launch(cx: &mut TestAppContext) {
+fn rust_lsp_untrusted_project_disables_rename_and_does_not_launch(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, false, false);
     wait(cx, |cx| {
         work.owner
@@ -702,7 +706,196 @@ fn rust_lsp_untrusted_project_does_not_launch(cx: &mut TestAppContext) {
                 if crate::framework_lsp::needs_trust(ServerKind::Rust, reason))
         })
     });
+    work.owner.read_with(cx, |view, _| {
+        assert!(!view.action_context().can_rename_symbol);
+    });
     assert!(!work.fixture.root.join("rust-analyzer-started").exists());
+    cx.quit();
+}
+
+impl Workbench {
+    fn rename_ready(&self, cx: &mut TestAppContext) -> DocumentId {
+        cx.update(|app| app.bind_keys(crate::actions::key_bindings(app)));
+        fs::write(self.fixture.root.join("src/lib.rs"), RUST_RENAME_SOURCE).unwrap();
+        let id = self.open("src/lib.rs", cx);
+        self.ready(cx);
+        self.focus_editor(cx);
+        self.select(4, cx);
+        self.owner.read_with(cx, |view, _| {
+            assert!(
+                ActionId::RenameSymbol
+                    .spec()
+                    .enabled(&view.action_context(), true)
+            );
+        });
+        id
+    }
+
+    fn start_rename(&self, id: DocumentId, cx: &mut TestAppContext) -> VisualTestContext {
+        let mut visual = VisualTestContext::from_window(self.window.into(), cx);
+        visual.simulate_keystrokes("shift-f6");
+        wait(cx, |cx| {
+            self.owner.read_with(cx, |view, _| view.rename.holds(id))
+        });
+        visual
+    }
+
+    fn rename_text(&self, id: DocumentId, cx: &mut TestAppContext) -> String {
+        self.owner.read_with(cx, |view, _| {
+            view.documents
+                .get(id)
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string()
+        })
+    }
+}
+
+#[gpui::test]
+fn rust_lsp_rename_prepares_previews_resyncs_and_undoes_both_files(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true);
+    fs::write(work.fixture.root.join("src/other.rs"), RUST_RENAME_CALLER).unwrap();
+    let other = work.open("src/other.rs", cx);
+    work.ready(cx);
+    let id = work.rename_ready(cx);
+    let mut visual = work.start_rename(id, cx);
+    work.owner.read_with(cx, |view, _| {
+        let doc = view.documents.get(id).unwrap();
+        assert_eq!(doc.selections.selections[0].range(), 3..6);
+    });
+    assert_eq!(work.messages("textDocument/prepareRename").len(), 1);
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "r#type", window, cx);
+        })
+    });
+    visual.simulate_keystrokes("enter");
+    wait(cx, |cx| {
+        work.owner
+            .read_with(cx, |view, _| view.refactor.preview.is_some())
+    });
+    assert_eq!(work.rename_text(id, cx), RUST_RENAME_SOURCE);
+    assert_eq!(work.rename_text(other, cx), RUST_RENAME_CALLER);
+    assert!(work.messages("textDocument/didChange").is_empty());
+    let apply = visual
+        .debug_bounds("refactor-preview-apply")
+        .unwrap()
+        .center();
+    crate::git_gutter_tests::click(&mut visual, apply);
+    wait(cx, |_| {
+        let changes = work.messages("textDocument/didChange");
+        ["lib.rs", "other.rs"].iter().all(|name| {
+            changes.iter().any(|message| {
+                message["params"]["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(name)
+                    && message["params"]["contentChanges"][0]["text"] == "r#type"
+            })
+        })
+    });
+    assert_eq!(work.rename_text(id, cx), "fn r#type() { r#type(); }\n");
+    assert_eq!(
+        work.rename_text(other, cx),
+        "fn other() { crate::r#type(); }\n"
+    );
+    assert_eq!(
+        work.messages(RUST_RENAME)[0]["params"]["position"]["character"],
+        4
+    );
+    work.focus_editor(cx);
+    visual.simulate_keystrokes("cmd-z");
+    wait(cx, |cx| work.rename_text(id, cx) == RUST_RENAME_SOURCE);
+    assert_eq!(work.rename_text(other, cx), RUST_RENAME_CALLER);
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_rename_reports_refusal_and_cancels_on_a_new_generation(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let id = work.rename_ready(cx);
+    work.owner.update(cx, |view, _| {
+        view.documents.get_mut(id).unwrap().read_only_reason = Some("Read-only fixture".into());
+        assert!(!view.action_context().can_rename_symbol);
+        view.documents.get_mut(id).unwrap().read_only_reason = None;
+    });
+    let refuse = work.fixture.root.join("refuse-rust-rename");
+    fs::write(&refuse, "").unwrap();
+    let mut visual = work.start_rename(id, cx);
+    visual.simulate_keystrokes("n e w");
+    visual.simulate_keystrokes("enter");
+    wait(cx, |_| visual.debug_bounds("rename-unavailable").is_some());
+    work.owner.read_with(cx, |view, _| {
+        assert_eq!(
+            view.symbol_rename_error(),
+            Some("Choose a different Rust name")
+        );
+    });
+    assert_eq!(work.rename_text(id, cx), RUST_RENAME_SOURCE);
+    fs::remove_file(refuse).unwrap();
+    let mut visual = work.start_rename(id, cx);
+    visual.simulate_keystrokes("n e w");
+    assert_eq!(work.rename_text(id, cx), "fn new() { new(); }\n");
+    let before = work.owner.read_with(cx, |view, _| {
+        let (session, connection, server) = view.web_ready_session(ServerKind::Rust).unwrap();
+        session.send(crate::state::lsp::Command::Notify {
+            method: "tempest-test/crash",
+            params: Value::Null,
+            generation: connection.generation,
+        });
+        (server, connection.generation)
+    });
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| !view.rename.holds(id))
+    });
+    work.ready(cx);
+    work.owner.read_with(cx, |view, _| {
+        let (_, connection, server) = view.web_ready_session(ServerKind::Rust).unwrap();
+        assert_eq!(server, before.0);
+        assert!(connection.generation > before.1);
+    });
+    assert_eq!(work.rename_text(id, cx), RUST_RENAME_SOURCE);
+    assert_eq!(work.messages(RUST_RENAME).len(), 1);
+    assert!(work.messages("textDocument/didChange").is_empty());
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_rename_preserves_telex_composition(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let id = work.rename_ready(cx);
+    let mut visual = work.start_rename(id, cx);
+    let mark = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            work.owner.update(cx, |view, cx| {
+                view.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+                assert!(view.input_composition().is_some());
+            })
+        });
+    };
+    mark(&mut visual);
+    visual.simulate_keystrokes("tab");
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.input_composition().is_some());
+        assert!(view.rename.holds(id));
+    });
+    visual.simulate_keystrokes("escape");
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.input_composition().is_none());
+        assert!(view.rename.holds(id));
+    });
+    assert_eq!(work.rename_text(id, cx), RUST_RENAME_SOURCE);
+    mark(&mut visual);
+    visual.simulate_keystrokes("enter");
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.input_composition().is_none());
+        assert!(view.rename.holds(id));
+    });
+    assert_eq!(work.rename_text(id, cx), "fn tiếng() { tiếng(); }\n");
+    assert!(work.messages(RUST_RENAME).is_empty());
+    assert!(work.messages("textDocument/didChange").is_empty());
     cx.quit();
 }
 

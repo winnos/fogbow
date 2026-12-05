@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -13,6 +14,15 @@ def send(**message):
     body = json.dumps(dict(jsonrpc="2.0", **message)).encode()
     sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
     sys.stdout.buffer.flush()
+
+
+def rename_ranges(doc):
+    return [
+        {"start": {"line": line, "character": match.start()},
+         "end": {"line": line, "character": match.end()}}
+        for line, text in enumerate(doc["text"].splitlines())
+        for match in re.finditer(r"\bold\b", text)
+    ]
 
 
 assert not sys.argv[1:], sys.argv
@@ -47,6 +57,8 @@ while header := sys.stdin.buffer.readline():
             "hoverProvider": True,
             "definitionProvider": True,
             **actions,
+            "renameProvider": {"prepareProvider": True},
+            "documentHighlightProvider": True,
         }})
     elif method == "textDocument/didOpen":
         doc = message["params"]["textDocument"]
@@ -94,7 +106,36 @@ while header := sys.stdin.buffer.readline():
     elif method == "shutdown":
         if not Path("stall-rust-shutdown").exists():
             send(id=message["id"], result=None)
-    elif method == "exit":
+    elif method in ("exit", "tempest-test/crash"):
         os.killpg(cargo.pid, signal.SIGKILL)
         cargo.wait()
+        if method == "tempest-test/crash":
+            sys.exit(1)
         break
+    elif method == "textDocument/didChange":
+        doc = message["params"]["textDocument"]
+        documents[doc["uri"]]["version"] = doc["version"]
+    elif method in ("textDocument/prepareRename", "textDocument/documentHighlight", "textDocument/rename"):
+        params = message["params"]
+        doc = documents[params["textDocument"]["uri"]]
+        ranges = rename_ranges(doc)
+        cursor = params["position"]
+        selected = next((span for span in ranges
+                         if span["start"]["line"] == cursor["line"]
+                         and span["start"]["character"] <= cursor["character"] < span["end"]["character"]), None)
+        request = message["id"]
+        if method == "textDocument/documentHighlight":
+            send(id=request, result=[{"range": span, "kind": 1} for span in ranges])
+        elif method == "textDocument/prepareRename":
+            send(id=request, result=selected)
+        elif Path("refuse-rust-rename").exists():
+            send(id=request, error={"code": -32602, "message": "Choose a different Rust name"})
+        else:
+            assert selected is not None
+            changes = [
+                {"textDocument": {"uri": opened["uri"], "version": opened["version"]},
+                 "edits": [{"range": span, "newText": params["newName"]} for span in edits]}
+                for opened in documents.values()
+                if (edits := rename_ranges(opened))
+            ]
+            send(id=request, result={"documentChanges": changes})

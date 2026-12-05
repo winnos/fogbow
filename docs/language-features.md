@@ -1019,3 +1019,6 @@ including the project toolchain if rustup identified it.
 returns several locations, choose a destination from the list.
 **Find Usages** groups references by file and shows project-relative paths
 for files inside the project.
+
+**Rename Symbol** starts linked editing at a Rust symbol. Multi-file changes
+open in Refactor Preview and can be undone together after applying.

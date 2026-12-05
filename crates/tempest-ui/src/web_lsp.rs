@@ -676,6 +676,25 @@ impl Foundation {
                 .is_some_and(|&(local, _)| local == doc.version))
         .then_some((connection, key, server))
     }
+
+    pub(crate) fn web_document_version(
+        &self,
+        kind: ServerKind,
+        key: &DocumentKey,
+    ) -> Option<(u64, i32)> {
+        self.web_lsp.sessions.get(&kind)?.versions.get(key).copied()
+    }
+
+    pub(crate) fn record_web_document_version(
+        &mut self,
+        kind: ServerKind,
+        key: DocumentKey,
+        version: (u64, i32),
+    ) {
+        if let Some(web) = self.web_lsp.sessions.get_mut(&kind) {
+            web.versions.insert(key, version);
+        }
+    }
 }
 
 pub(crate) const SCENE_GENERATION: u64 = u64::MAX;
