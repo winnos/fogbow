@@ -395,6 +395,21 @@ impl Host {
 }
 
 impl FileWatchers {
+    pub(crate) fn job_pids(&self) -> Vec<(u32, Option<RunId>)> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let controls = session.controls.lock().unwrap();
+        let Some(watchers) = &controls.watchers else {
+            return Vec::new();
+        };
+        watchers
+            .job_pids()
+            .into_iter()
+            .map(|(rule, pid)| (pid, self.jobs.get(&rule).copied()))
+            .collect()
+    }
+
     pub(crate) fn set_paused(&self, paused: bool) {
         if let Some(session) = &self.session {
             session.pause(paused);

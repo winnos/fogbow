@@ -127,6 +127,16 @@ pub(crate) fn browser_url(url: &str) -> Option<Cow<'_, str>> {
     }
 }
 
+pub(crate) fn port(url: &str) -> Option<u16> {
+    let (start, host) = authority(url)?;
+    let suffix = &url[start + host.len()..];
+    match suffix.strip_prefix(':') {
+        Some(rest) => rest.split(['/', '?', '#']).next()?.parse().ok(),
+        None if url.starts_with("https://") => Some(443),
+        None => Some(80),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

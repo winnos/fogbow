@@ -671,6 +671,7 @@ mod file_watchers_status;
 mod file_watchers_status_tests;
 
 mod keep_awake;
+mod ports;
 mod status_items;
 #[cfg(test)]
 mod status_items_tests;

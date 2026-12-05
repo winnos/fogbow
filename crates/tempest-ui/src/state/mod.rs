@@ -278,4 +278,5 @@ pub(crate) mod vue_bridge;
 pub mod frameworks_scenes;
 
 pub mod keep_awake;
+pub(crate) mod ports;
 pub(crate) mod status_items;

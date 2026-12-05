@@ -969,6 +969,16 @@ impl Host {
         self.worker.is_some()
     }
 
+    pub(crate) fn adapter_pid(&self) -> Option<u32> {
+        self.worker
+            .as_ref()?
+            .shutdown
+            .lock()
+            .unwrap()
+            .as_ref()?
+            .adapter_pid()
+    }
+
     pub(crate) fn new(cx: &Context<Foundation>) -> Self {
         let mut controller = DebugController::default();
         controller.inline_values.set_enabled(true);

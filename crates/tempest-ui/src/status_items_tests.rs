@@ -22,6 +22,7 @@ use crate::{
 const CLUSTER: &str = "status-items";
 const KEEP_AWAKE: &str = "status-item-keep-awake";
 const TERMINALS: &str = "status-item-terminals";
+const PORTS: &str = "status-item-ports";
 const TERMINALS_COUNT: &str = "status-item-terminals-count";
 
 fn resize(work: &mut Workbench, width: f32) {
@@ -63,8 +64,10 @@ fn the_cluster_ends_at_the_status_bar_content_edge(cx: &mut TestAppContext) {
     let cluster = work.bounds(CLUSTER).unwrap();
     let keep_awake = work.bounds(KEEP_AWAKE).unwrap();
     let terminals = work.bounds(TERMINALS).unwrap();
+    let ports = work.bounds(PORTS).unwrap();
     assert_eq!(cluster.right(), bar.right() - inset);
-    assert_eq!(terminals.right(), cluster.right());
+    assert_eq!(ports.right(), cluster.right());
+    assert_eq!(terminals.right(), ports.left());
     assert_eq!(keep_awake.right(), terminals.left());
     assert!(work.bounds("caret-position").unwrap().right() <= cluster.left());
     assert!(work.bounds("language-server-status").unwrap().right() <= cluster.left());
@@ -89,9 +92,11 @@ fn status_items_reappear_after_widening_the_window(cx: &mut TestAppContext) {
     assert!(work.bounds(CLUSTER).is_some());
     assert!(work.bounds(KEEP_AWAKE).is_none());
     assert!(work.bounds(TERMINALS).is_none());
+    assert!(work.bounds(PORTS).is_none());
     resize(&mut work, 1440.);
     assert!(work.bounds(KEEP_AWAKE).is_some());
     assert!(work.bounds(TERMINALS).is_some());
+    assert!(work.bounds(PORTS).is_some());
 }
 
 #[cfg(target_os = "macos")]
@@ -136,6 +141,7 @@ fn hiding_the_item_does_not_release_the_assertion(cx: &mut TestAppContext) {
                 keep_awake_mode: Mode::On,
                 status_bar_items_keep_awake: false,
                 status_bar_items_terminals: false,
+                status_bar_items_ports: false,
                 ..Settings::default()
             }),
             cx,
@@ -147,7 +153,6 @@ fn hiding_the_item_does_not_release_the_assertion(cx: &mut TestAppContext) {
     work.read(|_, cx| assert_eq!(keep_awake::held(cx), Held::On));
 
     work.update(|view, _, cx| {
-        view.settings.status_bar_items_ports = false;
         view.settings.status_bar_items_background_tasks = false;
         cx.notify();
     });

@@ -19,6 +19,7 @@ use crate::{
 
 const KEEP_AWAKE: &str = "status-item-keep-awake";
 const TERMINALS: &str = "status-item-terminals";
+pub(crate) const PORTS: &str = "status-item-ports";
 const KEEP_AWAKE_CHOICES: [(Mode, &str); 3] = [
     (Mode::Off, "Off"),
     (Mode::WhileRunning, "While Running"),
@@ -28,6 +29,7 @@ const KEEP_AWAKE_CHOICES: [(Mode, &str); 3] = [
 #[derive(Default)]
 pub(crate) struct Widget {
     menu: Option<(usize, Item)>,
+    pub(crate) ports: crate::ports::Host,
 }
 
 impl Foundation {
@@ -39,8 +41,9 @@ impl Foundation {
             .filter(|run| !run.console_only && run.state.can_stop())
     }
 
-    pub(crate) fn sync_status_items(&self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_status_items(&mut self, cx: &mut Context<Self>) {
         self.sync_keep_awake(None, cx);
+        self.sync_ports(cx);
     }
 
     pub(crate) fn sync_keep_awake(&self, mode: Option<Mode>, cx: &mut Context<Self>) {
@@ -64,22 +67,23 @@ impl Foundation {
         let height = length(a.scales.metric.statusbar_height - a.scales.border.hairline);
         let keep_awake = items.contains(&Item::KeepAwake);
         let terminals = items.contains(&Item::Terminals);
+        let ports = items.contains(&Item::Ports);
         let mut basis = Pixels::ZERO;
-        if keep_awake || terminals {
+        if keep_awake || terminals || ports {
             basis += gap;
         }
         if keep_awake {
             basis += length(a.scales.metric.status_item_slot_width);
         }
-        if terminals {
-            basis += length(a.scales.metric.status_item_count_slot_width);
-        }
-        let row = (keep_awake || terminals).then(|| {
+        basis += length(a.scales.metric.status_item_count_slot_width)
+            * (usize::from(terminals) + usize::from(ports)) as f32;
+        let row = (keep_awake || terminals || ports).then(|| {
             div()
                 .flex()
                 .h(height)
                 .children(keep_awake.then(|| self.keep_awake_item(a, cx)))
                 .children(terminals.then(|| self.terminals_item(a, cx)))
+                .children(ports.then(|| self.ports_item(a)))
                 .into_any_element()
         });
         Some(
@@ -236,6 +240,46 @@ impl Foundation {
             .map(|(index, label)| Row::choice(label, index))
             .collect();
         self.toggle_status_item_menu(Item::Terminals, TERMINALS, rows, cx);
+    }
+
+    fn ports_item(&self, a: &ThemeAdapter) -> Stateful<Div> {
+        let count = self.status_items.ports.rows.len();
+        let tint = color(if count > 0 {
+            a.theme.color.text_primary
+        } else {
+            a.theme.color.text_secondary
+        });
+        let element = div()
+            .id(PORTS)
+            .debug_selector(|| PORTS.into())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(length(a.scales.space.step_1))
+            .flex_shrink_0()
+            .w(length(a.scales.metric.status_item_count_slot_width))
+            .h_full()
+            .text_color(tint)
+            .child(
+                svg()
+                    .path("icons/plug.svg")
+                    .size(length(a.scales.metric.icon_sm))
+                    .text_color(tint),
+            )
+            .when(count > 0, |element| {
+                element.child(
+                    div()
+                        .debug_selector(|| "status-item-ports-count".into())
+                        .font_features(crate::theme_adapter::tabular_figures())
+                        .child(count_label(count)),
+                )
+            });
+        self.tooltips.anchor(
+            PORTS,
+            Content::Text(format!("Ports — {count} listening")),
+            element,
+            a,
+        )
     }
 
     fn toggle_status_item_menu(

@@ -143,6 +143,16 @@ enum RunUpdate {
     Coverage(CoverageResult),
 }
 
+impl Host {
+    pub(crate) fn run_pid(&self) -> Option<u32> {
+        let control = self.worker.as_ref()?.control.lock().unwrap();
+        match &*control {
+            Control::Running(killer) => killer.pid(),
+            Control::Starting | Control::Cancelled => None,
+        }
+    }
+}
+
 impl Worker {
     fn stop(self) -> Exit {
         let mut control = self.control.lock().unwrap();
