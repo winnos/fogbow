@@ -102,18 +102,36 @@ pub(crate) enum Decision {
 pub(crate) struct Scheduler {
     in_flight: bool,
     pending: Option<Trigger>,
+    power_save: bool,
+    pub(crate) scans_started: u64,
 }
 
 impl Scheduler {
+    pub(crate) fn set_power_save(&mut self, on: bool) -> bool {
+        let changed = self.power_save != on;
+        self.power_save = on;
+        if on && self.pending != Some(Trigger::Popover) {
+            self.pending = None;
+        }
+        changed
+    }
+
+    pub(crate) fn allows(&self, trigger: Trigger) -> bool {
+        !self.power_save || trigger == Trigger::Popover
+    }
+
     pub(crate) fn request(&mut self, trigger: Trigger, has_roots: bool) -> Decision {
-        if !has_roots {
+        if !self.allows(trigger) || !has_roots {
             return Decision::Skip;
         }
         if self.in_flight {
-            self.pending = Some(trigger);
+            if self.pending != Some(Trigger::Popover) {
+                self.pending = Some(trigger);
+            }
             return Decision::Coalesce;
         }
         self.in_flight = true;
+        self.scans_started += 1;
         Decision::Start
     }
 
@@ -123,6 +141,6 @@ impl Scheduler {
     }
 
     pub(crate) fn should_poll(&self, has_live_roots: bool) -> bool {
-        has_live_roots && !self.in_flight
+        has_live_roots && !self.in_flight && !self.power_save
     }
 }

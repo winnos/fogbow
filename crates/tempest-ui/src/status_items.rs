@@ -244,11 +244,19 @@ impl Foundation {
 
     fn ports_item(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
         let count = self.status_items.ports.rows.len();
-        let tint = color(if count > 0 {
-            a.theme.color.text_primary
+        let power_save = self.power_save();
+        let tint = if power_save {
+            self.highlighting_status_tint(a)
+        } else if count > 0 {
+            color(a.theme.color.text_primary)
         } else {
-            a.theme.color.text_secondary
-        });
+            color(a.theme.color.text_secondary)
+        };
+        let tooltip = if power_save {
+            "Port scan paused in Power Save".into()
+        } else {
+            format!("Ports — {count} listening")
+        };
         let element = div()
             .id(PORTS)
             .debug_selector(|| PORTS.into())
@@ -277,12 +285,8 @@ impl Foundation {
                         .child(count_label(count)),
                 )
             });
-        self.tooltips.anchor(
-            PORTS,
-            Content::Text(format!("Ports — {count} listening")),
-            element,
-            a,
-        )
+        self.tooltips
+            .anchor(PORTS, Content::Text(tooltip), element, a)
     }
 
     fn toggle_status_item_menu(

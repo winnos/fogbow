@@ -102,6 +102,35 @@ fn scheduler_coalesces_triggers_until_the_scan_completes() {
     assert!(scheduler.should_poll(true));
 }
 
+#[test]
+fn power_save_rejects_automatic_triggers_and_preserves_one_manual_follow_up() {
+    let mut scheduler = Scheduler::default();
+    assert_eq!(
+        scheduler.request(Trigger::RootsChanged, true),
+        Decision::Start
+    );
+    assert_eq!(scheduler.request(Trigger::Timer, true), Decision::Coalesce);
+    assert!(scheduler.set_power_save(true));
+    for trigger in [Trigger::RootsChanged, Trigger::Timer] {
+        assert_eq!(scheduler.request(trigger, true), Decision::Skip);
+    }
+    assert_eq!(scheduler.finish(), None);
+    assert_eq!(scheduler.scans_started, 1);
+    assert!(!scheduler.should_poll(true));
+    assert_eq!(scheduler.request(Trigger::Popover, true), Decision::Start);
+    assert_eq!(
+        scheduler.request(Trigger::Popover, true),
+        Decision::Coalesce
+    );
+    assert!(scheduler.set_power_save(false));
+    assert_eq!(
+        scheduler.request(Trigger::RootsChanged, true),
+        Decision::Coalesce
+    );
+    assert_eq!(scheduler.finish(), Some(Trigger::Popover));
+    assert_eq!(scheduler.scans_started, 2);
+}
+
 #[gpui::test]
 fn ports_popover_shows_an_empty_state_and_builds_only_the_visible_rows(
     cx: &mut gpui::TestAppContext,
@@ -277,6 +306,58 @@ mod macos {
         assert!(work.bounds(COUNT).is_none());
         work.read(|view, _| {
             assert!(view.status_items.ports.rows.is_empty());
+            assert!(view.status_items.ports.timer.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn power_save_pauses_ports_until_the_popover_opens_or_power_save_ends(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut work = Workbench::new(dir.path(), cx);
+        work.update(|view, _, cx| view.set_power_save(true, cx));
+        let first = ListenerChild::start();
+        first.register(&mut work);
+        let clock = work.visual.executor().clone();
+        clock.advance_clock(std::time::Duration::from_secs(6));
+        work.settle();
+        work.read(|view, _| {
+            assert_eq!(view.status_items.ports.scans_started(), 0);
+            assert!(view.status_items.ports.timer.is_none());
+        });
+        work.click(PORTS);
+        work.read(|view, _| {
+            assert_eq!(view.status_items.ports.scans_started(), 1);
+            assert_eq!(view.status_items.ports.rows[0].port, first.1);
+        });
+        work.keys("escape");
+        assert!(work.bounds(COUNT).is_some());
+        let previous_port = first.1;
+        drop(first);
+        let second = ListenerChild::start();
+        second.register(&mut work);
+        clock.advance_clock(std::time::Duration::from_secs(6));
+        work.settle();
+        work.read(|view, _| {
+            assert_eq!(view.status_items.ports.scans_started(), 1);
+            assert_eq!(view.status_items.ports.rows.len(), 1);
+            assert_eq!(view.status_items.ports.rows[0].port, previous_port);
+            assert_eq!(
+                view.tooltips.content_for(PORTS),
+                Some(Content::Text("Port scan paused in Power Save".into()))
+            );
+        });
+        work.update(|view, _, cx| view.set_power_save(false, cx));
+        work.settle();
+        work.read(|view, _| {
+            assert_eq!(view.status_items.ports.scans_started(), 2);
+            assert_eq!(view.status_items.ports.rows[0].port, second.1);
+            assert!(view.status_items.ports.timer.is_some());
+        });
+        work.update(|view, _, cx| view.set_power_save(true, cx));
+        clock.advance_clock(std::time::Duration::from_secs(6));
+        work.settle();
+        work.read(|view, _| {
+            assert_eq!(view.status_items.ports.scans_started(), 2);
             assert!(view.status_items.ports.timer.is_none());
         });
     }

@@ -32,6 +32,13 @@ pub(crate) struct Host {
     rows_built: usize,
 }
 
+#[cfg(test)]
+impl Host {
+    pub(crate) fn scans_started(&self) -> u64 {
+        self.scheduler.scans_started
+    }
+}
+
 impl Foundation {
     fn port_roots(&self, cx: &App) -> Vec<Root> {
         if self.quit_started || self.project_switch_waiting {
@@ -84,8 +91,15 @@ impl Foundation {
     }
 
     pub(crate) fn sync_ports(&mut self, cx: &mut Context<Self>) {
+        let power_save = self.power_save();
+        let host = &mut self.status_items.ports;
+        let changed = host.scheduler.set_power_save(power_save);
+        if power_save {
+            host.timer = None;
+            return;
+        }
         let roots = self.port_roots(cx);
-        if self.status_items.ports.roots != roots {
+        if changed || self.status_items.ports.roots != roots {
             self.schedule_ports(roots, Trigger::RootsChanged, cx);
         }
     }
@@ -96,8 +110,13 @@ impl Foundation {
     }
 
     fn schedule_ports(&mut self, roots: Vec<Root>, trigger: Trigger, cx: &mut Context<Self>) {
+        let power_save = self.power_save();
         let host = &mut self.status_items.ports;
         host.timer = None;
+        host.scheduler.set_power_save(power_save);
+        if !host.scheduler.allows(trigger) {
+            return;
+        }
         host.roots = roots;
         if host.roots.is_empty() && replace_rows(&mut host.rows, Vec::new()) {
             cx.notify();
@@ -112,7 +131,9 @@ impl Foundation {
         });
         cx.spawn(async move |this, cx| {
             let (roots, rows, live) = scan.await;
-            let _ = this.update(cx, |this, cx| this.finish_ports_scan(roots, rows, live, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.finish_ports_scan(roots, rows, live, trigger, cx)
+            });
         })
         .detach();
     }
@@ -122,16 +143,21 @@ impl Foundation {
         roots: Vec<Root>,
         rows: Vec<Row>,
         live: bool,
+        trigger: Trigger,
         cx: &mut Context<Self>,
     ) {
+        let power_save = self.power_save();
         let host = &mut self.status_items.ports;
         let current = roots == host.roots;
-        if current && replace_rows(&mut host.rows, rows) {
+        if current
+            && (!power_save || trigger == Trigger::Popover)
+            && replace_rows(&mut host.rows, rows)
+        {
             cx.notify();
         }
         if let Some(trigger) = host.scheduler.finish() {
             self.request_ports_scan(trigger, cx);
-        } else if host.scheduler.should_poll(current && live) {
+        } else if !power_save && host.scheduler.should_poll(current && live) {
             let timer = cx.background_executor().timer(POLL_INTERVAL);
             host.timer = Some(cx.spawn(async move |this, cx| {
                 timer.await;
