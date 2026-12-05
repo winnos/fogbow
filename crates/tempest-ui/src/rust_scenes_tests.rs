@@ -95,7 +95,7 @@ fn rust_scenes_status_menu_settles_in_both_squall_themes(cx: &mut TestAppContext
     }
 }
 
-fn arrange_until_ready(work: &mut Workbench, scene: RustScene) {
+pub(crate) fn arrange_until_ready(work: &mut Workbench, scene: RustScene) {
     use std::time::{Duration, Instant};
 
     let deadline = Instant::now() + Duration::from_secs(8);

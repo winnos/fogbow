@@ -1484,6 +1484,10 @@ impl Foundation {
             if dialog.page == crate::state::settings_dialog::Page::Scopes {
                 return self.scope_settings()?.input();
             }
+            if dialog.page == crate::state::settings_dialog::Page::Rust {
+                let draft = dialog.rust.as_ref()?;
+                return draft.input(draft.focus?);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1562,6 +1566,9 @@ impl Foundation {
                     .is_none()
                     .then(|| dialog.scopes.as_mut()?.input_mut())
                     .flatten();
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Rust {
+                return dialog.rust.as_mut()?.input_mut();
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)

@@ -689,3 +689,7 @@ mod rust_scenes_tests;
 mod rust_lsp;
 #[cfg(test)]
 mod rust_lsp_tests;
+
+mod rust_settings_page;
+#[cfg(test)]
+mod rust_settings_page_tests;

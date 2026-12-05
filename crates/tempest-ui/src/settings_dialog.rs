@@ -21,7 +21,7 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::Editor, &[Page::CodeStyle]),
     (
         Group::Languages,
-        &[Page::TypeScriptServer, Page::WebLanguages],
+        &[Page::TypeScriptServer, Page::WebLanguages, Page::Rust],
     ),
     (Group::VersionControl, &[Page::VersionControl]),
     (Group::Completion, &[Page::PostfixTemplates]),
@@ -139,6 +139,11 @@ impl Foundation {
                     ))
                 },
             )
+            .when(ActionId::RustSettings.spec().enabled(context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::RustSettings, window, cx| {
+                    this.open_settings_dialog(Page::Rust, window, cx);
+                }))
+            })
     }
 
     pub fn open_settings_dialog(
@@ -175,6 +180,9 @@ impl Foundation {
         }
         if page == Page::Frameworks {
             self.load_alias_settings();
+        }
+        if page == Page::Rust {
+            self.load_rust_settings();
         }
         self.load_scope_settings();
         self.focus_region(FocusRegion::Query, window, cx);
@@ -253,6 +261,7 @@ impl Foundation {
         let input = self.text_target();
         let marked = input.is_some_and(|input| input.composition().is_some());
         let aliases = self.settings_dialog.as_ref().unwrap().page == Page::Frameworks;
+        let rust = self.settings_dialog.as_ref().unwrap().page == Page::Rust;
         match key.key.as_str() {
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
@@ -286,6 +295,10 @@ impl Foundation {
             }
             "up" | "down" if aliases && input.is_some() => {
                 return self.line_input_key(event, cx);
+            }
+            _ if rust && (input.is_none() || matches!(key.key.as_str(), "enter" | "tab")) => {
+                self.rust_settings_key(key, window, cx);
+                return true;
             }
             "enter" if input.is_some() => {
                 self.apply_settings_memory(window, cx);
@@ -366,6 +379,7 @@ impl Foundation {
             Page::Scopes => self.settings_scopes_page(a, cx),
             Page::Frameworks => self.frameworks_settings_page(a, cx),
             Page::FileWatchers => self.settings_watchers_page(a, cx),
+            Page::Rust => self.rust_settings_page(a, cx),
         };
         Some(
             div()
@@ -1015,6 +1029,7 @@ fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
         Page::Scopes => ("Scopes", "settings-scopes"),
         Page::Frameworks => ("Frameworks", "settings-frameworks"),
         Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
+        Page::Rust => ("Rust", "settings-rust"),
     }
 }
 
@@ -1050,6 +1065,9 @@ fn settings_page_row(
             }
             if page == Page::Frameworks {
                 this.load_alias_settings();
+            }
+            if page == Page::Rust {
+                this.load_rust_settings();
             }
             this.load_scope_settings();
             this.input.line_bounds = None;

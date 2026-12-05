@@ -5,6 +5,8 @@ use crate::{
         dock::ToolWindowId,
         problems_window::Filter,
         rust_scenes::RustScene,
+        rust_settings::{CheckCommand, Draft},
+        settings_dialog::Page,
     },
     web_completion::scene_answer,
 };
@@ -73,6 +75,9 @@ impl Foundation {
             RustScene::Diagnostics if self.web_lsp.scene_status.is_none() => {
                 self.arrange_rust_diagnostics(window, cx);
             }
+            RustScene::Settings if self.settings_dialog.is_none() => {
+                self.arrange_rust_settings(window, cx);
+            }
             _ => {}
         }
     }
@@ -100,6 +105,13 @@ impl Foundation {
                             .filter(|target| target.diagnostic.server == RUST_SCENE_SERVER)
                             .count()
                             == 2
+                }
+                RustScene::Settings => {
+                    self.settings_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.page == Page::Rust)
+                        && self.settings_sidebar_revealed()
+                        && self.lsp_shutdown_started
                 }
             }
     }
@@ -180,5 +192,20 @@ impl Foundation {
             },
         ));
         cx.notify();
+    }
+
+    fn arrange_rust_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = install_hint(ServerKind::Rust).expect("Rust install hint");
+        self.web_lsp.scene_status = Some((ServerKind::Rust, State::NotFound(hint.into())));
+        self.open_settings_dialog(Page::Rust, window, cx);
+        if let Some(dialog) = &mut self.settings_dialog {
+            let mut example = self.settings.clone();
+            example.rust_analyzer_path = "tools/rust-analyzer".into();
+            example.rust_analyzer_arguments = "--log-file 'analyzer.log'".into();
+            example.rust_check_command = CheckCommand::Clippy;
+            example.rust_cargo_features = "cli, serde".into();
+            dialog.rust = Some(Draft::new(&example));
+        }
+        self.hold_scene_caret(cx);
     }
 }

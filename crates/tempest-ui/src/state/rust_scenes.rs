@@ -5,6 +5,7 @@ pub enum RustScene {
     StatusNotInstalled,
     Completion,
     Diagnostics,
+    Settings,
 }
 
 impl RustScene {
@@ -15,6 +16,7 @@ impl RustScene {
             Self::StatusNotInstalled => "src/lib.rs",
             Self::Completion => "src/lib.rs",
             Self::Diagnostics => "src/lib.rs",
+            Self::Settings => "src/lib.rs",
         }
     }
 }

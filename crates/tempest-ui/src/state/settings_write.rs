@@ -444,3 +444,17 @@ pub(crate) fn toggle_look(
     let after = load(&before, Some(&edited))?;
     Ok((edited, after))
 }
+
+pub(crate) fn edit_rust_setting(
+    source: &str,
+    changes: &[(super::rust_settings::Field, String)],
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let mut edited = source.to_owned();
+    for (field, value) in changes {
+        let value = serde_json::to_string(value).expect("JSON string");
+        edited = edit_key(&edited, field.key(), Some(value))?;
+    }
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}

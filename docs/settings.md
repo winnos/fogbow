@@ -596,6 +596,7 @@ expanded when recent projects are available.
 | `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
 | `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
 | `CopyRustAnalyzerInstallCommand` | Copy rust-analyzer Install Command | Unbound | Built |
+| `RustSettings` | Rust Settings… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1214,3 +1215,18 @@ running server.
 
 Enable `actionsOnSave.reformatWeb` to reformat Rust files with rust-analyzer
 when saving with ⌘S.
+
+Open **Settings → Languages → Rust**, choose **Rust Settings…** in the Command
+Palette, or choose it from the Rust status menu. The page shows rust-analyzer's
+status and offers **Copy** when an install command is available.
+
+| Control | What to enter |
+|---|---|
+| Server path | An executable path. Relative paths start at the project root. Leave it empty for automatic discovery. |
+| Server arguments | Arguments with shell-style quoting. |
+| Check-on-save command | Choose `check` or `clippy`. |
+| Cargo features | Names separated by spaces or commas. Enter `all` to enable all features. |
+
+Select **Apply** or press Enter to save. Tab and Shift-Tab move through the
+controls. While Gõ Nhanh has marked text, Enter and Tab commit the text, and
+Escape cancels the marked span.

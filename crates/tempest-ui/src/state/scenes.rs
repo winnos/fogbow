@@ -4889,6 +4889,16 @@ pub const SCENES: &[Scene] = &[
             Step::Rust(super::rust_scenes::RustScene::Diagnostics),
         ],
     },
+    Scene {
+        name: "rust-settings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Settings),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {

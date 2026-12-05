@@ -1040,3 +1040,5 @@ workspace, Tempest leaves the crate to that workspace.
 Power Save keeps rust-analyzer running and pauses native diagnostics and
 check-on-save. Tempest clears Rust diagnostics. When you leave Power Save,
 Tempest resynchronizes open Rust files and runs one workspace check.
+
+[Rust settings](settings.md#rust) covers the server path, arguments, check-on-save command, and Cargo features.

@@ -224,7 +224,7 @@ fn web_status_rust_copy_uses_the_displayed_command(cx: &mut TestAppContext) {
                 Some("Rust · not installed")
             );
             let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
-            assert_eq!(rows.len(), 5);
+            assert_eq!(rows.len(), 6);
             assert_eq!(rows[0].title(), reason);
             assert_eq!(rows[1].title(), command);
             assert!(!rows[0].enabled && !rows[1].enabled);
@@ -233,6 +233,7 @@ fn web_status_rust_copy_uses_the_displayed_command(cx: &mut TestAppContext) {
             assert!(rows[2].enabled);
             assert!(rows[3].is_separator());
             assert_eq!(rows[4].action, Some(ActionId::RestartWebLanguageServers));
+            assert_eq!(rows[5].action, Some(ActionId::RustSettings));
         });
         work.click("menu-row-0-2");
         work.visual.update(|_, cx| {
@@ -260,9 +261,10 @@ fn web_status_rust_copy_uses_the_displayed_command(cx: &mut TestAppContext) {
             Some("Rust · needs trust")
         );
         let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].title(), "rust-analyzer requires a trusted folder");
         assert!(rows.iter().all(|row| row.action != Some(copy)));
+        assert_eq!(rows[3].action, Some(ActionId::RustSettings));
     });
 }
 

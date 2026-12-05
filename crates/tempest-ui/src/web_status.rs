@@ -222,6 +222,7 @@ impl Foundation {
                     Row::action(ActionId::CopyRustAnalyzerInstallCommand, &context, true),
                 );
             }
+            rows.push(Row::action(ActionId::RustSettings, &context, true));
         }
         self.open_choice_menu(rows, anchor, cx);
         self.web_lsp.widget.menu_generation = Some(self.menu_generation);

@@ -2282,3 +2282,5 @@ File Watchers follow them as the last rows.
 | `rust-completion` | Squall Light | Member completion at `self.re` shows `render` and `repeat`, with Project and the ready Rust status visible. | pending-manager |
 | `rust-diagnostics` | Squall Dark | Error and warning squiggles are visible in `src/lib.rs`. Problems counts one error and one warning. | pending-manager |
 | `rust-diagnostics` | Squall Light | Error and warning squiggles are visible in `src/lib.rs`. Problems counts one error and one warning. | pending-manager |
+| `rust-settings` | Squall Dark | Rust is last under Languages. The page shows the server install command and Copy, a configured path and arguments, clippy selected, and Cargo features. | pending-manager |
+| `rust-settings` | Squall Light | Rust is last under Languages. The page shows the server install command and Copy, a configured path and arguments, clippy selected, and Cargo features. | pending-manager |

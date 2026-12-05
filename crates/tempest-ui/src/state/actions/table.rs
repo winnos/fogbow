@@ -341,6 +341,7 @@ macro_rules! action_table {
             FileWatchersStatusMenu, "FileWatchersStatusMenu", "File Watchers Status", None, None, 6, Some(file_watchers_status), false;
             CheckDependencyVulnerabilities, "CheckDependencyVulnerabilities", "Check Dependencies for Vulnerabilities", None, None, 6, Some(check_dependency_vulnerabilities), true;
             CopyRustAnalyzerInstallCommand, "CopyRustAnalyzerInstallCommand", "Copy rust-analyzer Install Command", Some("Copy"), None, 3, Some(|context| context.rust_analyzer_install_available), false;
+            RustSettings, "RustSettings", "Rust Settings…", None, None, 3, Some(always), true;
         }
     };
 }

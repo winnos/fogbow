@@ -1,11 +1,22 @@
-use super::settings::Settings;
+use super::{line_input::LineInput, settings::Settings};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use tempest_text::{Buffer, SelectionSet};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckCommand {
     Check,
     Clippy,
+}
+
+impl CheckCommand {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Clippy => "clippy",
+        }
+    }
 }
 
 pub(crate) fn analyzer(settings: &Settings) -> tempest_lsp::rust::Settings {
@@ -17,11 +28,7 @@ pub(crate) fn analyzer(settings: &Settings) -> tempest_lsp::rust::Settings {
             .into_iter()
             .map(Into::into)
             .collect(),
-        check_command: match settings.rust_check_command {
-            CheckCommand::Check => "check",
-            CheckCommand::Clippy => "clippy",
-        }
-        .into(),
+        check_command: settings.rust_check_command.name().into(),
         features: settings
             .rust_cargo_features
             .split(|ch: char| ch.is_whitespace() || ch == ',')
@@ -29,6 +36,99 @@ pub(crate) fn analyzer(settings: &Settings) -> tempest_lsp::rust::Settings {
             .map(str::to_owned)
             .collect(),
         linked_projects: Vec::new(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Field {
+    Path,
+    Arguments,
+    Command,
+    Features,
+}
+
+impl Field {
+    pub(crate) const ALL: [Self; 4] = [Self::Path, Self::Arguments, Self::Command, Self::Features];
+    const TEXT: [Self; 3] = [Self::Path, Self::Arguments, Self::Features];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Path => "rust.analyzer.path",
+            Self::Arguments => "rust.analyzer.arguments",
+            Self::Command => "rust.checkOnSave.command",
+            Self::Features => "rust.cargo.features",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Path => "Server path",
+            Self::Arguments => "Server arguments",
+            Self::Command => "Check-on-save command",
+            Self::Features => "Cargo features",
+        }
+    }
+
+    fn text_index(self) -> Option<usize> {
+        Self::TEXT.iter().position(|&field| field == self)
+    }
+}
+
+pub(crate) struct Draft {
+    saved: [String; 3],
+    inputs: [LineInput; 3],
+    saved_command: CheckCommand,
+    pub(crate) command: CheckCommand,
+    pub(crate) focus: Option<Field>,
+    pub(crate) scroll: Cell<f32>,
+    pub(crate) error: Option<String>,
+}
+
+impl Draft {
+    pub(crate) fn new(settings: &Settings) -> Self {
+        let saved = [
+            settings.rust_analyzer_path.clone(),
+            settings.rust_analyzer_arguments.clone(),
+            settings.rust_cargo_features.clone(),
+        ];
+        let inputs = saved.each_ref().map(|text| LineInput {
+            buffer: Buffer::new(text),
+            selections: SelectionSet::caret(text.len()),
+            ..LineInput::default()
+        });
+        Self {
+            saved,
+            inputs,
+            saved_command: settings.rust_check_command,
+            command: settings.rust_check_command,
+            focus: None,
+            scroll: Cell::default(),
+            error: None,
+        }
+    }
+
+    pub(crate) fn input(&self, field: Field) -> Option<&LineInput> {
+        Some(&self.inputs[field.text_index()?])
+    }
+
+    pub(crate) fn input_mut(&mut self) -> Option<&mut LineInput> {
+        Some(&mut self.inputs[self.focus?.text_index()?])
+    }
+
+    pub(crate) fn changes(&self) -> Vec<(Field, String)> {
+        let mut changes: Vec<_> = Field::TEXT
+            .into_iter()
+            .zip(&self.inputs)
+            .zip(&self.saved)
+            .filter_map(|((field, input), saved)| {
+                let value = input.buffer.serialize();
+                (&value != saved).then_some((field, value))
+            })
+            .collect();
+        if self.command != self.saved_command {
+            changes.push((Field::Command, self.command.name().into()));
+        }
+        changes
     }
 }
 

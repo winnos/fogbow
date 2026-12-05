@@ -17,6 +17,7 @@ pub enum Page {
     Scopes,
     Frameworks,
     FileWatchers,
+    Rust,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +97,7 @@ pub struct SettingsDialog {
     pub(crate) alias_status: Option<String>,
     pub(crate) alias_error: Option<String>,
     pub(crate) alias_scroll: Cell<f32>,
+    pub(crate) rust: Option<super::rust_settings::Draft>,
 }
 
 impl SettingsDialog {
@@ -142,6 +144,7 @@ impl SettingsDialog {
             alias_status: None,
             alias_error: None,
             alias_scroll: Cell::default(),
+            rust: None,
         }
     }
 
