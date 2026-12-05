@@ -26,6 +26,7 @@ pub struct Settings {
     pub args: Vec<OsString>,
     pub check_command: String,
     pub features: Vec<String>,
+    pub linked_projects: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -35,6 +36,7 @@ impl Default for Settings {
             args: Vec::new(),
             check_command: "check".into(),
             features: Vec::new(),
+            linked_projects: Vec::new(),
         }
     }
 }
@@ -202,18 +204,77 @@ fn rustup_which(
     None
 }
 
+/// The nearest manifest that needs an explicit link for this document.
+pub fn linked_manifest(root: &Path, file: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let file = file.canonicalize().ok()?;
+    let mut ancestors = file
+        .parent()?
+        .ancestors()
+        .take_while(|dir| dir.starts_with(&root));
+    let manifest = ancestors.find_map(|dir| {
+        let path = dir.join("Cargo.toml");
+        path.is_file().then_some(path)
+    })?;
+    let deep = manifest
+        .strip_prefix(&root)
+        .ok()?
+        .components()
+        .nth(2)
+        .is_some();
+    (deep && !ancestors.any(|dir| declares_workspace(&dir.join("Cargo.toml")))).then_some(manifest)
+}
+
+/// Manifests that rust-analyzer discovers before explicit links are supplied.
+pub fn discovered_manifests(root: &Path) -> Vec<PathBuf> {
+    let mut manifests = Vec::new();
+    let manifest = root.join("Cargo.toml");
+    if manifest.is_file() {
+        let workspace = declares_workspace(&manifest);
+        manifests.push(manifest);
+        if workspace {
+            return manifests;
+        }
+    }
+    manifests.extend(
+        std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("Cargo.toml"))
+            .filter(|path| path.is_file()),
+    );
+    manifests
+}
+
+fn declares_workspace(manifest: &Path) -> bool {
+    std::fs::read_to_string(manifest)
+        .ok()
+        .and_then(|source| source.parse::<toml::Table>().ok())
+        .is_some_and(|table| table.get("workspace").is_some_and(toml::Value::is_table))
+}
+
 pub fn configuration(settings: &Settings, diagnostics: bool) -> Value {
     let features = if settings.features == ["all"] {
         json!("all")
     } else {
         json!(settings.features)
     };
-    json!({
+    let mut configuration = json!({
         "checkOnSave": diagnostics,
         "check": {"command": settings.check_command},
         "cargo": {"features": features},
         "diagnostics": {"enable": diagnostics},
-    })
+    });
+    let paths = settings
+        .linked_projects
+        .iter()
+        .filter_map(|path| path.to_str())
+        .collect::<Vec<_>>();
+    if !paths.is_empty() {
+        configuration["linkedProjects"] = json!(paths);
+    }
+    configuration
 }
 
 pub fn settings(settings: &Settings, diagnostics: bool) -> Value {

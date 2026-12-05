@@ -81,6 +81,7 @@ struct WebSession {
     published: HashMap<DocumentKey, u64>,
     resync: HashSet<DocumentId>,
     events: Task<()>,
+    rust_linked_projects: crate::rust_lsp::LinkedProjects,
 }
 
 impl WebSession {
@@ -126,6 +127,7 @@ impl WebSession {
             published: HashMap::new(),
             resync: HashSet::new(),
             events,
+            rust_linked_projects: Default::default(),
         }
     }
 }
@@ -294,6 +296,18 @@ impl Foundation {
                 } else if !self.rename.holds(doc.id)
                     && let Some(buffer) = doc.server_snapshot()
                 {
+                    if kind == ServerKind::Rust
+                        && trusted
+                        && let Some(root) = canonical_root
+                        && web.rust_linked_projects.attach(root, key.path())
+                    {
+                        web.rust_linked_projects.configure(
+                            &web.session,
+                            Some(root),
+                            settings,
+                            !power_save,
+                        );
+                    }
                     web.session.send(Command::Open {
                         key: key.clone(),
                         language: language.into(),
@@ -317,15 +331,18 @@ impl Foundation {
     pub(crate) fn set_web_validation_power_save(&mut self, on: bool) {
         self.set_vue_guest_power_save(on);
         for (&kind, web) in &mut self.web_lsp.sessions {
-            let configuration = if kind == ServerKind::Rust {
-                tempest_lsp::rust::settings(
-                    &crate::state::rust_settings::analyzer(&self.settings),
+            if kind == ServerKind::Rust {
+                web.rust_linked_projects.configure(
+                    &web.session,
+                    self.canonical_file_operation_root.as_deref(),
+                    &self.settings,
                     !on,
-                )
+                );
             } else {
-                tempest_lsp::web::validation_settings(kind, !on)
-            };
-            web.session.send(Command::ConfigureWeb(configuration));
+                web.session.send(Command::ConfigureWeb(
+                    tempest_lsp::web::validation_settings(kind, !on),
+                ));
+            }
             web.published.clear();
             if !on {
                 web.resync.extend(web.attached.keys().copied());
@@ -344,11 +361,12 @@ impl Foundation {
 
     pub(crate) fn configure_rust_language_server(&self) {
         if let Some(web) = self.web_lsp.sessions.get(&ServerKind::Rust) {
-            web.session
-                .send(Command::ConfigureWeb(tempest_lsp::rust::settings(
-                    &crate::state::rust_settings::analyzer(&self.settings),
-                    !self.power_save(),
-                )));
+            web.rust_linked_projects.configure(
+                &web.session,
+                self.canonical_file_operation_root.as_deref(),
+                &self.settings,
+                !self.power_save(),
+            );
         }
     }
 

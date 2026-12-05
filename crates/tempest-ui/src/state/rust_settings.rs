@@ -28,6 +28,7 @@ pub(crate) fn analyzer(settings: &Settings) -> tempest_lsp::rust::Settings {
             .filter(|feature| !feature.is_empty())
             .map(str::to_owned)
             .collect(),
+        linked_projects: Vec::new(),
     }
 }
 

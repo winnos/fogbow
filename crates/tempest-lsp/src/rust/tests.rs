@@ -240,3 +240,78 @@ fn rust_configuration_uses_the_analyzer_namespace_and_feature_formats() {
     settings.features = vec!["all".into()];
     assert_eq!(configuration(&settings, true)["cargo"]["features"], "all");
 }
+
+#[test]
+fn rust_linked_manifest_finds_only_deep_crates_inside_the_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("project");
+    let deep = root.join("backend/crates/x/Cargo.toml");
+    for directory in [
+        root.clone(),
+        root.join("frontend"),
+        deep.parent().unwrap().into(),
+    ] {
+        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::write(directory.join("Cargo.toml"), "[package]\nname = 'sample'\n").unwrap();
+        fs::write(directory.join("src/lib.rs"), "").unwrap();
+    }
+    let file = root.join("backend/crates/x/src/lib.rs");
+    assert_eq!(linked_manifest(&root, &file), Some(deep.clone()));
+    assert_eq!(linked_manifest(&root, &root.join("src/lib.rs")), None);
+    assert_eq!(
+        linked_manifest(&root, &root.join("frontend/src/lib.rs")),
+        None
+    );
+
+    let outside = root.with_file_name("outside.rs");
+    fs::write(&outside, "").unwrap();
+    let link = root.with_file_name("linked-project");
+    symlink(&root, &link).unwrap();
+    let linked_file = link.join("backend/crates/x/src/lib.rs");
+    assert_eq!(linked_manifest(&link, &linked_file), Some(deep));
+    assert_eq!(linked_manifest(&root, &outside), None);
+}
+
+#[test]
+fn rust_linked_manifest_skips_crates_below_an_ancestor_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let nested = root.join("backend/crates/member");
+    let source = nested.join("src/lib.rs");
+    fs::create_dir_all(nested.join("src")).unwrap();
+    fs::write(&source, "").unwrap();
+    let manifest = nested.join("Cargo.toml");
+    fs::write(&manifest, "[package]\nname = 'member'\n").unwrap();
+
+    let ancestor = root.join("backend/Cargo.toml");
+    fs::write(
+        &ancestor,
+        "[package]\nname = 'parent'\ndescription = '''\n[workspace]\n'''\n",
+    )
+    .unwrap();
+    assert_eq!(linked_manifest(&root, &source), Some(manifest));
+
+    fs::write(
+        &ancestor,
+        "[ workspace ] # root\nmembers = ['crates/member']\n",
+    )
+    .unwrap();
+    assert_eq!(linked_manifest(&root, &source), None);
+}
+
+#[test]
+fn rust_linked_projects_keep_root_and_shallow_manifests() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let root_manifest = root.join("Cargo.toml");
+    let shallow = root.join("frontend/Cargo.toml");
+    let deep = root.join("backend/crates/x/Cargo.toml");
+    for manifest in [&root_manifest, &shallow, &deep] {
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(manifest, "[package]\nname = 'sample'\n").unwrap();
+    }
+    assert_eq!(discovered_manifests(root), [root_manifest.clone(), shallow]);
+
+    fs::write(&root_manifest, "[workspace]\nmembers = ['frontend']\n").unwrap();
+    assert_eq!(discovered_manifests(root), [root_manifest]);
+}

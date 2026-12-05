@@ -1031,3 +1031,8 @@ apply to TypeScript and JavaScript. Power Save pauses Rust inlay hints.
 and assists. An assist can start inline rename or show signature help at
 the caret after the edit. Power Save pauses automatic checks for Rust
 context actions. You can still open them on demand.
+
+Rust project detection starts with `Cargo.toml` in the opened folder and in
+its immediate subfolders. Opening a Rust file in a deeper crate adds its nearest
+`Cargo.toml` alongside those manifests. If an ancestor declares a Cargo
+workspace, Tempest leaves the crate to that workspace.

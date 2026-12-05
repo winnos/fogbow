@@ -1487,3 +1487,175 @@ fn rust_lsp_settings_restart_launch_and_update_configuration_in_place(cx: &mut T
     );
     cx.quit();
 }
+
+fn write_rust_crate(root: &Path, directory: &str, name: &str) {
+    let package = root.join(directory);
+    fs::create_dir_all(package.join("src")).unwrap();
+    fs::write(
+        package.join("Cargo.toml"),
+        format!("[package]\nname = {name:?}\nversion = '0.1.0'\n"),
+    )
+    .unwrap();
+    fs::write(package.join("src/lib.rs"), "fn lib() {}\n").unwrap();
+}
+
+fn linked_configurations(messages: impl IntoIterator<Item = Value>) -> Vec<Value> {
+    messages
+        .into_iter()
+        .filter(|message| message["method"] == CONFIGURE)
+        .map(|message| message["params"]["settings"]["rust-analyzer"]["linkedProjects"].clone())
+        .collect()
+}
+
+#[gpui::test]
+fn rust_lsp_linked_projects_preserve_discovery_and_skip_workspace_members(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, true);
+    let root = work.fixture.root.canonicalize().unwrap();
+    write_rust_crate(&root, "backend/crates/x", "x");
+    write_rust_crate(&root, "backend/crates/y", "y");
+    write_rust_crate(&root, "frontend", "frontend");
+    write_rust_crate(&root, "tools/crates/member", "member");
+    fs::write(
+        root.join("tools/Cargo.toml"),
+        "[workspace]\nmembers = ['crates/member']\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("backend/crates/x/src/other.rs"),
+        "fn other() {}\n",
+    )
+    .unwrap();
+    let linked = || linked_configurations(work.server_log());
+
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    // The standard server handshake publishes one configuration without linkedProjects.
+    assert_eq!(linked(), [Value::Null]);
+    work.open("frontend/src/lib.rs", cx);
+    work.ready(cx);
+    let member = work.open("tools/crates/member/src/lib.rs", cx);
+    work.ready(cx);
+    assert_eq!(linked(), [Value::Null]);
+
+    let first = work.open("backend/crates/x/src/lib.rs", cx);
+    work.ready(cx);
+    let initial = json!([
+        root.join("Cargo.toml"),
+        root.join("backend/crates/x/Cargo.toml"),
+        root.join("frontend/Cargo.toml"),
+        root.join("tools/Cargo.toml"),
+    ]);
+    assert_eq!(linked(), [Value::Null, initial.clone()]);
+
+    let same_crate = work.open("backend/crates/x/src/other.rs", cx);
+    work.ready(cx);
+    assert_eq!(linked(), [Value::Null, initial.clone()]);
+
+    let second = work.open("backend/crates/y/src/lib.rs", cx);
+    work.ready(cx);
+    let both_crates = json!([
+        root.join("Cargo.toml"),
+        root.join("backend/crates/x/Cargo.toml"),
+        root.join("backend/crates/y/Cargo.toml"),
+        root.join("frontend/Cargo.toml"),
+        root.join("tools/Cargo.toml"),
+    ]);
+    assert_eq!(
+        linked(),
+        [Value::Null, initial.clone(), both_crates.clone()]
+    );
+
+    work.owner.update(cx, |view, cx| {
+        let mut settings = view.settings.clone();
+        settings.rust_check_command = crate::state::rust_settings::CheckCommand::Clippy;
+        view.apply_settings(Ok(settings), cx);
+    });
+    wait(cx, |_| linked().len() >= 4);
+    assert_eq!(
+        linked(),
+        [
+            Value::Null,
+            initial.clone(),
+            both_crates.clone(),
+            both_crates.clone()
+        ]
+    );
+
+    work.open("src/lib.rs", cx);
+    work.owner.update(cx, |view, cx| {
+        for id in [first, same_crate, second, member] {
+            view.close_document(id, cx);
+        }
+        view.restart_web_language_servers(cx);
+    });
+    work.ready(cx);
+    assert_eq!(work.messages("initialize").len(), 2);
+    assert_eq!(
+        linked(),
+        [
+            Value::Null,
+            initial,
+            both_crates.clone(),
+            both_crates,
+            Value::Null
+        ]
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_linked_projects_are_cleared_on_project_switch(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let root = work.fixture.root.canonicalize().unwrap();
+    write_rust_crate(&root, "backend/crates/x", "x");
+    work.open("backend/crates/x/src/lib.rs", cx);
+    work.ready(cx);
+    assert_eq!(
+        linked_configurations(work.server_log()),
+        [
+            Value::Null,
+            json!([
+                root.join("Cargo.toml"),
+                root.join("backend/crates/x/Cargo.toml")
+            ])
+        ]
+    );
+
+    let next = root.with_file_name("next");
+    write_rust_crate(&next, "", "other_project");
+    let support = work.fixture.temp.path().join("support");
+    tempest_project::TrustStore::load(&support)
+        .trust(&next)
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.request_project_switch(next.clone(), window, cx);
+            view.sync_project_switch(window, cx);
+        });
+    });
+    wait(cx, |cx| {
+        foundation(work.window, cx).read_with(cx, |view, _| {
+            view.project_root.as_deref() == Some(next.as_path())
+        })
+    });
+    let owner = foundation(work.window, cx);
+    owner.update(cx, |view, cx| {
+        view.run_environment = Some(work.fixture.temp.path().join("rust-bin").into_os_string());
+        view.open_document(next.join("src/lib.rs"), cx);
+    });
+    wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.web_lsp_settled())
+    });
+    let log = fs::read(next.join("rust-analyzer.jsonl")).unwrap();
+    let mut messages = crate::lsp_trace::complete_records(&log).peekable();
+    let initialize = messages.peek().unwrap();
+    assert_eq!(initialize["params"]["rootUri"], path_to_uri(&next).unwrap());
+    assert!(
+        initialize["params"]["initializationOptions"]
+            .get("linkedProjects")
+            .is_none()
+    );
+    assert_eq!(linked_configurations(messages), [Value::Null]);
+    cx.quit();
+}

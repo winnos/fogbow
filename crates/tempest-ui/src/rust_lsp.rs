@@ -1,8 +1,16 @@
 use crate::{
     run_environment::Lookup,
-    state::lsp::{Environment, Event, Session},
+    state::{
+        lsp::{Command, Environment, Event, Session},
+        rust_settings,
+        settings::Settings,
+    },
 };
-use std::path::PathBuf;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+use tempest_lsp::rust;
 use tokio::sync::mpsc;
 
 pub(crate) fn start(
@@ -13,4 +21,33 @@ pub(crate) fn start(
     settings: tempest_lsp::rust::Settings,
 ) -> (Session, mpsc::UnboundedReceiver<Event>) {
     Session::start_rust(root, trusted, environment, login_path, settings)
+}
+
+#[derive(Default)]
+pub(crate) struct LinkedProjects(BTreeSet<PathBuf>);
+
+impl LinkedProjects {
+    pub(crate) fn attach(&mut self, root: &Path, file: &Path) -> bool {
+        rust::linked_manifest(root, file).is_some_and(|manifest| self.0.insert(manifest))
+    }
+
+    pub(crate) fn configure(
+        &self,
+        session: &Session,
+        root: Option<&Path>,
+        settings: &Settings,
+        diagnostics: bool,
+    ) {
+        let mut settings = rust_settings::analyzer(settings);
+        if let Some(root) = root.filter(|_| !self.0.is_empty()) {
+            // A non-empty linkedProjects replaces rust-analyzer's automatic discovery.
+            let mut projects = self.0.clone();
+            projects.extend(rust::discovered_manifests(root));
+            settings.linked_projects = projects.into_iter().collect();
+        }
+        session.send(Command::ConfigureWeb(rust::settings(
+            &settings,
+            diagnostics,
+        )));
+    }
 }
