@@ -92,8 +92,8 @@ impl WebSession {
         login_path: Option<crate::run_environment::Lookup>,
         cx: &mut Context<Foundation>,
     ) -> Self {
-        let (session, mut incoming) = if let Some(login_path) = login_path {
-            Session::start_rust(root, trusted, environment, login_path)
+        let (session, mut incoming) = if kind == ServerKind::Rust {
+            crate::rust_lsp::start(root, trusted, environment, login_path)
         } else {
             Session::start_web(kind, root, trusted, environment)
         };

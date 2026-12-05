@@ -709,7 +709,10 @@ enum Launch {
     TypeScript(Option<PathBuf>),
     Web(tempest_lsp::web::ServerKind),
     Vue(Arc<std::sync::OnceLock<String>>),
-    Rust(crate::run_environment::Lookup),
+    Rust(
+        Option<crate::run_environment::Lookup>,
+        tempest_lsp::rust::Settings,
+    ),
 }
 
 impl Session {
@@ -792,17 +795,15 @@ impl Session {
         root: PathBuf,
         trusted: bool,
         environment: Environment,
-        login_path: crate::run_environment::Lookup,
+        login_path: Option<crate::run_environment::Lookup>,
+        settings: tempest_lsp::rust::Settings,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
-        if !trusted {
-            return Self::start_web(
-                tempest_lsp::web::ServerKind::Rust,
-                root,
-                trusted,
-                environment,
-            );
-        }
-        Self::spawn(root, trusted, environment, Launch::Rust(login_path))
+        Self::spawn(
+            root,
+            trusted,
+            environment,
+            Launch::Rust(login_path, settings),
+        )
     }
 
     pub(crate) fn vue_plugin_status(&self) -> Option<&str> {
@@ -879,14 +880,15 @@ async fn run(
                 tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
             (discovery, options, None)
         }
-        Launch::Rust(login_path) => {
+        Launch::Rust(login_path, settings) => {
             use tempest_lsp::rust;
 
-            match select(&mut quit, login_path).await {
-                Either::Left(_) => return,
-                Either::Right((resolved, _)) => environment.path = resolved.path,
+            if let Some(login_path) = login_path {
+                match select(&mut quit, login_path).await {
+                    Either::Left(_) => return,
+                    Either::Right((resolved, _)) => environment.path = resolved.path,
+                }
             }
-            let settings = rust::Settings::default();
             let quit_signal = std::cell::RefCell::new(&mut quit);
             let cancelled = || {
                 !matches!(
@@ -904,6 +906,12 @@ async fn run(
             if cancelled() {
                 return;
             }
+            // Document keys use canonical paths even when the project was opened via a symlink.
+            let uri = root
+                .canonicalize()
+                .ok()
+                .and_then(|root| tempest_lsp::sync::path_to_uri(&root).ok())
+                .unwrap_or(uri);
             (discovery, rust::options(root, uri, &settings), None)
         }
     };

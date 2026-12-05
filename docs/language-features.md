@@ -999,3 +999,12 @@ refreshes when you save.
 
 Folding covers multiline blocks, item bodies, parameter and argument lists,
 grouped imports, macro token trees, and block comments.
+
+In a trusted folder, Tempest starts one rust-analyzer session for the project
+when you open a Rust file. It looks on Run's PATH, then asks rustup for the
+project toolchain's rust-analyzer. Install it with
+`rustup component add rust-analyzer` when needed. Tempest ships without the
+server. Completion, including auto-imports, hover, and diagnostics work on
+open Rust files. Saving a Rust file lets rust-analyzer run its check-on-save.
+A rust-analyzer crash can be reported as out of memory by the shared
+language-server crash detector.

@@ -180,10 +180,13 @@ def main():
     inherited = inherited_names()
     with frozen_binary('TEMPEST_SHOTS_BINARY') as identity:
         available = subprocess.check_output([identity['binary'], '--list-scenes'], env={k: v for k, v in os.environ.items() if k != 'TEMPEST_SCENE'}, text=True).splitlines()
-        scenes = sys.argv[2:] or [scene for scene in available if not scene.startswith('perf-')]
+        scenes = sys.argv[2:] or [scene for scene in available
+                                  if not scene.startswith('perf-') and scene != 'rust-server-live']
         for scene in scenes:
             if scene not in available:
                 raise RuntimeError(f'unknown scene {scene!r}; available scenes: {", ".join(available)}')
+            if scene == 'rust-server-live':
+                raise RuntimeError(f'{scene} is only available to native lifecycle tests')
             for appearance in ['dark', 'light']:
                 capture(destination, scene, appearance, identity, inherited)
 

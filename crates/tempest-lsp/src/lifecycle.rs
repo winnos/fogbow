@@ -31,6 +31,9 @@ use tokio::{
     signal::unix::{Signal, SignalKind, signal},
 };
 
+#[cfg(target_os = "macos")]
+mod process_tree;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ServerId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +103,8 @@ pub struct Options {
     pub typescript_plugins: Vec<Value>,
     /// Append the conventional `--stdio` flag when the server requires it.
     pub stdio_flag: bool,
+    /// The server starts tools in process groups of their own.
+    pub separate_child_groups: bool,
 }
 impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
@@ -116,6 +121,7 @@ impl Options {
             launch_args: Vec::new(),
             typescript_plugins: Vec::new(),
             stdio_flag: true,
+            separate_child_groups: false,
         }
     }
 }
@@ -277,6 +283,8 @@ impl Drop for Transport {
 struct ServerChild {
     pid: Option<ChildPid>,
     exited: Signal,
+    #[cfg(target_os = "macos")]
+    separate_groups: Option<process_tree::Groups>,
 }
 #[cfg(unix)]
 impl ServerChild {
@@ -284,11 +292,27 @@ impl ServerChild {
         self.pid.as_ref().map(ChildPid::id)
     }
 
-    fn kill_group(&self) {
+    #[cfg(target_os = "macos")]
+    fn remember_descendants(&mut self) {
+        if let Some(pid) = self.id()
+            && let Some(groups) = &mut self.separate_groups
+        {
+            groups.extend_from(pid);
+        }
+    }
+
+    fn kill_groups(&mut self) -> Vec<u32> {
+        #[cfg(target_os = "macos")]
+        self.remember_descendants();
         if let Some(pid) = self.id() {
             // Keep the leader unreaped while signaling its process group.
             unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
         }
+        #[cfg(target_os = "macos")]
+        if let Some(groups) = self.separate_groups.take() {
+            return groups.kill();
+        }
+        Vec::new()
     }
 
     fn has_exited(pid: u32) -> io::Result<bool> {
@@ -327,24 +351,27 @@ impl ServerChild {
 
     async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         self.observe_exit().await?;
-        self.kill_group();
-        self.pid.take().unwrap().wait()
+        let groups = self.kill_groups();
+        let status = self.pid.take().unwrap().wait();
+        futures::future::join_all(groups.into_iter().map(wait_for_group_exit)).await;
+        status
     }
 
     async fn kill(&mut self) -> io::Result<()> {
-        self.kill_group();
+        let groups = self.kill_groups();
         if let Some(pid) = self.pid.take() {
             tokio::task::spawn_blocking(move || pid.wait())
                 .await
                 .map_err(io::Error::other)??;
         }
+        futures::future::join_all(groups.into_iter().map(wait_for_group_exit)).await;
         Ok(())
     }
 }
 #[cfg(unix)]
 impl Drop for ServerChild {
     fn drop(&mut self) {
-        self.kill_group();
+        self.kill_groups();
     }
 }
 enum End {
@@ -416,6 +443,8 @@ fn spawn_server(command: Command) -> io::Result<(ServerChild, Sender, Receiver, 
     let child = ServerChild {
         pid: Some(pid),
         exited,
+        #[cfg(target_os = "macos")]
+        separate_groups: None,
     };
     let stdin = Sender::from_owned_fd(stdin.expect("piped language-server stdin"))?;
     let stdout = Receiver::from_owned_fd(stdout)?;
@@ -472,6 +501,10 @@ async fn supervise(
                 }
             };
         let process_id = child.id().unwrap();
+        #[cfg(target_os = "macos")]
+        if options.separate_child_groups {
+            child.separate_groups = Some(process_tree::Groups::default());
+        }
         let (router, mut incoming) = Router::start(stdout, stdin, options.trace.clone());
         let progress = crate::progress::Tracker::new(id);
         progress.register(&router);
@@ -611,6 +644,8 @@ async fn supervise(
             let _ = events.send(Event::Progress(update));
         }
         if matches!(end, End::Quit) {
+            #[cfg(target_os = "macos")]
+            child.remember_descendants();
             if was_ready {
                 let _ = tokio::time::timeout(Duration::from_secs(2), async {
                     let _ = router.request("shutdown", Value::Null).await;

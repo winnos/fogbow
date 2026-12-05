@@ -59,6 +59,10 @@ pub fn start(
         let run_path = std::env::var_os("PATH").unwrap_or_default();
         view.update(cx, |view, _| view.prepare_rust_scene_driver(run_path));
     }
+    if scene.name == "rust-server-live" {
+        let run_path = std::env::var_os("PATH").unwrap_or_default();
+        view.update(cx, |view, _| view.prepare_rust_server_live_scene(run_path));
+    }
     let scopes_scene = scopes_kind(scene);
     if scopes_scene.is_some() {
         view.update(cx, |view, _| view.prepare_scopes_scene_driver());

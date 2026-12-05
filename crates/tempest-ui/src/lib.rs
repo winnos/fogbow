@@ -685,3 +685,7 @@ mod dependency_audit_tests;
 mod rust_scenes;
 #[cfg(test)]
 mod rust_scenes_tests;
+
+mod rust_lsp;
+#[cfg(test)]
+mod rust_lsp_tests;

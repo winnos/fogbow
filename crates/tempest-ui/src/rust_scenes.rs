@@ -9,6 +9,10 @@ impl Foundation {
         self.run_environment = Some(run_path);
     }
 
+    pub fn prepare_rust_server_live_scene(&mut self, run_path: OsString) {
+        self.run_environment = Some(run_path);
+    }
+
     pub fn arrange_rust_scene(
         &mut self,
         scene: RustScene,
@@ -34,5 +38,6 @@ impl Foundation {
             && self.scene_caret_held()
             && self.completion_requests_settled()
             && self.hover_request.is_none()
+            && (scene != RustScene::ServerLive || self.web_lsp_settled())
     }
 }

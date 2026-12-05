@@ -62,7 +62,7 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
-    let rust_scenes = b"rust-highlight\n";
+    let rust_scenes = b"rust-highlight\nrust-server-live\n";
     assert!(output.stdout.ends_with(rust_scenes));
     output
         .stdout

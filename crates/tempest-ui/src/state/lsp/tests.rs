@@ -3019,7 +3019,13 @@ wait "$child"
     .shared();
 
     runtime().block_on(async {
-        let (session, _events) = Session::start_rust(root, true, environment, login_path);
+        let (session, _events) = Session::start_rust(
+            root,
+            true,
+            environment,
+            Some(login_path),
+            Default::default(),
+        );
         let groups = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let groups = recorded_pids(&pids);
