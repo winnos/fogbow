@@ -194,9 +194,12 @@ pub(super) fn run_pytest(
         return Err(TestError::OutsideProject.into());
     }
     let scope = scoped_paths(request.scope.clone(), &package, &root, kind)?;
-    let program = ["python", "python3"]
-        .into_iter()
-        .find_map(|name| find_executable_in(OsStr::new(name), request.path_env, &package))
+    let program = env::split_paths(request.path_env)
+        .find_map(|dir| {
+            ["python", "python3"]
+                .into_iter()
+                .find_map(|name| find_executable_in(OsStr::new(name), dir.as_os_str(), &package))
+        })
         .ok_or(TestError::RunnerNotInstalled(kind))?;
     let directory = RunDirectory::new(&root, false).map_err(TestError::Io)?;
     let (filename, source) = reporter_source(kind);

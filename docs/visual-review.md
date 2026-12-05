@@ -2284,3 +2284,5 @@ File Watchers follow them as the last rows.
 | `py-server-missing` | Squall Light | The interpreter status and menu show the basedpyright install command and Copy. | pending-manager |
 | `py-ruff-diagnostics` | Squall Dark | The editor underlines the unused import and the context actions popup offers Remove unused import. | pending-manager |
 | `py-ruff-diagnostics` | Squall Light | The editor underlines the unused import and the context actions popup offers Remove unused import. | pending-manager |
+| `py-tests` | Squall Dark | The Tests window shows the three `test_scale` cases under the function, with `[3-7]` failed. | pending-manager |
+| `py-tests` | Squall Light | The Tests window shows the three `test_scale` cases under the function, with `[3-7]` failed. | pending-manager |

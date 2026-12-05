@@ -703,3 +703,5 @@ mod python_status_tests;
 mod python_test_support;
 
 mod python_run;
+
+mod python_tests;

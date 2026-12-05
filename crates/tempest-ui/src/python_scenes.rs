@@ -47,6 +47,7 @@ impl Foundation {
                     self.arrange_python_picker(scene, cx);
                 }
                 PythonScene::RuffDiagnostics => self.arrange_ruff_diagnostics(cx),
+                PythonScene::Tests => self.arrange_pytest_results(window, cx),
             }
         }
     }
@@ -66,6 +67,12 @@ impl Foundation {
                     .intentions
                     .as_ref()
                     .is_some_and(|popup| popup.refactor_scene_ready() && popup.list.loaded),
+                PythonScene::Tests => {
+                    self.dock.showing(crate::state::dock::ToolWindowId::Tests)
+                        && !self.tests.state.running
+                        && self.tests.state.last.is_some()
+                        && self.tests.state.visible_rows().len() >= 9
+                }
             }
     }
 }
@@ -124,6 +131,7 @@ impl Foundation {
             }
             PythonScene::Editor => return,
             PythonScene::RuffDiagnostics => return,
+            PythonScene::Tests => return,
         };
         self.python.model.replace(entries);
         let anchor = self.python.widget.bounds.get();
@@ -210,6 +218,96 @@ impl Foundation {
             }],
             cx,
         );
+        self.hold_scene_caret(cx);
+    }
+}
+
+impl Foundation {
+    fn arrange_pytest_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::state::{dock::ToolWindowId, test_runs::LastRun};
+        use tempest_test::{
+            Failure, FileReport, Location, Report, RunnerKind, Scope, Status, TestEvent,
+            TestReport, pytest,
+        };
+
+        if self.tests.state.last.is_some() {
+            return;
+        }
+        let doc = self.documents.active().unwrap();
+        let file = doc.key().unwrap().path().to_owned();
+        let root = self.canonical_file_operation_root.clone().unwrap();
+        let source = doc.buffer.as_ref().unwrap().serialize();
+        let line = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("def test_scale("))
+            .unwrap() as u32
+            + 1;
+        self.tests.state.expect_listing(&file, doc.version);
+        self.tests
+            .state
+            .set_listed(&file, doc.version, pytest::list_tests(&file, &source));
+        self.tests.last_runner = Some(RunnerKind::Pytest);
+        let epoch = self.tests.state.begin(LastRun {
+            package_dir: root,
+            scope: Scope::File(file.clone()),
+            options: Default::default(),
+            coverage: false,
+        });
+        let cases = [
+            ("[1-2]", Status::Passed),
+            ("[2-4]", Status::Passed),
+            ("[3-7]", Status::Failed),
+        ];
+        let reports = cases
+            .into_iter()
+            .map(|(case, status)| TestReport {
+                names: ["TestModel", "test_scale", case].map(str::to_owned).into(),
+                status,
+                line: Some(line),
+                duration_ms: Some(12),
+                failures: (status == Status::Failed)
+                    .then(|| Failure {
+                        message: "assert 6 == 7".into(),
+                        location: Some(Location {
+                            file: file.clone(),
+                            line: line + 1,
+                            column: None,
+                        }),
+                        stack: Vec::new(),
+                    })
+                    .into_iter()
+                    .collect(),
+                projects: Vec::new(),
+            })
+            .collect();
+        self.update_test_run(
+            epoch,
+            Ok(TestEvent::Completed {
+                report: Some(Report {
+                    files: vec![FileReport {
+                        path: file.clone(),
+                        failed: true,
+                        message: None,
+                        tests: reports,
+                    }],
+                    partial: true,
+                    all_files: false,
+                }),
+                code: Some(1),
+                signal: None,
+            }),
+            cx,
+        );
+        let state = &mut self.tests.state;
+        state.flush_rows();
+        state.visible_rows_mut().select(Some(vec![
+            "results".into(),
+            file.to_string_lossy().into_owned(),
+            "TestModel".into(),
+            "test_scale".into(),
+            "[3-7]".into(),
+        ]));
+        self.show_tool_window(ToolWindowId::Tests, window, cx);
         self.hold_scene_caret(cx);
     }
 }

@@ -139,3 +139,33 @@ fn the_ruff_scene_opens_the_quick_fix_with_a_seeded_diagnostic(cx: &mut gpui::Te
         assert!(view.web_server_state(ServerKind::Ruff).is_none());
     });
 }
+
+#[gpui::test]
+fn the_pytest_scene_reaches_idle_with_three_parameter_cases(cx: &mut gpui::TestAppContext) {
+    use crate::{python_tests::tests::SAMPLE, state::python_scenes::PythonScene, tree::TreeScene};
+    let scene = PythonScene::Tests;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(scene.file());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, SAMPLE).unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.update(|view, window, cx| {
+        view.prepare_python_scene_driver();
+        view.arrange_tree(TreeScene::Python(scene.file()), cx);
+        view.arrange_python_scene(scene, window, cx);
+    });
+    work.until("the pytest file did not open", |work| {
+        work.read(|view, cx| view.tree_scene_ready(cx) && view.web_document_ready(scene.file()))
+    });
+    work.update(|view, window, cx| view.arrange_python_scene(scene, window, cx));
+    work.until("the pytest scene did not settle", |work| {
+        work.read(|view, _| view.python_scene_ready(scene))
+    });
+    work.read(|view, _| {
+        assert!(!view.tests.state.running);
+        assert!(view.tests.requests.is_empty());
+        assert!(view.tests_have_failures());
+        let key = view.tests.state.visible_rows().selected().unwrap();
+        assert_eq!(key.last().map(String::as_str), Some("[3-7]"));
+    });
+}

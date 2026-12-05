@@ -215,6 +215,7 @@ impl Foundation {
             .hints()
             .chain(server_hint)
             .chain(self.ruff_server_hint())
+            .chain(self.pytest_hint())
         {
             rows.extend([
                 Row::separator(),

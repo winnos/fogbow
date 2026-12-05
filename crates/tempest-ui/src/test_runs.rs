@@ -27,6 +27,7 @@ use tempest_test::{
 use crate::{
     debug::Availability,
     foundation::Foundation,
+    python_tests,
     state::{
         coverage::{CoverageResult, DocumentStamp, FileEntry},
         debug::{LaunchKind, LaunchRequest},
@@ -70,6 +71,7 @@ pub(crate) struct Host {
     pub(crate) wake: Option<std::sync::mpsc::Receiver<()>>,
     #[cfg(test)]
     pub(crate) debug_lookup_gate: Option<oneshot::Receiver<()>>,
+    pub(crate) pytest: Option<python_tests::Environment>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -162,24 +164,43 @@ impl Foundation {
 
     pub(crate) fn sync_test_discovery(&mut self, cx: &mut Context<Self>) {
         self.sync_coverage_documents(cx);
+        self.sync_pytest_environment(cx);
         let Some(root) = self
             .project_root
             .as_deref()
             .filter(|_| self.server_trust() == Some(true))
         else {
+            for entry in self
+                .tests
+                .documents
+                .values()
+                .filter(|entry| python_tests::is_test_path(&entry.path))
+            {
+                self.tests
+                    .state
+                    .set_listed(&entry.path, entry.version, Vec::new());
+            }
             self.tests.documents.clear();
             return;
         };
-        self.tests.documents.retain(|id, _| {
-            self.documents
-                .get(*id)
-                .and_then(|doc| test_path(doc, root))
-                .is_some()
+        let canonical = self.canonical_file_operation_root.as_deref();
+        let pytest_paused = self.pause_pytest_discovery();
+        self.tests.documents.retain(|id, entry| {
+            (!pytest_paused || !python_tests::is_test_path(&entry.path) || entry._task.is_ready())
+                && self
+                    .documents
+                    .get(*id)
+                    .and_then(|doc| test_path(doc, root, canonical))
+                    .is_some()
         });
         for doc in &self.documents.tabs {
-            let Some(path) = test_path(doc, root) else {
+            let Some(path) = test_path(doc, root, canonical) else {
                 continue;
             };
+            let python = python_tests::is_test_path(path);
+            if python && pytest_paused {
+                continue;
+            }
             let previous = self
                 .tests
                 .documents
@@ -193,7 +214,12 @@ impl Foundation {
             let runner = previous.and_then(|entry| entry.runner.clone());
             let debounce = previous.is_some();
             self.tests.state.expect_listing(path, version);
-            let work_root = root.to_owned();
+            let work_root = if python {
+                canonical.unwrap_or(root)
+            } else {
+                root
+            }
+            .to_owned();
             let work_path = path.to_owned();
             let config_cache = self.tests.config_cache.clone();
             let task = cx.spawn(async move |this, cx| {
@@ -205,6 +231,9 @@ impl Foundation {
                     .background_executor()
                     .spawn(async move {
                         let source = snapshot.to_string();
+                        if python {
+                            return python_tests::discover(&work_root, &lookup_path, &source);
+                        }
                         let runner =
                             package_dir_for(&lookup_path, &work_root).and_then(|package| {
                                 runner_for_file(
@@ -224,10 +253,16 @@ impl Foundation {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
+                    if python && this.pause_pytest_discovery() {
+                        this.tests.documents.remove(&id);
+                        return;
+                    }
+                    let canonical = this.canonical_file_operation_root.as_deref();
                     let current = this.project_root.as_deref().is_some_and(|root| {
                         this.server_trust() == Some(true)
                             && this.documents.get(id).is_some_and(|doc| {
-                                doc.version == version && test_path(doc, root) == Some(&work_path)
+                                doc.version == version
+                                    && test_path(doc, root, canonical) == Some(&work_path)
                             })
                     });
                     if current
@@ -254,10 +289,13 @@ impl Foundation {
     }
 
     pub(crate) fn test_runner(&self, doc: &Document) -> Option<&Runner> {
+        let path = doc.key().map_or(doc.path.as_path(), |key| key.path());
         self.tests
             .documents
             .get(&doc.id)
-            .filter(|entry| entry.path == doc.path)
+            .filter(|entry| {
+                entry.path == doc.path || (python_tests::is_test_path(path) && entry.path == path)
+            })
             .and_then(|entry| entry.runner.as_ref())
     }
 
@@ -523,8 +561,10 @@ impl Foundation {
             .documents
             .active()
             .and_then(|doc| self.test_runner(doc))
-            .filter(|runner| runner.bin.is_some())
             .ok_or("No installed test runner for the active file")?;
+        if let Some(reason) = self.test_runner_problem(runner) {
+            return Err(reason);
+        }
         let request = LastRun {
             package_dir: runner.package_dir.clone(),
             scope,
@@ -557,6 +597,17 @@ impl Foundation {
             .clone()
             .ok_or("Open a project to run tests")?;
         let trust_dir = trust.store().directory().to_owned();
+        let interpreter = if kind == RunnerKind::Pytest {
+            if self.web_lsp.seeded_features {
+                return Err("Tests are unavailable in the scene driver");
+            }
+            if let Some(reason) = self.pytest_problem() {
+                return Err(reason);
+            }
+            self.python.model.selected.clone()
+        } else {
+            None
+        };
         self.stop_tests(cx);
         if self.tests.last_runner != Some(kind) {
             self.tests.state.projects.clear();
@@ -609,17 +660,21 @@ impl Foundation {
                 && starting
             {
                 let trust = TrustStore::load(trust_dir);
-                let request = TestRequest {
-                    project_root: &root,
-                    package_dir: &request.package_dir,
-                    runner: Some(kind),
-                    scope: request.scope,
-                    coverage: request.coverage,
-                    options: request.options,
-                    invocation_events: kind == RunnerKind::Jest,
-                    path_env: &resolution.path,
-                };
-                match run(&request, &trust) {
+                let path_env = python_tests::activate(&resolution.path, interpreter.as_deref());
+                let started = path_env.map_err(str::to_owned).and_then(|path_env| {
+                    let request = TestRequest {
+                        project_root: &root,
+                        package_dir: &request.package_dir,
+                        runner: Some(kind),
+                        scope: request.scope,
+                        coverage: request.coverage,
+                        options: request.options,
+                        invocation_events: kind == RunnerKind::Jest,
+                        path_env: &path_env,
+                    };
+                    run(&request, &trust).map_err(|error| error.to_string())
+                });
+                match started {
                     Ok(run) => {
                         {
                             let mut control = control.lock().unwrap();
@@ -658,7 +713,7 @@ impl Foundation {
                         }
                     }
                     Err(error) => {
-                        forward(Err(error.to_string()));
+                        forward(Err(error));
                     }
                 }
             }
@@ -688,9 +743,17 @@ impl Foundation {
 
     pub(crate) fn tests_can_rerun(&self) -> bool {
         self.tests.last_runner.is_some()
+            && self.last_test_runner_problem().is_none()
             && self.tests.state.last.is_some()
             && self.server_trust() == Some(true)
             && !self.project_switch_waiting
+    }
+
+    pub(crate) fn last_test_runner_problem(&self) -> Option<&'static str> {
+        if self.tests.last_runner == Some(RunnerKind::Pytest) {
+            return self.pytest_problem();
+        }
+        None
     }
 
     pub(crate) fn tests_have_failures(&self) -> bool {
@@ -712,6 +775,8 @@ impl Foundation {
             Some("Tests are unavailable while the project is closing")
         } else if self.tests.state.running {
             Some("A test run is already in progress")
+        } else if python_tests::is_test_path(file) {
+            self.pytest_problem()
         } else if !self
             .tests
             .last_runner
@@ -725,6 +790,9 @@ impl Foundation {
     }
 
     fn test_result_runner(&self, file: &Path) -> Option<RunnerKind> {
+        if python_tests::is_test_path(file) {
+            return Some(RunnerKind::Pytest);
+        }
         let last = self.tests.state.last.as_ref()?;
         self.listed_test_runner(file)
             .filter(|runner| runner.package_dir == last.package_dir)
@@ -747,11 +815,19 @@ impl Foundation {
         {
             return;
         }
-        let (Some(file), Some(last), Some(scope)) = (
-            state.file_for(row),
-            &state.last,
-            state.scope_for_result(row),
-        ) else {
+        let Some(file) = state.file_for(row) else {
+            return;
+        };
+        if python_tests::is_test_path(file) {
+            if let (Some(root), Some(scope)) = (
+                self.canonical_file_operation_root.clone(),
+                python_tests::result_scope(state, file, row),
+            ) {
+                self.start_test_result(RunnerKind::Pytest, root, scope, None, coverage, cx);
+            }
+            return;
+        }
+        let (Some(last), Some(scope)) = (&state.last, state.scope_for_result(row)) else {
             return;
         };
         let package = last.package_dir.clone();
@@ -1021,14 +1097,19 @@ fn supports_coverage(kind: RunnerKind) -> bool {
     )
 }
 
-fn test_path<'a>(doc: &'a Document, root: &Path) -> Option<&'a Path> {
+fn test_path<'a>(doc: &'a Document, root: &Path, canonical: Option<&Path>) -> Option<&'a Path> {
     let path = doc.key()?.path();
+    let root = if python_tests::is_test_path(path) {
+        canonical?
+    } else {
+        root
+    };
     (doc.merge().is_none()
         && doc.buffer.is_some()
         && doc.valid_utf8
         && doc.mode.language_features_enabled()
         && path.starts_with(root)
-        && is_test_path(path))
+        && (is_test_path(path) || python_tests::is_test_path(path)))
     .then_some(path)
 }
 
@@ -1045,16 +1126,25 @@ impl Foundation {
             Some("Running tests requires a trusted folder")
         } else if self.tests.state.running {
             Some("A test run is already in progress")
-        } else if !self
+        } else if let Some(runner) = self
             .documents
             .active()
             .and_then(|doc| self.test_runner(doc))
-            .is_some_and(|runner| runner.bin.is_some())
         {
-            Some("No installed test runner for the active file")
+            self.test_runner_problem(runner)
         } else {
-            None
+            Some("No installed test runner for the active file")
         }
+    }
+
+    fn test_runner_problem(&self, runner: &Runner) -> Option<&'static str> {
+        if runner.kind == RunnerKind::Pytest {
+            return self.pytest_problem();
+        }
+        runner
+            .bin
+            .is_none()
+            .then_some("No installed test runner for the active file")
     }
 
     pub(crate) fn run_tests_in_file(&mut self, cx: &mut Context<Self>) {
@@ -1347,11 +1437,13 @@ impl Foundation {
         let gutter = self
             .documents
             .active()
-            .and_then(|doc| test_path(doc, root))
+            .and_then(|doc| test_path(doc, root, self.canonical_file_operation_root.as_deref()))
+            .filter(|file| !python_tests::is_test_path(file))
             .and_then(|file| self.test_debug_key(file, None));
         let selected = (self.dock.showing(crate::state::dock::ToolWindowId::Tests))
             .then(|| self.selected_test_to_debug())
             .flatten()
+            .filter(|(file, _)| !python_tests::is_test_path(file))
             .and_then(|(file, _)| self.test_debug_key(file, self.tests.last_runner));
         let keys = [gutter, selected];
         self.tests
@@ -1424,6 +1516,9 @@ impl Foundation {
         kind: Option<RunnerKind>,
     ) -> Option<&'static str> {
         self.debug_start_disabled_reason().or_else(|| {
+            if python_tests::is_test_path(file) {
+                return Some(python_tests::DEBUG_UNAVAILABLE);
+            }
             let key = self.test_debug_key(file, kind)?;
             self.tests
                 .debug_availability
@@ -1576,7 +1671,7 @@ fn resolve_test_file_runner(
         .or_else(|| {
             key.last
                 .as_ref()
-                .filter(|(last, _)| *last == package_dir)
+                .filter(|(last, kind)| *kind != RunnerKind::Pytest && *last == package_dir)
                 .map(|(_, kind)| *kind)
         })
         .ok_or("No test runner for this file")?;

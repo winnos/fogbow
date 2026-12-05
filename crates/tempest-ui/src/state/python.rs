@@ -60,3 +60,11 @@ pub(crate) fn requires_trust(root: &Path, entry: &Interpreter) -> bool {
             .as_deref()
             .is_some_and(|path| project_relative(root, path).is_relative())
 }
+
+pub(crate) fn pytest_hint(root: &Path, interpreter: &Path, reason: &str) -> Hint {
+    use tempest_python::tools;
+    Hint {
+        reason: reason.into(),
+        command: tools::install_command(tools::manager(root), "pytest", root, interpreter),
+    }
+}

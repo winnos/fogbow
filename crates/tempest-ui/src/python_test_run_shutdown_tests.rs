@@ -4,33 +4,16 @@ use std::fs;
 use super::*;
 use crate::{
     project_switch::OpenRecentProject,
-    python_test_support::{python_environment, write_python_tool},
+    python_tests::tests::setup_worker,
     run_tests::{Fixture, Job, wait},
 };
 
 fn start(cx: &mut TestAppContext) -> (Fixture, Job) {
     let fixture = Fixture::new(cx, true);
-    let bin = python_environment(&fixture.project);
-    write_python_tool(
-        &bin,
-        "python",
-        include_bytes!("../../tempest-test/tests/fixtures/fake-pytest-python.py"),
-    );
+    let (file, view) = setup_worker(&fixture, cx);
     fs::write(fixture.project.join("sleep-pytest"), "").unwrap();
-    fixture.view(cx).update(cx, |view, cx| {
-        view.run_environment = Some(bin.into());
-        view.tests.spawn_worker = true;
-        view.start_test_run(
-            RunnerKind::Pytest,
-            LastRun {
-                package_dir: fixture.project.clone(),
-                scope: Scope::All,
-                options: RunnerOptions::default(),
-                coverage: false,
-            },
-            cx,
-        )
-        .unwrap();
+    view.update(cx, |view, cx| {
+        view.run_tests(Scope::File(file), cx).unwrap()
     });
     let job = fixture.wait_for_job("test", 0, cx);
     (fixture, job)
