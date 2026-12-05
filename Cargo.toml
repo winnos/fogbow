@@ -33,6 +33,7 @@ members = [
     "crates/tempest-db",
     "crates/tempest-plugins",
     "crates/tempest-json",
+    "crates/tempest-python",
 ]
 resolver = "3"
 

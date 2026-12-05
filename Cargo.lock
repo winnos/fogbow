@@ -7196,6 +7196,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-python"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "tempest-resolve"
 version = "0.1.0"
 dependencies = [
