@@ -54,6 +54,87 @@ fn rows_fold_by_port_sort_and_choose_a_matching_run_url() {
 }
 
 #[test]
+fn port_urls_use_only_printed_hosts_matching_the_listener_policy() {
+    for (address, printed, expected) in [
+        (
+            "127.0.0.1",
+            "http://staging.example.com:8080/proxy",
+            "http://localhost:8080",
+        ),
+        (
+            "192.0.2.10",
+            "http://192.0.2.11:8080/proxy",
+            "http://192.0.2.10:8080",
+        ),
+        (
+            "192.0.2.10",
+            "https://192.0.2.10:8080/ready",
+            "https://192.0.2.10:8080/ready",
+        ),
+        (
+            "2001:db8::1",
+            "https://[2001:0db8::1]:8080/ready",
+            "https://[2001:0db8::1]:8080/ready",
+        ),
+        (
+            "0.0.0.0",
+            "http://0.0.0.0:8080/ready",
+            "http://0.0.0.0:8080/ready",
+        ),
+        ("::", "http://[::]:8080/ready", "http://[::]:8080/ready"),
+        (
+            "192.0.2.10",
+            "http://0.0.0.0:8080/proxy",
+            "http://192.0.2.10:8080",
+        ),
+        (
+            "127.0.0.2",
+            "https://127.0.0.2:8080/ready",
+            "https://127.0.0.2:8080/ready",
+        ),
+        (
+            "::1",
+            "http://localhost:8080@staging.example.com/ready",
+            "http://localhost:8080",
+        ),
+    ] {
+        let root = Root {
+            pid: 1,
+            source: Source::Run(RunId(8)),
+            url: Some(printed.into()),
+        };
+        let rows = merge(
+            vec![socket(1, 8080, address)],
+            &BTreeMap::from([(1, &root)]),
+        );
+        assert_eq!(rows[0].url, expected, "{address}, {printed}");
+    }
+}
+
+#[test]
+fn port_urls_fall_back_to_the_bound_address() {
+    let root = Root {
+        pid: 1,
+        source: Source::Terminal,
+        url: None,
+    };
+    for (address, expected) in [
+        ("192.0.2.10", "http://192.0.2.10:8080"),
+        ("2001:db8::1", "http://[2001:db8::1]:8080"),
+        ("127.0.0.1", "http://localhost:8080"),
+        ("::1", "http://localhost:8080"),
+        ("0.0.0.0", "http://localhost:8080"),
+        ("::", "http://localhost:8080"),
+    ] {
+        let rows = merge(
+            vec![socket(1, 8080, address)],
+            &BTreeMap::from([(1, &root)]),
+        );
+        assert_eq!(rows[0].url, expected, "{address}");
+    }
+}
+
+#[test]
 fn row_updates_report_only_differences_and_keep_the_lowest_200_ports() {
     let root = Root {
         pid: 1,
@@ -178,6 +259,38 @@ fn ports_popover_shows_an_empty_state_and_builds_only_the_visible_rows(
     assert!(work.bounds(EMPTY).is_some());
     work.click("statusbar");
     assert!(work.bounds("status-popover").is_none());
+}
+
+#[gpui::test]
+fn open_in_browser_uses_the_specific_interface_url(cx: &mut gpui::TestAppContext) {
+    use crate::{refactor_test_support::Workbench, status_items::PORTS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(dir.path(), cx);
+    work.click(PORTS);
+    work.update(|view, _, cx| {
+        let root = Root {
+            pid: 1,
+            source: Source::Run(RunId(8)),
+            url: Some("http://[::]:8081/ready".into()),
+        };
+        view.status_items.ports.rows = merge(
+            vec![socket(1, 8080, "2001:db8::1"), socket(1, 8081, "::")],
+            &BTreeMap::from([(1, &root)]),
+        );
+        cx.notify();
+    });
+    work.settle();
+    work.click("ports-open-0");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("http://[2001:db8::1]:8080")
+    );
+    work.click("ports-open-1");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("http://localhost:8081/ready")
+    );
 }
 
 #[cfg(target_os = "macos")]

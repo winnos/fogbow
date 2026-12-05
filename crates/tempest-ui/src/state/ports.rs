@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, net::IpAddr};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
+};
 
 use tempest_process::ports::{Listener, MAX_LISTENERS};
 
@@ -39,8 +42,13 @@ pub(crate) fn merge(listeners: Vec<Listener>, roots: &BTreeMap<u32, &Root>) -> V
             continue;
         };
         let port = listener.port;
-        let printed = root.url.as_deref().filter(|url| {
-            matches!(root.source, Source::Run(_)) && url_scan::port(url) == Some(port)
+        let address = listener.address;
+        let printed = root.url.as_deref().and_then(|url| {
+            if matches!(root.source, Source::Run(_)) {
+                url_scan::listener_url(url, address, port)
+            } else {
+                None
+            }
         });
         let (row, has_printed) = by_port.entry(port).or_insert_with(|| {
             (
@@ -51,7 +59,16 @@ pub(crate) fn merge(listeners: Vec<Listener>, roots: &BTreeMap<u32, &Root>) -> V
                     pid: listener.pid,
                     source: root.source,
                     root_pid: root.pid,
-                    url: printed.map_or_else(|| format!("http://localhost:{port}"), str::to_owned),
+                    url: printed.map_or_else(
+                        || {
+                            if address.is_unspecified() || address.is_loopback() {
+                                format!("http://localhost:{port}")
+                            } else {
+                                format!("http://{}", SocketAddr::new(address, port))
+                            }
+                        },
+                        str::to_owned,
+                    ),
                 },
                 printed.is_some(),
             )

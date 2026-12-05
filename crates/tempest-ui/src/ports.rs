@@ -369,7 +369,7 @@ impl Foundation {
             )
             .child(
                 port_action("ports-open", index, "Open in Browser", a).on_click(move |_, _, cx| {
-                    if let Some(url) = url_scan::browser_url(&url) {
+                    if let Some(url) = url_scan::listener_browser_url(&url) {
                         cx.open_url(&url);
                     }
                 }),
