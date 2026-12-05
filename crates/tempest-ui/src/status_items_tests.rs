@@ -23,6 +23,7 @@ const CLUSTER: &str = "status-items";
 const KEEP_AWAKE: &str = "status-item-keep-awake";
 const TERMINALS: &str = "status-item-terminals";
 const PORTS: &str = "status-item-ports";
+const BACKGROUND_TASKS: &str = "status-item-background-tasks";
 const TERMINALS_COUNT: &str = "status-item-terminals-count";
 
 fn resize(work: &mut Workbench, width: f32) {
@@ -65,8 +66,10 @@ fn the_cluster_ends_at_the_status_bar_content_edge(cx: &mut TestAppContext) {
     let keep_awake = work.bounds(KEEP_AWAKE).unwrap();
     let terminals = work.bounds(TERMINALS).unwrap();
     let ports = work.bounds(PORTS).unwrap();
+    let background_tasks = work.bounds(BACKGROUND_TASKS).unwrap();
     assert_eq!(cluster.right(), bar.right() - inset);
-    assert_eq!(ports.right(), cluster.right());
+    assert_eq!(background_tasks.right(), cluster.right());
+    assert_eq!(ports.right(), background_tasks.left());
     assert_eq!(terminals.right(), ports.left());
     assert_eq!(keep_awake.right(), terminals.left());
     assert!(work.bounds("caret-position").unwrap().right() <= cluster.left());
@@ -93,10 +96,12 @@ fn status_items_reappear_after_widening_the_window(cx: &mut TestAppContext) {
     assert!(work.bounds(KEEP_AWAKE).is_none());
     assert!(work.bounds(TERMINALS).is_none());
     assert!(work.bounds(PORTS).is_none());
+    assert!(work.bounds(BACKGROUND_TASKS).is_none());
     resize(&mut work, 1440.);
     assert!(work.bounds(KEEP_AWAKE).is_some());
     assert!(work.bounds(TERMINALS).is_some());
     assert!(work.bounds(PORTS).is_some());
+    assert!(work.bounds(BACKGROUND_TASKS).is_some());
 }
 
 #[cfg(target_os = "macos")]
@@ -149,7 +154,7 @@ fn hiding_the_item_does_not_release_the_assertion(cx: &mut TestAppContext) {
     });
     resize(&mut work, 1440.);
     assert!(work.bounds(KEEP_AWAKE).is_none());
-    assert_eq!(work.bounds(CLUSTER).unwrap().size.width, length(0.));
+    assert!(work.bounds(BACKGROUND_TASKS).is_some());
     work.read(|_, cx| assert_eq!(keep_awake::held(cx), Held::On));
 
     work.update(|view, _, cx| {

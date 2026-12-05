@@ -681,6 +681,7 @@ impl Foundation {
                 cx.global_mut::<IndexWalks>().0.remove(&walk);
             });
             let _ = this.update(cx, |this, cx| {
+                cx.notify();
                 if this.project_root.as_ref() != Some(&walk.1) {
                     return;
                 }
@@ -721,12 +722,23 @@ impl Foundation {
                         }
                     }
                 }
-                cx.notify();
             });
         })
         .detach();
         cx.notify();
     }
+
+    pub(crate) fn index_walk_roots<'a>(
+        &self,
+        cx: &'a Context<Self>,
+    ) -> impl Iterator<Item = &'a Path> {
+        let owner = cx.entity_id();
+        cx.try_global::<IndexWalks>()
+            .into_iter()
+            .flat_map(|walks| &walks.0)
+            .filter_map(move |(id, root)| (*id == owner).then_some(root.as_path()))
+    }
+
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
         if self.owned_popup().is_some() {
             self.sync_owned_popup(cx);

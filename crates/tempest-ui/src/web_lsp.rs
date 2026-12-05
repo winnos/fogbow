@@ -470,6 +470,10 @@ impl Foundation {
                     cx,
                 );
             }
+            Event::Progress(progress) if web.status.server == Some(progress.server) => {
+                cx.notify();
+                return;
+            }
             _ => return,
         }
         if kind == ServerKind::Tailwind {
@@ -541,6 +545,16 @@ impl Foundation {
             return Some(&STARTING);
         }
         self.web_lsp.sessions.get(&kind)?.status.state.as_ref()
+    }
+
+    pub(crate) fn web_server_progress(
+        &self,
+        kind: ServerKind,
+    ) -> &[tempest_lsp::progress::Progress] {
+        self.web_lsp
+            .sessions
+            .get(&kind)
+            .map_or(&[], |web| web.status.progress())
     }
 
     pub(crate) fn web_language_restart_running(&self) -> bool {

@@ -68,24 +68,23 @@ impl Foundation {
         let keep_awake = items.contains(&Item::KeepAwake);
         let terminals = items.contains(&Item::Terminals);
         let ports = items.contains(&Item::Ports);
-        let mut basis = Pixels::ZERO;
-        if keep_awake || terminals || ports {
-            basis += gap;
-        }
+        let background_tasks = items.contains(&Item::BackgroundTasks);
+        let mut basis = gap;
         if keep_awake {
             basis += length(a.scales.metric.status_item_slot_width);
         }
         basis += length(a.scales.metric.status_item_count_slot_width)
-            * (usize::from(terminals) + usize::from(ports)) as f32;
-        let row = (keep_awake || terminals || ports).then(|| {
+            * (items.len() - usize::from(keep_awake)) as f32;
+        let row = {
             div()
                 .flex()
                 .h(height)
                 .children(keep_awake.then(|| self.keep_awake_item(a, cx)))
                 .children(terminals.then(|| self.terminals_item(a, cx)))
                 .children(ports.then(|| self.ports_item(a, cx)))
+                .children(background_tasks.then(|| self.background_tasks_item(a, cx)))
                 .into_any_element()
-        });
+        };
         Some(
             div()
                 .id("status-items")
@@ -102,7 +101,10 @@ impl Foundation {
                     canvas(
                         move |bounds, window, cx| {
                             // Fit the row in this frame after the right group assigns its width.
-                            let mut row = row.filter(|_| bounds.size.width >= basis)?;
+                            if bounds.size.width < basis {
+                                return None;
+                            }
+                            let mut row = row;
                             row.prepaint_as_root(
                                 bounds.origin + point(gap, Pixels::ZERO),
                                 size(

@@ -670,6 +670,9 @@ mod file_watchers_status;
 #[cfg(test)]
 mod file_watchers_status_tests;
 
+mod background_tasks;
+#[cfg(test)]
+mod background_tasks_tests;
 mod keep_awake;
 mod ports;
 mod status_items;
