@@ -62,7 +62,19 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
-    let status_items_scenes = b"status-items\nstatus-items-idle\nstatus-items-narrow\n";
+    let status_items_scenes = concat!(
+        "status-items\n",
+        "status-items-idle\n",
+        "status-items-narrow\n",
+        "status-items-keep-awake-menu\n",
+        "status-items-terminals-menu\n",
+        "status-items-ports-popover\n",
+        "status-items-ports-empty\n",
+        "status-items-tasks-popover\n",
+        "status-items-context-menu\n",
+        "status-items-overflow-menu\n",
+    )
+    .as_bytes();
     assert!(output.stdout.ends_with(status_items_scenes));
     output
         .stdout

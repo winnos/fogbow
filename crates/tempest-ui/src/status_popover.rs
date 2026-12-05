@@ -21,6 +21,10 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
     fn new(kind: Kind, anchor: Rect) -> Self {
         Self {
             kind,
