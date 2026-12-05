@@ -276,3 +276,5 @@ pub(crate) mod sveltekit;
 pub(crate) mod vue_bridge;
 
 pub mod frameworks_scenes;
+
+pub mod keep_awake;

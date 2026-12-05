@@ -546,6 +546,9 @@ mod config_schemas {
                         "additionalProperties": false,
                     },
                 }),
+                SettingType::KeepAwakeMode => {
+                    json!({"type": "string", "enum": ["off", "whileRunning", "on"]})
+                }
             };
             property["default"] = (spec.default)();
             property["description"] = json!(spec.description);
