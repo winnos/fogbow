@@ -97,8 +97,12 @@ fn debuggee(events: &Receiver<SessionEvent>) -> i32 {
 }
 
 fn assert_gone(pid: i32, group: bool) {
+    assert_gone_by(pid, group, REAP);
+}
+
+fn assert_gone_by(pid: i32, group: bool, timeout: Duration) {
     let target = if group { -pid } else { pid };
-    let deadline = Instant::now() + REAP;
+    let deadline = Instant::now() + timeout;
     while unsafe { libc::kill(target, 0) } == 0 {
         if Instant::now() >= deadline {
             unsafe { libc::kill(target, libc::SIGKILL) };
@@ -112,6 +116,7 @@ fn assert_gone(pid: i32, group: bool) {
             .args(["-axo", "pid=,pgid=,stat=,comm="])
             .output()
             .unwrap();
+        assert!(output.status.success(), "ps failed: {}", output.status);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let rows = stdout
             .lines()
@@ -123,8 +128,30 @@ fn assert_gone(pid: i32, group: bool) {
                     == Some(pid)
             })
             .collect::<Vec<_>>();
-        panic!("kill({target}, 0) returned {error}. Matching ps rows: {rows:?}");
+        assert_gone_after_probe(target, error, &rows);
     }
+}
+
+fn assert_gone_after_probe(target: i32, error: std::io::Error, rows: &[&str]) {
+    if target < 0 && error.raw_os_error() == Some(libc::EPERM) && rows.is_empty() {
+        return;
+    }
+    panic!("kill({target}, 0) returned {error}. Matching ps rows: {rows:?}");
+}
+
+#[test]
+fn eperm_with_no_matching_process_group_is_gone() {
+    assert_gone_after_probe(-12345, std::io::Error::from_raw_os_error(libc::EPERM), &[]);
+}
+
+#[test]
+#[should_panic(expected = "Matching ps rows: [")]
+fn eperm_with_a_matching_process_group_is_not_gone() {
+    assert_gone_after_probe(
+        -12345,
+        std::io::Error::from_raw_os_error(libc::EPERM),
+        &["12346 12345 S python3"],
+    );
 }
 
 #[test]
