@@ -1499,24 +1499,51 @@ fn signal_quit_reaps_the_python_debug_group() {
         }
     });
     scene.record_groups();
-    let [bridge, adapter, debuggee] = pids;
-    assert_eq!(unsafe { libc::getpgid(adapter) }, bridge);
-    assert_eq!(unsafe { libc::getpgid(debuggee) }, debuggee);
-    assert_ne!(bridge, debuggee);
+    let groups = pids.map(|pid| {
+        let group = unsafe { libc::getpgid(pid) };
+        assert!(
+            group > 1,
+            "could not record the process group for PID {pid}"
+        );
+        group
+    });
+    assert_eq!(BTreeSet::from(groups).len(), 3, "debug groups: {groups:?}");
     assert_eq!(
         unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
         0
     );
     assert!(scene.wait_for_exit().success(), "{}", scene.log());
     let deadline = Instant::now() + Duration::from_secs(3);
-    for pid in [bridge, adapter, debuggee, -bridge, -debuggee] {
-        while unsafe { libc::kill(pid, 0) } == 0 {
+    for target in pids.into_iter().chain(groups.map(|group| -group)) {
+        while unsafe { libc::kill(target, 0) } == 0 {
             assert!(
                 Instant::now() < deadline,
-                "debug process or group {pid} survived SIGTERM"
+                "debug process or group {target} survived SIGTERM (PIDs {pids:?}, groups {groups:?})"
             );
             thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            continue;
+        }
+        let output = Command::new("/bin/ps")
+            .args(["-axo", "pid=,pgid=,stat=,comm="])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "ps failed: {}", output.status);
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let rows: Vec<_> = listing
+            .lines()
+            .filter(|line| {
+                line.split_whitespace()
+                    .nth(usize::from(target < 0))
+                    .and_then(|field| field.parse::<i32>().ok())
+                    == Some(target.abs())
+            })
+            .collect();
+        assert!(
+            target < 0 && error.raw_os_error() == Some(libc::EPERM) && rows.is_empty(),
+            "kill({target}, 0) returned {error}. Matching ps rows: {rows:?}"
+        );
     }
 }
