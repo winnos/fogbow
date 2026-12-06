@@ -3,9 +3,21 @@ use std::{
     env,
     ffi::OsStr,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
+use futures::{
+    FutureExt,
+    channel::oneshot,
+    future::{BoxFuture, Shared},
+};
 use gpui::{Context, Task};
+use tempest_process::{Limits, Spec, Termination, collect_cancellable};
+use tempest_project::TrustStore;
 use tempest_python::tools;
 use tempest_test::{Runner, RunnerKind, Scope, TestNode, pytest};
 
@@ -25,14 +37,30 @@ const PYTEST_MISSING: &str = "pytest is not installed in the selected interprete
 
 pub(crate) struct Environment {
     interpreter: PathBuf,
-    installed: Option<bool>,
+    availability: Availability,
+    cancelled: Arc<AtomicBool>,
+    done: Shared<BoxFuture<'static, ()>>,
     _task: Task<()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Availability {
+    Checking,
+    Installed,
+    Missing,
+    Unknown,
+}
+
 impl Environment {
-    pub(crate) fn invalidate(&mut self) {
-        self.installed = None;
-        self._task = Task::ready(());
+    pub(crate) fn stop(self) -> Shared<BoxFuture<'static, ()>> {
+        self.cancelled.store(true, Ordering::Release);
+        self.done.clone()
+    }
+}
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -82,41 +110,69 @@ impl Foundation {
     }
 
     pub(crate) fn sync_pytest_environment(&mut self, cx: &mut Context<Self>) {
-        if self.server_trust() != Some(true) {
-            self.tests.pytest = None;
+        let Some((root, trust)) = self
+            .project_root
+            .as_ref()
+            .zip(self.folder_trust.as_ref())
+            .filter(|(_, trust)| trust.answer() == Some(true))
+        else {
+            self.tests.retire_pytest_environment();
             return;
-        }
+        };
         let Some(interpreter) = self.python.model.selected.as_ref() else {
-            self.tests.pytest = None;
+            self.tests.retire_pytest_environment();
             return;
         };
         let paused = self.pause_pytest_discovery();
         if self.tests.pytest.as_ref().is_some_and(|current| {
             &current.interpreter == interpreter
-                && (current.installed.is_some() || (!paused && !current._task.is_ready()))
+                && (current.availability != Availability::Checking
+                    || (!paused && !current._task.is_ready()))
         }) {
             return;
         }
-        let needed = self.tests.pytest.take().is_some()
+        let needed = self.tests.pytest.is_some()
             || self.tests.last_runner == Some(RunnerKind::Pytest)
             || self
                 .documents
                 .tabs
                 .iter()
                 .any(|doc| is_test_path(&doc.path));
+        self.tests.retire_pytest_environment();
         if paused || !needed {
             return;
         }
+        let root = root.clone();
+        let directory = trust.store().directory().to_owned();
         let interpreter = interpreter.clone();
         let checked = interpreter.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        let (send_result, result) = oneshot::channel();
+        let (finished, done) = oneshot::channel();
+        std::thread::spawn(move || {
+            let availability = if tools::has_module(&checked, "pytest") {
+                Availability::Installed
+            } else if is_venv(&checked) {
+                Availability::Missing
+            } else if probe_pytest(&root, &directory, &checked, &worker_cancelled) {
+                Availability::Installed
+            } else {
+                // Isolated mode excludes the user site. The actual run can still import pytest.
+                Availability::Unknown
+            };
+            let _ = send_result.send(availability);
+            let _ = finished.send(());
+        });
+        let checked = interpreter.clone();
+        let task_cancelled = cancelled.clone();
         let task = cx.spawn(async move |this, cx| {
-            let path = checked.clone();
-            let installed = cx
-                .background_executor()
-                .spawn(async move { tools::has_module(&path, "pytest") })
-                .await;
+            let Ok(availability) = result.await else {
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
-                if this.server_trust() == Some(true)
+                if !task_cancelled.load(Ordering::Acquire)
+                    && this.server_trust() == Some(true)
                     && !this.pause_pytest_discovery()
                     && this.python.model.selected.as_ref() == Some(&checked)
                     && let Some(current) = this
@@ -125,7 +181,7 @@ impl Foundation {
                         .as_mut()
                         .filter(|current| current.interpreter == checked)
                 {
-                    current.installed = Some(installed);
+                    current.availability = availability;
                     this.refresh_python_interpreter_menu(cx);
                     cx.notify();
                 }
@@ -133,7 +189,13 @@ impl Foundation {
         });
         self.tests.pytest = Some(Environment {
             interpreter,
-            installed: None,
+            availability: Availability::Checking,
+            cancelled,
+            done: async move {
+                let _ = done.await;
+            }
+            .boxed()
+            .shared(),
             _task: task,
         });
     }
@@ -147,12 +209,19 @@ impl Foundation {
             .pytest
             .as_ref()
             .filter(|entry| &entry.interpreter == interpreter)
-            .and_then(|entry| entry.installed)
+            .map(|entry| entry.availability)
         {
-            Some(true) => None,
-            Some(false) => Some(PYTEST_MISSING),
-            None => Some("Checking pytest availability"),
+            Some(Availability::Missing) => Some(PYTEST_MISSING),
+            Some(Availability::Installed | Availability::Unknown) => None,
+            _ if is_venv(interpreter) => Some("Checking pytest availability"),
+            _ => None,
         }
+    }
+
+    pub(crate) fn pytest_confirmed(&self, interpreter: &Path) -> bool {
+        self.tests.pytest.as_ref().is_some_and(|entry| {
+            entry.interpreter == interpreter && entry.availability == Availability::Installed
+        })
     }
 
     pub(crate) fn pytest_hint(&self) -> Option<Hint> {
@@ -165,6 +234,43 @@ impl Foundation {
             PYTEST_MISSING,
         ))
     }
+}
+
+pub(crate) fn is_venv(interpreter: &Path) -> bool {
+    interpreter
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|prefix| prefix.join("pyvenv.cfg").is_file())
+}
+
+fn probe_pytest(root: &Path, directory: &Path, interpreter: &Path, cancelled: &AtomicBool) -> bool {
+    if !TrustStore::load(directory).is_trusted(root) {
+        return false;
+    }
+    collect_cancellable(
+        &Spec {
+            program: interpreter.to_owned(),
+            args: [
+                "-I",
+                "-c",
+                "import importlib.util; print(int(importlib.util.find_spec('pytest') is not None))",
+            ]
+            .map(Into::into)
+            .to_vec(),
+            cwd: directory.to_owned(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        },
+        b"",
+        Duration::from_secs(5),
+        Limits {
+            stdout: 16 * 1024,
+            stderr: 16 * 1024,
+        },
+        Termination::Immediate,
+        cancelled,
+    )
+    .is_ok_and(|output| output.code == Some(0) && output.stdout.trim_ascii() == b"1")
 }
 
 #[cfg(test)]

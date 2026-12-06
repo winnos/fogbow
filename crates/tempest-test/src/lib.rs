@@ -37,3 +37,6 @@ pub use tree::{
 };
 
 pub mod pytest;
+
+#[cfg(unix)]
+pub use run::run_pytest_with_interpreter;

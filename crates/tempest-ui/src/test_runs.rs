@@ -672,7 +672,13 @@ impl Foundation {
                         invocation_events: kind == RunnerKind::Jest,
                         path_env: &path_env,
                     };
-                    run(&request, &trust).map_err(|error| error.to_string())
+                    match interpreter.as_deref() {
+                        Some(path) => {
+                            tempest_test::run_pytest_with_interpreter(&request, &trust, path)
+                        }
+                        None => run(&request, &trust),
+                    }
+                    .map_err(|error| error.to_string())
                 });
                 match started {
                     Ok(run) => {
@@ -988,6 +994,7 @@ impl Foundation {
 
     pub(crate) fn shutdown_test_runs(&mut self) -> Vec<BoxFuture<'static, ()>> {
         self.tests.state.stop();
+        self.tests.retire_pytest_environment();
         let mut exits = std::mem::take(&mut self.tests.stopping);
         exits.extend(self.tests.worker.take().map(Worker::stop));
         exits.extend(self.tests.project_probe.take().map(ProjectProbe::stop));
@@ -1778,3 +1785,12 @@ fn trace_argument(path: &Path, package: &Path) -> Option<String> {
 #[cfg(test)]
 #[path = "python_test_run_shutdown_tests.rs"]
 mod python_test_run_shutdown_tests;
+
+impl Host {
+    pub(crate) fn retire_pytest_environment(&mut self) {
+        if let Some(environment) = self.pytest.take() {
+            self.stopping.retain(|exit| exit.peek().is_none());
+            self.stopping.push(environment.stop());
+        }
+    }
+}

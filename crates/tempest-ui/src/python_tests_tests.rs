@@ -218,7 +218,8 @@ fn the_run_uses_the_selected_environment_on_the_path(cx: &mut TestAppContext) {
         b"#!/bin/sh\nprintf wrong > wrong-interpreter\n",
     );
     let selected = interpreter.with_file_name("python3");
-    fs::rename(interpreter, &selected).unwrap();
+    fs::rename(&interpreter, &selected).unwrap();
+    write_python_tool(interpreter.parent().unwrap(), "python", FAKE);
     let view = f.view(cx);
     view.update(cx, |view, _| view.run_environment = Some(fallback.into()));
     open(&f, &file, Some(&selected), cx);
@@ -349,4 +350,44 @@ fn pytest_results_use_the_opened_root_alias_for_relative_paths(cx: &mut TestAppC
         assert_eq!(view.tests.state.file_for(row), Some(file.as_path()));
         assert_eq!(tree.get(&key[..2].to_vec()).unwrap().name, "test_models.py");
     });
+}
+
+#[gpui::test]
+fn a_system_interpreter_with_pytest_outside_its_prefix_is_runnable(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let (file, fake) = configure(&f, false);
+    let bin = f.project.join("system/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let probed = f.project.join("pytest-probed");
+    let shim = format!(
+        r#"#!/bin/sh
+if [ "$1" = -I ] && [ "$2" = -c ]; then
+    case "$3" in
+        *find_spec*pytest*) : > '{}'; printf '1\n' ;;
+        *) exit 1 ;;
+    esac
+    exit
+fi
+exec '{}' "$@"
+"#,
+        probed.display(),
+        fake.display(),
+    );
+    let interpreter = write_python_tool(&bin, "python3", shim.as_bytes());
+    f.view(cx).update(cx, |view, _| {
+        view.lsp_environment.path = bin.into_os_string();
+    });
+    let view = open(&f, &file, Some(&interpreter), cx);
+    wait_ready(&view, cx);
+    wait(cx, |cx| {
+        view.read_with(cx, |view, _| {
+            view.python
+                .model
+                .current()
+                .is_some_and(|entry| entry.source == tempest_python::detect::Source::System)
+        })
+    });
+    wait(cx, |_| probed.is_file());
+    run_file(&view, &file, cx);
+    assert!(!argv(&f).is_empty());
 }

@@ -255,9 +255,7 @@ impl Foundation {
             return;
         }
         self.python.model.selected = Some(path.to_owned());
-        if let Some(environment) = &mut self.tests.pytest {
-            environment.invalidate();
-        }
+        self.tests.retire_pytest_environment();
         self.sync_python_language_server(cx);
         self.recheck_run_selection();
         self.sync_python_interpreters(true, cx);

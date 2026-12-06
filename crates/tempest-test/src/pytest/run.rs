@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::OsStr,
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
 };
@@ -24,6 +24,7 @@ pub(super) fn run_pytest(
     request: &TestRequest<'_>,
     root: PathBuf,
     trust_directory: PathBuf,
+    interpreter: Option<&Path>,
 ) -> Result<TestRun, RemoteTestError> {
     let kind = RunnerKind::Pytest;
     if request.coverage {
@@ -37,13 +38,15 @@ pub(super) fn run_pytest(
         return Err(TestError::OutsideProject.into());
     }
     let scope = scoped_paths(request.scope.clone(), &package, &root, kind)?;
-    let program = env::split_paths(request.path_env)
-        .find_map(|dir| {
+    let program = match interpreter {
+        Some(path) => path.is_absolute().then(|| path.to_owned()),
+        None => env::split_paths(request.path_env).find_map(|dir| {
             ["python", "python3"]
                 .into_iter()
                 .find_map(|name| find_executable_in(OsStr::new(name), dir.as_os_str(), &package))
-        })
-        .ok_or(TestError::RunnerNotInstalled(kind))?;
+        }),
+    }
+    .ok_or(TestError::RunnerNotInstalled(kind))?;
     let directory = RunDirectory::new(&root, false).map_err(TestError::Io)?;
     let (filename, source) = reporter_source(kind);
     fs::write(directory.path().join(filename), source).map_err(TestError::Io)?;

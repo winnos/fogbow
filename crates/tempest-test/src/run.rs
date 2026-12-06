@@ -221,7 +221,24 @@ impl Drop for TestRun {
 
 /// Start the currently detected runner for a trusted package.
 pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, TestError> {
-    run_inner(request, trust, None).map_err(|error| match error {
+    run_local(request, trust, None)
+}
+
+/// Run pytest with the selected interpreter while keeping PATH available to pytest's children.
+pub fn run_pytest_with_interpreter(
+    request: &TestRequest<'_>,
+    trust: &TrustStore,
+    interpreter: &Path,
+) -> Result<TestRun, TestError> {
+    run_local(request, trust, Some(interpreter))
+}
+
+fn run_local(
+    request: &TestRequest<'_>,
+    trust: &TrustStore,
+    pytest_interpreter: Option<&Path>,
+) -> Result<TestRun, TestError> {
+    run_inner(request, trust, None, pytest_interpreter).map_err(|error| match error {
         RemoteTestError::Test(error) => error,
         _ => unreachable!("local run returned a remote error: {error}"),
     })
@@ -308,13 +325,14 @@ pub fn run_on(
     if remote.is_local() {
         return Ok(run(request, trust)?);
     }
-    run_inner(request, trust, Some(remote))
+    run_inner(request, trust, Some(remote), None)
 }
 
 fn run_inner(
     request: &TestRequest<'_>,
     trust: &TrustStore,
     remote: Option<&Remote>,
+    pytest_interpreter: Option<&Path>,
 ) -> Result<TestRun, RemoteTestError> {
     let root = request
         .project_root
@@ -339,11 +357,11 @@ fn run_inner(
     } {
         return Err(TestError::EmptyFailedSelection.into());
     }
-    if request.runner == Some(RunnerKind::Pytest) {
+    if pytest_interpreter.is_some() || request.runner == Some(RunnerKind::Pytest) {
         if remote.is_some() {
             return Err(RemoteTestError::RunnerUnsupported(RunnerKind::Pytest));
         }
-        return pytest_run::run_pytest(request, root, trust_directory);
+        return pytest_run::run_pytest(request, root, trust_directory, pytest_interpreter);
     }
     let runner = match request.runner {
         None => detect(&root, request.package_dir),

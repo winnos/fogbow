@@ -541,6 +541,13 @@ impl Foundation {
         if debug && entry.source == Source::System {
             return ToolStatus::detail("Checked when you start Debug");
         }
+        if !debug && !crate::python_tests::is_venv(path) {
+            return ToolStatus::detail(if self.pytest_confirmed(path) {
+                "Available in the selected interpreter"
+            } else {
+                "Checked when you run tests"
+            });
+        }
         ToolStatus::hint(missing())
     }
 
