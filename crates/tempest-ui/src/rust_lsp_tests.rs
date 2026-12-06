@@ -1288,6 +1288,15 @@ fn rust_lsp_project_switch_waits_for_forced_cleanup(cx: &mut TestAppContext) {
     fs::write(work.fixture.root.join("stall-rust-shutdown"), "").unwrap();
     work.open("src/lib.rs", cx);
     work.ready(cx);
+    // The request for the opened file is written by its own task, so the
+    // switch's didClose can overtake it. Start the switch only after the
+    // server has the request and no other inlay request is pending.
+    wait(cx, |cx| {
+        !work.messages(INLAY_HINT).is_empty()
+            && work
+                .owner
+                .read_with(cx, |view, _| view.inlay_hints_settled())
+    });
     let pids = work.process_ids(cx);
     let next = work
         .fixture
