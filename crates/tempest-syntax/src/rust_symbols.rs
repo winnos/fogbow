@@ -27,6 +27,8 @@ pub fn main_row_in_snapshot(tree: &TreeSnapshot, buffer: &Buffer) -> Option<usiz
 }
 
 fn find_main_row(tree: &Tree, is_main: impl Fn(Range<usize>) -> bool) -> Option<usize> {
+    #[cfg(any(test, feature = "test-support"))]
+    MAIN_SCANS.with(|scans| scans.set(scans.get() + 1));
     let root = tree.root_node();
     let mut cursor = root.walk();
     root.named_children(&mut cursor).find_map(|node| {
@@ -36,6 +38,16 @@ fn find_main_row(tree: &Tree, is_main: impl Fn(Range<usize>) -> bool) -> Option<
                 .is_some_and(|name| is_main(name.byte_range())))
         .then(|| node.start_position().row)
     })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static MAIN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn main_scans() -> usize {
+    MAIN_SCANS.with(std::cell::Cell::get)
 }
 
 pub fn outline(path: &Path, source: &str) -> (Vec<Symbol>, bool) {

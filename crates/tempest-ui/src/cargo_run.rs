@@ -1,6 +1,8 @@
 //! Cargo metadata discovery for the Run selector.
 
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -58,6 +60,8 @@ impl Probe {
 pub(crate) struct CargoRun {
     pub(crate) workspaces: Arc<[CargoWorkspace]>,
     manifests: Vec<PathBuf>,
+    package_dirs: HashMap<PathBuf, PathBuf>,
+    main_rows: RefCell<HashMap<DocumentId, (u64, Option<usize>)>>,
     probe: Option<Probe>,
     dirty: bool,
     requested: bool,
@@ -117,7 +121,12 @@ impl Foundation {
             })
     }
 
-    fn cargo_manifests(&self) -> Vec<PathBuf> {
+    fn cargo_manifests(&mut self) -> Vec<PathBuf> {
+        self.cargo_run.package_dirs.clear();
+        self.cargo_run
+            .main_rows
+            .get_mut()
+            .retain(|id, _| self.documents.get(*id).is_some());
         let Some(root) = self.canonical_file_operation_root.as_deref() else {
             return Vec::new();
         };
@@ -135,23 +144,27 @@ impl Foundation {
             if path.extension().is_none_or(|ext| ext != "rs") {
                 continue;
             }
-            let manifest = path
+            let package_dir = path
                 .ancestors()
                 .skip(1)
                 .take_while(|dir| dir.starts_with(root))
-                .map(|dir| dir.join(MANIFEST))
-                .find(|manifest| manifest.is_file());
-            if let Some(manifest) = manifest
-                && !manifests.contains(&manifest)
-            {
-                manifests.push(manifest);
+                .find(|dir| dir.join(MANIFEST).is_file());
+            if let Some(dir) = package_dir {
+                self.cargo_run
+                    .package_dirs
+                    .insert(path.to_owned(), dir.to_owned());
+                let manifest = dir.join(MANIFEST);
+                if !manifests.contains(&manifest) {
+                    manifests.push(manifest);
+                }
             }
         }
         manifests
     }
 
     pub(crate) fn sync_cargo_run_documents(&mut self, cx: &mut Context<Self>) {
-        if self.server_trust() == Some(true) && self.cargo_manifests() != self.cargo_run.manifests {
+        let manifests = self.cargo_manifests();
+        if self.server_trust() == Some(true) && manifests != self.cargo_run.manifests {
             self.refresh_cargo_run(cx);
         }
     }
@@ -173,11 +186,16 @@ impl Foundation {
     }
 
     pub(crate) fn refresh_pending_cargo_run(&mut self, explicit: bool, cx: &mut Context<Self>) {
-        if self.server_trust() != Some(true) || self.project_switch_waiting || self.quit_started {
+        if self.project_switch_waiting || self.quit_started || (!explicit && !self.cargo_run.dirty)
+        {
+            return;
+        }
+        let manifests = self.cargo_manifests();
+        if self.server_trust() != Some(true) {
             return;
         }
         if explicit
-            && (self.cargo_manifests() != self.cargo_run.manifests
+            && (manifests != self.cargo_run.manifests
                 || (self.cargo_run.probe.is_none() && self.cargo_run.failed.is_some()))
         {
             self.cargo_run.dirty = true;
@@ -196,7 +214,6 @@ impl Foundation {
             return;
         };
         let trust_dir = trust.store().directory().to_owned();
-        let manifests = self.cargo_manifests();
         self.cargo_run.manifests.clone_from(&manifests);
         self.cargo_run.dirty = false;
         self.cargo_run.requested = false;
@@ -252,6 +269,9 @@ impl Foundation {
                                 .any(|known| known.workspace_root == workspace.workspace_root) =>
                         {
                             for package in &mut workspace.packages {
+                                if let Ok(path) = package.manifest_path.canonicalize() {
+                                    package.manifest_path = path;
+                                }
                                 for target in &mut package.targets {
                                     if let Ok(path) = target.src_path.canonicalize() {
                                         target.src_path = path;
@@ -389,20 +409,14 @@ impl Foundation {
         if let Some((_, _, target)) = self.cargo_target(path) {
             return Some(&target.name);
         }
-        let root = self.canonical_file_operation_root.as_deref()?;
-        let package_dir = path
-            .ancestors()
-            .skip(1)
-            .take_while(|dir| dir.starts_with(root))
-            .find(|dir| dir.join(MANIFEST).is_file())?;
+        let package_dir = self.cargo_run.package_dirs.get(path)?;
         let name = conventional_main_name(path.strip_prefix(package_dir).ok()?)?;
-        let manifest = package_dir.join(MANIFEST);
         let has_metadata = self.cargo_run.workspaces.iter().any(|workspace| {
-            workspace.workspace_root == package_dir
+            workspace.workspace_root == *package_dir
                 || workspace
                     .packages
                     .iter()
-                    .any(|package| same_file(&package.manifest_path, &manifest))
+                    .any(|package| package.manifest_path.parent() == Some(package_dir.as_path()))
         });
         (!has_metadata).then_some(name)
     }
@@ -429,22 +443,19 @@ impl Foundation {
         {
             return None;
         }
-        let path = doc.key()?.path();
-        if self.cargo_run.workspaces.is_empty()
-            && !path.ancestors().skip(1).take(4).any(|dir| {
-                path.strip_prefix(dir)
-                    .ok()
-                    .and_then(conventional_main_name)
-                    .is_some()
-            })
+        let name = self.cargo_main_name(doc.key()?.path())?;
+        let mut rows = self.cargo_run.main_rows.borrow_mut();
+        if let Some(&(version, row)) = rows.get(&doc.id)
+            && version == doc.version
         {
-            return None;
+            return row.map(|row| (row, name));
         }
         let row = tempest_syntax::rust_symbols::main_row_in_snapshot(
             doc.syntax.tree(doc.version)?,
             doc.buffer.as_ref()?,
-        )?;
-        self.cargo_main_name(path).map(|name| (row, name))
+        );
+        rows.insert(doc.id, (doc.version, row));
+        row.map(|row| (row, name))
     }
 
     pub(crate) fn open_cargo_gutter_menu(
@@ -528,15 +539,6 @@ fn contains_manifest(workspace: &CargoWorkspace, manifest: &Path) -> bool {
 
 fn is_manifest(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == MANIFEST)
-}
-
-fn same_file(left: &Path, right: &Path) -> bool {
-    left == right
-        || left
-            .canonicalize()
-            .ok()
-            .zip(right.canonicalize().ok())
-            .is_some_and(|(left, right)| left == right)
 }
 
 fn conventional_main_name(relative: &Path) -> Option<&str> {

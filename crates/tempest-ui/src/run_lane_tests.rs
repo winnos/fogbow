@@ -407,6 +407,58 @@ fn every_test_gutter_scene_arranges_and_becomes_ready_in_both_themes(cx: &mut Te
 }
 
 #[gpui::test]
+fn rust_run_lane_skips_non_targets_and_reuses_main_rows(cx: &mut TestAppContext) {
+    use crate::cargo_run_tests::{Fixture, crate_at};
+    use tempest_syntax::rust_symbols::main_scans;
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let library = fixture.root.join("src/lib.rs");
+    fs::write(&library, "fn helper() {}\n").unwrap();
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    work.open(&library);
+    work.until("Cargo metadata and Rust syntax did not settle", |work| {
+        work.read(|view, _| !view.cargo_run.workspaces.is_empty() && view.active_syntax_ready())
+    });
+    work.read(|view, cx| {
+        let doc = view.documents.active().unwrap();
+        let before = main_scans();
+        for _ in 0..5 {
+            assert_eq!(view.run_lane_width(doc, view.editor_theme(cx)), 0.);
+        }
+        assert_eq!(main_scans() - before, 0, "scanned a non-target");
+    });
+
+    work.open(&fixture.root.join("src/main.rs"));
+    work.until("Rust target syntax did not settle", |work| {
+        work.read(|view, _| view.active_syntax_ready())
+    });
+    work.read(|view, cx| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(view.cargo_main_row(doc), Some(0));
+        let before = main_scans();
+        for _ in 0..5 {
+            assert!(view.run_lane_width(doc, view.editor_theme(cx)) > 0.);
+        }
+        assert_eq!(
+            main_scans() - before,
+            0,
+            "rescanned the same document version"
+        );
+    });
+    cx.quit();
+}
+
+#[test]
+fn rust_run_lane_target_lookup_avoids_filesystem_io() {
+    let source = include_str!("cargo_run.rs");
+    let (_, name_lookup) = source.split_once("fn cargo_main_name").unwrap();
+    let (name_lookup, _) = name_lookup.split_once("fn cargo_main_row").unwrap();
+    assert!(!name_lookup.contains("is_file("));
+    assert!(!name_lookup.contains("same_file("));
+}
+
+#[gpui::test]
 fn rust_run_lane_falls_back_to_cargo_conventions_and_blocks_untrusted_runs(
     cx: &mut TestAppContext,
 ) {
