@@ -508,6 +508,11 @@ impl Foundation {
             return false;
         }
         self.flush_pending_command(cx);
+        if self.defer_starting_rust_action(cx, |this, cx| {
+            this.trigger_completion(cx);
+        }) {
+            return true;
+        }
         self.sync_language_server(cx);
         if !self.completion_passive() && !self.alias_completion_available() {
             return false;

@@ -154,7 +154,7 @@ impl Foundation {
             .filter(|doc| formattable(doc))
             .is_some_and(|doc| {
                 let can_format = if crate::state::web_lsp::primary(&doc.path).is_some() {
-                    self.web_formatter_available(doc)
+                    self.web_formatter_available(doc) || context.rust_lsp_can_start
                 } else {
                     server_can_format
                 };
@@ -455,6 +455,9 @@ impl Foundation {
             .spec()
             .enabled(&self.action_context(), true)
         {
+            return;
+        }
+        if self.defer_starting_rust_action(cx, Self::reformat_code) {
             return;
         }
         let Some(id) = self.documents.active else {

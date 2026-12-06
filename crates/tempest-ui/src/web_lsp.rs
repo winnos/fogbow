@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 
 type Reply = Result<Result<Answer, Error>, oneshot::error::RecvError>;
 pub(crate) type Incoming = oneshot::Receiver<Result<Answer, Error>>;
+type RustAction = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>)>;
 
 pub(crate) async fn receive_with_tailwind<A>(
     [primary, tailwind]: [Option<Incoming>; 2],
@@ -83,7 +84,7 @@ struct WebSession {
     events: Task<()>,
     rust_linked_projects: crate::rust_lsp::LinkedProjects,
     rust_flycheck_pending: bool,
-    rust_starting_definition: Option<crate::state::navigation::Request>,
+    rust_starting_action: Option<(crate::state::navigation::Request, RustAction)>,
 }
 
 impl WebSession {
@@ -116,7 +117,7 @@ impl WebSession {
             events,
             rust_linked_projects: Default::default(),
             rust_flycheck_pending: false,
-            rust_starting_definition: None,
+            rust_starting_action: None,
         }
     }
 
@@ -191,7 +192,7 @@ impl Foundation {
         }
     }
 
-    pub(crate) fn rust_definition_can_start(&self) -> bool {
+    pub(crate) fn rust_lsp_can_start(&self) -> bool {
         self.power_save()
             && self.server_trust() == Some(true)
             && !self.web_lsp.sessions.contains_key(&ServerKind::Rust)
@@ -208,7 +209,16 @@ impl Foundation {
             })
     }
 
-    pub(crate) fn defer_starting_rust_definition(&mut self, id: DocumentId) -> bool {
+    pub(crate) fn defer_starting_rust_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> bool {
+        if !self.rust_lsp_can_start() {
+            return false;
+        }
+        let id = self.documents.active.unwrap();
+        self.sync_web_document_for_action(id, cx);
         let Some(web) = self
             .web_lsp
             .sessions
@@ -219,8 +229,27 @@ impl Foundation {
         else {
             return false;
         };
-        web.rust_starting_definition = self.navigation.request(&self.documents, 0);
-        web.rust_starting_definition.is_some()
+        let origin = self.navigation.checkpoint(&self.documents, 0);
+        web.rust_starting_action = Some((origin, Box::new(action)));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn defer_starting_rust_window_action(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+        action: fn(&mut Self, &mut gpui::Window, &mut Context<Self>),
+    ) -> bool {
+        let window = window.window_handle();
+        self.defer_starting_rust_action(cx, move |_, cx| {
+            let owner = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| action(this, window, cx));
+                });
+            });
+        })
     }
 
     fn sync_web_documents(
@@ -544,12 +573,12 @@ impl Foundation {
                     }
                 }
                 if kind == ServerKind::Rust && !matches!(state, State::Starting) {
-                    let request = web.rust_starting_definition.take();
+                    let pending = web.rust_starting_action.take();
                     if matches!(state, State::Ready { .. })
-                        && let Some(request) = request
-                        && self.navigation.origin_current(&request, &self.documents)
+                        && let Some((origin, action)) = pending
+                        && self.navigation.origin_current(&origin, &self.documents)
                     {
-                        self.go_to_definition(cx);
+                        action(self, cx);
                     }
                 }
             }

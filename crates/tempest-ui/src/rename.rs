@@ -346,6 +346,9 @@ impl Foundation {
         if self.input_composition().is_some() {
             return;
         }
+        if self.defer_starting_rust_window_action(window, cx, Self::rename_symbol) {
+            return;
+        }
         if self.rename.linked.is_some() {
             if self.rename.dialog.is_none()
                 && self

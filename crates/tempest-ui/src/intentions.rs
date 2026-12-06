@@ -316,6 +316,9 @@ impl Foundation {
     }
 
     pub(crate) fn open_intentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.defer_starting_rust_window_action(window, cx, Self::open_intentions) {
+            return;
+        }
         self.open_intentions_at(false, window, cx);
     }
 

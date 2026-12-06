@@ -1966,6 +1966,7 @@ impl Foundation {
                 .documents
                 .active
                 .is_some_and(|id| self.web_action_server_kind(id).is_some()),
+            rust_lsp_can_start: self.rust_lsp_can_start(),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
@@ -2070,7 +2071,7 @@ impl Foundation {
         context.bookmark_target = self.bookmark_target().is_some();
         context.bookmarks_available = self.bookmarks.is_some();
         context.local_definition |= self.framework_definition_generation().is_some();
-        context.local_definition |= self.rust_definition_can_start();
+        context.local_definition |= context.rust_lsp_can_start;
         context.local_definition |= self
             .documents
             .active

@@ -220,6 +220,7 @@ pub struct ActionContext {
     pub rust_analyzer_install_available: bool,
     pub web_action_document: bool,
     pub can_run_all_cargo_tests: bool,
+    pub rust_lsp_can_start: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -402,13 +403,19 @@ fn signature_command(c: &ActionContext) -> bool {
 }
 fn completion_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || c.can_web_complete || (c.server_ready && c.can_complete))
+        && (c.json_schema
+            || c.can_web_complete
+            || (c.server_ready && c.can_complete)
+            || (c.rust_lsp_can_start && !c.symbol_rename_active))
         && !c.read_only
         && !c.large_file
 }
 fn hover_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || c.can_web_hover || (c.server_ready && c.can_hover))
+        && (c.json_schema
+            || c.can_web_hover
+            || (c.server_ready && c.can_hover)
+            || c.rust_lsp_can_start)
         && c.selection_count == 1
         && !c.large_file
 }
@@ -573,7 +580,7 @@ fn replace_in_files_selected(c: &ActionContext) -> bool {
 }
 
 fn find_usages(c: &ActionContext) -> bool {
-    definition(c) && c.can_references
+    (definition(c) && c.can_references) || (active(c) && c.rust_lsp_can_start)
 }
 
 fn show_usages(c: &ActionContext) -> bool {
@@ -660,7 +667,7 @@ fn code_action(c: &ActionContext) -> bool {
 }
 
 fn rename_symbol(c: &ActionContext) -> bool {
-    text_plain(c) && c.document_writable && c.can_rename_symbol
+    text_plain(c) && c.document_writable && (c.can_rename_symbol || c.rust_lsp_can_start)
 }
 
 fn refactor_this(c: &ActionContext) -> bool {
@@ -861,7 +868,8 @@ fn show_context_actions(c: &ActionContext) -> bool {
     if c.npm_manifest && text_plain(c) && c.document_writable {
         return true;
     }
-    code_action(c) || text_plain(c) && c.document_writable && c.stylelint_active
+    code_action(c)
+        || text_plain(c) && c.document_writable && (c.stylelint_active || c.rust_lsp_can_start)
 }
 
 fn stylelint_fix(c: &ActionContext) -> bool {

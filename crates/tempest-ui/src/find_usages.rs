@@ -257,6 +257,9 @@ impl Foundation {
         self.commit_composition();
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if self.defer_starting_rust_window_action(window, cx, Self::find_usages) {
+            return;
+        }
         self.sync_navigation_history();
         let Some(doc) = self.documents.active() else {
             return;

@@ -184,6 +184,11 @@ impl Foundation {
             return false;
         }
         self.flush_pending_command(cx);
+        if self.defer_starting_rust_action(cx, |this, cx| {
+            this.show_hover(cx);
+        }) {
+            return true;
+        }
         let doc = self.documents.active().unwrap();
         let byte = doc.selections.selections[0].head;
         let word = WordKey {

@@ -98,6 +98,11 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         self.break_edit_run();
+        if self.defer_starting_rust_action(cx, |this, cx| {
+            this.go_to_definition(cx);
+        }) {
+            return true;
+        }
         if self.start_framework_definition(cx) {
             return true;
         }

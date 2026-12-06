@@ -382,6 +382,63 @@ fn rust_lsp_power_save_starts_on_the_first_definition_request(cx: &mut TestAppCo
     cx.quit();
 }
 
+fn first_power_save_action(cx: &mut TestAppContext, action: ActionId, method: &str) {
+    let work = Workbench::new(cx, true, false);
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(true, cx));
+    work.open("src/lib.rs", cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| view.documents_ready())
+    });
+    work.focus_editor(cx);
+    work.select(23, cx);
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.web_server_state(ServerKind::Rust).is_none());
+        assert!(
+            action.spec().enabled(&view.action_context(), true),
+            "{action:?} was disabled before Rust started"
+        );
+    });
+    VisualTestContext::from_window(work.window.into(), cx)
+        .update(|window, cx| window.dispatch_action(crate::actions::action(action), cx));
+    wait(cx, |_| !work.messages(method).is_empty());
+    let initialize = work.messages("initialize");
+    assert_eq!(initialize.len(), 1);
+    let options = &initialize[0]["params"]["initializationOptions"];
+    assert_eq!(options["diagnostics"]["enable"], false);
+    assert_eq!(options["checkOnSave"], false);
+    wait(cx, |_| {
+        work.server_log().iter().any(|message| {
+            message["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("rust-config-"))
+                && message["result"] == json!([options])
+        })
+    });
+    cx.quit();
+}
+
+macro_rules! first_power_save_actions {
+    ($($test:ident: $action:ident => $method:literal),+ $(,)?) => {
+        $(
+            #[gpui::test]
+            fn $test(cx: &mut TestAppContext) {
+                first_power_save_action(cx, ActionId::$action, $method);
+            }
+        )+
+    };
+}
+
+first_power_save_actions! {
+    rust_lsp_power_save_first_completion: TriggerCompletion => "textDocument/completion",
+    rust_lsp_power_save_first_hover: ShowHover => "textDocument/hover",
+    rust_lsp_power_save_first_definition: GoToDefinition => "textDocument/definition",
+    rust_lsp_power_save_first_usages: FindUsages => "textDocument/references",
+    rust_lsp_power_save_first_rename: RenameSymbol => "textDocument/prepareRename",
+    rust_lsp_power_save_first_code_action: ShowContextActions => "textDocument/codeAction",
+    rust_lsp_power_save_first_reformat: ReformatCode => "textDocument/formatting",
+}
+
 #[gpui::test]
 fn rust_lsp_definition_opens_a_chooser_with_relative_paths(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true, true);
