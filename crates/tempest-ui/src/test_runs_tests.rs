@@ -2658,6 +2658,92 @@ fn rust_test_runs_require_trust_and_a_cargo_manifest(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rust_test_runs_skip_deleted_failures_after_a_green_workspace_run(cx: &mut TestAppContext) {
+    use crate::cargo_run_tests::{Fixture, crate_at};
+
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    crate_at(root);
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() {}\n#[test] fn passes() {}\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    let deleted = root.join("tests/it.rs");
+    fs::write(&deleted, "#[test] fn fails() {}\n").unwrap();
+    let mut work = fixture.open(root, true, false, cx);
+    let cargo =
+        PathBuf::from(work.read(|view, _| view.run_environment.clone().unwrap())).join("cargo");
+    fs::write(cargo, r#"#!/bin/sh
+set -eu
+if [ "$1" = metadata ]; then exec /bin/cat metadata.json; fi
+if [ "$1" = locate-project ]; then printf '%s\n' "$PWD/Cargo.toml"; exit 0; fi
+case "$*" in
+    'test --no-fail-fast --color never --workspace --no-run --message-format=json')
+        printf '{"reason":"compiler-artifact","executable":"%s/app","manifest_path":"%s/Cargo.toml"}\n' "$PWD" "$PWD"
+        if [ -f tests/it.rs ]; then
+            printf '{"reason":"compiler-artifact","executable":"%s/it","manifest_path":"%s/Cargo.toml"}\n' "$PWD" "$PWD"
+        fi ;;
+    'test --no-fail-fast --color never --workspace -- --color never')
+        printf 'Running unittests src/main.rs (app)\n\nrunning 1 test\ntest passes ... ok\n\n'
+        printf 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+        if [ -f tests/it.rs ]; then
+            printf 'Running tests/it.rs (it)\n\nrunning 1 test\ntest fails ... FAILED\n\n'
+            printf 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+            exit 101
+        fi ;;
+    *) exit 64 ;;
+esac
+"#).unwrap();
+    work.update(|view, _, _| view.tests.spawn_worker = true);
+    work.open(&root.join("src/main.rs"));
+    work.until("Cargo test runner did not load", |work| {
+        work.read(|view, _| view.test_runner(view.documents.active().unwrap()).is_some())
+    });
+    let run_workspace = |work: &mut crate::refactor_test_support::Workbench| {
+        work.update(|view, _, cx| view.run_tests(Scope::All, cx).unwrap());
+        work.until("Cargo workspace run did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+        assert_eq!(work.read(|view, _| view.tests.state.error.clone()), None);
+    };
+    run_workspace(&mut work);
+    assert!(work.read(|view, _| {
+        view.tests
+            .state
+            .failed_for_last(RunnerKind::Cargo)
+            .any(|(path, _)| path == deleted)
+    }));
+
+    fs::remove_file(deleted).unwrap();
+    run_workspace(&mut work);
+    let epoch = work.read(|view, _| view.tests.state.current_epoch());
+    work.update(|view, _, cx| view.rerun_tests(true, cx));
+    work.until("Cargo rerun did not settle", |work| {
+        work.read(|view, _| !view.tests.state.running)
+    });
+    work.read(|view, _| {
+        assert_eq!(view.tests.state.error, None);
+        let tree = view.tests.state.visible_rows();
+        let console = view.tests.state.output_for(&tree.rows()[0].key).console;
+        assert!(
+            !console.contains("No Cargo test target contains"),
+            "{console}"
+        );
+        assert_eq!(view.tests.state.current_epoch(), epoch);
+        assert!(
+            view.tests
+                .state
+                .failed_for_last(RunnerKind::Cargo)
+                .next()
+                .is_none()
+        );
+    });
+    cx.quit();
+}
+
+#[gpui::test]
 fn rust_test_runs_rerun_only_failed_cargo_tests(cx: &mut TestAppContext) {
     use crate::{actions::RerunFailedTests, cargo_run_tests::Fixture, state::actions::ActionId};
 

@@ -929,12 +929,29 @@ impl Foundation {
                 }
                 Scope::PlaywrightFailed(groups)
             } else {
-                let tests: Vec<_> = self
+                let mut tests: Vec<_> = self
                     .tests
                     .state
                     .failed_for_last(kind)
                     .map(|(file, names)| (file.to_owned(), names.to_vec()))
                     .collect();
+                if kind == RunnerKind::Cargo {
+                    let original_len = tests.len();
+                    let mut exists = HashMap::new();
+                    tests.retain(|(file, _)| {
+                        *exists.entry(file.clone()).or_insert_with(|| {
+                            if matches!(file.try_exists(), Ok(false)) {
+                                self.tests.state.forget_cargo_failures(file);
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                    });
+                    if tests.len() != original_len {
+                        cx.notify();
+                    }
+                }
                 if tests.is_empty() {
                     return;
                 }

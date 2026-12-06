@@ -559,6 +559,15 @@ impl TestRuns {
             .collect()
     }
 
+    pub(crate) fn forget_cargo_failures(&mut self, file: &Path) {
+        if let Some(owners) = self.failure_owners.get_mut(file) {
+            owners.retain(|_, owner| owner.runner != RunnerKind::Cargo);
+            if owners.is_empty() {
+                self.failure_owners.remove(file);
+            }
+        }
+    }
+
     pub(crate) fn apply_from_runner(&mut self, epoch: u64, event: &TestEvent, runner: RunnerKind) {
         let publish_coverage = self.coverage.running;
         if !self.apply(epoch, event) {
