@@ -2015,3 +2015,21 @@ The workload generates a 20,000-line Vue component in a temporary project. A rec
 | `npm_hints_warm_recompute_ms` | Recompute the same 100 declarations after a buffer edit using the parsed cache summaries. |
 | `npm_hints_keystroke_p95` | Nearest-rank p95 of 100 submitted keystrokes in the generated manifest with version pills visible. |
 | `npm_hints_ready_p95` | Nearest-rank p95 from dispatch until the same 100 edits have a new document version, a submitted keystroke sample and npm readiness. |
+
+
+## Python typing
+
+Run `scripts/perf.sh <label> perf-python-typing` for the opt-in workload.
+It generates a deterministic 10,000-line Python file in a fresh project
+before sampling. The file contains classes, methods, decorators and docstrings.
+Breadcrumbs and auto-indent are enabled. The driver's seeded scene flag disables
+discovery, including when Python tools are present on the host PATH.
+
+The driver repeats 50 pairs of typing `:` on an over-indented `else` clause
+and pressing Enter. It checks clause alignment and suite indentation, waits
+for current syntax highlighting after each edit, and waits for the updated
+breadcrumb path after each pair. Each sample spans input to the submitted
+editor frame. The `python_keystroke_p95` row requires at least 100 valid
+submissions and uses nearest-rank p95.
+
+The row is informational. The proposed target for Manager approval is 10 ms.

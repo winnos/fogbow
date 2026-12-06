@@ -4969,6 +4969,12 @@ pub const SCENES: &[Scene] = &[
             Step::Python(super::python_scenes::PythonScene::MarkdownStructure),
         ],
     },
+    Scene {
+        name: "perf-python-typing",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 // The native shutdown test uses a live session. This route is outside the capture inventory.

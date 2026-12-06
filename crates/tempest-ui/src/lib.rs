@@ -711,4 +711,5 @@ mod python_outline;
 #[cfg(test)]
 mod python_outline_tests;
 
+pub mod python_perf;
 mod python_settings_page;

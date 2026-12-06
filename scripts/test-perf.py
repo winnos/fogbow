@@ -3807,6 +3807,44 @@ class FrameworksTests(unittest.TestCase):
         self.assertIn('"npm_ready": npm_typing.ready', frameworks)
 
 
+class PythonTypingPerfTests(unittest.TestCase):
+    def test_python_typing_scenario_is_opt_in(self):
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-python-typing', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'python', 'perf-python-typing']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-python-typing'])
+
+    def test_python_typing_requires_100_valid_submissions(self):
+        workload = {'complete': True, 'line_count': 10_000, 'discovery': 'scene-seeded',
+                    'keystrokes': list(range(100, 0, -1))}
+        record = {'python_typing': workload}
+        values = perf.python_typing_readings(record)
+        self.assertEqual(values, {'python_keystroke_p95': 95})
+        rows, missed = perf.compare({}, values)
+        self.assertIn('python_keystroke_p95 | informational | 95.000 ms | informational', rows)
+        self.assertFalse(missed)
+        workload['keystrokes'].pop()
+        with self.assertRaisesRegex(RuntimeError, '100 valid submissions'):
+            perf.python_typing_readings(record)
+        for invalid in (float('nan'), float('inf'), -1, True):
+            workload['keystrokes'] = [1] * 99 + [invalid]
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, '100 valid submissions'):
+                perf.python_typing_readings(record)
+
+    def test_python_typing_rejects_an_incomplete_record(self):
+        self.assertEqual(perf.python_typing_readings(None), {'python_keystroke_p95': None})
+        with self.assertRaisesRegex(RuntimeError, 'completed workload'):
+            perf.python_typing_readings({})
+        workload = {'complete': False, 'line_count': 10_000, 'discovery': 'scene-seeded',
+                    'keystrokes': [1] * 100}
+        with self.assertRaisesRegex(RuntimeError, 'completed workload'):
+            perf.python_typing_readings({'python_typing': workload})
+        workload.update(complete=True, discovery='PATH')
+        with self.assertRaisesRegex(RuntimeError, 'discovery disabled'):
+            perf.python_typing_readings({'python_typing': workload})
+
+
 if __name__ == '__main__':
     import sys
 
