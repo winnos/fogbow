@@ -65,6 +65,8 @@ try:
             if mode == "early":
                 debuggee = start_debuggee()
             send(type="event", event="initialized")
+            if mode == "early":
+                (root / "initialized").touch()
         elif command == "setBreakpoints":
             assert launch is not None
             response(message, breakpoints=[dict(verified=True)])
@@ -81,6 +83,8 @@ try:
                  body=dict(category="stdout", output=f"debuggee {debuggee.pid}"))
         elif command == "disconnect":
             assert message["arguments"] == {"terminateDebuggee": True}
+            if mode in ("early", "slow-disconnect"):
+                time.sleep(0.2)
             (root / "disconnect").touch()
             if mode == "early":
                 assert debuggee is not None

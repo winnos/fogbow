@@ -372,3 +372,64 @@ fn cancelling_during_start_leaves_no_process() {
     assert_gone(project.pid("bridge"), true);
     assert_gone(project.pid("adapter"), false);
 }
+
+#[test]
+fn stop_during_initialized_reaps_the_bridge_adapter_and_debuggee_before_returning() {
+    let project = Project::new("early");
+    let marker = project.root.path().join("initialized");
+    let result = Session::launch_python_cancellable(
+        project.config(PythonTarget::Program(&project.program)),
+        &project.trust(),
+        &|| marker.is_file(),
+    );
+    assert!(matches!(result, Err(SessionError::Cancelled)));
+    assert_python_processes_already_gone(&project);
+}
+
+#[test]
+fn stop_after_start_reaps_the_bridge_adapter_and_debuggee_before_ended() {
+    let project = Project::new("slow-disconnect");
+    let (session, events) = project.launch();
+    debuggee(&events);
+    let shutdown = session.shutdown_handle();
+    shutdown.request();
+    shutdown.wait_for_adapter(REAP);
+    loop {
+        if matches!(
+            events.recv_timeout(WAIT).unwrap(),
+            SessionEvent::Ended { .. }
+        ) {
+            break;
+        }
+    }
+    assert_python_processes_already_gone(&project);
+    assert!(project.root.path().join("disconnect").is_file());
+}
+
+fn assert_python_processes_already_gone(project: &Project) {
+    let targets = [
+        -project.pid("debuggee"),
+        -project.pid("bridge"),
+        project.pid("adapter"),
+    ];
+    let remaining = targets.map(|target| {
+        let result = unsafe { libc::kill(target, 0) };
+        if result == 0 {
+            None
+        } else {
+            std::io::Error::last_os_error().raw_os_error()
+        }
+    });
+    for (target, group) in [
+        (project.pid("debuggee"), true),
+        (project.pid("bridge"), true),
+        (project.pid("adapter"), false),
+    ] {
+        assert_gone(target, group);
+    }
+    assert_eq!(
+        remaining,
+        [Some(libc::ESRCH); 3],
+        "debuggee group, bridge group, adapter"
+    );
+}

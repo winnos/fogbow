@@ -1,6 +1,6 @@
 use super::{dap_path, project_path, socket_directory, trusted_root, wait_until_listening};
 use crate::protocol::SourceBreakpoint;
-use crate::session::{Start, Transport, check_cancelled};
+use crate::session::{Start, Transport, check_cancelled, finish_debugpy};
 use crate::{RequestError, Session, SessionError, SessionEvent};
 use serde_json::json;
 use std::ffi::OsStr;
@@ -116,7 +116,8 @@ impl Session {
             env_remove: Vec::new(),
         })
         .map_err(SessionError::Process)?;
-        wait_until_listening(&running, Duration::from_secs(10), Some(cancelled))?;
+        wait_until_listening(&running, Duration::from_secs(10), Some(cancelled))
+            .inspect_err(|_| finish_debugpy(&running.killer()))?;
         let result = Self::start_cancellable(
             Transport {
                 connect: Box::new(move || UnixStream::connect(&socket)),
