@@ -448,3 +448,8 @@ Results stream into the Tests window. File paths are relative to the project.
 Select a failed test to view its output. The runner marks the file running and
 updates each test as libtest reports its result. Rust test debugging and
 coverage are unavailable from the gutter.
+
+**Rerun Failed Tests** groups failed tests by Cargo package and target and
+passes their exact names to libtest. Failed doctests use `--doc`. When static
+discovery cannot find a test, such as a test emitted by a macro, the result
+appears under its target's root source file and reruns by its full name.

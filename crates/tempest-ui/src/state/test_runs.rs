@@ -305,7 +305,11 @@ impl TestRuns {
                 .tree
                 .file(file)
                 .map_or(0, |file| node_output_bytes(&file.children));
-            self.tree.set_listed(file, &nodes);
+            if file.extension().is_some_and(|extension| extension == "rs") {
+                self.tree.set_cargo_listed(file, &nodes, &listing.nodes);
+            } else {
+                self.tree.set_listed(file, &nodes);
+            }
             if let Some(result) = self.tree.file(file) {
                 self.remaining_output += before - node_output_bytes(&result.children);
                 if let Some(owners) = self.failure_owners.get_mut(file) {
@@ -510,7 +514,14 @@ impl TestRuns {
         };
         self.failure_owners
             .iter()
-            .filter(move |(file, _)| package.is_some_and(|package| file.starts_with(package)))
+            .filter(move |(file, _)| {
+                if runner == RunnerKind::Cargo {
+                    // Run All can report sibling workspace members. The recorded owner
+                    // still ties those results to the package that initiated the run.
+                    return true;
+                }
+                package.is_some_and(|package| file.starts_with(package))
+            })
             .flat_map(move |(file, owners)| {
                 let has_leaves = owners
                     .iter()

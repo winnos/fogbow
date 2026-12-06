@@ -2286,6 +2286,8 @@ File Watchers follow them as the last rows.
 | `rust-settings` | Squall Light | Rust is last under Languages. The page shows the server install command and Copy, a configured path and arguments, clippy selected, and Cargo features. | pending-manager |
 | `rust-run-gutter` | Squall Dark | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
 | `rust-run-gutter` | Squall Light | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
+| `rust-tests-window` | Squall Dark | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
+| `rust-tests-window` | Squall Light | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
 
 In both `rust-run-gutter` captures, check the failed icon on the `tests` module,
 the passed icon on `greets_the_given_name`, and the failed icon on

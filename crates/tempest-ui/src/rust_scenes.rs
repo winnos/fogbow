@@ -7,6 +7,7 @@ use crate::{
         rust_scenes::RustScene,
         rust_settings::{CheckCommand, Draft},
         settings_dialog::Page,
+        test_runs::LastRun,
     },
     web_completion::scene_answer,
 };
@@ -25,6 +26,7 @@ const GUTTER_TESTS: [(&str, Status); 2] = [
     ("greets_the_given_name", Status::Passed),
     ("greets_rust_by_default", Status::Failed),
 ];
+const TESTS_WINDOW_FAILURE: &str = "greets_rust_by_default";
 
 impl Foundation {
     pub fn prepare_rust_scene_driver(&mut self, run_path: OsString) {
@@ -94,6 +96,14 @@ impl Foundation {
             RustScene::RunGutter if self.tests.state.last.is_none() => {
                 self.arrange_rust_test_gutter(cx);
             }
+            RustScene::TestsWindow
+                if self.tests.state.last.is_none()
+                    && self.documents.active().is_some_and(|doc| {
+                        self.test_discovery_ready(doc) && self.test_runner(doc).is_some()
+                    }) =>
+            {
+                self.arrange_rust_tests_window(window, cx);
+            }
             _ => {}
         }
     }
@@ -148,6 +158,16 @@ impl Foundation {
                                 })
                         })
                 }
+                RustScene::TestsWindow => {
+                    let state = &self.tests.state;
+                    self.lsp_shutdown_started
+                        && !state.running
+                        && self.dock.showing(ToolWindowId::Tests)
+                        && state
+                            .visible_rows()
+                            .selected()
+                            .is_some_and(|key| !state.output_for(key).console.is_empty())
+                }
             }
     }
 
@@ -198,6 +218,102 @@ impl Foundation {
             }),
             cx,
         );
+    }
+
+    fn arrange_rust_tests_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.canonical_file_operation_root.clone() else {
+            return;
+        };
+        let main = root.join("src/main.rs");
+        let lib = root.join("src/lib.rs");
+        let epoch = self.tests.state.begin(LastRun {
+            package_dir: root,
+            scope: Scope::All,
+            options: Default::default(),
+            coverage: false,
+        });
+        self.tests.last_runner = Some(RunnerKind::Cargo);
+        for (file, label) in [
+            (&main, "rust-sample · bin rust-sample"),
+            (&lib, "rust-sample · lib rust_sample"),
+        ] {
+            self.update_test_run(
+                epoch,
+                Ok(TestEvent::CargoTarget {
+                    file: file.clone(),
+                    source: file.clone(),
+                    label: Some(label.into()),
+                }),
+                cx,
+            );
+        }
+        for (file, names, status, line) in [
+            (
+                &main,
+                &["tests", "greets_the_given_name"][..],
+                Status::Passed,
+                Some(16),
+            ),
+            (
+                &main,
+                &["tests", TESTS_WINDOW_FAILURE],
+                Status::Failed,
+                Some(21),
+            ),
+            (
+                &main,
+                &["tests", "greets_from_the_environment"],
+                Status::Skipped,
+                None,
+            ),
+            (&lib, &["Greeting (line 7)"], Status::Passed, Some(7)),
+        ] {
+            self.update_test_run(
+                epoch,
+                Ok(TestEvent::Finished {
+                    file: file.clone(),
+                    test: TestReport {
+                        names: names.iter().map(|name| (*name).into()).collect(),
+                        status,
+                        line,
+                        duration_ms: None,
+                        failures: Vec::new(),
+                        projects: Vec::new(),
+                    },
+                }),
+                cx,
+            );
+        }
+        self.update_test_run(
+            epoch,
+            Ok(TestEvent::TestOutput {
+                file: main,
+                names: vec!["tests".into(), TESTS_WINDOW_FAILURE.into()],
+                stderr: false,
+                text: "thread 'tests::greets_rust_by_default' panicked at src/main.rs:22:9:\nassertion `left == right` failed\n  left: \"Hello, world!\"\n right: \"Hello, Rust!\"\n".into(),
+            }),
+            cx,
+        );
+        self.update_test_run(
+            epoch,
+            Ok(TestEvent::Completed {
+                report: None,
+                code: Some(101),
+                signal: None,
+            }),
+            cx,
+        );
+        let state = &mut self.tests.state;
+        state.flush_rows();
+        let failed = state.rows.rows().iter().find(|row| {
+            state.rows.get(&row.key).is_some_and(|result| {
+                result.status == Status::Failed && result.name == TESTS_WINDOW_FAILURE
+            })
+        });
+        state.rows.select(failed.map(|row| row.key.clone()));
+        if !self.dock.showing(ToolWindowId::Tests) {
+            self.toggle_tool_window(ToolWindowId::Tests, window, cx);
+        }
     }
 
     fn arrange_rust_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {

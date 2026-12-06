@@ -173,7 +173,7 @@ mod local {
                 })
                 .collect();
             let all = scope == Scope::All;
-            let partial = matches!(scope, Scope::Test { .. } | Scope::Failed(_));
+            let mut partial = matches!(scope, Scope::Test { .. } | Scope::Failed(_));
             let jobs = if all {
                 self.spec.cwd.clone_from(&workspace);
                 vec![Job {
@@ -244,6 +244,7 @@ mod local {
                     trustworthy: true,
                     reconcile_incomplete: true,
                     state: self.state,
+                    cross_file_fallback: false,
                 };
                 let mut parser = libtest::Parser::default();
                 if self.invocation_events {
@@ -264,6 +265,7 @@ mod local {
                     let _ = self.sender.send(TestEvent::InvocationEnded);
                 }
                 trustworthy &= results.trustworthy;
+                partial |= results.cross_file_fallback;
                 match status {
                     Some(ExitStatus::Code(0)) => {}
                     Some(ExitStatus::Code(_)) if exit == Some(ExitStatus::Code(0)) => exit = status,
@@ -408,6 +410,7 @@ mod local {
         workspace: &Path,
         targets: &[CargoTarget],
     ) -> Result<Vec<Job>, TestError> {
+        let failed = matches!(scope, Scope::Failed(_));
         let selections = match scope {
             Scope::File(file) => vec![(file, Vec::new())],
             Scope::Test { file, names } => vec![(file, names)],
@@ -448,7 +451,7 @@ mod local {
                     };
                     let suite = !doc
                         && !filter.is_empty()
-                        && (names.is_empty() || is_module(&file, &names));
+                        && (names.is_empty() || (!failed && is_module(&file, &names)));
                     let exact = !suite && !filter.is_empty();
                     let index = jobs.iter().position(|job| {
                         job.target.as_ref() == Some(target) && job.doc == doc && job.exact == exact
@@ -562,17 +565,25 @@ mod local {
         let Some(source) = rust_source(file) else {
             return false;
         };
-        let mut nodes = crate::list_tests_for(RunnerKind::Cargo, file, &source);
-        for name in names {
-            let Some(node) = nodes
-                .into_iter()
-                .find(|node| node.name.as_ref() == Some(name))
-            else {
-                return false;
-            };
-            nodes = node.children;
+        let nodes = crate::list_tests_for(RunnerKind::Cargo, file, &source);
+        listed_node(&nodes, names, crate::NodeKind::Suite).is_some()
+    }
+
+    fn listed_node<'a>(
+        nodes: &'a [TestNode],
+        names: &[String],
+        kind: crate::NodeKind,
+    ) -> Option<&'a TestNode> {
+        let (name, rest) = names.split_first()?;
+        if rest.is_empty() {
+            return nodes
+                .iter()
+                .find(|node| node.name.as_ref() == Some(name) && node.kind == kind);
         }
-        !nodes.is_empty()
+        let suite = nodes
+            .iter()
+            .find(|node| node.name.as_ref() == Some(name) && node.kind == crate::NodeKind::Suite)?;
+        listed_node(&suite.children, rest, kind)
     }
 
     /// An external module contributes a prefix to libtest names from its file.
@@ -723,6 +734,7 @@ mod local {
         tests: HashMap<String, (PathBuf, Vec<String>)>,
         files: BTreeMap<PathBuf, bool>,
         label: Option<String>,
+        listings: HashMap<PathBuf, Vec<TestNode>>,
     }
 
     struct Results<'a> {
@@ -739,6 +751,7 @@ mod local {
         trustworthy: bool,
         reconcile_incomplete: bool,
         state: &'a Mutex<RunState>,
+        cross_file_fallback: bool,
     }
 
     impl Results<'_> {
@@ -833,6 +846,7 @@ mod local {
                         tests: HashMap::new(),
                         files: BTreeMap::new(),
                         label,
+                        listings: HashMap::new(),
                     });
                 }
                 libtest::Event::TestFinished {
@@ -897,18 +911,38 @@ mod local {
             }
             let mut test =
                 libtest::resolve_test(&active.header, &name, self.workspace, target_file, &[]);
+            let mut unmatched_module = None;
             if let Some(modules) = &active.modules
                 && matches!(active.header, libtest::Target::Executable { .. })
                 && let Some((prefix, file)) = modules
                     .files
                     .iter()
                     .filter(|(prefix, _)| {
-                        prefix.len() < test.names.len() && test.names.starts_with(prefix)
+                        !prefix.is_empty()
+                            && prefix.len() < test.names.len()
+                            && test.names.starts_with(prefix)
                     })
                     .max_by_key(|(prefix, _)| prefix.len())
             {
-                test.file.clone_from(file);
-                test.names.drain(..prefix.len());
+                let discovered = active.listings.entry(file.clone()).or_insert_with(|| {
+                    rust_source(file).map_or_else(Vec::new, |source| {
+                        crate::list_tests_for(RunnerKind::Cargo, file, &source)
+                    })
+                });
+                if listed_node(
+                    discovered,
+                    &test.names[prefix.len()..],
+                    crate::NodeKind::Test,
+                )
+                .is_some()
+                {
+                    test.file.clone_from(file);
+                    test.names.drain(..prefix.len());
+                } else {
+                    // Keep the full libtest name at the target root when static
+                    // discovery cannot confirm the test in the source module.
+                    unmatched_module = Some(file);
+                }
             }
             let Some(file) = project_path(self.root, &test.file).filter(|file| file.is_file())
             else {
@@ -916,7 +950,12 @@ mod local {
                 return;
             };
             if !self.job.files.is_empty() && !self.job.files.contains(&file) {
-                return;
+                if !unmatched_module.is_some_and(|module| self.job.files.contains(module)) {
+                    return;
+                }
+                // A file-scoped module run may also report generated tests at
+                // the target root. Merge those with the root's other results.
+                self.cross_file_fallback = true;
             }
             let failed = status == Status::Failed;
             if self.job.files.is_empty()

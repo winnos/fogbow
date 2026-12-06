@@ -192,3 +192,153 @@ fn rust_scenes_completion_and_diagnostics_settle_in_both_squall_themes(cx: &mut 
         }
     }
 }
+
+#[gpui::test]
+fn rust_scenes_tests_window_settles_in_both_squall_themes(cx: &mut TestAppContext) {
+    use crate::state::{
+        dock::ToolWindowId,
+        scenes::{Step, find},
+        test_runs::RowKind,
+    };
+    use tempest_test::Status;
+
+    cx.executor().allow_parking();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust-sample");
+    let support = tempfile::tempdir().unwrap();
+    tempest_project::TrustStore::load(support.path())
+        .trust(&fixture)
+        .unwrap();
+    let kind = RustScene::TestsWindow;
+    let scene = find("rust-tests-window").unwrap();
+    assert_eq!(
+        scene.steps,
+        &[Step::ShowShell, Step::MainTree, Step::Rust(kind)]
+    );
+    assert!(scene.tree_required);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut work = Workbench::new(&fixture, cx);
+        work.update(|view, window, cx| {
+            window.activate_window();
+            cx.set_global(ThemeAdapter::new(appearance));
+            view.prepare_rust_scene_driver("/usr/bin:/bin".into());
+            view.begin_folder_trust(support.path().to_owned(), cx);
+        });
+        work.until("Rust scene trust did not load", |work| {
+            work.read(|view, _| view.server_trust() == Some(true))
+        });
+        arrange_until_ready(&mut work, kind);
+        work.read(|view, cx| {
+            assert_eq!(cx.global::<ThemeAdapter>().theme.appearance, appearance);
+            assert!(view.dock.showing(ToolWindowId::Tests));
+            assert!(!view.tests.state.running);
+            assert!(view.tests_have_failures());
+            assert!(view.scene_caret_held());
+            let tree = view.tests.state.visible_rows();
+            let tests = tree
+                .rows()
+                .iter()
+                .filter_map(|row| tree.get(&row.key))
+                .filter(|row| row.kind == RowKind::Test)
+                .map(|row| (row.name.as_str(), row.status))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(
+                tests,
+                [
+                    ("Greeting (line 7)", Status::Passed),
+                    ("greets_from_the_environment", Status::Skipped),
+                    ("greets_rust_by_default", Status::Failed),
+                    ("greets_the_given_name", Status::Passed),
+                ]
+                .into()
+            );
+            let selected = tree.selected().unwrap();
+            assert_eq!(tree.get(selected).unwrap().name, "greets_rust_by_default");
+            assert!(
+                view.tests
+                    .state
+                    .output_for(selected)
+                    .console
+                    .contains("assertion `left == right` failed")
+            );
+        });
+        assert!(work.bounds("tests-console").is_some());
+    }
+}
+
+#[gpui::test]
+fn rust_scenes_tests_window_virtualizes_thousands_of_results(cx: &mut TestAppContext) {
+    use crate::state::{dock::ToolWindowId, test_runs::LastRun};
+    use gpui::ScrollStrategy;
+    use tempest_test::{FileReport, Report, RunnerKind, Scope, Status, TestEvent, TestReport};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(fixture.path(), cx);
+    let file = work.root.join("src/lib.rs");
+    work.update(|view, window, cx| {
+        window.activate_window();
+        window.resize(gpui::size(
+            crate::theme_adapter::length(1440.),
+            crate::theme_adapter::length(900.),
+        ));
+        let epoch = view.tests.state.begin(LastRun {
+            package_dir: file.parent().unwrap().to_owned(),
+            scope: Scope::All,
+            options: Default::default(),
+            coverage: false,
+        });
+        view.tests.last_runner = Some(RunnerKind::Cargo);
+        view.update_test_run(
+            epoch,
+            Ok(TestEvent::CargoTarget {
+                file: file.clone(),
+                source: file.clone(),
+                label: Some("app · lib app".into()),
+            }),
+            cx,
+        );
+        view.update_test_run(
+            epoch,
+            Ok(TestEvent::Completed {
+                code: Some(0),
+                signal: None,
+                report: Some(Report {
+                    all_files: false,
+                    partial: false,
+                    files: vec![FileReport {
+                        path: file,
+                        failed: false,
+                        message: None,
+                        tests: (0..3000)
+                            .map(|index| TestReport {
+                                names: vec![format!("cargo_test_{index:04}")],
+                                status: Status::Passed,
+                                line: None,
+                                duration_ms: None,
+                                failures: Vec::new(),
+                                projects: Vec::new(),
+                            })
+                            .collect(),
+                    }],
+                }),
+            }),
+            cx,
+        );
+        view.toggle_tool_window(ToolWindowId::Tests, window, cx);
+    });
+    crate::web_completion_tests::frame(&mut work);
+    assert_eq!(
+        work.read(|view, _| view.tests.state.visible_rows().len()),
+        3003
+    );
+    assert!(work.bounds("tests-row-3").is_some());
+    assert!(work.bounds("tests-row-3002").is_none());
+    work.update(|view, _, cx| {
+        view.tests_panel
+            .scroll
+            .scroll_to_item(3002, ScrollStrategy::Nearest);
+        cx.notify();
+    });
+    crate::web_completion_tests::frame(&mut work);
+    assert!(work.bounds("tests-row-3").is_none());
+    assert!(work.bounds("tests-row-3002").is_some());
+}

@@ -148,8 +148,17 @@ impl TestTree {
 
     /// Replace one canonical file's listing while reconciling existing results.
     pub fn set_listed(&mut self, file: &Path, nodes: &[TestNode]) {
+        self.replace_listing(file, nodes, None);
+    }
+
+    /// Keep runtime-only Cargo results, such as doctests and macro expansions, after discovery.
+    pub fn set_cargo_listed(&mut self, file: &Path, nodes: &[TestNode], previous: &[TestNode]) {
+        self.replace_listing(file, nodes, Some(previous));
+    }
+
+    fn replace_listing(&mut self, file: &Path, nodes: &[TestNode], known: Option<&[TestNode]>) {
         let file = self.file_mut(file);
-        file.children = relist(nodes, std::mem::take(&mut file.children));
+        file.children = relist(nodes, std::mem::take(&mut file.children), known);
         file.derive_status();
     }
 
@@ -353,7 +362,7 @@ fn derive_status(children: &mut [TreeNode]) -> Status {
     }
 }
 
-fn relist(listed: &[TestNode], old: Vec<TreeNode>) -> Vec<TreeNode> {
+fn relist(listed: &[TestNode], old: Vec<TreeNode>, known: Option<&[TestNode]>) -> Vec<TreeNode> {
     let mut previous: Vec<_> = old.into_iter().map(Some).collect();
     let mut nodes = Vec::with_capacity(listed.len());
     for entry in listed {
@@ -367,11 +376,23 @@ fn relist(listed: &[TestNode], old: Vec<TreeNode>) -> Vec<TreeNode> {
             .unwrap_or_else(|| TreeNode::new(entry.kind, name.to_owned()));
         node.line = Some(entry.line);
         node.dynamic = entry.dynamic || entry.name.is_none();
-        node.children = relist(&entry.children, node.children);
+        let known_children = known.map(|known| {
+            known
+                .iter()
+                .find(|known| known.name == entry.name && known.kind == entry.kind)
+                .map_or(&[][..], |known| known.children.as_slice())
+        });
+        node.children = relist(&entry.children, node.children, known_children);
         nodes.push(node);
     }
     if nodes.iter().any(|node| node.dynamic) {
         nodes.extend(previous.into_iter().flatten());
+    } else if let Some(known) = known {
+        nodes.extend(previous.into_iter().flatten().filter(|node| {
+            !known.iter().any(|entry| {
+                entry.name.as_deref() == Some(node.name.as_str()) && entry.kind == node.kind
+            })
+        }));
     }
     nodes
 }

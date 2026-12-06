@@ -7,6 +7,7 @@ pub enum RustScene {
     Diagnostics,
     Settings,
     RunGutter,
+    TestsWindow,
 }
 
 impl RustScene {
@@ -19,6 +20,7 @@ impl RustScene {
             Self::Diagnostics => "src/lib.rs",
             Self::Settings => "src/lib.rs",
             Self::RunGutter => "src/main.rs",
+            Self::TestsWindow => "src/main.rs",
         }
     }
 }

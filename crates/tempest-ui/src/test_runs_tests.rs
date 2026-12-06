@@ -2656,3 +2656,209 @@ fn rust_test_runs_require_trust_and_a_cargo_manifest(cx: &mut TestAppContext) {
     );
     cx.quit();
 }
+
+#[gpui::test]
+fn rust_test_runs_rerun_only_failed_cargo_tests(cx: &mut TestAppContext) {
+    use crate::{actions::RerunFailedTests, cargo_run_tests::Fixture, state::actions::ActionId};
+
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['alpha', 'beta']\n",
+    )
+    .unwrap();
+    for (package, path, source) in [
+        (
+            "alpha",
+            "src/main.rs",
+            "fn main() {}\n#[test] fn rejects() {}",
+        ),
+        (
+            "alpha",
+            "src/lib.rs",
+            "/// Example.\n/// ```\n/// assert!(true);\n/// ```\npub struct Example;\nmod cases;\n#[test] fn accepts() {}",
+        ),
+        (
+            "alpha",
+            "src/cases.rs",
+            "#[test] #[ignore] fn slow() {}\nmacro_rules! generate { () => { mod generated { #[test] fn rejects() {} } } }\ngenerate!();",
+        ),
+        ("beta", "tests/it.rs", "#[test] fn integration() {}"),
+    ] {
+        let package_dir = root.join(package);
+        let file = package_dir.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            package_dir.join("Cargo.toml"),
+            format!("[package]\nname = '{package}'\n"),
+        )
+        .unwrap();
+        fs::write(file, source).unwrap();
+    }
+    let mut work = fixture.open(root, true, false, cx);
+    fs::write(
+        root.join("artifacts"),
+        [("alpha", "lib"), ("alpha", "bin"), ("beta", "it")]
+            .into_iter()
+            .map(|(member, executable)| {
+                serde_json::json!({
+                    "reason": "compiler-artifact",
+                    "executable": root.join(executable),
+                    "manifest_path": root.join(member).join("Cargo.toml"),
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>(),
+    )
+    .unwrap();
+    let cargo =
+        PathBuf::from(work.read(|view, _| view.run_environment.clone().unwrap())).join("cargo");
+    fs::write(&cargo, r#"#!/bin/sh
+set -eu
+case "$1" in
+    metadata) exit 1 ;;
+    locate-project) printf '%s\n' "$PWD/../Cargo.toml"; exit 0 ;;
+esac
+case "${PWD##*/}" in
+    alpha|beta) cd .. ;;
+esac
+printf '%s\n' "$*" >> cargo-invocations
+prefix='test --no-fail-fast --color never'
+workspace="$prefix --workspace"
+report() {
+    printf '%s\n\nrunning 1 test\ntest %s ... %s\n\n' "$1" "$2" "$3"
+    printf 'test result: %s. %s passed; %s failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n' "$4" "$5" "$6"
+}
+bin='Running unittests src/main.rs (bin)'
+lib='Running unittests src/lib.rs (lib)'
+it='Running tests/it.rs (it)'
+doc='Doc-tests alpha'
+doctest='alpha/src/lib.rs - Example (line 2)'
+case "$*" in
+    "$workspace --no-run --message-format=json") exec /bin/cat artifacts ;;
+    "$workspace -- --color never")
+        if [ -f extra-failures ]; then
+            printf '%s\n\nrunning 3 tests\ntest accepts ... ok\ntest cases::slow ... ignored\ntest cases::generated::rejects ... FAILED\n\n' "$lib"
+            printf 'test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+            report "$bin" rejects ok ok 1 0
+            report "$it" integration ok ok 1 0
+            report "$doc" "$doctest" FAILED FAILED 0 1
+        else
+            printf '%s\n\nrunning 2 tests\ntest accepts ... ok\ntest cases::slow ... ignored\n\n' "$lib"
+            printf 'test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+            report "$bin" rejects FAILED FAILED 0 1
+            report "$it" integration FAILED FAILED 0 1
+        fi
+        exit 101 ;;
+    "$prefix -p alpha --bin alpha -- --color never --exact rejects")
+        report "$bin" rejects ok ok 1 0 ;;
+    "$prefix -p beta --test it -- --color never --exact integration")
+        report "$it" integration ok ok 1 0 ;;
+    "$prefix -p alpha --lib -- --color never --exact cases::generated::rejects")
+        report "$lib" cases::generated::rejects ok ok 1 0 ;;
+    "$prefix -p alpha --doc -- --color never --exact $doctest")
+        report "$doc" "$doctest" ok ok 1 0 ;;
+    *) exit 64 ;;
+esac
+"#).unwrap();
+    work.update(|view, _, _| view.tests.spawn_worker = true);
+    work.open(&root.join("alpha/src/main.rs"));
+
+    let rerun_enabled = |view: &Foundation| {
+        ActionId::RerunFailedTests
+            .spec()
+            .enabled(&view.action_context(), true)
+    };
+    let snapshot = |view: &Foundation| {
+        use crate::state::test_runs::RowKind;
+        let state = &view.tests.state;
+        let tree = state.visible_rows();
+        tree.rows()
+            .iter()
+            .filter_map(|row| tree.get(&row.key))
+            .filter(|row| row.kind == RowKind::Test)
+            .map(|row| {
+                let Scope::Test { file, names } = state.scope_for_result(row).unwrap() else {
+                    panic!("expected a named Cargo test");
+                };
+                let relative = file.strip_prefix(root).unwrap().display();
+                (format!("{relative}::{}", names.join("::")), row.status)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let invocations = root.join("cargo-invocations");
+    for (extra, failures, expected) in [
+        (
+            false,
+            [
+                "alpha/src/main.rs::rejects",
+                "beta/tests/it.rs::integration",
+            ],
+            [
+                "test --no-fail-fast --color never -p alpha --bin alpha -- --color never --exact rejects",
+                "test --no-fail-fast --color never -p beta --test it -- --color never --exact integration",
+            ],
+        ),
+        (
+            true,
+            [
+                "alpha/src/lib.rs::cases::generated::rejects",
+                "alpha/src/lib.rs::Example (line 2)",
+            ],
+            [
+                "test --no-fail-fast --color never -p alpha --doc -- --color never --exact alpha/src/lib.rs - Example (line 2)",
+                "test --no-fail-fast --color never -p alpha --lib -- --color never --exact cases::generated::rejects",
+            ],
+        ),
+    ] {
+        if extra {
+            fs::write(root.join("extra-failures"), "").unwrap();
+        }
+        work.update(|view, _, cx| view.run_tests(Scope::All, cx).unwrap());
+        work.until("the workspace run did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+        if extra {
+            work.open(&root.join("alpha/src/lib.rs"));
+            work.until("Rust discovery did not finish", |work| {
+                work.read(|view, _| {
+                    view.documents
+                        .active()
+                        .is_some_and(|doc| view.test_runner(doc).is_some())
+                })
+            });
+        }
+        let mut before = work.read(|view, _| {
+            assert_eq!(view.tests.state.error, None);
+            assert!(rerun_enabled(view));
+            snapshot(view)
+        });
+        assert_eq!(before["alpha/src/lib.rs::accepts"], Status::Passed);
+        assert_eq!(before["alpha/src/cases.rs::slow"], Status::Skipped);
+        for name in failures {
+            assert_eq!(
+                before.insert(name.into(), Status::Passed),
+                Some(Status::Failed),
+                "{name}"
+            );
+        }
+        fs::write(&invocations, "").unwrap();
+        work.update(|_, window, cx| window.dispatch_action(Box::new(RerunFailedTests), cx));
+        work.until("the failed-only Cargo run did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+        let actual = fs::read_to_string(&invocations).unwrap();
+        assert_eq!(actual.lines().collect::<Vec<_>>(), expected);
+        work.read(|view, _| {
+            assert_eq!(view.tests.state.error, None);
+            assert_eq!(snapshot(view), before);
+            assert!(!rerun_enabled(view));
+        });
+        work.update(|_, window, cx| window.dispatch_action(Box::new(RerunFailedTests), cx));
+        work.settle();
+        assert_eq!(fs::read_to_string(&invocations).unwrap(), actual);
+    }
+    cx.quit();
+}
