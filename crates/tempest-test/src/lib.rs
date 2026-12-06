@@ -36,5 +36,4 @@ pub use tree::{
     TestTree, TreeNode,
 };
 
-#[cfg(unix)]
-pub use run::pytest;
+pub mod pytest;

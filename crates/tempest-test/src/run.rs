@@ -40,8 +40,8 @@ const PLAYWRIGHT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
 const REMOTE_KILL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
-#[path = "pytest.rs"]
-pub mod pytest;
+#[path = "pytest/run.rs"]
+mod pytest_run;
 
 pub struct TestRequest<'a> {
     pub project_root: &'a Path,
@@ -343,7 +343,7 @@ fn run_inner(
         if remote.is_some() {
             return Err(RemoteTestError::RunnerUnsupported(RunnerKind::Pytest));
         }
-        return pytest::run_pytest(request, root, trust_directory);
+        return pytest_run::run_pytest(request, root, trust_directory);
     }
     let runner = match request.runner {
         None => detect(&root, request.package_dir),
