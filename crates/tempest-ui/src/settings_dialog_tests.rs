@@ -1143,21 +1143,23 @@ fn postfix_settings_append_their_group_and_persist_keyboard_toggles(cx: &mut Tes
 }
 
 #[gpui::test]
-fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
+fn one_languages_header_controls_all_three_settings_rows(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
     open(&mut work);
     let group = work.bounds("settings-languages-group").unwrap();
     let typescript = work.bounds("settings-typescript-server").unwrap();
     let web = work.bounds("settings-web-languages").unwrap();
+    let python = work.bounds("settings-python").unwrap();
     assert_eq!(group.bottom(), typescript.top());
     assert_eq!(typescript.bottom(), web.top());
+    assert_eq!(web.bottom(), python.top());
     let editor = work.bounds("settings-editor-group").unwrap();
     let code_style = work.bounds("settings-code-style").unwrap();
     assert_eq!(editor.bottom(), code_style.top());
     assert_eq!(code_style.bottom(), group.top());
     let version_control = work.bounds("settings-version-control").unwrap();
-    assert_eq!(web.bottom(), version_control.top());
+    assert_eq!(python.bottom(), version_control.top());
     let completion = work.bounds("settings-completion-group").unwrap();
     assert_eq!(version_control.bottom(), completion.top());
     let postfix = work.bounds("settings-postfix-templates").unwrap();
@@ -1165,9 +1167,11 @@ fn one_languages_header_controls_both_settings_rows(cx: &mut TestAppContext) {
     work.click("settings-languages-group");
     assert!(work.bounds("settings-typescript-server").is_none());
     assert!(work.bounds("settings-web-languages").is_none());
+    assert!(work.bounds("settings-python").is_none());
     assert!(work.bounds("settings-code-style").is_some());
     assert!(work.bounds("settings-version-control").is_some());
     work.click("settings-languages-group");
+    assert!(work.bounds("settings-python").is_some());
     work.click("settings-web-languages");
     assert!(work.bounds("settings-web-languages-page").is_some());
     work.read(|view, _| {
@@ -1248,7 +1252,7 @@ fn settings_same_name_single_page_groups_are_selectable_leaves(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn the_python_action_opens_its_own_languages_group_at_the_end(cx: &mut TestAppContext) {
+fn the_python_action_opens_the_page_under_languages(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
     work.visual
@@ -1256,10 +1260,12 @@ fn the_python_action_opens_its_own_languages_group_at_the_end(cx: &mut TestAppCo
     work.visual.dispatch_action(actions::PythonSettings);
     work.settle();
 
-    let tools = work.bounds("settings-tools-group").unwrap();
-    let python = work.bounds("settings-python-group").unwrap();
-    assert!(tools.bottom() <= python.top());
-    assert!(work.bounds("settings-languages-group").is_some());
+    let web = work.bounds("settings-web-languages").unwrap();
+    let python = work.bounds("settings-python").unwrap();
+    assert!(web.bottom() <= python.top());
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-python").is_none());
+    work.click("settings-languages-group");
     assert!(work.bounds("settings-python").is_some());
     assert!(work.bounds("settings-python-page").is_some());
     work.read(|view, _| assert_eq!(view.settings_dialog.as_ref().unwrap().page, Page::Python));

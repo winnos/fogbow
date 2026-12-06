@@ -264,6 +264,14 @@ fn the_python_settings_scene_reaches_idle_in_both_themes(cx: &mut TestAppContext
             view.prepare_python_scene_driver();
             view.arrange_python_settings_scene(window, cx);
         });
+        let languages = work.bounds("settings-languages-group").unwrap();
+        let web = work.bounds("settings-web-languages").unwrap();
+        let python = work.bounds("settings-python").unwrap();
+        let version_control = work.bounds("settings-version-control").unwrap();
+        assert!(languages.bottom() <= web.top());
+        assert!(web.bottom() <= python.top());
+        assert!(python.bottom() <= version_control.top());
+        assert!(work.bounds("settings-python-group").is_none());
         assert!(work.bounds("settings-python-page").is_some());
         assert!(work.bounds("settings-python-copy-debugpy").is_some());
         assert!(work.bounds("settings-python-copy-ruff").is_some());

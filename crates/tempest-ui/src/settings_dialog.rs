@@ -21,7 +21,7 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::Editor, &[Page::CodeStyle]),
     (
         Group::Languages,
-        &[Page::TypeScriptServer, Page::WebLanguages],
+        &[Page::TypeScriptServer, Page::WebLanguages, Page::Python],
     ),
     (Group::VersionControl, &[Page::VersionControl]),
     (Group::Completion, &[Page::PostfixTemplates]),
@@ -31,7 +31,6 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::Scopes, &[Page::Scopes]),
     (Group::Frameworks, &[Page::Frameworks]),
     (Group::Tools, &[Page::FileWatchers]),
-    (Group::Python, &[Page::Python]),
 ];
 
 #[cfg(test)]
@@ -39,11 +38,17 @@ mod tests {
     use super::{Group, Page, SIDEBAR};
 
     #[test]
-    fn the_python_group_is_the_last_group_in_the_sidebar() {
-        assert!(matches!(
-            SIDEBAR.last(),
-            Some(&(Group::Python, &[Page::Python]))
-        ));
+    fn python_follows_web_languages_in_the_only_languages_group() {
+        let mut groups = SIDEBAR.iter().filter(|(group, pages)| {
+            matches!(group, Group::Languages) || pages.contains(&Page::Python)
+        });
+        let (group, pages) = groups.next().unwrap();
+        assert!(matches!(group, Group::Languages));
+        assert_eq!(
+            *pages,
+            [Page::TypeScriptServer, Page::WebLanguages, Page::Python]
+        );
+        assert!(groups.next().is_none());
     }
 }
 
@@ -987,7 +992,6 @@ fn settings_group(
         Group::Scopes => ("Scopes", "settings-scopes-group"),
         Group::Frameworks => ("Frameworks", "settings-frameworks-group"),
         Group::Tools => ("Tools", "settings-tools-group"),
-        Group::Python => ("Languages", "settings-python-group"),
     };
     let s = &a.scales;
     let c = &a.theme.color;

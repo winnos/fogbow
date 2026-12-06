@@ -1215,9 +1215,9 @@ the list to the project's configuration. [Named scopes](scopes.md)
 
 ## Python
 
-Open **Python Settings…** from the command palette, or choose **Python** in
-the last **Languages** group in Settings. The interpreter list shares the
-project selection with the Python status menu.
+Open **Python Settings…** from the command palette, or open **Settings** and
+choose **Languages** → **Python**, below **Web Languages**. The interpreter
+list shares the project selection with the Python status menu.
 
 In a trusted folder, enter a conda environment path and choose **Apply** to
 refresh the interpreter list. A relative path is resolved from the project.

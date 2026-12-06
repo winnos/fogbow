@@ -32,7 +32,6 @@ pub(crate) enum Group {
     Scopes,
     Frameworks,
     Tools,
-    Python,
 }
 
 pub struct Sizing {
@@ -98,7 +97,6 @@ pub struct SettingsDialog {
     pub(crate) alias_status: Option<String>,
     pub(crate) alias_error: Option<String>,
     pub(crate) alias_scroll: Cell<f32>,
-    python_expanded: bool,
     pub(crate) conda_path: LineInput,
     pub(crate) conda_scroll: Cell<f32>,
     pub(crate) conda_error: Option<String>,
@@ -148,7 +146,6 @@ impl SettingsDialog {
             alias_status: None,
             alias_error: None,
             alias_scroll: Cell::default(),
-            python_expanded: true,
             conda_path: LineInput::default(),
             conda_scroll: Cell::default(),
             conda_error: None,
@@ -191,7 +188,6 @@ impl SettingsDialog {
             Group::Scopes => true,
             Group::Frameworks => self.frameworks_expanded,
             Group::Tools => self.tools_expanded,
-            Group::Python => self.python_expanded,
         }
     }
 
@@ -207,7 +203,6 @@ impl SettingsDialog {
             Group::Scopes => return,
             Group::Frameworks => &mut self.frameworks_expanded,
             Group::Tools => &mut self.tools_expanded,
-            Group::Python => &mut self.python_expanded,
         };
         *expanded = !*expanded;
     }
