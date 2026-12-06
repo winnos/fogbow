@@ -193,7 +193,7 @@ impl Foundation {
             && self.menu.is_none()
             && (kind != TestScene::GutterMenuDebug
                 || self.test_debug_disabled_reason(&path, None).is_none())
-            && let Some(anchor) = self.test_gutter_menu_anchor(window, cx)
+            && let Some(anchor) = self.run_gutter_menu_anchor(0, window, cx)
         {
             self.open_test_run_menu(0, anchor, None, cx);
             if let Some(menu) = &mut self.menu {

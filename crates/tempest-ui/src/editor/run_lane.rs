@@ -145,8 +145,9 @@ impl Foundation {
         }
     }
 
-    pub(crate) fn test_gutter_menu_anchor(
+    pub(crate) fn run_gutter_menu_anchor(
         &self,
+        row: usize,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Rect> {
@@ -158,9 +159,12 @@ impl Foundation {
             .width()
             .into();
         let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+        let display = self.visible_display_map(None)?.to_display(row);
+        let top = a.scales.space.step_1 + display as f32 * a.scales.typography.code_md.line
+            - doc.viewport.borrow().y;
         let strip = chevron_strip(
             bounds.origin.x + length(lanes.width),
-            bounds.origin.y + length(a.scales.space.step_1 - doc.viewport.borrow().y),
+            bounds.origin.y + length(top),
             a,
         );
         Some(rect(lane_bounds(bounds.origin.x, strip, &lanes)))

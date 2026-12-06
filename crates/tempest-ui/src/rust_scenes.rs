@@ -93,8 +93,22 @@ impl Foundation {
                 self.run_tests(tempest_test::Scope::All, cx)
                     .expect("start scene Cargo tests");
             }
-            RustScene::RunGutter if self.tests.state.last.is_none() => {
-                self.arrange_rust_test_gutter(cx);
+            RustScene::RunGutter => {
+                if self.tests.state.last.is_none() {
+                    self.arrange_rust_test_gutter(cx);
+                }
+                if self.menu.is_none()
+                    && self.cargo_gutter_scene_ready()
+                    && let Some(row) = self
+                        .documents
+                        .active()
+                        .and_then(|doc| self.cargo_main_row(doc))
+                    && let Some(anchor) = self.run_gutter_menu_anchor(row, window, cx)
+                    && self.show_cargo_gutter_menu(row, anchor, cx)
+                    && let Some(menu) = &mut self.menu
+                {
+                    menu.animate = false;
+                }
             }
             RustScene::TestsWindow
                 if self.tests.state.last.is_none()
@@ -143,7 +157,8 @@ impl Foundation {
                         && self.lsp_shutdown_started
                 }
                 RustScene::RunGutter => {
-                    self.cargo_gutter_scene_ready()
+                    self.cargo_run.gutter_menu.is_some()
+                        && self.cargo_gutter_scene_ready()
                         && self.lsp_shutdown_started
                         && !self.tests.state.running
                         && self.documents.active().is_some_and(|doc| {

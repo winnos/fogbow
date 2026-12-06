@@ -587,10 +587,22 @@ fn rust_run_lane_uses_metadata_and_the_scene_settles_in_both_themes(cx: &mut Tes
         work.read(|view, _| {
             assert!(view.scene_caret_held());
             assert!(view.language_server_process_id().is_none());
+            let menu = view
+                .menu
+                .as_ref()
+                .expect("the scene opens the Cargo run menu");
+            assert!(!menu.animate);
+            let rows = &menu.state.levels[0].rows;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].title(), "Run 'app'");
+            assert!(rows[0].enabled);
         });
+        assert!(work.bounds("menu-row-0-0").is_some());
         if appearance == Appearance::Light {
             continue;
         }
+        work.update(|view, _, cx| view.clear_menu(cx));
+        paint(&mut work.visual);
         click(&mut work.visual, bounds.center());
         work.update(|view, window, cx| {
             let menu = &mut view.menu.as_mut().unwrap().state;
