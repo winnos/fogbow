@@ -62,10 +62,10 @@ fn rust_settings_is_last_under_languages_and_opens_from_the_palette(cx: &mut Tes
     work.visual
         .dispatch_action(actions::TypeScriptServerSettings);
     work.settle();
-    let web = work.bounds("settings-web-languages").unwrap();
+    let python = work.bounds("settings-python").unwrap();
     let rust = work.bounds("settings-rust").unwrap();
     let next_group = work.bounds("settings-version-control").unwrap();
-    assert_eq!(web.bottom(), rust.top());
+    assert_eq!(python.bottom(), rust.top());
     assert_eq!(rust.bottom(), next_group.top());
     work.click("settings-rust");
     assert!(work.bounds("settings-rust-page").is_some());
