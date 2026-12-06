@@ -1031,7 +1031,6 @@ def frameworks_readings(record):
 
 
 RUST_INFORMATIONAL_ROWS = {
-    'rust_keystroke_p95': 10,
     'rust_outline_build_ms': None,
     'rust_structure_adopt_ms': None,
     'rust_structure_filter_p95': 150,
@@ -1040,7 +1039,7 @@ RUST_INFORMATIONAL_ROWS = {
 
 def rust_readings(record):
     if record is None:
-        return dict.fromkeys(RUST_INFORMATIONAL_ROWS)
+        return dict.fromkeys(('rust_keystroke_p95', *RUST_INFORMATIONAL_ROWS))
     workload = record.get('rust')
     if not isinstance(workload, dict) or workload.get('complete') is not True:
         raise RuntimeError('perf-rust requires a completed workload record')
@@ -2099,7 +2098,11 @@ def compare(limits, values, snippet=None):
             if name.startswith('large_untracked_'):
                 rows.append(f'{name} | {limit:g} {unit} | n/a | NOT MEASURED')
                 continue
-            status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95', 'completion_keystroke_p95', 'completion_filter_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
+            status = 'NOT MEASURED' if name in {
+                'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95',
+                'structure_results_p95', 'completion_keystroke_p95', 'completion_filter_p95',
+                'rust_keystroke_p95',
+            } else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
             rows.append(f'{name} | {limit:g} {unit} | n/a | {status}')
             continue
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit

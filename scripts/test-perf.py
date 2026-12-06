@@ -3111,7 +3111,8 @@ class LargeUntrackedTests(unittest.TestCase):
             'large_untracked_peak_resident': (300, 'MB'),
         }
         limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
-        self.assertEqual(list(limits.items())[-len(workload_limits):], list(workload_limits.items()))
+        tail = [*workload_limits.items(), ('rust_keystroke_p95', (10, 'ms'))]
+        self.assertEqual(list(limits.items())[-len(tail):], tail)
         self.assertEqual(limits['folder_interactive'], limits['large_untracked_interactive'])
         values = perf.large_untracked_readings(self.record())
         rows, missed = perf.compare(limits, values)
@@ -3844,7 +3845,7 @@ class RustTests(unittest.TestCase):
         self.assertEqual(perf.process_limit('perf-rust'), 180)
         self.assertEqual(perf.process_limit('perf-rust'), perf.process_limit('perf-frameworks'))
 
-    def test_reports_the_four_rust_readings_against_informational_thresholds(self):
+    def test_gates_rust_editor_typing_and_reports_structure_timings(self):
         values = perf.rust_readings(self.record())
         self.assertEqual(values, {
             'rust_keystroke_p95': 11,
@@ -3853,15 +3854,23 @@ class RustTests(unittest.TestCase):
             'rust_structure_filter_p95': 149,
         })
         limits = perf.load_targets(perf.ROOT / 'scripts/perf-targets.txt')
-        self.assertTrue(values.keys().isdisjoint(limits))
-        rows, missed = perf.compare({}, values)
-        self.assertFalse(missed)
-        self.assertIn('rust_keystroke_p95 | 10 ms (report only) | 11.000 ms | above report threshold', rows)
+        self.assertEqual(values.keys() & limits.keys(), {'rust_keystroke_p95'})
+        self.assertEqual(limits['rust_keystroke_p95'], (10, 'ms'))
+        rows, missed = perf.compare(limits, values)
+        self.assertTrue(missed)
+        self.assertEqual([row for row in rows if row.startswith('rust_keystroke_p95 |')],
+                         ['rust_keystroke_p95 | 10 ms | 11.000 ms | missed'])
         self.assertIn('rust_structure_filter_p95 | 150 ms (report only) | 149.000 ms | within report threshold', rows)
         self.assertIn('rust_outline_build_ms | informational | 25.000 ms | informational', rows)
         self.assertIn('rust_structure_adopt_ms | informational | 8.000 ms | informational', rows)
         self.assertIn('rust_physical_key_p95 | 10 ms (report only) | n/a | pending user run', rows)
         self.assertEqual(perf.rust_readings(None), dict.fromkeys(values))
+        rows, missed = perf.compare(limits, {
+            **values, 'rust_keystroke_p95': 10, 'rust_structure_filter_p95': 151,
+        })
+        self.assertFalse(missed)
+        self.assertIn('rust_keystroke_p95 | 10 ms | 10.000 ms | met', rows)
+        self.assertIn('rust_structure_filter_p95 | 150 ms (report only) | 151.000 ms | above report threshold', rows)
 
     def test_rejects_incomplete_or_invalid_rust_workloads(self):
         for mutate, message in [

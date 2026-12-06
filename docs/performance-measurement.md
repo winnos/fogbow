@@ -2027,17 +2027,16 @@ binary. Each attempt opens a temporary untrusted copy of the fixture so
 rust-analyzer stays stopped. The driver opens `perf/large.rs`, builds the
 local outline, and shows Structure and symbol breadcrumbs. It submits 100
 editor keystrokes and waits for Structure to adopt the result of each of
-100 filter keystrokes.
+100 filter keystrokes. Dispatch each editor and Structure filter keystroke from
+`window.on_next_frame` so the timings exclude the wait for the display-link
+callback that receives the input.
 
-| Reading | Measurement | Report threshold |
+| Reading | Measurement | Limit |
 |---|---|---|
-| `rust_keystroke_p95` | Nearest-rank p95 of 100 editor keystrokes through frame submission. | 10 ms |
+| `rust_keystroke_p95` | Nearest-rank p95 of 100 editor keystrokes through frame submission. | 10 ms (gate) |
 | `rust_outline_build_ms` | Time to build the first local Rust outline. | Informational |
 | `rust_structure_adopt_ms` | Time for Structure to adopt the local outline. | Informational |
-| `rust_structure_filter_p95` | Nearest-rank p95 of 100 filter keystrokes through Structure's result adoption. | 150 ms |
-
-The report compares the two p95 readings with the thresholds above. Both
-comparisons are informational and the exit status follows the approved targets.
+| `rust_structure_filter_p95` | Nearest-rank p95 of 100 filter keystrokes through Structure's result adoption. | 150 ms (report only) |
 
 The physical-key reading, `rust_physical_key_p95`, is pending a user run. Follow
 the [controlled measurement procedure](#controlled-measurement-window) with a

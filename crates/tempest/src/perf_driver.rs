@@ -6242,9 +6242,11 @@ fn run_rust<'a>(
             } else {
                 "backspace"
             };
-            cx.update(|window, cx| {
-                require_foreground(window);
-                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                });
             })
             .expect("Rust typing window");
             language_wait(
@@ -6274,10 +6276,12 @@ fn run_rust<'a>(
             } else {
                 ("backspace", "")
             };
-            cx.update(|window, cx| {
-                require_foreground(window);
-                request_structure(query);
-                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    request_structure(query);
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                });
             })
             .expect("Rust Structure filter input");
             language_wait(
