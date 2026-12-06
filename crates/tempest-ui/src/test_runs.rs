@@ -1632,13 +1632,15 @@ impl Foundation {
         file: &Path,
         kind: Option<RunnerKind>,
     ) -> Option<&'static str> {
-        if self.server_trust() == Some(true)
+        let pytest = python_tests::is_test_path(file);
+        if !pytest
+            && self.server_trust() == Some(true)
             && (is_rust_test_source(file) || kind == Some(RunnerKind::Cargo))
         {
             return Some("Debugging Rust tests is not supported yet");
         }
         self.debug_start_disabled_reason().or_else(|| {
-            if python_tests::is_test_path(file) {
+            if pytest {
                 return Some(python_tests::DEBUG_UNAVAILABLE);
             }
             let key = self.test_debug_key(file, kind)?;

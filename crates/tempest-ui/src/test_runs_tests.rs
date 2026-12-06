@@ -3118,3 +3118,77 @@ fn jest_gutter_debug_is_available_under_a_symlinked_root(cx: &mut TestAppContext
         assert!(rows[1].enabled);
     });
 }
+
+#[gpui::test]
+fn pytest_result_menu_keeps_its_debug_reason_after_a_cargo_run(cx: &mut TestAppContext) {
+    use crate::state::tooltip::Rect;
+
+    let fixture = Fixture::new(cx, true);
+    let python = fixture.project.join("test_example.py");
+    fs::write(&python, "def test_python():\n    pass\n").unwrap();
+    let view = open(&fixture, &python, cx);
+    view.read_with(cx, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(view.test_runner(doc).unwrap().kind, RunnerKind::Pytest);
+    });
+
+    let cargo = fixture.project.with_file_name("bin").join("cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+test "$1" = test
+printf 'Running unittests src/lib.rs (opaque/test)\n' >&2
+printf '\nrunning 1 test\ntest works ... ok\n'
+printf '\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let rust = fixture.project.join("src/lib.rs");
+    fs::create_dir(rust.parent().unwrap()).unwrap();
+    fs::write(&rust, "#[test] fn works() {}\n").unwrap();
+    fs::write(
+        fixture.project.join("Cargo.toml"),
+        "[package]\nname = 'example'\n",
+    )
+    .unwrap();
+    view.update(cx, |view, _| {
+        view.settings.rust_analyzer_path = "missing-rust-analyzer".into();
+        view.tests.spawn_worker = true;
+    });
+    let view = open(&fixture, &rust, cx);
+    view.update(cx, |view, cx| view.run_tests(Scope::All, cx).unwrap());
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+
+    view.update(cx, |view, cx| {
+        assert_eq!(view.tests.last_runner, Some(RunnerKind::Cargo));
+        assert_eq!(view.tests.state.error, None);
+        for (file, label, reason) in [
+            (&rust, "works", "Debugging Rust tests is not supported yet"),
+            (
+                &python,
+                "test_python",
+                "Debugging pytest tests is not supported yet",
+            ),
+        ] {
+            let state = &view.tests.state;
+            let rows = state.visible_rows();
+            let key = rows
+                .rows()
+                .iter()
+                .find(|visible| {
+                    let row = rows.get(&visible.key).unwrap();
+                    row.name == label && state.file_for(row) == Some(file.as_path())
+                })
+                .unwrap()
+                .key
+                .clone();
+            view.open_test_result_menu(&key, Rect::default(), cx);
+            let debug = &view.menu.as_ref().unwrap().state.levels[0].rows[1];
+            assert_eq!(debug.title(), format!("Debug '{label}'"));
+            assert!(!debug.enabled);
+            assert_eq!(debug.disabled_reason, Some(reason));
+        }
+    });
+}
