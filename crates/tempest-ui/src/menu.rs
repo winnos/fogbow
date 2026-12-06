@@ -796,6 +796,11 @@ impl Foundation {
             Effect::Pick(index) if self.watcher_status_menu_visible() => {
                 self.pick_watcher_status_menu(index, window, cx);
             }
+            Effect::Pick(0) if self.web_language_server_menu_visible() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_rust_analyzer_restart(cx);
+                }
+            }
             Effect::Pick(index) if self.status_item_menu_visible() => {
                 if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
                     self.pick_status_item_menu(index, window, cx);

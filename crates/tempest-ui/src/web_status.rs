@@ -204,17 +204,8 @@ impl Foundation {
             };
             rows.push(info_row(format!("Angular · {detail}")));
         }
-        rows.extend([
-            Row::separator(),
-            Row::action(ActionId::RestartWebLanguageServers, &context, true),
-            Row::action(ActionId::WebLanguageSettings, &context, true),
-        ]);
-        if tempest_lsp::framework::name(kind).is_some() {
-            rows.pop();
-            rows.push(Row::action(ActionId::FrameworksSettings, &context, true));
-        }
+        rows.push(Row::separator());
         if kind == ServerKind::Rust {
-            rows.pop();
             if context.rust_analyzer_install_available {
                 // Place Copy immediately after the reason and command.
                 rows.insert(
@@ -222,7 +213,19 @@ impl Foundation {
                     Row::action(ActionId::CopyRustAnalyzerInstallCommand, &context, true),
                 );
             }
-            rows.push(Row::action(ActionId::RustSettings, &context, true));
+            let mut restart = Row::choice("Restart Rust Language Server".into(), 0);
+            restart.enabled = self.rust_analyzer_restartable();
+            rows.extend([restart, Row::action(ActionId::RustSettings, &context, true)]);
+        } else {
+            let settings = if tempest_lsp::framework::name(kind).is_some() {
+                ActionId::FrameworksSettings
+            } else {
+                ActionId::WebLanguageSettings
+            };
+            rows.extend([
+                Row::action(ActionId::RestartWebLanguageServers, &context, true),
+                Row::action(settings, &context, true),
+            ]);
         }
         self.open_choice_menu(rows, anchor, cx);
         self.web_lsp.widget.menu_generation = Some(self.menu_generation);
@@ -230,6 +233,20 @@ impl Foundation {
 
     pub(crate) fn web_language_server_menu_visible(&self) -> bool {
         self.menu.is_some() && self.web_lsp.widget.menu_generation == Some(self.menu_generation)
+    }
+
+    fn rust_analyzer_restartable(&self) -> bool {
+        self.web_servers_restartable() && self.web_ready_session(ServerKind::Rust).is_some()
+    }
+
+    pub(crate) fn pick_rust_analyzer_restart(&mut self, cx: &mut Context<Self>) {
+        self.clear_menu(cx);
+        if self.active_web_server_kind() == Some(ServerKind::Rust)
+            && self.rust_analyzer_restartable()
+        {
+            self.commit_composition();
+            self.retire_web_language_server(ServerKind::Rust, cx);
+        }
     }
 
     pub(crate) fn register_web_language_actions(

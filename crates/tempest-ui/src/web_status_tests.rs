@@ -232,7 +232,8 @@ fn web_status_rust_copy_uses_the_displayed_command(cx: &mut TestAppContext) {
             assert_eq!(rows[2].action, Some(copy));
             assert!(rows[2].enabled);
             assert!(rows[3].is_separator());
-            assert_eq!(rows[4].action, Some(ActionId::RestartWebLanguageServers));
+            assert_eq!(rows[4].title(), "Restart Rust Language Server");
+            assert!(!rows[4].enabled);
             assert_eq!(rows[5].action, Some(ActionId::RustSettings));
         });
         work.click("menu-row-0-2");

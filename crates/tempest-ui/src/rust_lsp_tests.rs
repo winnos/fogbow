@@ -156,6 +156,39 @@ impl Workbench {
     }
 }
 
+#[gpui::test]
+fn rust_lsp_status_menu_restarts_the_running_server(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    let process_id = |cx: &TestAppContext| {
+        work.owner.read_with(cx, |view, _| {
+            view.web_ready_session(ServerKind::Rust)
+                .map(|(_, connection, _)| connection.process_id)
+        })
+    };
+    let old = process_id(cx).expect("rust-analyzer is running");
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    wait(cx, |_| visual.debug_bounds("web-server-status").is_some());
+    let status = visual.debug_bounds("web-server-status").unwrap().center();
+    crate::git_gutter_tests::click(&mut visual, status);
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            let menu = &mut view.menu.as_mut().unwrap().state;
+            let restart = menu.levels[0]
+                .rows
+                .iter()
+                .position(|row| row.title() == "Restart Rust Language Server" && row.enabled)
+                .expect("the Rust restart row is enabled");
+            let effect = menu.activate(0, restart);
+            view.menu_effect(effect, window, cx);
+        });
+    });
+    wait(cx, |cx| process_id(cx).is_some_and(|new| new != old));
+    assert!(!process_group_alive(old as i32));
+    cx.quit();
+}
+
 fn foundation(window: WindowHandle<Root>, cx: &mut TestAppContext) -> Entity<Foundation> {
     window
         .root(cx)
