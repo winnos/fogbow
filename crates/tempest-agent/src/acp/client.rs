@@ -1,5 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, VecDeque},
+    future::Future,
     path::{Path, PathBuf},
     pin::pin,
     process::ExitStatus,
@@ -8,7 +9,7 @@ use std::{
 
 use futures::FutureExt;
 use serde_json::{Value, json};
-use tempest_lsp::rpc::{Error, Event, Responder, Router};
+use tempest_lsp::rpc::{Error, Event, Router};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -16,15 +17,20 @@ use tokio::{
 };
 
 use crate::{
-    claude::edit::{file_text, project_path},
+    claude::edit::file_text,
     discovery::trusted_root,
     event::{AgentEvent, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus, TurnEnd},
     process::{AgentProcess, SpawnError},
     session::{Command, Config},
 };
 
-use super::types::{
-    self, Initialized, MessageContent, NewSession, PromptResult, SessionChange, SessionUpdate, Tool,
+use super::{
+    confine,
+    host::{self, Incoming, TurnHost},
+    types::{
+        self, Initialized, MessageContent, NewSession, PromptResult, SessionChange, SessionUpdate,
+        Tool,
+    },
 };
 
 type Events = mpsc::UnboundedSender<AgentEvent>;
@@ -43,6 +49,7 @@ pub(crate) fn start(
         commands,
         closing,
         events,
+        request_id: 0,
     };
     Ok(tokio::spawn(worker.run(connection)))
 }
@@ -52,6 +59,7 @@ struct Worker {
     commands: mpsc::UnboundedReceiver<Command>,
     closing: oneshot::Receiver<bool>,
     events: Events,
+    request_id: u64,
 }
 
 enum End {
@@ -140,9 +148,12 @@ impl Worker {
             } else {
                 futures::select_biased! {
                     immediate = (&mut self.closing).fuse() => return End::Close(immediate.unwrap_or(false)),
-                    peer = connection.permissions.recv().fuse() => {
-                        if let Some(peer) = peer {
-                            peer.reply.respond(Ok(cancelled()));
+                    frame = connection.frames.recv().fuse() => {
+                        if let Some(Incoming::Request(peer)) = frame {
+                            futures::select_biased! {
+                                immediate = (&mut self.closing).fuse() => return End::Close(immediate.unwrap_or(false)),
+                                _ = peer.outside_turn(&self.config, Some(&open.id)).fuse() => {}
+                            }
                         }
                         continue;
                     }
@@ -184,6 +195,7 @@ impl Worker {
         }
         let mut turn = Turn::default();
         let mut stop = None;
+        let mut queued = VecDeque::new();
         loop {
             let outcome = futures::select_biased! {
                 immediate = (&mut self.closing).fuse() => PromptEnd::Close(immediate.unwrap_or(false)),
@@ -193,21 +205,33 @@ impl Worker {
                         None => futures::future::pending().await,
                     }
                 }.fuse() => PromptEnd::Restart,
-                command = self.commands.recv().fuse() => match command {
+                command = next_command(&mut self.commands, &mut queued).fuse() => match command {
                     Some(Command::Interrupt) if stop.is_none() => {
                         let deadline = Instant::now() + self.config.stop_timeout;
                         stop = Some(deadline);
                         let cancel = router.notify("session/cancel", json!({"sessionId": open.id}));
                         let sent = futures::select_biased! {
                             immediate = (&mut self.closing).fuse() => {
-                                turn.cancel_permissions();
+                                turn.host.cancel(&self.events);
                                 return PromptEnd::Close(immediate.unwrap_or(false));
                             }
                             sent = timeout_at(deadline, cancel).fuse() => sent,
                         };
-                        turn.cancel_permissions();
+                        turn.host.cancel(&self.events);
                         if sent.is_err() {
                             PromptEnd::Restart
+                        } else {
+                            continue;
+                        }
+                    }
+                    Some(Command::Decide(id, decision)) if stop.is_none() => {
+                        let decide = turn.host.decide(&id, decision, &self.config);
+                        if let Some(end) = serve(decide, &mut self.closing, &mut self.commands, &mut queued, &mut connection.incoming).await {
+                            if matches!(end, PromptEnd::Disconnected) {
+                                turn.host.cancel(&self.events);
+                                self.finish(response.as_mut().await, false);
+                            }
+                            end
                         } else {
                             continue;
                         }
@@ -215,34 +239,49 @@ impl Worker {
                     None => PromptEnd::Close(false),
                     _ => continue,
                 },
-                peer = connection.permissions.recv().fuse() => {
-                    if let Some(peer) = peer {
-                        turn.permission(peer, &open.id, stop.is_some());
+                frame = connection.frames.recv().fuse() => {
+                    match frame {
+                        Some(Incoming::Request(peer)) => {
+                            if stop.is_some() {
+                                peer.cancel();
+                            } else {
+                                let request = turn.host.request(*peer, &open.id, &self.config, &mut self.request_id, &self.events);
+                                if let Some(end) = serve(request, &mut self.closing, &mut self.commands, &mut queued, &mut connection.incoming).await {
+                                    turn.host.cancel(&self.events);
+                                    if matches!(end, PromptEnd::Disconnected) {
+                                        self.finish(response.as_mut().await, false);
+                                    }
+                                    return end;
+                                }
+                            }
+                        }
+                        Some(Incoming::Update(params)) => {
+                            if let Ok(update) = serde_json::from_value::<SessionUpdate>(params)
+                                && update.session_id == open.id
+                            {
+                                turn.update(update.update, self);
+                            }
+                        }
+                        None => {}
                     }
                     continue;
                 },
                 event = connection.incoming.recv().fuse() => match event {
-                    Some(Event::Notification { method, params }) => {
-                        if method == "session/update"
-                            && let Ok(update) = serde_json::from_value::<SessionUpdate>(params)
-                            && update.session_id == open.id
-                        {
-                            turn.update(update.update, self);
-                        }
-                        continue;
-                    }
+                    Some(Event::Notification { .. }) => continue,
                     _ => {
+                        turn.host.cancel(&self.events);
                         self.finish(response.as_mut().await, stop.is_some());
                         PromptEnd::Disconnected
                     }
                 },
                 result = response.as_mut() => {
+                    turn.host.cancel(&self.events);
                     let disconnected = matches!(result, Err(Error::Closed | Error::Transport(_)));
                     self.finish(result, stop.is_some());
                     if disconnected { PromptEnd::Disconnected } else { PromptEnd::Finished }
                 }
             };
-            turn.cancel_permissions();
+            turn.host.cancel(&self.events);
             return outcome;
         }
     }
@@ -270,20 +309,53 @@ impl Worker {
     }
 }
 
+async fn next_command(
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    queued: &mut VecDeque<Command>,
+) -> Option<Command> {
+    match queued.pop_front() {
+        Some(command) => Some(command),
+        None => commands.recv().await,
+    }
+}
+
+// A host may need to wait for the editor thread. Keep shutdown and Stop live
+// while waiting, and retain any other decisions for the normal turn loop.
+async fn serve(
+    operation: impl Future<Output = ()>,
+    closing: &mut oneshot::Receiver<bool>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    queued: &mut VecDeque<Command>,
+    incoming: &mut mpsc::UnboundedReceiver<Event>,
+) -> Option<PromptEnd> {
+    let mut operation = pin!(operation.fuse());
+    loop {
+        futures::select_biased! {
+            immediate = (&mut *closing).fuse() => return Some(PromptEnd::Close(immediate.unwrap_or(false))),
+            command = commands.recv().fuse() => match command {
+                Some(Command::Interrupt) => {
+                    queued.push_front(Command::Interrupt);
+                    return None;
+                }
+                Some(decision @ Command::Decide(..)) => queued.push_back(decision),
+                Some(Command::Prompt(_)) => {}
+                None => return Some(PromptEnd::Close(false)),
+            },
+            event = incoming.recv().fuse() => {
+                if !matches!(event, Some(Event::Notification { .. })) {
+                    return Some(PromptEnd::Disconnected);
+                }
+            },
+            _ = operation.as_mut() => return None,
+        }
+    }
+}
+
 struct Connection {
     process: AgentProcess,
     router: Router,
     incoming: mpsc::UnboundedReceiver<Event>,
-    permissions: mpsc::UnboundedReceiver<PeerRequest>,
-}
-
-struct PeerRequest {
-    params: Value,
-    reply: Responder,
-}
-
-fn cancelled() -> Value {
-    json!({"outcome": {"outcome": "cancelled"}})
+    frames: mpsc::UnboundedReceiver<Incoming>,
 }
 
 struct Open {
@@ -335,26 +407,18 @@ impl Connection {
             process.stdout.take().expect("piped ACP stdout"),
             process.stdin.take().expect("piped ACP stdin"),
         );
-        let (permission, permissions) = mpsc::unbounded_channel();
-        router.register_deferred_request_handler(
-            "session/request_permission",
-            Ok(cancelled()),
-            move |params, reply| {
-                let _ = permission.send(PeerRequest { params, reply });
-            },
-        );
+        let frames = host::register(&router);
         Ok(Self {
             process,
             router,
             incoming,
-            permissions,
+            frames,
         })
     }
 
     async fn open(&mut self, config: &Config) -> Result<Open, OpenError> {
         let response = self
-            .router
-            .request("initialize", types::initialize())
+            .request_open("initialize", types::initialize(), config, None)
             .await?;
         let initialized: Initialized = serde_json::from_value(response)
             .map_err(|_| OpenError::Invalid("Invalid ACP initialize response."))?;
@@ -370,17 +434,20 @@ impl Connection {
                 ));
             }
             params["sessionId"] = json!(id);
-            self.router.request("session/load", params).await?;
+            self.request_open("session/load", params, config, Some(id))
+                .await?;
             // Notifications sent during load replay are already in the router's queue.
             // The saved transcript is authoritative and the next prompt has not been sent.
-            while let Ok(event) = self.incoming.try_recv() {
-                if matches!(event, Event::Closed(_)) {
-                    return Err(Error::Closed.into());
+            while let Ok(frame) = self.frames.try_recv() {
+                if let Incoming::Request(peer) = frame {
+                    peer.outside_turn(config, Some(id)).await;
                 }
             }
             id.clone()
         } else {
-            let response = self.router.request("session/new", params).await?;
+            let response = self
+                .request_open("session/new", params, config, None)
+                .await?;
             let session: NewSession = serde_json::from_value(response)
                 .map_err(|_| OpenError::Invalid("Invalid ACP session response."))?;
             session.session_id
@@ -393,6 +460,26 @@ impl Connection {
                 .prompt_capabilities
                 .embedded_context,
         })
+    }
+
+    async fn request_open(
+        &mut self,
+        method: &str,
+        params: Value,
+        config: &Config,
+        session: Option<&str>,
+    ) -> Result<Value, Error> {
+        let mut response = pin!(self.router.request(method, params).fuse());
+        loop {
+            futures::select_biased! {
+                response = response.as_mut() => return response,
+                frame = self.frames.recv().fuse() => {
+                    if let Some(Incoming::Request(peer)) = frame {
+                        peer.outside_turn(config, session).await;
+                    }
+                }
+            }
+        }
     }
 
     async fn close(mut self, immediate: bool, events: Option<&Events>) -> Option<ExitStatus> {
@@ -417,28 +504,10 @@ impl Connection {
 struct Turn {
     text_break: bool,
     tools: HashMap<String, ToolState>,
-    asked: HashSet<String>,
-    permissions: Vec<Responder>,
+    host: TurnHost,
 }
 
 impl Turn {
-    fn permission(&mut self, peer: PeerRequest, session_id: &str, stopped: bool) {
-        if stopped || peer.params["sessionId"].as_str() != Some(session_id) {
-            peer.reply.respond(Ok(cancelled()));
-            return;
-        }
-        if let Some(id) = peer.params["toolCall"]["toolCallId"].as_str() {
-            self.asked.insert(id.into());
-        }
-        self.permissions.push(peer.reply);
-    }
-
-    fn cancel_permissions(&mut self) {
-        for reply in self.permissions.drain(..) {
-            reply.respond(Ok(cancelled()));
-        }
-    }
-
     fn update(&mut self, update: SessionChange, worker: &Worker) {
         match update {
             SessionChange::AgentMessageChunk {
@@ -481,12 +550,13 @@ impl Turn {
             .as_deref()
             .map(|content| types::proposed_edit(content, |path| display_path(root, path)));
         if state.kind == ToolKind::Edit
-            && !state.snapshot_attempted
+            && state.target.is_none()
             && let Some(path) = path
+            && let Ok(canonical) = confine(root, path)
         {
-            state.snapshot_attempted = true;
+            state.target = Some(canonical.clone());
             if state.status != ToolStatus::Completed {
-                state.disk_edit = DiskEdit::capture(root, path);
+                state.disk_edit = DiskEdit::capture(path, canonical);
             }
         }
         if first {
@@ -516,7 +586,11 @@ impl Turn {
                 .take()
                 .and_then(|snapshot| snapshot.finish(root));
             let ask = worker.config.permission_mode == PermissionMode::Ask;
-            if !ask || !self.asked.contains(&tool.tool_call_id) {
+            if !ask
+                || !self
+                    .host
+                    .saw_approval(&tool.tool_call_id, state.target.as_deref())
+            {
                 worker.emit(AgentEvent::AppliedEdit {
                     id: tool.tool_call_id,
                     title: if ask {
@@ -535,7 +609,7 @@ impl Turn {
 struct ToolState {
     kind: ToolKind,
     status: ToolStatus,
-    snapshot_attempted: bool,
+    target: Option<PathBuf>,
     disk_edit: Option<DiskEdit>,
 }
 
@@ -544,7 +618,7 @@ impl Default for ToolState {
         Self {
             kind: ToolKind::Other,
             status: ToolStatus::Pending,
-            snapshot_attempted: false,
+            target: None,
             disk_edit: None,
         }
     }
@@ -557,8 +631,7 @@ struct DiskEdit {
 }
 
 impl DiskEdit {
-    fn capture(root: &Path, path: &Path) -> Option<Self> {
-        let canonical = project_path(root, path)?;
+    fn capture(path: &Path, canonical: PathBuf) -> Option<Self> {
         let before = file_text(&canonical).ok()?;
         Some(Self {
             original: path.into(),
@@ -568,7 +641,7 @@ impl DiskEdit {
     }
 
     fn finish(self, root: &Path) -> Option<ProposedEdit> {
-        if project_path(root, &self.original)? != self.canonical {
+        if confine(root, &self.original).ok()? != self.canonical {
             return None;
         }
         let after = file_text(&self.canonical).ok()?;
@@ -581,8 +654,8 @@ impl DiskEdit {
 }
 
 fn display_path(root: &Path, path: &Path) -> PathBuf {
-    project_path(root, path).map_or_else(
-        || path.to_owned(),
+    confine(root, path).map_or_else(
+        |_| path.to_owned(),
         |canonical| {
             canonical
                 .strip_prefix(root)

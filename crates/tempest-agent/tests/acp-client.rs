@@ -5,12 +5,19 @@ use std::{
     future::Future,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
+use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tempest_agent::{
-    event::{AgentEvent, PromptPart, ProposedEdit, ToolKind, ToolStatus, TurnEnd},
+    acp::{FsHost, Refusal},
+    confine,
+    event::{
+        AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus,
+        TurnEnd,
+    },
     preset::Protocol,
     session::{self, Config, Session},
 };
@@ -43,11 +50,10 @@ impl Fake {
         let script = dir.path().join("scenario.json");
         let log = dir.path().join("wire-log");
         let steps = serde_json::to_string(&steps).unwrap();
-        fs::write(
-            &script,
-            steps.replace("{VERSION}", env!("CARGO_PKG_VERSION")),
-        )
-        .unwrap();
+        let steps = steps
+            .replace("{VERSION}", env!("CARGO_PKG_VERSION"))
+            .replace("{ALIAS}", root.to_str().unwrap());
+        fs::write(&script, steps).unwrap();
         let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-acp-agent.py");
         let escape = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\"'\"'"));
         let wrapper = bin.join("fake-acp");
@@ -81,6 +87,10 @@ impl Fake {
         );
         config.protocol = Protocol::Acp;
         config.acp_args = vec!["--acp".into()];
+        config.acp_fs_host = Some(Arc::new(Files {
+            root: self.canonical.clone(),
+            dirty: self.canonical.join("dirty.txt"),
+        }));
         config
     }
 
@@ -90,6 +100,44 @@ impl Fake {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+}
+
+struct Files {
+    root: PathBuf,
+    dirty: PathBuf,
+}
+
+impl FsHost for Files {
+    fn read_text<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<Option<String>, Refusal>> {
+        Box::pin(async move {
+            assert!(
+                path.starts_with(&self.root),
+                "host received an outside path"
+            );
+            match fs::read_to_string(path) {
+                Ok(text) => Ok(Some(text)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(Refusal::new(error.to_string())),
+            }
+        })
+    }
+
+    fn write_text<'a>(
+        &'a self,
+        path: &'a Path,
+        content: &'a str,
+    ) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(async move {
+            assert!(
+                path.starts_with(&self.root),
+                "host received an outside path"
+            );
+            if path == self.dirty {
+                return Err(Refusal::new("The file has unsaved changes in the editor."));
+            }
+            fs::write(path, content).map_err(|error| Refusal::new(error.to_string()))
+        })
     }
 }
 
@@ -138,6 +186,368 @@ async fn successful_tail(session: Session, events: &mut Events) {
         matches!(next(events).await, AgentEvent::Exited { status: Some(status), .. } if status.success())
     );
     assert_eq!(events.recv().await, None);
+}
+
+async fn finish_turn(session: Session, events: &mut Events) {
+    assert_eq!(next(events).await, AgentEvent::TurnEnd(TurnEnd::EndTurn));
+    successful_tail(session, events).await;
+}
+
+fn deny() -> Decision {
+    Decision::Deny {
+        message: "Rejected by the fixture user.".into(),
+    }
+}
+
+fn link_out(fake: &Fake) -> PathBuf {
+    let outside = fake.canonical.parent().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("existing.txt"), "external fixture").unwrap();
+    symlink(&outside, fake.canonical.join("link-out")).unwrap();
+    outside
+}
+
+async fn diff_permission(events: &mut Events) -> String {
+    let AgentEvent::PermissionRequest {
+        request_id,
+        tool,
+        title,
+        detail,
+        edit,
+    } = next(events).await
+    else {
+        panic!("expected an edit permission");
+    };
+    assert_eq!(tool, ToolKind::Edit);
+    assert_eq!(title, "Edit note");
+    assert_eq!(detail.as_deref(), Some("note.txt"));
+    assert_eq!(
+        edit,
+        Some(ProposedEdit {
+            path: "note.txt".into(),
+            old_text: Some("original\n".into()),
+            new_text: "A\n".into(),
+        })
+    );
+    request_id
+}
+
+async fn held_write(events: &mut Events, old: Option<&str>, new: &str) -> String {
+    let AgentEvent::WriteRequest { request_id, edit } = next(events).await else {
+        panic!("expected an ACP write request");
+    };
+    assert_eq!(
+        edit,
+        ProposedEdit {
+            path: "note.txt".into(),
+            old_text: old.map(str::to_owned),
+            new_text: new.into(),
+        }
+    );
+    request_id
+}
+
+#[test]
+fn approval_and_rejection_choose_only_the_matching_once_option() {
+    run(async {
+        for (decision, option) in [(Decision::Allow, "yes"), (deny(), "no")] {
+            let mut steps = fixture("permission-diff");
+            steps[6]["expect"]["result"]["outcome"]["optionId"] = json!(option);
+            let fake = Fake::scenario(steps);
+            let (session, mut events) = session::start(fake.config()).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            prompt(&session, "Approve edit");
+            let request = diff_permission(&mut events).await;
+            assert!(session.decide(request, decision));
+            finish_turn(session, &mut events).await;
+            assert_eq!(
+                fake.log().last().unwrap()["received"]["result"]["outcome"]["optionId"],
+                option
+            );
+        }
+    });
+}
+
+#[test]
+fn a_permission_without_allow_once_is_rejected_or_cancelled_in_both_modes() {
+    run(async {
+        for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+            for has_reject_once in [true, false] {
+                let mut steps = fixture("permission-plain");
+                if !has_reject_once {
+                    steps[5]["send"]["params"]["options"]
+                        .as_array_mut()
+                        .unwrap()
+                        .pop();
+                    steps[6]["expect"]["result"] = json!({"outcome": {"outcome": "cancelled"}});
+                }
+                let fake = Fake::scenario(steps);
+                let mut config = fake.config();
+                config.permission_mode = mode;
+                let (session, mut events) = session::start(config).unwrap();
+                assert_eq!(next(&mut events).await, ready(false));
+                prompt(&session, "Run");
+                let AgentEvent::PermissionRequest {
+                    request_id,
+                    tool: ToolKind::Run,
+                    detail,
+                    ..
+                } = next(&mut events).await
+                else {
+                    panic!("expected a permission refusal notice");
+                };
+                assert_eq!(
+                    detail.as_deref(),
+                    Some("The ACP agent offered no one-time approval.")
+                );
+                assert_eq!(
+                    next(&mut events).await,
+                    AgentEvent::PermissionCancelled { request_id }
+                );
+                finish_turn(session, &mut events).await;
+            }
+        }
+    });
+}
+
+#[test]
+fn full_access_auto_allows_once_and_surfaces_file_host_refusals() {
+    run(async {
+        let fake = Fake::scenario(fixture("full-access"));
+        let outside = link_out(&fake);
+        let dirty = fake.canonical.join("dirty.txt");
+        fs::write(&dirty, "original on disk").unwrap();
+        let mut config = fake.config();
+        config.permission_mode = PermissionMode::FullAccess;
+        let (session, mut events) = session::start(config).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Apply");
+        finish_turn(session, &mut events).await;
+        assert_eq!(
+            fs::read_to_string(fake.canonical.join("note.txt")).unwrap(),
+            "applied"
+        );
+        assert_eq!(fs::read_to_string(dirty).unwrap(), "original on disk");
+        assert!(!outside.join("new.txt").exists());
+    });
+}
+
+#[test]
+fn file_reads_are_confined_and_honor_line_and_limit_in_both_modes() {
+    run(async {
+        for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+            let fake = Fake::scenario(fixture("fs-read"));
+            link_out(&fake);
+            fs::write(
+                fake.canonical.parent().unwrap().join("outside.txt"),
+                "external fixture",
+            )
+            .unwrap();
+            fs::write(
+                fake.canonical.join("note.txt"),
+                "one\ntwo\nthree\nfour\nfive",
+            )
+            .unwrap();
+            let mut config = fake.config();
+            config.permission_mode = mode;
+            let (session, mut events) = session::start(config).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            prompt(&session, "Read files");
+            finish_turn(session, &mut events).await;
+        }
+    });
+}
+
+#[test]
+fn held_write_only_changes_the_file_on_accept_and_refuses_external_paths() {
+    run(async {
+        for accept in [true, false] {
+            let mut steps = fixture("fs-write-held");
+            if !accept {
+                steps[7] = json!({"expect": {
+                    "id": "held", "error": {"code": -32603, "message": "The user rejected this write."}
+                }});
+                steps[8]["send"]["params"]["update"]["status"] = json!("failed");
+            }
+            let fake = Fake::scenario(steps);
+            let outside = link_out(&fake);
+            let path = fake.canonical.join("note.txt");
+            let (session, mut events) = session::start(fake.config()).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            prompt(&session, "Write file");
+            assert!(matches!(
+                next(&mut events).await,
+                AgentEvent::ToolCall {
+                    kind: ToolKind::Edit,
+                    ..
+                }
+            ));
+            let request = held_write(&mut events, None, "body\n").await;
+            assert!(!path.exists());
+            assert!(session.decide(request, if accept { Decision::Allow } else { deny() }));
+            let status = if accept {
+                ToolStatus::Completed
+            } else {
+                ToolStatus::Failed
+            };
+            assert!(
+                matches!(next(&mut events).await, AgentEvent::ToolUpdate { status: actual, .. } if actual == status)
+            );
+            finish_turn(session, &mut events).await;
+            if accept {
+                assert_eq!(fs::read_to_string(path).unwrap(), "body\n");
+            } else {
+                assert!(!path.exists());
+            }
+            assert!(!outside.join("new.txt").exists());
+        }
+    });
+}
+
+#[test]
+fn accepting_a_diff_does_not_apply_different_content_to_the_same_path() {
+    run(async {
+        let mut steps = fixture("fs-write-accepted").as_array().unwrap().clone();
+        steps[7]["send"]["params"]["content"] = json!("B\n");
+        steps[8] = json!({"expect": {
+            "id": "first", "error": {"code": -32603, "message": "The user rejected this write."}
+        }});
+        steps.drain(9..11);
+        let fake = Fake::scenario(json!(steps));
+        let path = fake.canonical.join("note.txt");
+        fs::write(&path, "original\n").unwrap();
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Write approved content");
+        assert!(session.decide(diff_permission(&mut events).await, Decision::Allow));
+        let request = held_write(&mut events, Some("original\n"), "B\n").await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original\n");
+        assert!(session.decide(request, deny()));
+        finish_turn(session, &mut events).await;
+        assert_eq!(fs::read_to_string(path).unwrap(), "original\n");
+    });
+}
+
+#[test]
+fn a_matching_approval_applies_once_across_canonical_path_aliases() {
+    run(async {
+        let fake = Fake::scenario(fixture("fs-write-accepted"));
+        let path = fake.canonical.join("note.txt");
+        fs::write(&path, "original\n").unwrap();
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Write approved content");
+        assert!(session.decide(diff_permission(&mut events).await, Decision::Allow));
+        let request = held_write(&mut events, Some("A\n"), "A\n").await;
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A\n");
+        assert!(session.decide(request, deny()));
+        finish_turn(session, &mut events).await;
+        assert_eq!(fs::read_to_string(path).unwrap(), "A\n");
+    });
+}
+
+#[test]
+fn a_held_write_rechecks_the_path_before_applying() {
+    run(async {
+        let mut steps = fixture("fs-write-held");
+        steps[7] = json!({"expect": {
+            "id": "held",
+            "error": {"code": -32002, "message": "The file path changed or is outside this project."}
+        }});
+        steps[8]["send"]["params"]["update"]["status"] = json!("failed");
+        let fake = Fake::scenario(steps);
+        let outside = link_out(&fake);
+        let path = fake.canonical.join("note.txt");
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Write file");
+        assert!(matches!(
+            next(&mut events).await,
+            AgentEvent::ToolCall { .. }
+        ));
+        let request = held_write(&mut events, None, "body\n").await;
+        symlink(outside.join("existing.txt"), path).unwrap();
+        assert!(session.decide(request, Decision::Allow));
+        assert!(matches!(
+            next(&mut events).await,
+            AgentEvent::ToolUpdate {
+                status: ToolStatus::Failed,
+                ..
+            }
+        ));
+        finish_turn(session, &mut events).await;
+        assert_eq!(
+            fs::read_to_string(outside.join("existing.txt")).unwrap(),
+            "external fixture"
+        );
+    });
+}
+
+#[test]
+fn unused_approvals_expire_at_the_end_of_the_turn() {
+    run(async {
+        let mut steps = fixture("permission-diff").as_array().unwrap().clone();
+        steps.pop();
+        let mut write = fixture("fs-write-accepted");
+        write[4]["expect"]["id"] = json!(4);
+        write[11]["send"]["id"] = json!(4);
+        write[10]["expect"]["id"] = json!("first");
+        steps.extend([
+            write[4].clone(),
+            write[7].clone(),
+            write[10].clone(),
+            write[11].clone(),
+            write[12].clone(),
+        ]);
+        let fake = Fake::scenario(json!(steps));
+        let path = fake.canonical.join("note.txt");
+        fs::write(&path, "original\n").unwrap();
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Approve edit");
+        assert!(session.decide(diff_permission(&mut events).await, Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        prompt(&session, "Write approved content");
+        let request = held_write(&mut events, Some("original\n"), "A\n").await;
+        assert!(session.decide(request, deny()));
+        finish_turn(session, &mut events).await;
+        assert_eq!(fs::read_to_string(path).unwrap(), "original\n");
+    });
+}
+
+#[test]
+fn shared_confinement_resolves_missing_leaves_and_rejects_symlink_parent_escapes() {
+    let fake = Fake::scenario(fixture("handshake"));
+    let outside = link_out(&fake);
+    symlink(outside.join("missing"), fake.canonical.join("dangling-out")).unwrap();
+    symlink(&fake.canonical, fake.canonical.join("nested-alias")).unwrap();
+    let expected = fake.canonical.join("new.txt");
+    assert_eq!(
+        confine(&fake.root, &fake.root.join("new.txt")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        confine(&fake.root, &fake.root.join("uncreated/../new.txt")).unwrap(),
+        expected
+    );
+    for path in [
+        PathBuf::from("new.txt"),
+        PathBuf::from("/etc/hosts"),
+        fake.root.join("../outside.txt"),
+        fake.root.join("link-out/existing.txt"),
+        fake.root.join("link-out/new.txt"),
+        fake.root.join("link-out/../new.txt"),
+        fake.root.join("nested-alias/../new.txt"),
+        fake.root.join("dangling-out"),
+    ] {
+        assert!(
+            confine(&fake.root, &path).is_err(),
+            "escape should be refused"
+        );
+    }
 }
 
 #[test]
@@ -368,11 +778,18 @@ fn stop_sends_cancel_and_answers_permissions_before_finishing() {
             let (session, mut events) = session::start(fake.config()).unwrap();
             assert_eq!(next(&mut events).await, ready(false));
             prompt(&session, "Wait");
+            let AgentEvent::PermissionRequest { request_id, .. } = next(&mut events).await else {
+                panic!("expected a pending permission");
+            };
             assert_eq!(
                 next(&mut events).await,
                 AgentEvent::TextDelta("Permission pending".into())
             );
             assert!(session.interrupt());
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::PermissionCancelled { request_id }
+            );
             assert_eq!(
                 next(&mut events).await,
                 AgentEvent::TurnEnd(TurnEnd::Cancelled)

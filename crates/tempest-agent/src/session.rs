@@ -1,6 +1,6 @@
 //! Protocol-neutral session handle.
 
-use std::{ffi::OsString, path::PathBuf, process::ExitStatus, time::Duration};
+use std::{ffi::OsString, path::PathBuf, process::ExitStatus, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{mpsc, oneshot},
@@ -21,6 +21,7 @@ pub struct Config {
     pub path: OsString,
     pub protocol: Protocol,
     pub acp_args: Vec<OsString>,
+    pub acp_fs_host: Option<Arc<dyn acp::FsHost>>,
     pub permission_mode: PermissionMode,
     pub resume: Option<String>,
     pub initialize_timeout: Duration,
@@ -41,6 +42,7 @@ impl Config {
             path,
             protocol: Protocol::ClaudeStreamJson,
             acp_args: Vec::new(),
+            acp_fs_host: None,
             permission_mode: PermissionMode::Ask,
             resume: None,
             initialize_timeout: Duration::from_secs(60),

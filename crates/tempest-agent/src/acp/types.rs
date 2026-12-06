@@ -155,19 +155,30 @@ pub(super) struct Tool {
     pub content: Option<Vec<ToolContent>>,
     #[serde(default)]
     pub locations: Vec<Location>,
+    raw_input: Option<Value>,
 }
 
 impl Tool {
     pub(super) fn path(&self) -> Option<&Path> {
-        self.content
-            .as_deref()
-            .and_then(tool_edit)
-            .map(|edit| edit.0)
-            .or_else(|| {
-                self.locations
-                    .first()
-                    .map(|location| location.path.as_path())
-            })
+        self.paths().next()
+    }
+
+    pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {
+        let diffs = self.content.iter().flatten().filter_map(|item| match item {
+            ToolContent::Diff { path, .. } => Some(path.as_path()),
+            _ => None,
+        });
+        let locations = self
+            .locations
+            .iter()
+            .map(|location| location.path.as_path());
+        let input = self.raw_input.as_ref().and_then(|input| {
+            input["path"]
+                .as_str()
+                .or_else(|| input["file_path"].as_str())
+                .map(Path::new)
+        });
+        diffs.chain(locations).chain(input)
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tempest_project::{read_bounded, resolve_path};
+use tempest_project::read_bounded;
 
 use crate::{event::ProposedEdit, ndjson::MAX_LINE_BYTES};
 
@@ -100,13 +100,8 @@ pub(super) fn tool_path<'a>(name: &str, input: &'a Value) -> Option<&'a Path> {
         .map(Path::new)
 }
 
-pub(crate) fn project_path(root: &Path, path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    resolve_path(path)
-        .ok()
-        .filter(|canonical| canonical.starts_with(root) && canonical != root)
+pub(super) fn project_path(root: &Path, path: &Path) -> Option<PathBuf> {
+    crate::confine(root, path).ok()
 }
 
 pub(super) fn relative_path(root: &Path, canonical: &Path) -> PathBuf {

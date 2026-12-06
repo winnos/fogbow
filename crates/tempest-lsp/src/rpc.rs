@@ -55,6 +55,7 @@ pub enum TraceRecord {
 }
 pub type TraceSink = Arc<dyn Fn(TraceRecord) + Send + Sync>;
 type Handler = Arc<dyn Fn(Value, Value, &Arc<State>) -> Result<(), Error> + Send + Sync>;
+type NotificationHandler = Arc<dyn Fn(Value) + Send + Sync>;
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Notification { method: String, params: Value },
@@ -73,6 +74,7 @@ struct Pending {
 struct State {
     pending: Mutex<Pending>,
     handlers: Mutex<HashMap<String, Handler>>,
+    notification_handlers: Mutex<HashMap<String, NotificationHandler>>,
     outgoing: mpsc::UnboundedSender<Outgoing>,
     events: mpsc::UnboundedSender<Event>,
     tasks: Mutex<Vec<AbortHandle>>,
@@ -134,10 +136,20 @@ impl State {
                     )?;
                 }
             } else {
-                let _ = self.events.send(Event::Notification {
-                    method: method.into(),
-                    params,
-                });
+                let handler = self
+                    .notification_handlers
+                    .lock()
+                    .unwrap()
+                    .get(method)
+                    .cloned();
+                if let Some(handler) = handler {
+                    handler(params);
+                } else {
+                    let _ = self.events.send(Event::Notification {
+                        method: method.into(),
+                        params,
+                    });
+                }
             }
         } else {
             if message.get("id").is_some_and(Value::is_null)
@@ -228,6 +240,7 @@ impl Router {
         let state = Arc::new(State {
             pending: Mutex::default(),
             handlers: Mutex::default(),
+            notification_handlers: Mutex::default(),
             outgoing,
             events,
             tasks: Mutex::default(),
@@ -359,6 +372,19 @@ impl Router {
                 Ok(())
             }),
         );
+    }
+    /// Routes a notification through a nonblocking handler instead of the event receiver.
+    /// The handler runs in wire order with any request handlers.
+    pub fn register_notification_handler(
+        &self,
+        method: impl Into<String>,
+        handler: impl Fn(Value) + Send + Sync + 'static,
+    ) {
+        self.state
+            .notification_handlers
+            .lock()
+            .unwrap()
+            .insert(method.into(), Arc::new(handler));
     }
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
         let (tx, rx) = oneshot::channel();

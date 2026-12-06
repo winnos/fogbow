@@ -1,7 +1,7 @@
 //! Process and protocol support for external coding agents.
 
-#[cfg(unix)]
 pub mod acp;
+pub use acp::confine;
 pub mod claude;
 pub mod discovery;
 pub mod event;

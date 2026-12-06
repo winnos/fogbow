@@ -1,0 +1,515 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+use futures::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempest_lsp::rpc::{Responder, ResponseError, Router};
+use tokio::sync::mpsc;
+
+use crate::{
+    event::{AgentEvent, Decision, PermissionMode, ProposedEdit, ToolKind},
+    session::Config,
+};
+
+use super::{
+    paths::{Refusal, confine},
+    types::{self, Tool},
+};
+
+type Reply = Result<Value, ResponseError>;
+type Events = mpsc::UnboundedSender<AgentEvent>;
+
+/// File access supplied by the editor. Paths are absolute and checked against the
+/// canonical project root. Implementations can refuse operations, including dirty writes.
+pub trait FsHost: Send + Sync {
+    /// Returns `None` for a missing file.
+    fn read_text<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<Option<String>, Refusal>>;
+    fn write_text<'a>(
+        &'a self,
+        path: &'a Path,
+        content: &'a str,
+    ) -> BoxFuture<'a, Result<(), Refusal>>;
+}
+
+struct Target {
+    original: PathBuf,
+    canonical: PathBuf,
+}
+
+impl Target {
+    fn new(root: &Path, path: PathBuf) -> Result<Self, ResponseError> {
+        let canonical = confine(root, &path).map_err(|refusal| {
+            error(if path.is_absolute() { -32002 } else { -32602 }, refusal.0)
+        })?;
+        Ok(Self {
+            original: path,
+            canonical,
+        })
+    }
+
+    fn recheck(&self, root: &Path) -> Result<(), ResponseError> {
+        if confine(root, &self.original).ok().as_ref() == Some(&self.canonical) {
+            Ok(())
+        } else {
+            Err(error(
+                -32002,
+                "The file path changed or is outside this project.",
+            ))
+        }
+    }
+}
+
+pub(super) struct PeerRequest {
+    method: Method,
+    params: Value,
+    reply: Responder,
+}
+
+pub(super) enum Incoming {
+    Update(Value),
+    Request(Box<PeerRequest>),
+}
+
+#[derive(Clone, Copy)]
+enum Method {
+    Permission,
+    Read,
+    Write,
+}
+
+pub(super) fn register(router: &Router) -> mpsc::UnboundedReceiver<Incoming> {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let updates = sender.clone();
+    router.register_notification_handler("session/update", move |params| {
+        let _ = updates.send(Incoming::Update(params));
+    });
+    for (name, method) in [
+        ("session/request_permission", Method::Permission),
+        ("fs/read_text_file", Method::Read),
+        ("fs/write_text_file", Method::Write),
+    ] {
+        let sender = sender.clone();
+        router.register_deferred_request_handler(name, cancelled(method), move |params, reply| {
+            let _ = sender.send(Incoming::Request(Box::new(PeerRequest {
+                method,
+                params,
+                reply,
+            })));
+        });
+    }
+    receiver
+}
+
+impl PeerRequest {
+    pub(super) fn cancel(self) {
+        self.reply.respond(cancelled(self.method));
+    }
+
+    pub(super) async fn outside_turn(self, config: &Config, session: Option<&str>) {
+        if matches!(self.method, Method::Read) && session.is_some() {
+            let result = self
+                .check_session(session)
+                .and_then(|()| parse(self.params));
+            let result = match result {
+                Ok(request) => read(config, request).await,
+                Err(error) => Err(error),
+            };
+            self.reply.respond(result);
+        } else {
+            self.cancel();
+        }
+    }
+
+    fn check_session(&self, session: Option<&str>) -> Result<(), ResponseError> {
+        if session.is_some() && self.params["sessionId"].as_str() == session {
+            Ok(())
+        } else {
+            Err(error(-32602, "Invalid ACP session id."))
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TurnHost {
+    pending: HashMap<String, Pending>,
+    accepted: HashSet<(PathBuf, [u8; 32])>,
+    asked: HashSet<String>,
+    held_paths: HashSet<PathBuf>,
+}
+
+enum Pending {
+    Permission {
+        reply: Responder,
+        allow: String,
+        reject: Option<String>,
+        approval: Option<(Target, [u8; 32])>,
+    },
+    Write {
+        reply: Responder,
+        target: Target,
+        content: String,
+    },
+}
+
+impl TurnHost {
+    pub(super) async fn request(
+        &mut self,
+        peer: PeerRequest,
+        session: &str,
+        config: &Config,
+        counter: &mut u64,
+        events: &Events,
+    ) {
+        if let Err(error) = peer.check_session(Some(session)) {
+            peer.reply.respond(Err(error));
+            return;
+        }
+        let PeerRequest {
+            method,
+            params,
+            reply,
+        } = peer;
+        match method {
+            Method::Permission => match parse(params) {
+                Ok(permission) => self.permission(permission, reply, config, counter, events),
+                Err(error) => reply.respond(Err(error)),
+            },
+            Method::Read => {
+                let result = match parse(params) {
+                    Ok(request) => read(config, request).await,
+                    Err(error) => Err(error),
+                };
+                reply.respond(result);
+            }
+            Method::Write => match parse(params) {
+                Ok(request) => self.write(request, reply, config, counter, events).await,
+                Err(error) => reply.respond(Err(error)),
+            },
+        }
+    }
+
+    fn permission(
+        &mut self,
+        permission: Permission,
+        reply: Responder,
+        config: &Config,
+        counter: &mut u64,
+        events: &Events,
+    ) {
+        let Permission {
+            tool_call: tool,
+            options,
+        } = permission;
+        let reject = options
+            .iter()
+            .find(|option| option.kind == OptionKind::RejectOnce)
+            .map(|option| option.option_id.as_str());
+        self.asked.insert(tool.tool_call_id.clone());
+        let kind = tool.kind.map(ToolKind::from).unwrap_or(ToolKind::Other);
+        let diff = tool.content.as_deref().and_then(types::tool_edit);
+        let mut paths = tool.paths();
+        let path = if diff.is_some() || kind == ToolKind::Edit {
+            paths.next()
+        } else {
+            None
+        };
+        if kind == ToolKind::Edit && paths.any(|path| confine(&config.root, path).is_err()) {
+            reply.respond(Ok(selected(reject)));
+            return;
+        }
+        let target = match path
+            .map(|path| Target::new(&config.root, path.into()))
+            .transpose()
+        {
+            Ok(target) => target,
+            Err(_) => {
+                reply.respond(Ok(selected(reject)));
+                return;
+            }
+        };
+        let title = tool
+            .title
+            .as_deref()
+            .unwrap_or("Tool permission")
+            .to_owned();
+        let detail = target.as_ref().map(|target| {
+            relative(&config.root, &target.canonical)
+                .display()
+                .to_string()
+        });
+        let edit = diff
+            .zip(target.as_ref())
+            .map(|((_, old, new), target)| ProposedEdit {
+                path: relative(&config.root, &target.canonical),
+                old_text: old.clone(),
+                new_text: new.into(),
+            });
+        let Some(allow) = options
+            .iter()
+            .find(|option| option.kind == OptionKind::AllowOnce)
+            .map(|option| option.option_id.as_str())
+        else {
+            reply.respond(Ok(selected(reject)));
+            let id = request_id(counter);
+            let _ = events.send(AgentEvent::PermissionRequest {
+                request_id: id.clone(),
+                tool: kind,
+                title,
+                detail: Some("The ACP agent offered no one-time approval.".into()),
+                edit,
+            });
+            let _ = events.send(AgentEvent::PermissionCancelled { request_id: id });
+            return;
+        };
+        if config.permission_mode == PermissionMode::FullAccess {
+            reply.respond(Ok(selected(Some(allow))));
+            return;
+        }
+        let approval = target.zip(diff.map(|(_, _, new)| hash(new)));
+        let id = request_id(counter);
+        self.pending.insert(
+            id.clone(),
+            Pending::Permission {
+                reply,
+                allow: allow.into(),
+                reject: reject.map(str::to_owned),
+                approval,
+            },
+        );
+        let _ = events.send(AgentEvent::PermissionRequest {
+            request_id: id,
+            tool: kind,
+            title,
+            detail,
+            edit,
+        });
+    }
+
+    async fn write(
+        &mut self,
+        request: WriteFile,
+        reply: Responder,
+        config: &Config,
+        counter: &mut u64,
+        events: &Events,
+    ) {
+        let (target, host) = match file_access(config, request.path) {
+            Ok(access) => access,
+            Err(error) => {
+                reply.respond(Err(error));
+                return;
+            }
+        };
+        if config.permission_mode == PermissionMode::FullAccess
+            || self
+                .accepted
+                .remove(&(target.canonical.clone(), hash(&request.content)))
+        {
+            reply.respond(write(config, &target, &request.content).await);
+            return;
+        }
+        let old_text = match host.read_text(&target.canonical).await {
+            Ok(old_text) => old_text,
+            Err(refusal) => {
+                reply.respond(Err(error(-32002, refusal.0)));
+                return;
+            }
+        };
+        let id = request_id(counter);
+        let edit = ProposedEdit {
+            path: relative(&config.root, &target.canonical),
+            old_text,
+            new_text: request.content.clone(),
+        };
+        self.held_paths.insert(target.canonical.clone());
+        self.pending.insert(
+            id.clone(),
+            Pending::Write {
+                reply,
+                target,
+                content: request.content,
+            },
+        );
+        let _ = events.send(AgentEvent::WriteRequest {
+            request_id: id,
+            edit,
+        });
+    }
+
+    pub(super) async fn decide(&mut self, id: &str, decision: Decision, config: &Config) {
+        match self.pending.remove(id) {
+            Some(Pending::Permission {
+                reply,
+                allow,
+                reject,
+                approval,
+            }) => {
+                let allowed = decision == Decision::Allow
+                    && approval
+                        .as_ref()
+                        .is_none_or(|(target, _)| target.recheck(&config.root).is_ok());
+                if allowed && let Some((target, hash)) = approval {
+                    self.accepted.insert((target.canonical, hash));
+                }
+                reply.respond(Ok(selected(if allowed {
+                    Some(&allow)
+                } else {
+                    reject.as_deref()
+                })));
+            }
+            Some(Pending::Write {
+                reply,
+                target,
+                content,
+            }) => {
+                let result = if decision == Decision::Allow {
+                    write(config, &target, &content).await
+                } else {
+                    Err(error(-32603, "The user rejected this write."))
+                };
+                reply.respond(result);
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn cancel(&mut self, events: &Events) {
+        self.accepted.clear();
+        for (id, pending) in self.pending.drain() {
+            match pending {
+                Pending::Permission { reply, .. } => reply.respond(cancelled(Method::Permission)),
+                Pending::Write { reply, .. } => reply.respond(cancelled(Method::Write)),
+            }
+            let _ = events.send(AgentEvent::PermissionCancelled { request_id: id });
+        }
+    }
+
+    pub(super) fn saw_approval(&mut self, tool_id: &str, path: Option<&Path>) -> bool {
+        let held = path.is_some_and(|path| self.held_paths.remove(path));
+        self.asked.remove(tool_id) || held
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Permission {
+    tool_call: Tool,
+    options: Vec<PermissionOption>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionOption {
+    option_id: String,
+    kind: OptionKind,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum OptionKind {
+    AllowOnce,
+    RejectOnce,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct ReadFile {
+    path: PathBuf,
+    line: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct WriteFile {
+    path: PathBuf,
+    content: String,
+}
+
+fn request_id(counter: &mut u64) -> String {
+    *counter += 1;
+    format!("acp-{}", *counter)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ResponseError> {
+    serde_json::from_value(params).map_err(|_| error(-32602, "Invalid ACP request parameters."))
+}
+
+fn hash(content: &str) -> [u8; 32] {
+    Sha256::digest(content.as_bytes()).into()
+}
+
+fn relative(root: &Path, canonical: &Path) -> PathBuf {
+    canonical.strip_prefix(root).unwrap_or(canonical).to_owned()
+}
+
+fn file_access(config: &Config, path: PathBuf) -> Result<(Target, &dyn FsHost), ResponseError> {
+    let target = Target::new(&config.root, path)?;
+    let host = config
+        .acp_fs_host
+        .as_deref()
+        .ok_or_else(|| error(-32002, "File access is unavailable for this ACP session."))?;
+    Ok((target, host))
+}
+
+async fn read(config: &Config, request: ReadFile) -> Reply {
+    let (target, host) = file_access(config, request.path)?;
+    let start = request
+        .line
+        .unwrap_or(1)
+        .checked_sub(1)
+        .ok_or_else(|| error(-32602, "ACP file line numbers start at one."))?;
+    let content = host
+        .read_text(&target.canonical)
+        .await
+        .map_err(|refusal| error(-32002, refusal.0))?
+        .ok_or_else(|| error(-32002, "The file was not found."))?;
+    let content = if start == 0 && request.limit.is_none() {
+        content
+    } else {
+        let lines = content.split_inclusive('\n').skip(start);
+        match request.limit {
+            Some(limit) => lines.take(limit).collect::<String>(),
+            None => lines.collect::<String>(),
+        }
+    };
+    Ok(json!({"content": content}))
+}
+
+async fn write(config: &Config, target: &Target, content: &str) -> Reply {
+    target.recheck(&config.root)?;
+    let host = config
+        .acp_fs_host
+        .as_deref()
+        .ok_or_else(|| error(-32002, "File access is unavailable for this ACP session."))?;
+    host.write_text(&target.canonical, content)
+        .await
+        .map_err(|refusal| error(-32603, refusal.0))?;
+    Ok(json!({}))
+}
+
+fn error(code: i64, message: impl Into<String>) -> ResponseError {
+    ResponseError {
+        code,
+        message: message.into(),
+        data: None,
+    }
+}
+
+fn selected(id: Option<&str>) -> Value {
+    match id {
+        Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
+        None => json!({"outcome": {"outcome": "cancelled"}}),
+    }
+}
+
+fn cancelled(method: Method) -> Reply {
+    match method {
+        Method::Permission => Ok(selected(None)),
+        _ => Err(error(-32800, "The ACP request was cancelled.")),
+    }
+}
