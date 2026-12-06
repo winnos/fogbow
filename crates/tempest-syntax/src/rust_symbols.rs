@@ -147,7 +147,7 @@ fn tests_in<'tree>(
 ) -> Vec<TestItem> {
     let mut tests = Vec::new();
     while let Some(node) = nodes.next_if(|node| node.start_byte() < owner.end_byte()) {
-        if node.parent() != Some(owner) || !matches!(node.kind(), "mod_item" | "function_item") {
+        if !matches!(node.kind(), "mod_item" | "function_item") || node.parent() != Some(owner) {
             continue;
         }
         let Some(name) = node
