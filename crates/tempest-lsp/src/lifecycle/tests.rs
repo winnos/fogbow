@@ -1974,6 +1974,46 @@ fn rust_launch_uses_stdio_without_a_flag_and_advertises_completion_resolution() 
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn rust_launch_disables_toolchain_auto_install_for_the_server_and_its_children() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut found = found();
+    found.command = root.path().join("rust-analyzer");
+    fs::write(
+        &found.command,
+        r#"#!/bin/sh
+test "$RUSTUP_AUTO_INSTALL" = 0 || exit 31
+/bin/sh -c 'test "$RUSTUP_AUTO_INSTALL" = 0' || exit 32
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&found.command, fs::Permissions::from_mode(0o755)).unwrap();
+    let options = crate::rust::options(
+        root.path().into(),
+        "file:///test".into(),
+        &Default::default(),
+    );
+    run(async {
+        let command = super::launch_command(&found, &options).unwrap();
+        let auto_install_override = command.as_std().get_envs().any(|(name, value)| {
+            name == "RUSTUP_AUTO_INSTALL" && value.is_some_and(|value| value == "0")
+        });
+        let (mut child, _stdin, _stdout, _stderr) = super::spawn_server(command).unwrap();
+        let status = child.wait().await.unwrap();
+        assert!(
+            status.success(),
+            "Rust launch left toolchain auto-install enabled ({status})"
+        );
+        assert!(
+            auto_install_override,
+            "Rust launch must override the parent environment"
+        );
+    });
+}
+
 #[test]
 fn a_typescript_session_without_plugins_sends_none() {
     let root = tempfile::tempdir().unwrap();

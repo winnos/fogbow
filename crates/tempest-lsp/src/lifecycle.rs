@@ -105,6 +105,8 @@ pub struct Options {
     pub stdio_flag: bool,
     /// The server starts tools in process groups of their own.
     pub separate_child_groups: bool,
+    /// Additional environment variables for the server and its children.
+    pub launch_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
@@ -122,6 +124,7 @@ impl Options {
             typescript_plugins: Vec::new(),
             stdio_flag: true,
             separate_child_groups: false,
+            launch_env: Vec::new(),
         }
     }
 }
@@ -429,6 +432,7 @@ fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> 
         command.arg("--stdio");
     }
     command.args(&options.launch_args);
+    command.envs(options.launch_env.iter().map(|(name, value)| (name, value)));
     Ok(command)
 }
 

@@ -293,6 +293,9 @@ pub fn options(root: PathBuf, root_uri: String, settings: &Settings) -> Options 
     options.stdio_flag = false;
     options.separate_child_groups = true;
     options.launch_args.clone_from(&settings.args);
+    options
+        .launch_env
+        .push(("RUSTUP_AUTO_INSTALL".into(), "0".into()));
     options.initialization_options = Some(configuration(settings, true));
     options.settings = Some(self::settings(settings, true));
     options.client_capabilities = Some(json!({
