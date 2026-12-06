@@ -360,6 +360,11 @@ impl SessionShutdown {
             }
         }
     }
+
+    /// Return the PID of the adapter process if this session owns one.
+    pub fn adapter_pid(&self) -> Option<u32> {
+        self.killer.as_ref().map(Killer::pid)
+    }
 }
 
 pub(crate) fn finish_debugpy(killer: &Killer) {
@@ -372,11 +377,6 @@ pub(crate) fn finish_debugpy(killer: &Killer) {
         if !killer.wait_for_exit(grace) {
             killer.kill_now_and_wait(Duration::from_millis(400));
         }
-    }
-
-    /// Return the PID of the adapter process if this session owns one.
-    pub fn adapter_pid(&self) -> Option<u32> {
-        self.killer.as_ref().map(Killer::pid)
     }
 }
 
