@@ -3830,6 +3830,19 @@ class PythonTypingPerfTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['perf.sh', 'python', 'perf-python-typing']):
             self.assertEqual(perf.arguments().scenarios, ['perf-python-typing'])
 
+    def test_python_typing_dispatches_from_the_next_frame(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        _, _, typing = driver.partition("fn run_python_typing<'a>(")
+        typing = typing.split('\nfn ', 1)[0]
+        frame = re.search(
+            r'^([ ]*)window\.on_next_frame\(move \|window, cx\| \{\n(.*?)^\1\}\);',
+            typing, re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(frame, 'Python typing must schedule a next-frame callback')
+        self.assertIn('window.dispatch_keystroke(key, cx)', frame[2])
+
     def test_python_typing_requires_100_valid_submissions(self):
         workload = {'complete': True, 'line_count': 10_000, 'discovery': 'scene-seeded',
                     'keystrokes': list(range(100, 0, -1))}

@@ -6227,14 +6227,16 @@ fn run_python_typing<'a>(
             .await;
             for (stroke, entered) in [(":", false), ("enter", true)] {
                 let prior = cx
-                    .update(|window, cx| {
-                        require_foreground(window);
+                    .update(|window, _| {
                         let prior = measurement::record(|record| record.keystroke_samples.len())
                             .expect("Python typing measurement");
-                        let key = gpui::Keystroke::parse(stroke).unwrap();
-                        if !window.dispatch_keystroke(key, cx) {
-                            fail("the Python typing key was handled");
-                        }
+                        window.on_next_frame(move |window, cx| {
+                            require_foreground(window);
+                            let key = gpui::Keystroke::parse(stroke).unwrap();
+                            if !window.dispatch_keystroke(key, cx) {
+                                fail("the Python typing key was handled");
+                            }
+                        });
                         prior
                     })
                     .expect("Python typing window");
