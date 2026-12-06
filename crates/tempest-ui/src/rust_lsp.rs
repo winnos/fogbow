@@ -20,8 +20,16 @@ pub(crate) fn start(
     environment: Environment,
     login_path: Option<Lookup>,
     settings: tempest_lsp::rust::Settings,
+    diagnostics: bool,
 ) -> (Session, mpsc::UnboundedReceiver<Event>) {
-    Session::start_rust(root, trusted, environment, login_path, settings)
+    Session::start_rust(
+        root,
+        trusted,
+        environment,
+        login_path,
+        settings,
+        diagnostics,
+    )
 }
 
 pub(crate) fn pause_flycheck(session: &Session, generation: u64) {

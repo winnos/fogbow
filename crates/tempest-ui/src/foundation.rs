@@ -2070,6 +2070,7 @@ impl Foundation {
         context.bookmark_target = self.bookmark_target().is_some();
         context.bookmarks_available = self.bookmarks.is_some();
         context.local_definition |= self.framework_definition_generation().is_some();
+        context.local_definition |= self.rust_definition_can_start();
         context.local_definition |= self
             .documents
             .active

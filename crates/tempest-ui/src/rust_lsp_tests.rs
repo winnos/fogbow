@@ -332,6 +332,57 @@ fn rust_lsp_definition_navigates_in_rust_and_typescript_and_works_in_power_save(
 }
 
 #[gpui::test]
+fn rust_lsp_power_save_starts_on_the_first_definition_request(cx: &mut TestAppContext) {
+    let work = Workbench::with_settings(cx, true, false, |root, _| {
+        fs::write(root.join("rust-publish-during-power-save"), "").unwrap();
+    });
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(true, cx));
+    let id = work.open("src/lib.rs", cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| view.documents_ready())
+    });
+    work.focus_editor(cx);
+    work.owner
+        .update(cx, |view, cx| view.language_server_saved(id, cx));
+    cx.run_until_parked();
+    work.owner.read_with(cx, |view, _| {
+        assert!(view.web_server_state(ServerKind::Rust).is_none());
+    });
+    assert!(work.messages("initialize").is_empty());
+
+    work.select(23, cx);
+    let root = work.fixture.root.canonicalize().unwrap();
+    work.definitions(location(&root.join("src/other.rs"), 3, 8));
+    work.owner.update(cx, |view, cx| {
+        assert!(
+            view.go_to_definition(cx),
+            "the first definition request did not start Rust"
+        );
+    });
+    wait(cx, |cx| work.caret_is("other.rs", 3, cx));
+    let initialize = work.messages("initialize");
+    assert_eq!(initialize.len(), 1);
+    let options = &initialize[0]["params"]["initializationOptions"];
+    assert_eq!(options["diagnostics"]["enable"], false);
+    assert_eq!(options["checkOnSave"], false);
+    wait(cx, |_| {
+        work.server_log().iter().any(|message| {
+            message["id"] == "rust-paused-diagnostic-barrier"
+                && message["result"] == json!([options])
+        })
+    });
+    work.owner.read_with(cx, |view, _| {
+        for doc in &view.documents.tabs {
+            assert!(doc.diagnostics.entries.is_empty());
+            assert!(doc.held.entries.is_empty());
+        }
+    });
+    assert_eq!(work.messages("textDocument/definition").len(), 1);
+    cx.quit();
+}
+
+#[gpui::test]
 fn rust_lsp_definition_opens_a_chooser_with_relative_paths(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true, true);
     let root = work.fixture.root.canonicalize().unwrap();

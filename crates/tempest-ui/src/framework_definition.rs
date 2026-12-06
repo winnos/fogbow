@@ -60,6 +60,7 @@ impl Foundation {
             return false;
         }
         let id = doc.id;
+        let starting_rust = self.rust_definition_can_start();
         self.sync_language_server(cx);
         self.sync_web_document_for_action(id, cx);
         let Some(doc) = self.documents.get(id) else {
@@ -71,7 +72,7 @@ impl Foundation {
             .angular_definition_target(id)
             .or_else(|| self.framework_definition_target(id))
         else {
-            return false;
+            return starting_rust && self.defer_starting_rust_definition(id);
         };
         let Some(generation) = target.definition_generation() else {
             return false;

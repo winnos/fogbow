@@ -1954,7 +1954,7 @@ fn rust_launch_uses_stdio_without_a_flag_and_advertises_completion_resolution() 
         args: vec!["--log-file".into(), "analyzer.log".into()],
         ..Default::default()
     };
-    let options = crate::rust::options(root.path().into(), "file:///test".into(), &settings);
+    let options = crate::rust::options(root.path().into(), "file:///test".into(), &settings, true);
     let mut found = found();
     found.command = root.path().join("rust-analyzer");
     let command = super::launch_command(&found, &options).unwrap();
@@ -1995,6 +1995,7 @@ test "$RUSTUP_AUTO_INSTALL" = 0 || exit 31
         root.path().into(),
         "file:///test".into(),
         &Default::default(),
+        true,
     );
     run(async {
         let command = super::launch_command(&found, &options).unwrap();

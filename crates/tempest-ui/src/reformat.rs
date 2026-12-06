@@ -362,7 +362,11 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> Task<Result<ComputedEdit, StepFailure>> {
         self.sync_language_server(cx);
-        self.sync_web_document_for_action(id, cx);
+        if include_cleanup {
+            self.sync_web_document_for_action(id, cx);
+        } else {
+            self.sync_web_document_on_save(id, cx);
+        }
         let kind = self
             .documents
             .get(id)

@@ -270,7 +270,7 @@ impl Foundation {
     pub(crate) fn language_server_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.tailwind_unknown_input_saved(id, cx);
         self.sync_language_server(cx);
-        self.sync_web_document_for_action(id, cx);
+        self.sync_web_document_on_save(id, cx);
         if let Some(key) = self.lsp_attached.get(&id)
             && let Some(session) = &self.lsp_session
         {

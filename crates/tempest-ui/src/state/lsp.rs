@@ -713,6 +713,7 @@ enum Launch {
     Rust(
         Option<crate::run_environment::Lookup>,
         tempest_lsp::rust::Settings,
+        bool,
     ),
 }
 
@@ -798,12 +799,13 @@ impl Session {
         environment: Environment,
         login_path: Option<crate::run_environment::Lookup>,
         settings: tempest_lsp::rust::Settings,
+        diagnostics: bool,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         Self::spawn(
             root,
             trusted,
             environment,
-            Launch::Rust(login_path, settings),
+            Launch::Rust(login_path, settings, diagnostics),
         )
     }
 
@@ -887,7 +889,7 @@ async fn run(
                 tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
             (discovery, options, None)
         }
-        Launch::Rust(login_path, settings) => {
+        Launch::Rust(login_path, settings, diagnostics) => {
             use tempest_lsp::rust;
 
             if let Some(login_path) = login_path {
@@ -919,7 +921,11 @@ async fn run(
                 .ok()
                 .and_then(|root| tempest_lsp::sync::path_to_uri(&root).ok())
                 .unwrap_or(uri);
-            (discovery, rust::options(root, uri, &settings), None)
+            (
+                discovery,
+                rust::options(root, uri, &settings, diagnostics),
+                None,
+            )
         }
     };
     if typescript

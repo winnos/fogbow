@@ -295,7 +295,7 @@ pub fn settings(settings: &Settings, diagnostics: bool) -> Value {
     json!({"rust-analyzer": configuration(settings, diagnostics)})
 }
 
-pub fn options(root: PathBuf, root_uri: String, settings: &Settings) -> Options {
+pub fn options(root: PathBuf, root_uri: String, settings: &Settings, diagnostics: bool) -> Options {
     let mut options = Options::new(root, root_uri);
     options.stdio_flag = false;
     options.separate_child_groups = true;
@@ -303,8 +303,8 @@ pub fn options(root: PathBuf, root_uri: String, settings: &Settings) -> Options 
     options
         .launch_env
         .push(("RUSTUP_AUTO_INSTALL".into(), "0".into()));
-    options.initialization_options = Some(configuration(settings, true));
-    options.settings = Some(self::settings(settings, true));
+    options.initialization_options = Some(configuration(settings, diagnostics));
+    options.settings = Some(self::settings(settings, diagnostics));
     options.client_capabilities = Some(json!({
         "workspace": {"configuration": true},
         "textDocument": {

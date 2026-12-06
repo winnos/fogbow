@@ -168,7 +168,7 @@ fn vue_discovery(root: &Path, command: PathBuf) -> Discovery {
 pub fn options(kind: ServerKind, root: PathBuf, root_uri: String, trusted: bool) -> Options {
     #[cfg(unix)]
     if kind == ServerKind::Rust {
-        return crate::rust::options(root, root_uri, &crate::rust::Settings::default());
+        return crate::rust::options(root, root_uri, &crate::rust::Settings::default(), true);
     }
     let mut options = Options::new(root, root_uri);
     options.initialization_options = Some(initialization_options(kind));

@@ -3027,6 +3027,7 @@ wait "$child"
             environment,
             Some(login_path),
             Default::default(),
+            true,
         );
         let groups = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
