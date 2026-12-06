@@ -4939,6 +4939,36 @@ pub const SCENES: &[Scene] = &[
             Step::Python(super::python_scenes::PythonScene::Settings),
         ],
     },
+    Scene {
+        name: "toml-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::TomlStructure),
+        ],
+    },
+    Scene {
+        name: "yaml-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::YamlStructure),
+        ],
+    },
+    Scene {
+        name: "md-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::MarkdownStructure),
+        ],
+    },
 ];
 
 // The native shutdown test uses a live session. This route is outside the capture inventory.

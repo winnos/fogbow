@@ -542,4 +542,5 @@ pub mod sfc;
 #[cfg(any(test, feature = "test-support"))]
 pub use parse::parser_bytes_read;
 
+pub mod format_symbols;
 pub mod python_symbols;

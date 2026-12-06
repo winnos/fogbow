@@ -156,7 +156,7 @@ pub(crate) fn build_web_outline(path: &std::path::Path, source: &str) -> Outline
         return crate::sfc_outline::build(path, source);
     }
     if crate::python_outline::supports(path) {
-        return crate::python_outline::build(source);
+        return crate::python_outline::build(path, source);
     }
     let (symbols, truncated) = web_symbols::outline(path, source);
     outline_data(symbols, truncated)

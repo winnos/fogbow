@@ -2296,3 +2296,9 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 | `py-run-dialog` | Squall Light | Run Configurations shows a Python module named app, with arguments, working directory and launcher. | pending-manager |
 | `py-settings` | Squall Dark | The Python page shows the selected environment, conda path, tool status and Copy, and the Ruff settings. | pending-manager |
 | `py-settings` | Squall Light | The Python page shows the selected environment, conda path, tool status and Copy, and the Ruff settings. | pending-manager |
+| `toml-structure` | Squall Dark | The highlighted `pyproject.toml` shows table roots and their keys in Structure. | pending-manager |
+| `toml-structure` | Squall Light | The highlighted `pyproject.toml` shows table roots and their keys in Structure. | pending-manager |
+| `yaml-structure` | Squall Dark | The highlighted `config/train.yaml` shows document roots, nested keys and named sequence items. | pending-manager |
+| `yaml-structure` | Squall Light | The highlighted `config/train.yaml` shows document roots, nested keys and named sequence items. | pending-manager |
+| `md-structure` | Squall Dark | The highlighted `README.md` shows nested headings in Structure and breadcrumbs. | pending-manager |
+| `md-structure` | Squall Light | The highlighted `README.md` shows nested headings in Structure and breadcrumbs. | pending-manager |

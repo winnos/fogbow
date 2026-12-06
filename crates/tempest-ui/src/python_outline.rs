@@ -3,10 +3,15 @@ use std::path::Path;
 use tempest_syntax::python_symbols::{self, Kind};
 
 pub(crate) fn supports(path: &Path) -> bool {
-    tempest_syntax::language_for_path(path).is_some_and(|language| language.id == "python")
+    tempest_syntax::language_for_path(path)
+        .is_some_and(|language| matches!(language.id, "python" | "toml" | "yaml" | "markdown"))
 }
 
-pub(crate) fn build(source: &str) -> OutlineData {
+pub(crate) fn build(path: &Path, source: &str) -> OutlineData {
+    if tempest_syntax::language_for_path(path).is_some_and(|language| language.id != "python") {
+        let (symbols, truncated) = tempest_syntax::format_symbols::outline(path, source);
+        return crate::web_outline::outline_data(symbols, truncated);
+    }
     let (symbols, truncated) = python_symbols::outline(source);
     OutlineData::new(
         symbols

@@ -1082,3 +1082,11 @@ In TOML and YAML, both comment commands toggle `#` line comments.
 In Markdown, **Toggle Block Comment** uses HTML comments. **Toggle Line
 Comment** leaves the text alone. [Folding](code-folding.md#toml-yaml-and-markdown)
 covers tables, nested YAML blocks, Markdown sections and fences.
+
+### Structure and breadcrumbs
+
+Open **Structure** to browse TOML tables and their keys, YAML documents and
+nested keys, or Markdown headings grouped by level. YAML sequence items use
+their first scalar mapping pair when one is available. The breadcrumbs
+follow the caret through the same hierarchy. Both use local syntax and work
+in an untrusted folder. Power Save pauses outline refreshes while you edit.

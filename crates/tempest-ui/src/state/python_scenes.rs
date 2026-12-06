@@ -11,6 +11,9 @@ pub enum PythonScene {
     DebugLive,
     RunDialog,
     Settings,
+    TomlStructure,
+    YamlStructure,
+    MarkdownStructure,
 }
 
 impl PythonScene {
@@ -37,6 +40,18 @@ impl PythonScene {
             Self::DebugHint | Self::DebugLive => "src/app/main.py",
             Self::RunDialog => "src/app/main.py",
             Self::Settings => "src/app/main.py",
+            Self::TomlStructure => "pyproject.toml",
+            Self::YamlStructure => "config/train.yaml",
+            Self::MarkdownStructure => "README.md",
+        }
+    }
+
+    pub(crate) fn structure_anchor(self) -> Option<&'static str> {
+        match self {
+            Self::TomlStructure => Some("line-length"),
+            Self::YamlStructure => Some("shuffle"),
+            Self::MarkdownStructure => Some("Run a training job"),
+            _ => None,
         }
     }
 }

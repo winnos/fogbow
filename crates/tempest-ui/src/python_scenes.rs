@@ -48,7 +48,19 @@ impl Foundation {
                 }
                 PythonScene::RuffDiagnostics => self.arrange_ruff_diagnostics(cx),
                 PythonScene::Tests => self.arrange_pytest_results(window, cx),
-                PythonScene::Structure => {
+                PythonScene::Structure
+                | PythonScene::TomlStructure
+                | PythonScene::YamlStructure
+                | PythonScene::MarkdownStructure => {
+                    if let Some(anchor) = scene.structure_anchor()
+                        && let Some(doc) = self.documents.active()
+                        && let Some(buffer) = &doc.buffer
+                        && let Ok(source) = buffer.slice(0..buffer.len_bytes())
+                        && let Some(caret) = source.to_string().find(anchor)
+                        && doc.selections.selections[0].head != caret
+                    {
+                        self.select_at(caret, false, false, cx);
+                    }
                     let id = crate::state::dock::ToolWindowId::Structure;
                     if !self.dock.showing(id) {
                         self.show_tool_window(id, window, cx);
@@ -92,10 +104,16 @@ impl Foundation {
                         && self.tests.state.last.is_some()
                         && self.tests.state.visible_rows().len() >= 9
                 }
-                PythonScene::Structure => {
+                PythonScene::Structure
+                | PythonScene::TomlStructure
+                | PythonScene::YamlStructure
+                | PythonScene::MarkdownStructure => {
                     self.dock
                         .showing(crate::state::dock::ToolWindowId::Structure)
                         && self.structure_presentation_ready()
+                        && scene.structure_anchor().is_none_or(|anchor| {
+                            self.breadcrumbs_visible() && self.breadcrumb_path_ready(anchor)
+                        })
                 }
                 PythonScene::DebugHint => {
                     self.python_interpreter_menu_visible()
@@ -183,6 +201,9 @@ impl Foundation {
             PythonScene::DebugHint | PythonScene::DebugLive => return,
             PythonScene::RunDialog => return,
             PythonScene::Settings => return,
+            PythonScene::TomlStructure
+            | PythonScene::YamlStructure
+            | PythonScene::MarkdownStructure => return,
         };
         self.python.model.replace(entries);
         let anchor = self.python.widget.bounds.get();

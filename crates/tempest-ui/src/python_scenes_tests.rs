@@ -216,3 +216,55 @@ fn the_structure_scene_reaches_idle_in_both_squall_themes(cx: &mut gpui::TestApp
         });
     }
 }
+
+#[gpui::test]
+fn the_data_format_scenes_reach_idle_in_both_squall_themes(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        state::{python_scenes::PythonScene, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+        tree::TreeScene,
+    };
+
+    for (scene, source) in [
+        (
+            PythonScene::TomlStructure,
+            include_str!("../../../fixtures/python-sample/pyproject.toml"),
+        ),
+        (
+            PythonScene::YamlStructure,
+            include_str!("../../../fixtures/python-sample/config/train.yaml"),
+        ),
+        (
+            PythonScene::MarkdownStructure,
+            include_str!("../../../fixtures/python-sample/README.md"),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(scene.file());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+        for theme in [Appearance::Dark, Appearance::Light] {
+            let mut work = Workbench::new(root.path(), cx);
+            work.visual
+                .update(|_, cx| cx.set_global(ThemeAdapter::new(theme)));
+            work.update(|view, window, cx| {
+                view.prepare_python_scene_driver();
+                view.arrange_tree(TreeScene::Python(scene.file()), cx);
+                view.arrange_python_scene(scene, window, cx);
+            });
+            work.until("the highlighted data format file", |work| {
+                work.read(|view, cx| {
+                    view.tree_scene_ready(cx) && view.web_document_ready(scene.file())
+                })
+            });
+            work.update(|view, window, cx| view.arrange_python_scene(scene, window, cx));
+            work.until("the data format Structure scene", |work| {
+                work.read(|view, _| view.python_scene_ready(scene))
+            });
+            assert!(
+                work.bounds("structure-list").is_some(),
+                "{scene:?} {theme:?}"
+            );
+        }
+    }
+}

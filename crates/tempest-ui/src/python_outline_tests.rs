@@ -136,3 +136,52 @@ fn a_large_python_outline_only_paints_visible_rows(cx: &mut TestAppContext) {
     assert!(work.bounds("structure-list").is_some());
     assert!(work.bounds("structure-row-9999").is_none());
 }
+
+#[gpui::test]
+fn toml_yaml_and_markdown_have_an_outline_and_breadcrumbs(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.update(|view, _, _| view.prepare_python_scene_driver());
+    for (file, source, needle, expected) in [
+        (
+            "sample.toml",
+            "[project]\nname = 'sample'\n",
+            "name",
+            "[project] › name",
+        ),
+        (
+            "sample.yaml",
+            "training:\n  dataset:\n    shuffle: true\n",
+            "shuffle",
+            "training › dataset › shuffle",
+        ),
+        (
+            "sample.md",
+            "# Sample\n\n## Usage\n\nOpen the project.\n",
+            "Usage",
+            "Sample › Usage",
+        ),
+    ] {
+        let path = work.write(file, source);
+        work.open(&path);
+        let caret = source.find(needle).unwrap();
+        work.update(|view, window, cx| {
+            view.select_at(caret, false, false, cx);
+            view.show_tool_window(ToolWindowId::Structure, window, cx);
+        });
+        work.until("the data format Structure and breadcrumbs", |work| {
+            work.read(|view, _| {
+                view.structure_presentation_ready()
+                    && view.breadcrumbs_visible()
+                    && view.breadcrumb_path_ready(needle)
+            })
+        });
+        assert!(work.bounds("structure-list").is_some());
+        work.read(|view, _| {
+            assert_eq!(
+                view.active_outline().1.unwrap().data.crumb_text(caret),
+                expected
+            );
+        });
+    }
+}
