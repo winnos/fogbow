@@ -8,8 +8,9 @@ use tokio::{
 };
 
 use crate::{
-    claude,
+    acp, claude,
     event::{AgentEvent, Decision, PermissionMode, PromptPart},
+    preset::Protocol,
     process::SpawnError,
 };
 
@@ -18,6 +19,8 @@ pub struct Config {
     pub trust_directory: PathBuf,
     pub executable: PathBuf,
     pub path: OsString,
+    pub protocol: Protocol,
+    pub acp_args: Vec<OsString>,
     pub permission_mode: PermissionMode,
     pub resume: Option<String>,
     pub initialize_timeout: Duration,
@@ -36,6 +39,8 @@ impl Config {
             trust_directory,
             executable,
             path,
+            protocol: Protocol::ClaudeStreamJson,
+            acp_args: Vec::new(),
             permission_mode: PermissionMode::Ask,
             resume: None,
             initialize_timeout: Duration::from_secs(60),
@@ -60,7 +65,10 @@ pub fn start(config: Config) -> Result<(Session, mpsc::UnboundedReceiver<AgentEv
     let (commands, pending) = mpsc::unbounded_channel();
     let (events, receiver) = mpsc::unbounded_channel();
     let (shutdown, closing) = oneshot::channel();
-    let task = claude::session::start(config, pending, closing, events)?;
+    let task = match config.protocol {
+        Protocol::ClaudeStreamJson => claude::session::start(config, pending, closing, events)?,
+        Protocol::Acp => acp::client::start(config, pending, closing, events)?,
+    };
     Ok((
         Session {
             commands,

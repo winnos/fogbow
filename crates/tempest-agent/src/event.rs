@@ -49,6 +49,7 @@ pub enum AgentEvent {
     },
     ProtocolError(String),
     ResumeFailed(String),
+    AuthRequired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
