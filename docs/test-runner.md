@@ -439,7 +439,8 @@ editor buffer and refreshes after edits. Execution uses the saved source, the
 nearest in-project `Cargo.toml`, and Cargo from the Run environment.
 
 Choose **Run** in the gutter menu beside a test or module. Cargo runs a single
-test with its exact qualified name and a module with its qualified prefix.
+test by its exact qualified name. A module run matches its qualified path as
+a substring of the test name.
 **Run Tests in File** selects the Cargo targets that include the active file.
 **Run All Tests** runs the Cargo workspace. These commands use the features
 configured in **Settings → Languages → Rust**.
