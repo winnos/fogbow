@@ -51,7 +51,11 @@ fn discover_tool(
     };
     let locals = [root.join(".venv/bin"), root.join("venv/bin")];
     let directories = if trusted {
-        env_bin.map_or_else(|| Vec::from(locals), |bin| vec![root.join(bin)])
+        env_bin
+            .map(|bin| root.join(bin))
+            .into_iter()
+            .chain(locals)
+            .collect()
     } else {
         Vec::new()
     };
@@ -162,7 +166,7 @@ mod tests {
         let path = tempfile::tempdir().unwrap();
         let env_bin = root.path().join("env/bin");
         let selected = server(&env_bin);
-        server(&root.path().join(".venv/bin"));
+        let dot_venv = server(&root.path().join(".venv/bin"));
         let fallback = server(path.path());
         assert_eq!(
             found(discover(
@@ -174,6 +178,16 @@ mod tests {
             selected
         );
         fs::remove_file(selected).unwrap();
+        assert_eq!(
+            found(discover(
+                root.path(),
+                Some(&env_bin),
+                true,
+                path.path().as_os_str()
+            )),
+            dot_venv
+        );
+        fs::remove_file(dot_venv).unwrap();
         assert_eq!(
             found(discover(
                 root.path(),
@@ -344,5 +358,42 @@ mod tests {
             assert_eq!(options.direct_args, Some(vec!["server".into()]));
             assert_eq!(options.external_launch, !trusted);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_selected_conda_environment_falls_back_to_the_project_dot_venv() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let conda = tempfile::tempdir().unwrap();
+    let path = tempfile::tempdir().unwrap();
+    let bin = root.path().join(".venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (discover, executable) in [
+        (
+            discover as fn(&Path, Option<&Path>, bool, &OsStr) -> Discovery,
+            EXECUTABLE,
+        ),
+        (discover_ruff, RUFF_EXECUTABLE),
+    ] {
+        let local = bin.join(executable);
+        for command in [&local, &path.path().join(executable)] {
+            fs::write(command, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(command, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let Discovery::Found(found) = discover(
+            root.path(),
+            Some(&conda.path().join("bin")),
+            true,
+            path.path().as_os_str(),
+        ) else {
+            panic!("expected {executable} in the project .venv");
+        };
+        assert_eq!(
+            found.command.canonicalize().unwrap(),
+            local.canonicalize().unwrap()
+        );
     }
 }
