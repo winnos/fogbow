@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -78,6 +79,25 @@ def scene_project(scene, directory):
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 
 
+def prepare_rust_run_gutter(project, bin_dir):
+    metadata = {
+        'workspace_root': str(project),
+        'packages': [{
+            'name': 'rust-sample',
+            'manifest_path': str(project / 'Cargo.toml'),
+            'targets': [{
+                'name': 'rust-sample',
+                'kind': ['bin'],
+                'src_path': str(project / 'src/main.rs'),
+            }],
+        }],
+    }
+    cargo = bin_dir / 'cargo'
+    cargo.write_text("#!/bin/sh\n[ \"$1\" = metadata ] || exit 1\n"
+                     f"printf '%s\\n' {shlex.quote(json.dumps(metadata))}\n")
+    cargo.chmod(0o755)
+
+
 def scene_capture_size(scene):
     if scene == 'settings-debugger-small':
         return (640, 320)
@@ -127,6 +147,8 @@ def capture(destination, scene, appearance, identity, inherited):
             bin_dir = Path(directory) / 'bin'
             bin_dir.mkdir()
             settings['PATH'] = os.pathsep.join((str(bin_dir), '/usr/bin', '/bin'))
+            if scene == 'rust-run-gutter':
+                prepare_rust_run_gutter(fixture, bin_dir)
         provenance = {**identity, 'inherited_names': inherited, 'settings': settings}
         log_path.with_suffix('.environment.json').write_text(json.dumps(provenance, indent=2) + '\n')
         with log_path.with_suffix('.stdout').open('xb') as out, log_path.with_suffix('.stderr').open('xb') as err:

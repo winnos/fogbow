@@ -1,11 +1,41 @@
 //! Local outline for Rust source files.
 use std::{ops::Range, path::Path};
-use tree_sitter::Node;
+use tempest_text::Buffer;
+use tree_sitter::{Node, Tree};
 
-use crate::web_symbols::{Kind, LIMIT, Symbol, parse, preorder};
+use crate::{
+    TreeSnapshot,
+    web_symbols::{Kind, LIMIT, Symbol, parse, preorder},
+};
 
 pub fn supports(path: &Path) -> bool {
     crate::language_for_path(path).is_some_and(|language| language.id == "rust")
+}
+
+pub fn main_row(source: &str) -> Option<usize> {
+    let tree = parse(Path::new("main.rs"), source)?;
+    find_main_row(&tree, |range| source.get(range) == Some("main"))
+}
+
+pub fn main_row_in_snapshot(tree: &TreeSnapshot, buffer: &Buffer) -> Option<usize> {
+    find_main_row(&tree.0, |range| {
+        range.len() == "main".len()
+            && buffer
+                .slice(range)
+                .is_ok_and(|name| name.to_string() == "main")
+    })
+}
+
+fn find_main_row(tree: &Tree, is_main: impl Fn(Range<usize>) -> bool) -> Option<usize> {
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor).find_map(|node| {
+        (node.kind() == "function_item"
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|name| is_main(name.byte_range())))
+        .then(|| node.start_position().row)
+    })
 }
 
 pub fn outline(path: &Path, source: &str) -> (Vec<Symbol>, bool) {
@@ -147,5 +177,16 @@ fn main() {}";
         assert_eq!(rows.len(), LIMIT);
         assert_eq!(rows.last().unwrap().name, "item");
         assert!(truncated);
+    }
+
+    #[test]
+    fn rust_symbols_main_is_a_top_level_function() {
+        let nested = "mod nested { fn main() {} }\nimpl App { fn main() {} }\n";
+        assert_eq!(main_row(nested), None);
+        assert_eq!(
+            main_row(&format!("{nested}#[allow(dead_code)]\nfn main() {{}}")),
+            Some(3)
+        );
+        assert_eq!(main_row("// fn main() {}\nfn maintain() {}"), None);
     }
 }

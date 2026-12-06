@@ -14,13 +14,19 @@ use futures::{
     channel::oneshot,
     future::{BoxFuture, Either, Shared, select},
 };
-use gpui::{Context, Entity};
+use gpui::{Context, Entity, Window};
 use tempest_project::TrustStore;
-use tempest_run::{CargoWorkspace, RunConfiguration, discover_cargo};
+use tempest_run::{CargoPackage, CargoTarget, CargoWorkspace, RunConfiguration, discover_cargo};
 
 use crate::{
     foundation::Foundation,
-    state::{label::single_line, menu::Row, rust_settings::cargo_features},
+    state::{
+        documents::{Document, DocumentId},
+        label::single_line,
+        menu::Row,
+        rust_settings::cargo_features,
+        tooltip::Rect,
+    },
     tree::{ProjectFilesChanged, ProjectTree},
 };
 
@@ -50,6 +56,7 @@ pub(crate) struct CargoRun {
     dirty: bool,
     requested: bool,
     pub(crate) menu_scroll: Option<gpui::UniformListScrollHandle>,
+    pub(crate) gutter_menu: Option<(DocumentId, u64, usize)>,
 }
 
 impl Foundation {
@@ -193,7 +200,7 @@ impl Foundation {
                     }) {
                         continue;
                     }
-                    if let Ok(workspace) =
+                    if let Ok(mut workspace) =
                         discover_cargo(&root, &manifest, &resolution.path, trusted, &|| {
                             worker_cancelled.load(Ordering::Acquire)
                         })
@@ -201,6 +208,13 @@ impl Foundation {
                             .iter()
                             .any(|known| known.workspace_root == workspace.workspace_root)
                     {
+                        for package in &mut workspace.packages {
+                            for target in &mut package.targets {
+                                if let Ok(path) = target.src_path.canonicalize() {
+                                    target.src_path = path;
+                                }
+                            }
+                        }
                         workspaces.push(workspace);
                     }
                 }
@@ -220,6 +234,7 @@ impl Foundation {
                 {
                     this.cargo_run.workspaces = workspaces;
                     this.refresh_open_cargo_run_menu(cx);
+                    this.refresh_open_cargo_gutter_menu(cx);
                 }
                 this.refresh_pending_cargo_run(false, cx);
             });
@@ -279,8 +294,170 @@ impl Foundation {
         let index = index_after_saved_and_temporary.checked_sub(self.angular_run_choice_count())?;
         self.cargo_run_choices().nth(index)
     }
+
+    fn cargo_target(&self, path: &Path) -> Option<(&CargoWorkspace, &CargoPackage, &CargoTarget)> {
+        for workspace in self.cargo_run.workspaces.iter() {
+            for package in &workspace.packages {
+                if let Some(target) = package
+                    .targets
+                    .iter()
+                    .filter(|target| target.run_flag().is_some())
+                    .find(|target| target.src_path == path)
+                {
+                    return Some((workspace, package, target));
+                }
+            }
+        }
+        None
+    }
+
+    fn cargo_main_name<'a>(&'a self, path: &'a Path) -> Option<&'a str> {
+        if let Some((_, _, target)) = self.cargo_target(path) {
+            return Some(&target.name);
+        }
+        let root = self.canonical_file_operation_root.as_deref()?;
+        let package_dir = path
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(root))
+            .find(|dir| dir.join(MANIFEST).is_file())?;
+        let name = conventional_main_name(path.strip_prefix(package_dir).ok()?)?;
+        let manifest = package_dir.join(MANIFEST);
+        let has_metadata = self.cargo_run.workspaces.iter().any(|workspace| {
+            workspace.workspace_root == package_dir
+                || workspace
+                    .packages
+                    .iter()
+                    .any(|package| same_file(&package.manifest_path, &manifest))
+        });
+        (!has_metadata).then_some(name)
+    }
+
+    pub(crate) fn cargo_main_row(&self, doc: &Document) -> Option<usize> {
+        self.cargo_main(doc).map(|(row, _)| row)
+    }
+
+    pub(crate) fn cargo_gutter_scene_ready(&self) -> bool {
+        self.cargo_run.probe.is_none()
+            && self.documents.active().is_some_and(|doc| {
+                self.cargo_main_row(doc).is_some()
+                    && doc
+                        .key()
+                        .and_then(|key| self.cargo_target(key.path()))
+                        .is_some()
+            })
+    }
+
+    fn cargo_main<'a>(&'a self, doc: &'a Document) -> Option<(usize, &'a str)> {
+        if doc.is_diff()
+            || doc.merge().is_some()
+            || !tempest_syntax::rust_symbols::supports(&doc.path)
+        {
+            return None;
+        }
+        let path = doc.key()?.path();
+        if self.cargo_run.workspaces.is_empty()
+            && !path.ancestors().skip(1).take(4).any(|dir| {
+                path.strip_prefix(dir)
+                    .ok()
+                    .and_then(conventional_main_name)
+                    .is_some()
+            })
+        {
+            return None;
+        }
+        let row = tempest_syntax::rust_symbols::main_row_in_snapshot(
+            doc.syntax.tree(doc.version)?,
+            doc.buffer.as_ref()?,
+        )?;
+        self.cargo_main_name(path).map(|name| (row, name))
+    }
+
+    pub(crate) fn open_cargo_gutter_menu(
+        &mut self,
+        row: usize,
+        anchor: Rect,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let Some((main_row, name)) = self.cargo_main(doc) else {
+            return false;
+        };
+        if main_row != row {
+            return false;
+        }
+        let name = single_line(name);
+        let disabled = if self.server_trust() != Some(true) {
+            Some(crate::npm_scripts::TRUST_NOTICE)
+        } else if doc
+            .key()
+            .and_then(|key| self.cargo_target(key.path()))
+            .is_none()
+        {
+            Some("Cargo target metadata is unavailable")
+        } else {
+            None
+        };
+        let target = (doc.id, doc.version, row);
+        let mut choice = Row::choice(format!("Run '{name}'"), 0);
+        choice.enabled = disabled.is_none();
+        choice.disabled_reason = disabled;
+        self.diagnostic_hover.hide();
+        self.open_choice_menu(vec![choice], anchor, cx);
+        self.cargo_run.gutter_menu = Some(target);
+        self.refresh_pending_cargo_run(true, cx);
+        true
+    }
+
+    pub(crate) fn pick_cargo_gutter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.cargo_run.gutter_menu;
+        let entry = self.documents.active().and_then(|doc| {
+            let (id, version, row) = target?;
+            if doc.id != id || doc.version != version || self.cargo_main_row(doc) != Some(row) {
+                return None;
+            }
+            let (workspace, package, target) = self.cargo_target(doc.key()?.path())?;
+            workspace.run_configuration(package, target, &cargo_features(&self.settings))
+        });
+        self.clear_menu(cx);
+        if let Some(entry) = entry
+            && self.can_start_run()
+        {
+            self.run_configs.record_temporary(&entry.name, entry.target);
+            self.run_selected(window, cx);
+        }
+    }
 }
 
 fn is_manifest(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == MANIFEST)
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    left == right
+        || left
+            .canonicalize()
+            .ok()
+            .zip(right.canonicalize().ok())
+            .is_some_and(|(left, right)| left == right)
+}
+
+fn conventional_main_name(relative: &Path) -> Option<&str> {
+    if relative.extension()? != "rs" {
+        return None;
+    }
+    let parent = relative.parent()?;
+    let stem = relative.file_stem()?.to_str()?;
+    if (parent == Path::new("src") && stem == "main")
+        || parent == Path::new("src/bin")
+        || parent == Path::new("examples")
+    {
+        return Some(stem);
+    }
+    if stem == "main" && parent.parent() == Some(Path::new("src/bin")) {
+        return parent.file_name()?.to_str();
+    }
+    None
 }

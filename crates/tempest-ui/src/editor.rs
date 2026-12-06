@@ -273,7 +273,7 @@ struct DisplayRow {
     breakpoint: Option<(BreakpointLook, BreakpointKind)>,
     breakpoint_tooltip: Option<String>,
     paused: bool,
-    test_status: Option<tempest_test::Status>,
+    run_status: Option<tempest_test::Status>,
     continuation: bool,
     slice: Option<Range<usize>>,
     ends_line: bool,
@@ -1670,6 +1670,9 @@ impl Element for EditorElement {
             .filter(|_| !lanes.run.is_empty())
             .and_then(Document::key)
             .map(|key| key.path());
+        let cargo_main = doc
+            .filter(|_| !lanes.run.is_empty())
+            .and_then(|doc| owner.cargo_main_row(doc));
         let map = doc.map(|doc| {
             owner.display_map_of(
                 self.pane,
@@ -1993,11 +1996,15 @@ impl Element for EditorElement {
                     header,
                     hidden_severity,
                     chevron,
-                    test_status: test_file.filter(|_| !continuation).and_then(|file| {
-                        let tests = &owner.tests.state;
-                        let test = tests.gutter_tests_on_row(file, index).first()?;
-                        Some(tests.gutter_status(file, test))
-                    }),
+                    run_status: if !continuation && cargo_main == Some(index) {
+                        Some(tempest_test::Status::Unknown)
+                    } else {
+                        test_file.filter(|_| !continuation).and_then(|file| {
+                            let tests = &owner.tests.state;
+                            let test = tests.gutter_tests_on_row(file, index).first()?;
+                            Some(tests.gutter_status(file, test))
+                        })
+                    },
                     breakpoint: breakpoints
                         .filter(|_| !continuation)
                         .and_then(|lines| lines.at(index))
@@ -2781,7 +2788,7 @@ impl Element for EditorElement {
                         row.breakpoint.is_some(),
                         row.chevron.is_some(),
                     );
-                    if let Some(status) = row.test_status {
+                    if let Some(status) = row.run_status {
                         run_lane::paint_run_icon(status, run_bounds, a, window, cx, row.index);
                     }
                     if !row.paused {
@@ -3238,7 +3245,7 @@ impl Element for EditorElement {
             let run_target = event.button == MouseButton::Left
                 && event.modifiers == Modifiers::default()
                 && within_row
-                && row.test_status.is_some()
+                && row.run_status.is_some()
                 && lanes.run.contains(&gutter_x);
             let hits_breakpoint_disc = row.breakpoint.is_some()
                 && breakpoints::disc_bounds(

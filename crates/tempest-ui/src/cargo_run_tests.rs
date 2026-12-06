@@ -31,15 +31,15 @@ fi
 printf '%s\n' "$PWD" "$@" > invocation
 "#;
 
-struct Fixture {
+pub(crate) struct Fixture {
     _temp: tempfile::TempDir,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     bin: PathBuf,
     support: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let location = temp.path().canonicalize().unwrap();
         let root = location.join("project");
@@ -58,7 +58,7 @@ impl Fixture {
         }
     }
 
-    fn open(
+    pub(crate) fn open(
         &self,
         root: &Path,
         trusted: bool,
@@ -91,7 +91,7 @@ impl Fixture {
     }
 }
 
-fn crate_at(root: &Path) {
+pub(crate) fn crate_at(root: &Path) {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
         root.join("Cargo.toml"),

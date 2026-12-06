@@ -6,6 +6,7 @@ pub enum RustScene {
     Completion,
     Diagnostics,
     Settings,
+    RunGutter,
 }
 
 impl RustScene {
@@ -17,6 +18,7 @@ impl RustScene {
             Self::Completion => "src/lib.rs",
             Self::Diagnostics => "src/lib.rs",
             Self::Settings => "src/lib.rs",
+            Self::RunGutter => "src/main.rs",
         }
     }
 }

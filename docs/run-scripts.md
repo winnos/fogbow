@@ -284,3 +284,9 @@ you open the Run selector or leave Power Save.
 **Settings → Languages → Rust → Cargo features** applies the same feature set
 to all discovered commands. Enter feature names separated by spaces or commas,
 or enter `all` to pass `--all-features`.
+
+The run gutter shows ▶ next to a top-level `fn main` in a Cargo binary or
+example source file. Click it and choose **Run '<target>'** to run the
+matching configuration. While Cargo metadata is unavailable, conventional
+binary and example paths still show the marker. Running a target requires
+folder trust and its Cargo metadata.

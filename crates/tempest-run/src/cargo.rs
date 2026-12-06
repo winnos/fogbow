@@ -36,43 +36,86 @@ pub struct CargoTarget {
     pub src_path: PathBuf,
 }
 
+impl CargoTarget {
+    pub fn run_flag(&self) -> Option<&'static str> {
+        match self.kind.as_slice() {
+            [kind] if kind == "bin" => Some("--bin"),
+            [kind] if kind == "example" => Some("--example"),
+            _ => None,
+        }
+    }
+}
+
 impl CargoWorkspace {
     pub fn configurations(&self, features: &[String]) -> Vec<RunConfiguration> {
         let feature_list = features.join(",");
-        let feature_args: &[&str] = match features {
-            [] => &[],
-            [all] if all == "all" => &["--all-features"],
-            _ => &["--features", &feature_list],
-        };
+        let feature_args = feature_args(features, &feature_list);
         let mut rows = Vec::new();
-        let mut append = |name, args: &[&str]| {
-            if let Ok(line) = shlex::try_join(args.iter().chain(feature_args).copied()) {
-                rows.push(RunConfiguration {
-                    name,
-                    target: Target::Command {
-                        line,
-                        cwd: self.workspace_root.clone(),
-                    },
-                });
-            }
-        };
         for verb in ["run", "build", "test", "check"] {
-            append(format!("cargo {verb}"), &["cargo", verb]);
+            rows.extend(self.configuration(
+                format!("cargo {verb}"),
+                &["cargo", verb],
+                &feature_args,
+            ));
         }
         for package in &self.packages {
             for target in &package.targets {
-                let (kind, flag) = match target.kind.as_slice() {
-                    [kind] if kind == "bin" => ("bin", "--bin"),
-                    [kind] if kind == "example" => ("example", "--example"),
-                    _ => continue,
-                };
-                append(
-                    format!("cargo run: {} ({kind} {})", target.name, package.name),
-                    &["cargo", "run", "-p", &package.name, flag, &target.name],
-                );
+                rows.extend(self.target_configuration(package, target, &feature_args));
             }
         }
         rows
+    }
+
+    pub fn run_configuration(
+        &self,
+        package: &CargoPackage,
+        target: &CargoTarget,
+        features: &[String],
+    ) -> Option<RunConfiguration> {
+        self.target_configuration(
+            package,
+            target,
+            &feature_args(features, &features.join(",")),
+        )
+    }
+
+    fn target_configuration(
+        &self,
+        package: &CargoPackage,
+        target: &CargoTarget,
+        features: &[&str],
+    ) -> Option<RunConfiguration> {
+        let flag = target.run_flag()?;
+        let kind = &target.kind[0];
+        self.configuration(
+            format!("cargo run: {} ({kind} {})", target.name, package.name),
+            &["cargo", "run", "-p", &package.name, flag, &target.name],
+            features,
+        )
+    }
+
+    fn configuration(
+        &self,
+        name: String,
+        args: &[&str],
+        features: &[&str],
+    ) -> Option<RunConfiguration> {
+        let line = shlex::try_join(args.iter().chain(features).copied()).ok()?;
+        Some(RunConfiguration {
+            name,
+            target: Target::Command {
+                line,
+                cwd: self.workspace_root.clone(),
+            },
+        })
+    }
+}
+
+fn feature_args<'a>(features: &[String], joined: &'a str) -> Vec<&'a str> {
+    match features {
+        [] => vec![],
+        [all] if all == "all" => vec!["--all-features"],
+        _ => vec!["--features", joined],
     }
 }
 

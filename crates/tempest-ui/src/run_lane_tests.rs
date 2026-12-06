@@ -405,3 +405,168 @@ fn every_test_gutter_scene_arranges_and_becomes_ready_in_both_themes(cx: &mut Te
         }
     }
 }
+
+#[gpui::test]
+fn rust_run_lane_falls_back_to_cargo_conventions_and_blocks_untrusted_runs(
+    cx: &mut TestAppContext,
+) {
+    use crate::cargo_run_tests::{Fixture, crate_at};
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let mut work = fixture.open(&fixture.root, false, false, cx);
+    work.update(|view, _, cx| view.answer_folder_trust(false, cx));
+    for (file, source, visible) in [
+        ("src/main.rs", "fn main() {}\n", true),
+        ("src/bin/worker.rs", "fn main() {}\n", true),
+        ("src/bin/tool/main.rs", "fn main() {}\n", true),
+        ("examples/demo.rs", "fn main() {}\n", true),
+        ("src/lib.rs", "fn main() {}\n", false),
+        (
+            "src/bin/helper.rs",
+            "mod inner { fn main() {} }\nimpl App { fn main() {} }\n",
+            false,
+        ),
+        ("examples/nested/hidden.rs", "fn main() {}\n", false),
+    ] {
+        let path = work.root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, source).unwrap();
+        work.open(&path);
+        work.until("Rust syntax did not settle", |work| {
+            work.read(|view, _| view.active_syntax_ready())
+        });
+        let observed = paint(&mut work.visual);
+        assert_eq!(observed.icons.contains_key(&0), visible, "{file}");
+        assert_eq!(
+            observed.rows[&0].run.size.width > Pixels::ZERO,
+            visible,
+            "{file}"
+        );
+
+        if file == "src/main.rs" {
+            click(&mut work.visual, observed.icons[&0].2.center());
+            work.update(|view, window, cx| {
+                let menu = &mut view.menu.as_mut().unwrap().state;
+                assert_eq!(menu.levels[0].rows.len(), 1);
+                let row = &menu.levels[0].rows[0];
+                assert_eq!(row.title(), "Run 'main'");
+                assert!(!row.enabled);
+                assert_eq!(row.disabled_reason, Some(crate::npm_scripts::TRUST_NOTICE));
+                let effect = menu.activate(0, 0);
+                view.menu_effect(effect, window, cx);
+                assert!(view.run_configs.temporary.is_empty());
+                view.clear_menu(cx);
+            });
+        }
+    }
+    assert!(!fixture.root.join("metadata.pid").exists());
+    assert!(!fixture.root.join("invocation").exists());
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_run_lane_uses_metadata_and_the_scene_settles_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{
+        cargo_run_tests::{Fixture, crate_at},
+        state::{
+            rust_scenes::RustScene,
+            scenes::{Step, find},
+        },
+    };
+    use serde_json::json;
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let alias = fixture.root.with_file_name("linked project");
+    std::os::unix::fs::symlink(&fixture.root, &alias).unwrap();
+    let targets = [
+        ("bin", "app", "src/main.rs", "\nfn main() {}\n"),
+        ("bin", "worker", "src/cli.rs", "fn main() {}\n"),
+        ("example", "demo", "examples/demo.rs", "fn main() {}\n"),
+        ("lib", "app", "src/lib.rs", "fn main() {}\n"),
+    ];
+    fs::create_dir(fixture.root.join("examples")).unwrap();
+    for (_, _, file, source) in targets {
+        fs::write(fixture.root.join(file), source).unwrap();
+    }
+    fs::write(fixture.root.join("examples/unlisted.rs"), "fn main() {}\n").unwrap();
+    let metadata = json!({
+        "workspace_root": alias,
+        "packages": [{
+            "name": "app",
+            "manifest_path": alias.join("Cargo.toml"),
+            "targets": targets.map(|(kind, name, file, _)| json!({
+                "name": name, "kind": [kind], "src_path": alias.join(file),
+            })),
+        }],
+    });
+    fs::write(fixture.root.join("metadata.json"), metadata.to_string()).unwrap();
+
+    let scene = RustScene::RunGutter;
+    let registered = find("rust-run-gutter").unwrap();
+    assert!(registered.tree_required);
+    assert_eq!(
+        registered.steps,
+        &[Step::ShowShell, Step::MainTree, Step::Rust(scene)]
+    );
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut work = fixture.open(&alias, true, false, cx);
+        work.update(|_, window, cx| {
+            window.activate_window();
+            cx.set_global(ThemeAdapter::new(appearance));
+        });
+        crate::rust_scenes_tests::arrange_until_ready(&mut work, scene);
+        let observed = paint(&mut work.visual);
+        let (status, icon, bounds) = observed.icons[&1];
+        assert_eq!((status, icon), (Status::Unknown, "icons/play.svg"));
+        assert_eq!(observed.icons.len(), 1);
+        work.read(|view, _| {
+            assert!(view.scene_caret_held());
+            assert!(view.language_server_process_id().is_none());
+        });
+        if appearance == Appearance::Light {
+            continue;
+        }
+        click(&mut work.visual, bounds.center());
+        work.update(|view, window, cx| {
+            let menu = &mut view.menu.as_mut().unwrap().state;
+            assert_eq!(menu.levels[0].rows.len(), 1);
+            let row = &menu.levels[0].rows[0];
+            assert!(row.enabled);
+            assert_eq!(row.title(), "Run 'app'");
+            let effect = menu.activate(0, 0);
+            view.menu_effect(effect, window, cx);
+        });
+        work.until("Cargo binary did not run", |_| {
+            fs::read_to_string(fixture.root.join("invocation")).is_ok_and(|contents| {
+                contents == format!("{}\nrun\n-p\napp\n--bin\napp\n", fixture.root.display())
+            })
+        });
+        for (file, expected) in [
+            ("src/cli.rs", Some("Run 'worker'")),
+            ("examples/demo.rs", Some("Run 'demo'")),
+            ("examples/unlisted.rs", None),
+            ("src/lib.rs", None),
+        ] {
+            work.open(&work.root.join(file));
+            work.until("Rust syntax did not settle", |work| {
+                work.read(|view, _| view.active_syntax_ready())
+            });
+            let observed = paint(&mut work.visual);
+            if let Some(title) = expected {
+                click(&mut work.visual, observed.icons[&0].2.center());
+                work.read(|view, _| {
+                    let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+                    assert!(row.enabled);
+                    assert_eq!(row.title(), title);
+                });
+                work.update(|view, _, cx| view.clear_menu(cx));
+            } else {
+                assert!(observed.icons.is_empty(), "{file}");
+                assert_eq!(observed.rows[&0].run.size.width, Pixels::ZERO, "{file}");
+            }
+        }
+    }
+    cx.quit();
+}

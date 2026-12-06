@@ -113,6 +113,9 @@ impl Foundation {
                         && self.settings_sidebar_revealed()
                         && self.lsp_shutdown_started
                 }
+                RustScene::RunGutter => {
+                    self.cargo_gutter_scene_ready() && self.lsp_shutdown_started
+                }
             }
     }
 

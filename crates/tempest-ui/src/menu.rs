@@ -407,6 +407,7 @@ impl Foundation {
         self.run_menu_target = false;
         self.tests.menu_target = None;
         self.cargo_run.menu_scroll = None;
+        self.cargo_run.gutter_menu = None;
         self.tooltips.hide_on_input();
         if let Some(tree) = &self.project {
             tree.update(cx, |tree, cx| {
@@ -676,6 +677,24 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn refresh_open_cargo_gutter_menu(&mut self, cx: &mut Context<Self>) {
+        let anchor = self
+            .menu
+            .as_ref()
+            .filter(|menu| !menu.closing)
+            .map(|menu| menu.anchor);
+        let (Some((id, version, row)), Some(anchor)) = (self.cargo_run.gutter_menu, anchor) else {
+            return;
+        };
+        let current = self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.id == id && doc.version == version);
+        if !current || !self.open_cargo_gutter_menu(row, anchor, cx) {
+            self.clear_menu(cx);
+        }
+    }
+
     fn select_run_configuration(
         &mut self,
         index: usize,
@@ -776,6 +795,11 @@ impl Foundation {
             }
             Effect::Pick(index) if self.watcher_status_menu_visible() => {
                 self.pick_watcher_status_menu(index, window, cx);
+            }
+            Effect::Pick(0) if self.cargo_run.gutter_menu.is_some() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_cargo_gutter_menu(window, cx);
+                }
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
             Effect::SelectConfiguration(index) => self.select_run_configuration(index, window, cx),

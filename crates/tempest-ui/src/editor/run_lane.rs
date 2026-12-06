@@ -69,6 +69,9 @@ pub(super) fn paint_run_icon(
 
 impl Foundation {
     pub(crate) fn run_lane_width(&self, doc: &Document, a: &ThemeAdapter) -> f32 {
+        if self.cargo_main_row(doc).is_some() {
+            return a.scales.metric.gutter_run_lane + a.scales.metric.gutter_run_padding_left;
+        }
         if !doc.is_diff()
             && doc.merge().is_none()
             && crate::state::test_subject::is_test_path(&doc.path)
@@ -132,6 +135,9 @@ impl Foundation {
         })();
         if let Some((row, anchor)) = target {
             self.focus_editor(window, cx);
+            if self.open_cargo_gutter_menu(row, rect(anchor), cx) {
+                return;
+            }
             self.open_test_run_menu(row, rect(anchor), self.test_run_disabled_reason(), cx);
         }
     }
