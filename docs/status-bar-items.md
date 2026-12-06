@@ -1,6 +1,6 @@
 # Status-bar items
 
-Four items sit at the bottom right of the Tempest window. When space is tight, Tempest moves Terminals, Background Tasks, Ports, and Keep Awake into the ellipsis menu in that order. The number on the ellipsis is the number of moved items. Choose an entry to open the item's controls.
+Four items sit at the bottom right of the Tempest window. When space is tight, Tempest moves Terminals, Background Tasks, Ports, and Keep Awake into the ellipsis menu in that order. The number on the ellipsis is the number of moved items. Choose an entry to open the item's controls. If there is less room than one icon slot, Tempest hides the entire cluster, including the ellipsis.
 
 ## Keep Awake
 
