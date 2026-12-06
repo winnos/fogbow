@@ -43,6 +43,7 @@ pub enum AgentEvent {
         stderr_tail: Vec<u8>,
     },
     ProtocolError(String),
+    ResumeFailed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -7,3 +7,5 @@ pub mod ndjson;
 pub mod preset;
 #[cfg(unix)]
 pub mod process;
+#[cfg(unix)]
+pub mod session;
