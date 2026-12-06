@@ -5142,7 +5142,12 @@ fn status_items_scenes_are_registered_at_the_end_with_the_tree() {
         ("status-items-context-menu", StatusItemsScene::ContextMenu),
         ("status-items-overflow-menu", StatusItemsScene::OverflowMenu),
     ];
-    let tail = &SCENES[SCENES.len() - expected.len()..];
+    // The Python scenes were appended after the status item scenes.
+    let end = SCENES
+        .iter()
+        .position(|scene| scene.name == "py-editor")
+        .unwrap();
+    let tail = &SCENES[end - expected.len()..end];
     for (scene, (name, kind)) in tail.iter().zip(expected) {
         assert_eq!(scene.name, name);
         assert!(scene.tree_required, "{name}");
