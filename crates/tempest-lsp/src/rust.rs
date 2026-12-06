@@ -80,9 +80,16 @@ fn discover_in(
     }
     if let Some(configured) = &settings.path
         && !configured.as_os_str().is_empty()
-        && executable(configured, root).is_some()
     {
-        return found(configured.clone());
+        return executable(configured, root).map_or_else(
+            || {
+                Discovery::NotFound(format!(
+                    "Configured rust-analyzer path is not an executable file: {}",
+                    configured.display()
+                ))
+            },
+            found,
+        );
     }
     if let Some(command) = std::env::split_paths(path)
         .filter_map(|dir| executable(Path::new(EXECUTABLE), &root.join(dir)))

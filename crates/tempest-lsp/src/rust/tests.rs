@@ -112,6 +112,39 @@ fn rust_discovery_uses_the_configured_path_without_canonicalizing() {
 }
 
 #[test]
+fn rust_discovery_resolves_a_bare_configured_name_at_the_project_root() {
+    let fixture = Fixture::new();
+    let name = "custom-analyzer";
+    let command = fixture.root.join(name);
+    symlink("/bin/sh", &command).unwrap();
+    symlink("/usr/bin/false", fixture.bin.join(name)).unwrap();
+    let settings = Settings {
+        path: Some(name.into()),
+        ..Settings::default()
+    };
+
+    assert_eq!(fixture.discover(true, &settings), found(command));
+}
+
+#[test]
+fn rust_discovery_reports_a_configured_path_that_is_not_executable() {
+    let fixture = Fixture::new();
+    let missing = "missing-analyzer";
+    symlink("/bin/sh", fixture.bin.join(EXECUTABLE)).unwrap();
+    let settings = Settings {
+        path: Some(missing.into()),
+        ..Settings::default()
+    };
+
+    assert_eq!(
+        fixture.discover(true, &settings),
+        Discovery::NotFound(format!(
+            "Configured rust-analyzer path is not an executable file: {missing}"
+        ))
+    );
+}
+
+#[test]
 fn rust_discovery_uses_rustup_for_a_symlink_or_hard_link_proxy() {
     for hard_link in [false, true] {
         let fixture = Fixture::new();
