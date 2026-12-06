@@ -123,6 +123,17 @@ impl Workbench {
         });
     }
 
+    #[track_caller]
+    fn wait_for_inlay_hints(&self, cx: &mut TestAppContext) {
+        // The inlay request runs in a separate task, so didClose can overtake it.
+        wait(cx, |cx| {
+            !self.messages(INLAY_HINT).is_empty()
+                && self
+                    .owner
+                    .read_with(cx, |view, _| view.inlay_hints_settled())
+        });
+    }
+
     fn messages(&self, method: &str) -> Vec<Value> {
         self.server_log()
             .into_iter()
@@ -1288,15 +1299,7 @@ fn rust_lsp_project_switch_waits_for_forced_cleanup(cx: &mut TestAppContext) {
     fs::write(work.fixture.root.join("stall-rust-shutdown"), "").unwrap();
     work.open("src/lib.rs", cx);
     work.ready(cx);
-    // The request for the opened file is written by its own task, so the
-    // switch's didClose can overtake it. Start the switch only after the
-    // server has the request and no other inlay request is pending.
-    wait(cx, |cx| {
-        !work.messages(INLAY_HINT).is_empty()
-            && work
-                .owner
-                .read_with(cx, |view, _| view.inlay_hints_settled())
-    });
+    work.wait_for_inlay_hints(cx);
     let pids = work.process_ids(cx);
     let next = work
         .fixture
@@ -1328,6 +1331,7 @@ fn rust_lsp_project_switch_reaps_after_a_graceful_shutdown(cx: &mut TestAppConte
     let work = Workbench::new(cx, true, false);
     work.open("src/lib.rs", cx);
     work.ready(cx);
+    work.wait_for_inlay_hints(cx);
     let pids = work.process_ids(cx);
     let next = work
         .fixture
@@ -1894,6 +1898,7 @@ fn rust_lsp_linked_projects_are_cleared_on_project_switch(cx: &mut TestAppContex
             ])
         ]
     );
+    work.wait_for_inlay_hints(cx);
 
     let next = root.with_file_name("next");
     fs::create_dir(&next).unwrap();
