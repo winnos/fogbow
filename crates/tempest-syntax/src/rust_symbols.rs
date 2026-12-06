@@ -5,7 +5,7 @@ use tree_sitter::{Node, Tree};
 
 use crate::{
     TreeSnapshot,
-    web_symbols::{Kind, LIMIT, Symbol, parse, preorder},
+    web_symbols::{Kind, LIMIT, Symbol, child, parse, preorder},
 };
 
 pub fn supports(path: &Path) -> bool {
@@ -106,6 +106,100 @@ fn impl_row(node: Node<'_>, source: &str) -> Option<(String, Kind, Range<usize>)
         format!("impl {target}")
     };
     Some((label, Kind::Impl, selection))
+}
+
+/// A Rust test function or an inline module containing tests.
+pub struct TestItem {
+    pub name: String,
+    pub line: u32,
+    pub ignored: bool,
+    pub children: Vec<TestItem>,
+}
+
+/// List test declarations with their in-file module hierarchy and 1-based lines.
+pub fn test_items(path: &Path, source: &str) -> Vec<TestItem> {
+    if path.extension().is_none_or(|extension| extension != "rs") {
+        return Vec::new();
+    }
+    let Some(tree) = parse(path, source) else {
+        return Vec::new();
+    };
+    let root = tree.root_node();
+    tests_in(root, &mut preorder(root).peekable(), source)
+}
+
+fn tests_in<'tree>(
+    owner: Node<'tree>,
+    nodes: &mut std::iter::Peekable<impl Iterator<Item = Node<'tree>>>,
+    source: &str,
+) -> Vec<TestItem> {
+    let mut tests = Vec::new();
+    while let Some(node) = nodes.next_if(|node| node.start_byte() < owner.end_byte()) {
+        if node.parent() != Some(owner) || !matches!(node.kind(), "mod_item" | "function_item") {
+            continue;
+        }
+        let Some(name) = node
+            .child_by_field_name("name")
+            .filter(|name| !name.is_missing())
+        else {
+            continue;
+        };
+        let Ok(line) = u32::try_from(node.start_position().row + 1) else {
+            continue;
+        };
+        let (ignored, children) = if node.kind() == "mod_item" {
+            let Some(body) = node.child_by_field_name("body") else {
+                continue;
+            };
+            let children = tests_in(body, nodes, source);
+            if children.is_empty() {
+                continue;
+            }
+            (false, children)
+        } else {
+            let (test, ignored) = test_attributes(node, source);
+            if !test {
+                continue;
+            }
+            (ignored, Vec::new())
+        };
+        tests.push(TestItem {
+            name: source[name.byte_range()].to_owned(),
+            line,
+            ignored,
+            children,
+        });
+    }
+    tests
+}
+
+fn test_attributes(node: Node<'_>, source: &str) -> (bool, bool) {
+    let mut test = false;
+    let mut ignored = false;
+    let mut previous = node.prev_named_sibling();
+    while let Some(sibling) = previous {
+        match sibling.kind() {
+            "attribute_item" => match child(sibling, "attribute")
+                .and_then(|attribute| {
+                    attribute
+                        .named_children(&mut attribute.walk())
+                        .find(|node| !node.is_extra())
+                })
+                .map(|path| {
+                    let last = path.child_by_field_name("name");
+                    let name = &source[last.unwrap_or(path).byte_range()];
+                    (name.strip_prefix("r#").unwrap_or(name), last.is_some())
+                }) {
+                Some(("test", _)) => test = true,
+                Some(("ignore", false)) => ignored = true,
+                _ => {}
+            },
+            "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+        previous = sibling.prev_named_sibling();
+    }
+    (test, ignored)
 }
 
 #[cfg(test)]

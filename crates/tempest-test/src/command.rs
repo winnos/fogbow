@@ -26,6 +26,7 @@ pub fn debug_command(
         RunnerKind::Mocha => Vec::new(),
         RunnerKind::Playwright => vec!["test".into()],
         RunnerKind::Karma | RunnerKind::Cypress => return None,
+        RunnerKind::Cargo => return None,
     };
     let root = project_root.canonicalize().ok()?;
     let package_dir = runner.package_dir.canonicalize().ok()?;
@@ -66,6 +67,7 @@ pub fn debug_command(
             args.extend(playwright_options(options.headed, &options.projects));
         }
         RunnerKind::Karma | RunnerKind::Cypress => return None,
+        RunnerKind::Cargo => return None,
     }
     Some((entry, args))
 }
@@ -122,6 +124,7 @@ pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
         RunnerKind::Jest | RunnerKind::Karma | RunnerKind::Mocha | RunnerKind::Cypress => " ",
         RunnerKind::Vitest => " > ",
         RunnerKind::Playwright => " › ",
+        RunnerKind::Cargo => "::",
     };
     let patterns = name_patterns(chains, joiner);
     match patterns.as_slice() {
@@ -218,6 +221,7 @@ fn failed_invocations(
 /// Construct argument lists for sequential runner invocations without using a shell.
 /// Scoped Playwright arguments use the report path with a `test-list` extension.
 /// Cypress arguments use e2e mode. `run` selects the mode from the project config.
+/// Cargo currently has no invocations.
 pub fn arguments(
     kind: RunnerKind,
     scope: &Scope,
@@ -227,6 +231,9 @@ pub fn arguments(
 ) -> Vec<Vec<OsString>> {
     if kind == RunnerKind::Karma {
         return vec![karma_arguments(reporter)];
+    }
+    if kind == RunnerKind::Cargo {
+        return Vec::new();
     }
     invocations(scope)
         .into_iter()
@@ -283,6 +290,7 @@ impl Invocation {
             RunnerKind::Karma => return karma_arguments(reporter),
             RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
             RunnerKind::Cypress => return self.cypress_arguments(reporter, Mode::E2e),
+            RunnerKind::Cargo => unreachable!("Cargo does not use JavaScript runner arguments"),
         };
         if let Some(file) = &self.file {
             if kind == RunnerKind::Jest {
@@ -315,6 +323,7 @@ impl Invocation {
                 | RunnerKind::Mocha
                 | RunnerKind::Playwright
                 | RunnerKind::Cypress => {}
+                RunnerKind::Cargo => {}
             }
         }
         args

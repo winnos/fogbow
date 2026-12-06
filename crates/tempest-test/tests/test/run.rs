@@ -2446,3 +2446,29 @@ fn an_attachment_through_a_symlinked_project_root_keeps_its_real_path() {
         attachment
     );
 }
+
+#[test]
+fn cargo_execution_and_coverage_are_refused_before_spawning() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(fixture.package.join("Cargo.toml"), "[package]").unwrap();
+    let cargo = fixture.scratch.join("bin/cargo");
+    executable(&cargo, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n");
+    let mut request = fixture.request(Scope::All);
+    request.runner = Some(RunnerKind::Cargo);
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CargoUnavailable)
+    ));
+    request.coverage = true;
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Cargo))
+    ));
+    assert!(!fixture.scratch.join("args").exists());
+    assert!(!cargo.with_extension("ran").exists());
+    assert!(tempest_test::reporter_source(RunnerKind::Cargo).is_none());
+    assert!(
+        tempest_test::arguments(RunnerKind::Cargo, &Scope::All, &cargo, &cargo, None).is_empty()
+    );
+}

@@ -11,8 +11,9 @@ pub const MARKER_ENV: &str = "TEMPEST_TEST_MARKER";
 pub const REPORT_ENV: &str = "TEMPEST_TEST_REPORT";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
-pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
-    match kind {
+/// Return the embedded JavaScript reporter for runners that use one.
+pub fn reporter_source(kind: RunnerKind) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
         RunnerKind::Jest => (
             "jest-reporter.cjs",
             include_str!("reporter/jest-reporter.cjs"),
@@ -37,7 +38,8 @@ pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
             "cypress-reporter.cjs",
             include_str!("reporter/cypress-reporter.cjs"),
         ),
-    }
+        RunnerKind::Cargo => return None,
+    })
 }
 
 /// Split marked reporter records from ordinary runner stdout.

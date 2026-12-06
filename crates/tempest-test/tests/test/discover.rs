@@ -303,3 +303,114 @@ test('\u{110000}', fn);"#);
             .all(|node| node.dynamic && node.name.is_none())
     );
 }
+
+#[test]
+fn cargo_discovers_test_functions_and_inline_modules_with_source_lines() {
+    let source = "\
+#[tool::ignore] #[test]
+fn top_level() {}
+#[allow(dead_code)]
+fn helper() {}
+#[cfg(test)]
+mod tests {
+    #[tokio::test(flavor = \"current_thread\")]
+    #[ignore = \"pending\"]
+    /** Test docs. */
+    /// More test docs.
+    async fn r#type() {}
+    mod nested {
+        #[ignore]
+        #[test]
+        fn leaf() {}
+    }
+    mod empty { fn helper() {} }
+    mod external;
+}
+mod another { #[test] fn leaf() {} }
+impl Thing {
+    #[test]
+    fn not_a_free_function() {}
+}
+fn ordinary() { #[test] fn not_in_libtest() {} }
+#[test]
+const NOT_A_FUNCTION: u32 = 0;
+fn no_attribute() {}
+#[tool::not_a_test]
+fn wrong_attribute() {}";
+    let file = Path::new("src/lib.rs");
+    let nodes = list_tests_for(RunnerKind::Cargo, file, source);
+    let [top_level, tests, another] = nodes.as_slice() else {
+        panic!("expected one test and two suites, got {nodes:?}");
+    };
+    assert_eq!(top_level.kind, NodeKind::Test);
+    check(top_level, "top_level", 2, None, false);
+    assert_eq!(tests.kind, NodeKind::Suite);
+    check(tests, "tests", 6, None, false);
+    let [raw, nested] = tests.children.as_slice() else {
+        panic!(
+            "expected a test and a nested suite, got {:?}",
+            tests.children
+        );
+    };
+    assert_eq!(raw.kind, NodeKind::Test);
+    check(raw, "r#type", 11, Some(Modifier::Skip), false);
+    assert_eq!(nested.kind, NodeKind::Suite);
+    check(nested, "nested", 12, None, false);
+    let [leaf] = nested.children.as_slice() else {
+        panic!("expected one nested test, got {:?}", nested.children);
+    };
+    assert_eq!(leaf.kind, NodeKind::Test);
+    check(leaf, "leaf", 15, Some(Modifier::Skip), false);
+    assert_eq!(another.kind, NodeKind::Suite);
+    check(another, "another", 20, None, false);
+    assert_eq!(another.children.len(), 1);
+    check(&another.children[0], "leaf", 20, None, false);
+    assert!(list_tests_for(RunnerKind::Cargo, Path::new("lib.ts"), source).is_empty());
+    assert!(list_tests_for(RunnerKind::Jest, file, "fn f() { test(\"js\"); }").is_empty());
+}
+
+#[test]
+fn cargo_discovery_names_match_libtest_source_keys_and_in_file_chains() {
+    use tempest_test::libtest::{Event, Parser, Target, resolve_test};
+
+    let headers = [
+        "Running unittests src/lib.rs (target/debug/build/member/hash/out/member-hash)",
+        "Running src/lib.rs (target/debug/deps/member-hash)",
+    ];
+    let root = Path::new("/project/member");
+    let module = Path::new("src/helpers/mod.rs");
+    let nodes = list_tests_for(
+        RunnerKind::Cargo,
+        module,
+        "mod checks { #[test] fn r#type() {} }",
+    );
+    let [suite] = nodes.as_slice() else {
+        panic!("expected one suite, got {nodes:?}");
+    };
+    let [test] = suite.children.as_slice() else {
+        panic!("expected one child test, got {:?}", suite.children);
+    };
+    let listed = [suite.name.clone().unwrap(), test.name.clone().unwrap()];
+
+    for header in headers {
+        let mut parser = Parser::default();
+        let events = parser.push_line(header);
+        let [Event::TargetStarted(target @ Target::Executable { source, .. })] = events.as_slice()
+        else {
+            panic!("expected an executable target for {header}, got {events:?}");
+        };
+        assert_eq!(source, Path::new("src/lib.rs"));
+        parser.push_line("running 1 test");
+        let events = parser.push_line("test helpers::checks::r#type ... ok");
+        let [Event::TestFinished { name, .. }] = events.as_slice() else {
+            panic!("expected one finished test, got {events:?}");
+        };
+        let resolved = resolve_test(target, name, root, source, &[module.to_owned()]);
+        assert_eq!(resolved.file, root.join(module));
+        assert_eq!(resolved.names, listed);
+        assert_eq!(
+            tempest_test::name_filter(RunnerKind::Cargo, &[resolved.names]),
+            "^checks::r#type$"
+        );
+    }
+}

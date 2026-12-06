@@ -62,7 +62,7 @@ fn cypress_reporter_appends_each_spec_without_reading_earlier_results() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
-    let (filename, source) = reporter_source(RunnerKind::Cypress);
+    let (filename, source) = reporter_source(RunnerKind::Cypress).unwrap();
     let reporter = directory.path().join(filename);
     let report = directory.path().join("report.json");
     fs::write(&reporter, source).unwrap();
@@ -286,16 +286,16 @@ fn finish_flushes_a_partial_line() {
 
 #[test]
 fn reporter_sources_are_named_for_their_module_system() {
-    let (file, code) = reporter_source(RunnerKind::Jest);
+    let (file, code) = reporter_source(RunnerKind::Jest).unwrap();
     assert_eq!(file, "jest-reporter.cjs");
     assert!(code.contains("module.exports"));
-    let (file, code) = reporter_source(RunnerKind::Playwright);
+    let (file, code) = reporter_source(RunnerKind::Playwright).unwrap();
     assert_eq!(file, "playwright-reporter.mjs");
     assert!(code.contains("export default"));
-    let (file, code) = reporter_source(RunnerKind::Vitest);
+    let (file, code) = reporter_source(RunnerKind::Vitest).unwrap();
     assert_eq!(file, "vitest-reporter.mjs");
     assert!(code.contains("export default"));
-    let (file, code) = reporter_source(RunnerKind::Mocha);
+    let (file, code) = reporter_source(RunnerKind::Mocha).unwrap();
     assert_eq!(file, "mocha-reporter.cjs");
     assert!(code.contains("module.exports"));
 }
@@ -429,7 +429,7 @@ fn run_embedded_reporter(
         return None;
     };
     let directory = tempfile::tempdir().unwrap();
-    let (filename, source) = reporter_source(kind);
+    let (filename, source) = reporter_source(kind).unwrap();
     let reporter = directory.path().join(filename);
     let report = directory.path().join("report.json");
     fs::write(&reporter, source).unwrap();

@@ -416,3 +416,94 @@ fn a_file_under_test_dir_in_an_mts_config_uses_playwright() {
         RunnerKind::Playwright
     );
 }
+
+#[test]
+fn detects_cargo_in_the_nearest_crate_through_a_linked_project_root() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().join("project");
+    let crate_dir = root.join("member");
+    fs::create_dir_all(crate_dir.join("src")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+    fs::write(crate_dir.join("Cargo.toml"), "[package]").unwrap();
+    let tools = project.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let cargo = tools.join("cargo");
+    fs::write(&cargo, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let alias = project.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+
+    let file = alias.join("member/src/lib.rs");
+    let runner = tempest_test::detect_cargo(&alias, &file, tools.as_os_str())
+        .unwrap()
+        .unwrap();
+    assert_eq!(runner.kind, RunnerKind::Cargo);
+    assert_eq!(runner.kind.name(), "cargo");
+    assert_eq!(runner.kind.package(), "cargo");
+    assert_eq!(runner.package_dir, crate_dir.canonicalize().unwrap());
+    assert_eq!(runner.bin, Some(cargo));
+
+    fs::remove_file(crate_dir.join("Cargo.toml")).unwrap();
+    let runner = tempest_test::detect_cargo(&alias, &file, tools.as_os_str())
+        .unwrap()
+        .unwrap();
+    assert_eq!(runner.package_dir, root.canonicalize().unwrap());
+}
+
+#[test]
+fn detects_cargo_without_a_path_binary_and_excludes_javascript_files() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(root.join("Cargo.toml"), "[package]").unwrap();
+    let path = root.join("uninstalled");
+    let runner = tempest_test::detect_cargo(root, &root.join("lib.rs"), path.as_os_str())
+        .unwrap()
+        .unwrap();
+    assert_eq!(runner.kind, RunnerKind::Cargo);
+    assert_eq!(runner.bin, None);
+
+    manifest(root, r#"{"devDependencies":{"jest":"30","cargo":"1"}}"#);
+    binary(root, "cargo", 0o755);
+    let file = root.join("widget.test.ts");
+    assert!(
+        tempest_test::detect_cargo(root, &file, path.as_os_str())
+            .unwrap()
+            .is_none()
+    );
+    let runner = runner_for_file(root, root, &file, "", &ConfigCache::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(runner.kind, RunnerKind::Jest);
+    assert_eq!(detect_all(root, root).unwrap(), [runner]);
+
+    fs::remove_file(root.join("package.json")).unwrap();
+    assert!(detect(root, root).unwrap().is_none());
+    assert!(detect_all(root, root).unwrap().is_empty());
+}
+
+#[test]
+fn detects_cargo_only_when_file_and_manifest_are_within_the_project() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let outside = parent.path().join("Cargo.toml");
+    fs::write(&outside, "[package]").unwrap();
+    let file = root.join("src/lib.rs");
+    let path = parent.path().join("tools");
+
+    assert!(
+        tempest_test::detect_cargo(&root, &file, path.as_os_str())
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        tempest_test::detect_cargo(&root, &parent.path().join("lib.rs"), path.as_os_str()),
+        Err(DetectError::OutsideProject)
+    ));
+
+    std::os::unix::fs::symlink(&outside, root.join("Cargo.toml")).unwrap();
+    assert!(matches!(
+        tempest_test::detect_cargo(&root, &file, path.as_os_str()),
+        Err(DetectError::OutsideProject)
+    ));
+}

@@ -68,6 +68,7 @@ pub enum TestError {
     PlaywrightFailedSelectionUnavailable,
     Io(io::Error),
     Process(ProcessError),
+    CargoUnavailable,
 }
 
 impl fmt::Display for TestError {
@@ -100,6 +101,7 @@ impl fmt::Display for TestError {
             ),
             Self::Io(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
+            Self::CargoUnavailable => f.write_str("Running Cargo tests is not supported yet"),
         }
     }
 }
@@ -247,7 +249,7 @@ pub fn playwright_projects(
         return Err(TestError::NodeNotFound);
     }
     let directory = RunDirectory::new(&root, false)?;
-    let (filename, source) = reporter_source(RunnerKind::Playwright);
+    let (filename, source) = reporter_source(RunnerKind::Playwright).expect("Playwright reporter");
     let reporter = directory.path().join(filename);
     fs::write(&reporter, source)?;
     let marker = new_marker()?;
@@ -336,6 +338,14 @@ fn run_inner(
     } {
         return Err(TestError::EmptyFailedSelection.into());
     }
+    if request.runner == Some(RunnerKind::Cargo) {
+        return Err(if request.coverage {
+            TestError::CoverageUnavailable(RunnerKind::Cargo)
+        } else {
+            TestError::CargoUnavailable
+        }
+        .into());
+    }
     let runner = match request.runner {
         None => detect(&root, request.package_dir),
         Some(kind) => detect_all(&root, request.package_dir)
@@ -367,6 +377,7 @@ fn run_inner(
             RunnerKind::Karma | RunnerKind::Playwright | RunnerKind::Cypress => {
                 return Err(TestError::CoverageUnavailable(runner.kind).into());
             }
+            RunnerKind::Cargo => return Err(TestError::CoverageUnavailable(runner.kind).into()),
         }
     } else {
         (None, false)
@@ -394,7 +405,7 @@ fn run_inner(
         return Err(TestError::NoCypressSpecs.into());
     }
     let directory = RunDirectory::new(&root, paths.is_some()).map_err(TestError::Io)?;
-    let (filename, source) = reporter_source(runner.kind);
+    let (filename, source) = reporter_source(runner.kind).ok_or(TestError::CargoUnavailable)?;
     let reporter = directory.path().join(filename);
     fs::write(&reporter, source).map_err(TestError::Io)?;
     let marker = new_marker().map_err(TestError::Io)?;
