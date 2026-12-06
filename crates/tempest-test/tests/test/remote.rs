@@ -490,6 +490,7 @@ fn coverage_and_unsupported_runners_are_refused_before_any_spawn() {
         RunnerKind::Karma,
         RunnerKind::Playwright,
         RunnerKind::Cypress,
+        RunnerKind::Cargo,
     ] {
         request.runner = Some(kind);
         assert!(matches!(

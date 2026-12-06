@@ -34,6 +34,9 @@ pub(crate) fn setting_key(kind: ServerKind) -> &'static str {
 }
 
 pub(crate) fn needs_trust(kind: ServerKind, reason: &str) -> bool {
+    if kind == ServerKind::Rust {
+        return reason == "rust-analyzer requires a trusted folder";
+    }
     framework::name(kind).is_some() && reason.ends_with("requires a trusted folder")
 }
 

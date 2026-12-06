@@ -724,3 +724,21 @@ mod python_outline_tests;
 
 pub mod python_perf;
 mod python_settings_page;
+
+mod rust_scenes;
+#[cfg(test)]
+mod rust_scenes_tests;
+
+mod rust_lsp;
+#[cfg(test)]
+mod rust_lsp_tests;
+
+mod rust_settings_page;
+#[cfg(test)]
+mod rust_settings_page_tests;
+
+mod cargo_run;
+#[cfg(test)]
+mod cargo_run_tests;
+
+pub mod rust_perf;

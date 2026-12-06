@@ -927,12 +927,10 @@ impl Foundation {
         };
         if let Some(delivery) = usages {
             let request = delivery.request;
-            let generation = self
-                .lsp_status
-                .connection
-                .as_ref()
-                .map(|connection| connection.generation);
-            match delivery.into_result(&self.documents, generation, self.lsp_epoch, cx) {
+            let result = delivery.into_result(self, cx);
+            let host = &mut self.find_window;
+            let session = host.window.session_mut(id).unwrap();
+            match result {
                 Ok(UsageResult::Classified(answer)) => {
                     let timing = answer.timing;
                     session.usage_answer = Some((answer.files, answer.capped));

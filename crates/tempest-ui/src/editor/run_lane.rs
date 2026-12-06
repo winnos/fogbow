@@ -69,6 +69,12 @@ pub(super) fn paint_run_icon(
 
 impl Foundation {
     pub(crate) fn run_lane_width(&self, doc: &Document, a: &ThemeAdapter) -> f32 {
+        if self.cargo_main_row(doc).is_some() {
+            return a.scales.metric.gutter_run_lane + a.scales.metric.gutter_run_padding_left;
+        }
+        if self.has_rust_test_gutter(doc) {
+            return a.scales.metric.gutter_run_lane + a.scales.metric.gutter_run_padding_left;
+        }
         if !doc.is_diff()
             && doc.merge().is_none()
             && (crate::state::test_subject::is_test_path(&doc.path)
@@ -134,12 +140,16 @@ impl Foundation {
         })();
         if let Some((row, anchor)) = target {
             self.focus_editor(window, cx);
+            if self.open_cargo_gutter_menu(row, rect(anchor), cx) {
+                return;
+            }
             self.open_test_run_menu(row, rect(anchor), self.test_run_disabled_reason(), cx);
         }
     }
 
-    pub(crate) fn test_gutter_menu_anchor(
+    pub(crate) fn run_gutter_menu_anchor(
         &self,
+        row: usize,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Rect> {
@@ -151,9 +161,12 @@ impl Foundation {
             .width()
             .into();
         let lanes = self.gutter_lanes(Some(doc), buffer.line_count(), cell, a);
+        let display = self.visible_display_map(None)?.to_display(row);
+        let top = a.scales.space.step_1 + display as f32 * a.scales.typography.code_md.line
+            - doc.viewport.borrow().y;
         let strip = chevron_strip(
             bounds.origin.x + length(lanes.width),
-            bounds.origin.y + length(a.scales.space.step_1 - doc.viewport.borrow().y),
+            bounds.origin.y + length(top),
             a,
         );
         Some(rect(lane_bounds(bounds.origin.x, strip, &lanes)))

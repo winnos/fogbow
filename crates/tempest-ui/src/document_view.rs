@@ -213,6 +213,13 @@ impl Foundation {
                 this.request_syntax(request.id, Vec::new(), cx);
                 this.sync_language_server(cx);
                 this.refresh_prettier_declarations(false, cx);
+                if this
+                    .documents
+                    .get(request.id)
+                    .is_some_and(|doc| doc.path.extension().is_some_and(|ext| ext == "rs"))
+                {
+                    this.sync_cargo_run_documents(cx);
+                }
                 cx.notify();
             });
         })
@@ -483,6 +490,7 @@ impl Foundation {
                             this.prettier_document_saved(id, cx);
                             this.todo_document_saved(request.path(), &todo_buffer, cx);
                             this.scopes_document_saved(request.path(), cx);
+                            this.cargo_manifest_saved(request.path(), cx);
                         }
                         let _ = reply.send(completion);
                         cx.notify();
@@ -533,6 +541,7 @@ impl Foundation {
                         {
                             this.todo_document_saved(key.path(), &bookmark_buffer, cx);
                             this.scopes_document_saved(key.path(), cx);
+                            this.cargo_manifest_saved(key.path(), cx);
                         }
                         this.save_bookmarks(id, clean, &bookmark_buffer, bookmark_positions);
                         this.invalidate_code_vision(cx);

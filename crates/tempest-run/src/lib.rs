@@ -34,3 +34,7 @@ pub use config::project_relative as configuration_relative_path;
 pub use python::run_python;
 pub use python::valid_module as valid_python_module;
 pub use python::{PythonEntry, PythonLauncher, PythonRun};
+#[cfg(unix)]
+mod cargo;
+#[cfg(unix)]
+pub use cargo::{CargoPackage, CargoTarget, CargoWorkspace, discover_cargo};

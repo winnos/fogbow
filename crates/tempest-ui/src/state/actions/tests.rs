@@ -262,6 +262,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         JumpToBookmark7,
         JumpToBookmark8,
         JumpToBookmark9,
+        CopyRustAnalyzerInstallCommand,
     ]
     .into_iter()
     .collect();
@@ -436,6 +437,7 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
         ToggleNavigationBar,
         ToggleFullScreen,
         QuickSwitch,
+        RustSettings,
     ]
     .into_iter()
     .collect();
@@ -490,6 +492,7 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
         ToggleNavigationBar,
         ToggleFullScreen,
         QuickSwitch,
+        RustSettings,
     ]
     .into_iter()
     .collect();
@@ -1300,6 +1303,17 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
                 .chain([ExpandEmmetAbbreviation])
                 .collect(),
         ),
+        (
+            ActionContext {
+                can_run_tests_in_file: true,
+                can_run_all_cargo_tests: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([RunTestsInFile, RunAllTests])
+                .collect(),
+        ),
     ];
     (live, cases)
 }
@@ -1500,6 +1514,8 @@ fn enabled_rule_table() {
             TogglePresentation,
             PythonInterpreterMenu,
             PythonSettings,
+            CopyRustAnalyzerInstallCommand,
+            RunAllTests,
         ]))
         .copied()
         .collect()
@@ -1930,6 +1946,9 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         QuickSwitch,
         PythonInterpreterMenu,
         PythonSettings,
+        CopyRustAnalyzerInstallCommand,
+        RustSettings,
+        RunAllTests,
     ];
     assert_eq!(
         ACTIONS

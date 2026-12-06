@@ -1143,7 +1143,7 @@ fn postfix_settings_append_their_group_and_persist_keyboard_toggles(cx: &mut Tes
 }
 
 #[gpui::test]
-fn one_languages_header_controls_all_three_settings_rows(cx: &mut TestAppContext) {
+fn one_languages_header_controls_all_settings_rows(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mut work = Workbench::new(root.path(), cx);
     open(&mut work);
@@ -1151,15 +1151,17 @@ fn one_languages_header_controls_all_three_settings_rows(cx: &mut TestAppContext
     let typescript = work.bounds("settings-typescript-server").unwrap();
     let web = work.bounds("settings-web-languages").unwrap();
     let python = work.bounds("settings-python").unwrap();
+    let rust = work.bounds("settings-rust").unwrap();
     assert_eq!(group.bottom(), typescript.top());
     assert_eq!(typescript.bottom(), web.top());
     assert_eq!(web.bottom(), python.top());
+    assert_eq!(python.bottom(), rust.top());
     let editor = work.bounds("settings-editor-group").unwrap();
     let code_style = work.bounds("settings-code-style").unwrap();
     assert_eq!(editor.bottom(), code_style.top());
     assert_eq!(code_style.bottom(), group.top());
     let version_control = work.bounds("settings-version-control").unwrap();
-    assert_eq!(python.bottom(), version_control.top());
+    assert_eq!(rust.bottom(), version_control.top());
     let completion = work.bounds("settings-completion-group").unwrap();
     assert_eq!(version_control.bottom(), completion.top());
     let postfix = work.bounds("settings-postfix-templates").unwrap();
@@ -1168,6 +1170,7 @@ fn one_languages_header_controls_all_three_settings_rows(cx: &mut TestAppContext
     assert!(work.bounds("settings-typescript-server").is_none());
     assert!(work.bounds("settings-web-languages").is_none());
     assert!(work.bounds("settings-python").is_none());
+    assert!(work.bounds("settings-rust").is_none());
     assert!(work.bounds("settings-code-style").is_some());
     assert!(work.bounds("settings-version-control").is_some());
     work.click("settings-languages-group");

@@ -18,6 +18,40 @@ fn token_at(spans: &[Span], byte: usize) -> Option<Token> {
 }
 
 #[test]
+fn rust_highlights_literals_comments_and_language_syntax() {
+    let text = r#"/// documentation
+#[inline]
+fn example<'value>(value: &'value str) {
+    // comment
+    let integer = 42;
+    let float = 3.5;
+    println!("example", value);
+}
+"#;
+    let language = language_for_path("a.rs").unwrap();
+    assert_eq!(language.id, "rust");
+    let result = spans("a.rs", text, 0..text.len());
+    for (needle, offset, expected) in [
+        ("fn", 0, Token::Keyword),
+        ("\"example\"", 0, Token::String),
+        ("// comment", 0, Token::Comment),
+        ("documentation", 0, Token::Comment),
+        ("42", 0, Token::Number),
+        ("3.5", 0, Token::Number),
+        ("println!", 0, Token::Function),
+        ("inline", 0, Token::Attribute),
+        ("'value", 1, Token::Label),
+    ] {
+        let start = text.find(needle).unwrap();
+        assert_eq!(
+            token_at(&result, start + offset),
+            Some(expected),
+            "{needle}"
+        );
+    }
+}
+
+#[test]
 fn spans_only_cover_requested_range() {
     let text = "/* long\n comment 😀\n more */\nconst after = 'hello';";
     let language = language_for_path("a.ts").unwrap();

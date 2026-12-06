@@ -1072,6 +1072,10 @@ impl Foundation {
                 .map(|key| key.text())
         });
         let version_row = popup.typescript.as_ref().map(|rows| &rows[matched.index]);
+        let disabled_reason = (!item.enabled
+            && popup.actions.get(matched.index) == Some(&ActionId::ReformatCode))
+        .then(|| self.rust_reformat_disabled_reason())
+        .flatten();
         div()
             .id(("picker-row", row))
             .debug_selector(move || format!("picker-row-{row}"))
@@ -1183,6 +1187,14 @@ impl Foundation {
                         let effect = popup.state.key("enter");
                         this.popup_effect(effect, window, cx);
                     }),
+                )
+            })
+            .when_some(disabled_reason, |el, reason| {
+                self.tooltips.anchor(
+                    &format!("picker-row-{row}"),
+                    crate::state::tooltip::Content::Text(reason.to_owned()),
+                    el,
+                    a,
                 )
             })
             .into_any_element()

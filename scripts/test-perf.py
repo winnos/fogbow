@@ -3111,7 +3111,8 @@ class LargeUntrackedTests(unittest.TestCase):
             'large_untracked_peak_resident': (300, 'MB'),
         }
         limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
-        self.assertEqual(list(limits.items())[-len(workload_limits):], list(workload_limits.items()))
+        tail = [*workload_limits.items(), ('rust_keystroke_p95', (10, 'ms'))]
+        self.assertEqual(list(limits.items())[-len(tail):], tail)
         self.assertEqual(limits['folder_interactive'], limits['large_untracked_interactive'])
         values = perf.large_untracked_readings(self.record())
         rows, missed = perf.compare(limits, values)
@@ -3883,6 +3884,149 @@ class PythonTypingPerfTests(unittest.TestCase):
                 self.assertEqual([row for row in rows if row.startswith(f'{name} |')],
                                  [f'{name} | 10 ms | {reading} | {verdict}'])
                 self.assertEqual(missed, verdict == 'missed')
+
+
+class RustTests(unittest.TestCase):
+    def record(self):
+        return {'rust': {
+            'complete': True,
+            'line_count': 50_010,
+            'typing': {'submitted_ms': [0] * 94 + [11] + [50] * 5},
+            'structure': {
+                'outline_build_ms': 25, 'adopt_ms': 8,
+                'filter_ms': [0] * 94 + [149] + [455] * 5,
+            },
+        }}
+
+    def test_rust_scenario_is_opt_in_with_the_frameworks_process_limit(self):
+        import sys
+        from unittest.mock import patch
+
+        self.assertNotIn('perf-rust', perf.SCENARIOS)
+        with patch.object(sys, 'argv', ['perf.sh', 'rust', 'perf-rust']):
+            self.assertEqual(perf.arguments().scenarios, ['perf-rust'])
+        self.assertEqual(perf.process_limit('perf-rust'), 180)
+        self.assertEqual(perf.process_limit('perf-rust'), perf.process_limit('perf-frameworks'))
+
+    def test_gates_rust_editor_typing_and_reports_structure_timings(self):
+        values = perf.rust_readings(self.record())
+        self.assertEqual(values, {
+            'rust_keystroke_p95': 11,
+            'rust_outline_build_ms': 25,
+            'rust_structure_adopt_ms': 8,
+            'rust_structure_filter_p95': 149,
+        })
+        limits = perf.load_targets(perf.ROOT / 'scripts/perf-targets.txt')
+        self.assertEqual(values.keys() & limits.keys(), {'rust_keystroke_p95'})
+        self.assertEqual(limits['rust_keystroke_p95'], (10, 'ms'))
+        rows, missed = perf.compare(limits, values)
+        self.assertTrue(missed)
+        self.assertEqual([row for row in rows if row.startswith('rust_keystroke_p95 |')],
+                         ['rust_keystroke_p95 | 10 ms | 11.000 ms | missed'])
+        self.assertIn('rust_structure_filter_p95 | 150 ms (report only) | 149.000 ms | within report threshold', rows)
+        self.assertIn('rust_outline_build_ms | informational | 25.000 ms | informational', rows)
+        self.assertIn('rust_structure_adopt_ms | informational | 8.000 ms | informational', rows)
+        self.assertIn('rust_physical_key_p95 | 10 ms (report only) | n/a | pending user run', rows)
+        self.assertEqual(perf.rust_readings(None), dict.fromkeys(values))
+        rows, missed = perf.compare(limits, {
+            **values, 'rust_keystroke_p95': 10, 'rust_structure_filter_p95': 151,
+        })
+        self.assertFalse(missed)
+        self.assertIn('rust_keystroke_p95 | 10 ms | 10.000 ms | met', rows)
+        self.assertIn('rust_structure_filter_p95 | 150 ms (report only) | 151.000 ms | above report threshold', rows)
+
+    def test_rejects_incomplete_or_invalid_rust_workloads(self):
+        for mutate, message in [
+            (lambda r: r.clear(), 'completed workload'),
+            (lambda r: r['rust'].update(complete=1), 'completed workload'),
+            (lambda r: r['rust'].update(line_count=49_999), '50,000 Rust source lines'),
+            (lambda r: r['rust'].pop('typing'), 'rust_keystroke_p95 requires at least 100 valid samples'),
+            (lambda r: r['rust']['typing']['submitted_ms'].pop(), 'rust_keystroke_p95 requires at least 100 valid samples'),
+            (lambda r: r['rust']['structure']['filter_ms'].pop(), 'rust_structure_filter_p95 requires at least 100 valid samples'),
+            (lambda r: r['rust']['structure'].update(filter_ms=[0] * 99 + [True]), 'rust_structure_filter_p95'),
+            (lambda r: r['rust']['structure'].pop('outline_build_ms'), 'rust_outline_build_ms requires a valid timing'),
+            (lambda r: r['rust']['structure'].update(adopt_ms=float('inf')), 'rust_structure_adopt_ms requires a valid timing'),
+        ]:
+            with self.subTest(message=message):
+                record = self.record()
+                mutate(record)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.rust_readings(record)
+
+    def test_rust_run_set_requires_the_prepared_fixture_and_routes_it(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture = root / 'fixtures/rust-sample'
+        (root / 'scripts').mkdir()
+        (root / 'scripts/perf-targets.txt').touch()
+        display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
+        options = SimpleNamespace(snippet_only=False, diagnostic=False, guard_smoke=False,
+                                  scenarios=['perf-rust'], file=None, memory_kind=None)
+        identity = {'binary': '/frozen/tempest', 'sha256': '1234'}
+        with patch.object(perf, 'ROOT', root), patch.object(perf, 'LARGE', root / 'absent'), \
+                patch.object(perf, 'command', return_value=display), \
+                patch.object(perf, 'run', return_value=self.record()) as launch:
+            with self.assertRaisesRegex(perf.NotRun, 'Run fixtures/rust-sample/prepare.sh first'):
+                perf.run_set(root, options.scenarios, identity, None, options)
+            launch.assert_not_called()
+            (fixture / 'perf').mkdir(parents=True)
+            (fixture / 'perf/large.rs').touch()
+            table, missed = perf.run_set(root, options.scenarios, identity, None, options)
+            self.assertFalse(missed)
+            self.assertIn('rust_structure_filter_p95 | 150 ms (report only) | 149.000 ms', table)
+            options.diagnostic = True
+            result = perf.run_set(root, options.scenarios, identity, None, options)
+            self.assertEqual(result['record'], self.record())
+        self.assertEqual([call.args[:2] for call in launch.call_args_list],
+                         [('perf-rust', fixture)] * 4)
+
+    def test_rust_attempt_copies_the_fixture_and_extracts_exactly_one_stderr_record(self):
+        import os
+        import shlex
+        import tempfile
+        from unittest.mock import patch
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture = root / 'rust-sample'
+        (fixture / 'perf').mkdir(parents=True)
+        (fixture / 'target').mkdir()
+        (fixture / 'perf/large.rs').write_text('source fixture\n')
+        binary = root / 'tempest'
+        script = """#!/bin/sh
+set -eu
+test "$1" != "${0%/*}/rust-sample"
+test "$(/bin/cat "$1/perf/large.rs")" = 'source fixture'
+test ! -e "$1/target"
+test "$(/bin/cat "$TMPDIR/trust.json")" = '[]'
+printf '%s\n' "$1"
+printf '%s\n' 'tempest-measure-json {"submission_errors":[]}' >&2
+"""
+        payload = 'tempest-perf-rust-json ' + json.dumps(self.record()['rust'])
+        state = {'hid_at_ns': 1, 'hid_idle_ns': 1}
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(perf, 'preflight', return_value=state), \
+                patch.object(perf, 'launch_snapshot', return_value=state), \
+                patch.object(perf, 'guarded_wait', side_effect=lambda process, *_: process.wait()):
+            for count in (0, 1, 2):
+                with self.subTest(count=count):
+                    binary.write_text(script + ''.join(
+                        f"printf '%s\\n' {shlex.quote(payload)} >&2\n" for _ in range(count)))
+                    binary.chmod(0o700)
+                    log = root / f'run-{count}.log'
+                    identity = {'binary': str(binary)}
+                    if count != 1:
+                        with self.assertRaisesRegex(RuntimeError, 'requires exactly one workload record'):
+                            perf.run('perf-rust', fixture, log, identity)
+                        continue
+                    record = perf.run('perf-rust', fixture, log, identity)
+                    self.assertEqual(record['rust'], self.record()['rust'])
+                    copy_path = Path(log.with_suffix('.stdout').read_text().strip())
+                    self.assertNotEqual(copy_path, fixture)
+                    self.assertFalse(copy_path.exists())
+                    self.assertTrue((fixture / 'target').is_dir())
 
 
 if __name__ == '__main__':

@@ -508,6 +508,11 @@ impl Foundation {
             return false;
         }
         self.flush_pending_command(cx);
+        if self.defer_starting_rust_action(cx, |this, cx| {
+            this.trigger_completion(cx);
+        }) {
+            return true;
+        }
         self.sync_language_server(cx);
         if !self.completion_passive() && !self.alias_completion_available() {
             return false;
@@ -1252,7 +1257,21 @@ impl Foundation {
     }
 
     fn completion_current(&self) -> Option<Current> {
-        let mut current = self.signature_current()?;
+        let Some(mut current) = self.signature_current() else {
+            // Seeded completion can still render when there is no signature session.
+            if !self.web_lsp.seeded_features {
+                return None;
+            }
+            let doc = self.documents.active()?;
+            let (session, generation) = self.web_feature_identity(doc.id)?;
+            return Some(Current {
+                session,
+                generation: Some(generation),
+                document: Some(doc.id),
+                version: doc.version,
+                anchor: crate::state::requests::Anchor::Selections(doc.selections.clone()),
+            });
+        };
         let id = current.document?;
         if let Some(doc) = self.documents.get(id)
             && let Some((server, generation)) = self

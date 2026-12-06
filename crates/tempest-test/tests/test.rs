@@ -31,6 +31,8 @@ mod support;
 #[path = "test/tree.rs"]
 mod tree;
 
+#[path = "test/libtest.rs"]
+mod libtest;
 #[cfg(unix)]
 #[path = "test/pytest.rs"]
 mod pytest;

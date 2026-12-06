@@ -1,6 +1,6 @@
 use crate::{
     foundation::Foundation,
-    input::tests::{setup, state},
+    input::tests::{setup, setup_document, state},
     state::{actions::ActionId, syntax::PendingCommand},
 };
 use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
@@ -687,6 +687,24 @@ fn empty_selection_gets_an_empty_pair_with_the_caret_inside(cx: &mut TestAppCont
     v.simulate_keystrokes("alt-shift-a");
     assert_eq!(state(&o, &v), ("alpha".into(), Selection::caret(0)));
 }
+
+#[gpui::test]
+fn rust_line_and_block_comments_round_trip(cx: &mut TestAppContext) {
+    let source = "fn example() {}";
+    let (_temp, o, mut v) = setup_document(cx, "example.rs", source.as_bytes());
+
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "// fn example() {}");
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, source);
+
+    select(&o, &mut v, &[(0, source.len())]);
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v).0, "/* fn example() {} */");
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v).0, source);
+}
+
 #[gpui::test]
 fn block_comment_among_jsx_children_uses_braces(cx: &mut TestAppContext) {
     let source = "const v = <div>hello</div>;";

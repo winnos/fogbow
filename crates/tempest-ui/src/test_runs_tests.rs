@@ -1882,6 +1882,87 @@ fn quitting_cancels_the_project_list_preflight(cx: &mut TestAppContext) {
     assert!(!process.alive());
 }
 
+fn live_cargo_test(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, [RunnerProcess; 2]) {
+    let fixture = Fixture::new(cx, true);
+    let bin = fixture.project.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+test "$1" = test && test "$2" = --no-fail-fast
+test "$*" = "test --no-fail-fast --color never --workspace --features trace,cli -- --color never"
+/bin/sleep 60 &
+child=$!
+trap 'wait "$child" || :; exit 0' TERM
+printf '%s %s\n' "$$" "$child" > cargo-test.pid
+printf 'Running unittests src/lib.rs (opaque/test)\n' >&2
+printf '\nrunning 1 test\ntest works ... ok\n'
+wait "$child"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let file = fixture.project.join("src/lib.rs");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    fs::write(&file, "#[test] fn works() {}\n").unwrap();
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| {
+        view.prepare_rust_scene_driver(bin.into());
+        view.tests.spawn_worker = true;
+        view.open_document(file.clone(), cx);
+    });
+    cx.run_until_parked();
+    // The document opens before the manifest exists, so no toolchain can start
+    // before the fixture's PATH has been installed.
+    fs::write(
+        fixture.project.join("Cargo.toml"),
+        "[package]\nname = 'example'\n",
+    )
+    .unwrap();
+    view.update(cx, |view, cx| {
+        view.settings.rust_cargo_features = "trace, cli".into();
+        view.run_tests(Scope::All, cx).unwrap();
+    });
+    wait_for_worker(&view, cx, |view| {
+        view.tests.state.tree.file(&file).is_some_and(|row| {
+            row.children
+                .iter()
+                .any(|test| test.name == "works" && test.status == Status::Passed)
+        })
+    });
+    let pids = fs::read_to_string(fixture.project.join("cargo-test.pid")).unwrap();
+    let (pid, child) = pids.trim().split_once(' ').unwrap();
+    let (pid, child) = (pid.parse().unwrap(), child.parse().unwrap());
+    assert_eq!(unsafe { libc::getpgid(child) }, pid);
+    (fixture, view, [RunnerProcess(pid), RunnerProcess(child)])
+}
+
+#[gpui::test]
+fn rust_cargo_test_group_exits_on_cmd_q(cx: &mut TestAppContext) {
+    let (fixture, view, processes) = live_cargo_test(cx);
+    cx.simulate_keystrokes(fixture.window.into(), "cmd-q");
+    assert!(view.read_with(cx, |view, _| view.quit_started));
+    cx.quit();
+    assert!(processes.iter().all(|process| !process.alive()));
+}
+
+#[gpui::test]
+fn rust_cargo_test_group_exits_on_project_switch(cx: &mut TestAppContext) {
+    let (fixture, view, processes) = live_cargo_test(cx);
+    cx.update(|app| {
+        app.dispatch_action(&OpenRecentProject {
+            path: fixture.next.clone(),
+        })
+    });
+    wait_for_worker(&view, cx, |_| {
+        processes.iter().all(|process| !process.alive())
+    });
+    assert!(!view.read_with(cx, |view, _| view.tests.state.running));
+    cx.quit();
+}
+
 fn trace_package(installed_at: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -2308,5 +2389,810 @@ fn the_coverage_action_matches_the_run_handlers_eligibility(cx: &mut TestAppCont
         view.stop_tests(cx);
         view.tests.last_runner = Some(RunnerKind::Playwright);
         assert!(!enabled(view), "coverage is enabled for Playwright");
+    });
+}
+
+#[gpui::test]
+fn rust_test_runs_from_the_gutter_and_updates_the_tests_window(cx: &mut TestAppContext) {
+    use crate::{
+        actions::{RunAllTests, RunTestsInFile},
+        cargo_run_tests::{Fixture, crate_at},
+        run_lane_tests::paint,
+        state::{actions::ActionId, dock::ToolWindowId, test_runs::RowKind, theme::Appearance},
+        theme_adapter::{ThemeAdapter, length},
+    };
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let alias = fixture.root.with_file_name("linked project");
+    symlink(&fixture.root, &alias).unwrap();
+    let file = fixture.root.join("src/main.rs");
+    fs::write(
+        &file,
+        "fn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn accepts() {}\n    #[test]\n    fn rejects() {}\n}\n",
+    )
+    .unwrap();
+    let mut work = fixture.open(&alias, true, false, cx);
+    let path = work.read(|view, _| view.run_environment.clone().unwrap());
+    let cargo = PathBuf::from(path).join("cargo");
+    // Swap the shim atomically: the metadata probe may already be executing the fixture's shim.
+    let staged = cargo.with_file_name("cargo.next");
+    fs::write(
+        &staged,
+        r#"#!/bin/sh
+set -eu
+if [ "$*" = "metadata --format-version 1 --no-deps --offline --manifest-path $(/bin/pwd -P)/Cargo.toml" ]; then
+    exec /bin/cat metadata.json
+fi
+printf '%s\n' "$*" >> cargo-invocations
+scoped='test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never'
+workspace='test --no-fail-fast --color never --workspace --features trace,cli -- --color never'
+case "$*" in
+    "$scoped --exact tests::rejects") exact=1 ;;
+    "$scoped tests::"|"$scoped"|"$workspace") exact=0 ;;
+    *) exit 64 ;;
+esac
+printf 'Running unittests src/main.rs (opaque/app)\n' >&2
+if [ "$exact" = 1 ]; then
+    printf '\nrunning 1 test\n'
+else
+    printf '\nrunning 2 tests\ntest tests::accepts ... ok\n'
+fi
+printf '%s\n' 'test tests::rejects ... FAILED' '' 'failures:' '' \
+    '---- tests::rejects stdout ----' 'rejection output from Rust' \
+    "thread 'tests::rejects' panicked at src/main.rs:8:5:" 'expected rejection' '' \
+    'failures:' '    tests::rejects' ''
+printf 'test result: FAILED. %s passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n' "$((1 - exact))"
+exit 101
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(staged, cargo).unwrap();
+    work.update(|view, window, cx| {
+        view.tests.spawn_worker = true;
+        view.settings.rust_cargo_features = "trace, cli".into();
+        window.activate_window();
+        window.resize(gpui::size(length(1440.), length(900.)));
+        view.focus_editor(window, cx);
+    });
+    work.open(&file);
+    work.until(
+        "Rust discovery did not publish the three gutter rows",
+        |work| {
+            work.read(|view, _| {
+                view.tests.state.gutter_tests(&file).len() == 3 && view.cargo_gutter_scene_ready()
+            })
+        },
+    );
+    let observed = paint(&mut work.visual);
+    for row in [0, 3, 5, 7] {
+        assert_eq!(observed.icons[&row].0, Status::Unknown, "row {row}");
+    }
+    crate::git_gutter_tests::click(&mut work.visual, observed.icons[&7].2.center());
+    work.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.title(), row.enabled, row.disabled_reason))
+                .collect::<Vec<_>>(),
+            [
+                ("Run 'rejects'", true, None),
+                (
+                    "Debug 'rejects'",
+                    false,
+                    Some("Debugging Rust tests is not supported yet")
+                ),
+                (
+                    "Run 'rejects' with Coverage",
+                    false,
+                    Some("Coverage is available for Jest, Vitest and Mocha")
+                ),
+            ]
+        );
+    });
+    work.click("menu-row-0-0");
+    work.until("the scoped Cargo run did not finish", |work| {
+        work.read(|view, _| view.tests.state.last.is_some() && !view.tests.state.running)
+    });
+    assert_eq!(
+        paint(&mut work.visual).icons[&7].0,
+        Status::Failed,
+        "Cargo invocation: {:?}",
+        fs::read_to_string(fixture.root.join("cargo-invocations"))
+    );
+    work.read(|view, _| {
+        assert!(view.dock.showing(ToolWindowId::Tests));
+        assert_eq!(view.tests.state.error, None);
+        let state = &view.tests.state;
+        let tree = state.visible_rows();
+        let rows = tree
+            .rows()
+            .iter()
+            .map(|row| {
+                let result = tree.get(&row.key).unwrap();
+                (row.depth, result.kind, result.name.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (0, RowKind::Root, "Test results"),
+                (1, RowKind::CargoTarget, "app · bin app"),
+                (2, RowKind::File, "src/main.rs"),
+                (3, RowKind::Suite, "tests"),
+                (4, RowKind::Test, "accepts"),
+                (4, RowKind::Test, "rejects"),
+            ]
+        );
+        let failed = &tree.rows()[5].key;
+        assert!(
+            state
+                .output_for(failed)
+                .console
+                .contains("rejection output from Rust")
+        );
+        assert_eq!(
+            state.output_for(failed).failures[0]
+                .location
+                .as_ref()
+                .unwrap()
+                .file,
+            file
+        );
+        assert_eq!(state.gutter_tests(&file)[1].status, Status::Unknown);
+    });
+    work.click("tests-row-5");
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        work.update(|_, window, cx| {
+            cx.set_global(ThemeAdapter::new(appearance));
+            window.refresh();
+        });
+        work.settle();
+        assert!(work.bounds("tests-console").is_some(), "{appearance:?}");
+    }
+
+    let menu_at = paint(&mut work.visual).icons[&3].2.center();
+    crate::git_gutter_tests::click(&mut work.visual, menu_at);
+    work.read(|view, _| {
+        assert_eq!(
+            view.menu.as_ref().unwrap().state.levels[0].rows[0].title(),
+            "Run 'tests'"
+        );
+    });
+    work.click("menu-row-0-0");
+    work.until("the module run did not update the other test", |work| {
+        work.read(|view, _| {
+            !view.tests.state.running
+                && view.tests.state.gutter_tests(&file)[1].status == Status::Passed
+        })
+    });
+    assert_eq!(paint(&mut work.visual).icons[&5].0, Status::Passed);
+
+    for action in [
+        Box::new(RunTestsInFile) as Box<dyn gpui::Action>,
+        Box::new(RunAllTests),
+    ] {
+        work.update(|view, window, cx| {
+            assert!(
+                ActionId::RunAllTests
+                    .spec()
+                    .enabled(&view.action_context(), true)
+            );
+            window.dispatch_action(action, cx);
+        });
+        work.until("the Cargo action did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("cargo-invocations"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never --exact tests::rejects",
+            "test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never tests::",
+            "test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never",
+            "test --no-fail-fast --color never --workspace --features trace,cli -- --color never",
+        ]
+    );
+    work.update(|view, window, cx| {
+        view.focus_editor(window, cx);
+        view.select_at(0, false, false, cx);
+        view.edit(
+            tempest_text::EditCommand::Insert("\n"),
+            EditKind::Isolated,
+            cx,
+        );
+    });
+    work.settle();
+    work.read(|view, _| assert_eq!(view.tests.state.gutter_tests(&file)[0].row, 3));
+    cx.executor().advance_clock(DISCOVERY_DEBOUNCE);
+    work.until(
+        "edited Rust tests did not move after the debounce",
+        |work| work.read(|view, _| view.tests.state.gutter_tests(&file)[0].row == 4),
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_test_runs_require_trust_and_a_cargo_manifest(cx: &mut TestAppContext) {
+    use crate::{
+        cargo_run_tests::{Fixture, crate_at},
+        run_lane_tests::paint,
+    };
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let file = fixture.root.join("src/lib.rs");
+    fs::write(&file, "#[test]\nfn works() {}\n").unwrap();
+    let mut untrusted = fixture.open(&fixture.root, false, false, cx);
+    untrusted.update(|view, _, cx| view.answer_folder_trust(false, cx));
+    untrusted.open(&file);
+    assert!(paint(&mut untrusted.visual).icons.is_empty());
+    untrusted.update(|view, _, cx| {
+        let reason = Some("Running tests requires a trusted folder");
+        assert_eq!(view.test_run_disabled_reason(), reason);
+        assert_eq!(view.run_tests(Scope::File(file.clone()), cx).err(), reason);
+    });
+    assert!(!fixture.root.join("metadata.calls").exists());
+
+    let mut trusted = fixture.open(&fixture.root, true, false, cx);
+    trusted.open(&file);
+    trusted.until("Rust test-only file did not get its own lane", |work| {
+        work.read(|view, _| view.has_rust_test_gutter(view.documents.active().unwrap()))
+    });
+    assert_eq!(paint(&mut trusted.visual).icons[&1].0, Status::Unknown);
+
+    let standalone = Fixture::new();
+    let file = standalone.root.join("loose.rs");
+    fs::write(&file, "#[test]\nfn works() {}\n").unwrap();
+    let mut trusted = standalone.open(&standalone.root, true, false, cx);
+    trusted.open(&file);
+    trusted.until("standalone Rust discovery did not settle", |work| {
+        work.read(|view, _| view.test_discovery_ready(view.documents.active().unwrap()))
+    });
+    assert!(paint(&mut trusted.visual).icons.is_empty());
+    assert_eq!(
+        trusted.read(|view, _| view.test_run_disabled_reason()),
+        Some("No installed test runner for the active file")
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_test_runs_skip_deleted_failures_after_a_green_workspace_run(cx: &mut TestAppContext) {
+    use crate::cargo_run_tests::{Fixture, crate_at};
+
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    crate_at(root);
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() {}\n#[test] fn passes() {}\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    let deleted = root.join("tests/it.rs");
+    fs::write(&deleted, "#[test] fn fails() {}\n").unwrap();
+    let mut work = fixture.open(root, true, false, cx);
+    let cargo =
+        PathBuf::from(work.read(|view, _| view.run_environment.clone().unwrap())).join("cargo");
+    fs::write(cargo, r#"#!/bin/sh
+set -eu
+if [ "$1" = metadata ]; then exec /bin/cat metadata.json; fi
+if [ "$1" = locate-project ]; then printf '%s\n' "$PWD/Cargo.toml"; exit 0; fi
+case "$*" in
+    'test --no-fail-fast --color never --workspace --no-run --message-format=json')
+        printf '{"reason":"compiler-artifact","executable":"%s/app","manifest_path":"%s/Cargo.toml"}\n' "$PWD" "$PWD"
+        if [ -f tests/it.rs ]; then
+            printf '{"reason":"compiler-artifact","executable":"%s/it","manifest_path":"%s/Cargo.toml"}\n' "$PWD" "$PWD"
+        fi ;;
+    'test --no-fail-fast --color never --workspace -- --color never')
+        printf 'Running unittests src/main.rs (app)\n\nrunning 1 test\ntest passes ... ok\n\n'
+        printf 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+        if [ -f tests/it.rs ]; then
+            printf 'Running tests/it.rs (it)\n\nrunning 1 test\ntest fails ... FAILED\n\n'
+            printf 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+            exit 101
+        fi ;;
+    *) exit 64 ;;
+esac
+"#).unwrap();
+    work.update(|view, _, _| view.tests.spawn_worker = true);
+    work.open(&root.join("src/main.rs"));
+    work.until("Cargo test runner did not load", |work| {
+        work.read(|view, _| view.test_runner(view.documents.active().unwrap()).is_some())
+    });
+    let run_workspace = |work: &mut crate::refactor_test_support::Workbench| {
+        work.update(|view, _, cx| view.run_tests(Scope::All, cx).unwrap());
+        work.until("Cargo workspace run did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+        assert_eq!(work.read(|view, _| view.tests.state.error.clone()), None);
+    };
+    run_workspace(&mut work);
+    assert!(work.read(|view, _| {
+        view.tests
+            .state
+            .failed_for_last(RunnerKind::Cargo)
+            .any(|(path, _)| path == deleted)
+    }));
+
+    fs::remove_file(deleted).unwrap();
+    run_workspace(&mut work);
+    let epoch = work.read(|view, _| view.tests.state.current_epoch());
+    work.update(|view, _, cx| view.rerun_tests(true, cx));
+    work.until("Cargo rerun did not settle", |work| {
+        work.read(|view, _| !view.tests.state.running)
+    });
+    work.read(|view, _| {
+        assert_eq!(view.tests.state.error, None);
+        let tree = view.tests.state.visible_rows();
+        let console = view.tests.state.output_for(&tree.rows()[0].key).console;
+        assert!(
+            !console.contains("No Cargo test target contains"),
+            "{console}"
+        );
+        assert_eq!(view.tests.state.current_epoch(), epoch);
+        assert!(
+            view.tests
+                .state
+                .failed_for_last(RunnerKind::Cargo)
+                .next()
+                .is_none()
+        );
+    });
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_test_runs_rerun_only_failed_cargo_tests(cx: &mut TestAppContext) {
+    use crate::{actions::RerunFailedTests, cargo_run_tests::Fixture, state::actions::ActionId};
+
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['alpha', 'beta']\n",
+    )
+    .unwrap();
+    for (package, path, source) in [
+        (
+            "alpha",
+            "src/main.rs",
+            "fn main() {}\n#[test] fn rejects() {}",
+        ),
+        (
+            "alpha",
+            "src/lib.rs",
+            "/// Example.\n/// ```\n/// assert!(true);\n/// ```\npub struct Example;\nmod cases;\n#[test] fn accepts() {}",
+        ),
+        (
+            "alpha",
+            "src/cases.rs",
+            "#[test] #[ignore] fn slow() {}\nmacro_rules! generate { () => { mod generated { #[test] fn rejects() {} } } }\ngenerate!();",
+        ),
+        ("beta", "tests/it.rs", "#[test] fn integration() {}"),
+    ] {
+        let package_dir = root.join(package);
+        let file = package_dir.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            package_dir.join("Cargo.toml"),
+            format!("[package]\nname = '{package}'\n"),
+        )
+        .unwrap();
+        fs::write(file, source).unwrap();
+    }
+    let mut work = fixture.open(root, true, false, cx);
+    fs::write(
+        root.join("artifacts"),
+        [("alpha", "lib"), ("alpha", "bin"), ("beta", "it")]
+            .into_iter()
+            .map(|(member, executable)| {
+                serde_json::json!({
+                    "reason": "compiler-artifact",
+                    "executable": root.join(executable),
+                    "manifest_path": root.join(member).join("Cargo.toml"),
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect::<String>(),
+    )
+    .unwrap();
+    let cargo =
+        PathBuf::from(work.read(|view, _| view.run_environment.clone().unwrap())).join("cargo");
+    fs::write(&cargo, r#"#!/bin/sh
+set -eu
+case "$1" in
+    metadata) exit 1 ;;
+    locate-project) printf '%s\n' "$PWD/../Cargo.toml"; exit 0 ;;
+esac
+case "${PWD##*/}" in
+    alpha|beta) cd .. ;;
+esac
+printf '%s\n' "$*" >> cargo-invocations
+prefix='test --no-fail-fast --color never'
+workspace="$prefix --workspace"
+report() {
+    printf '%s\n\nrunning 1 test\ntest %s ... %s\n\n' "$1" "$2" "$3"
+    printf 'test result: %s. %s passed; %s failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n' "$4" "$5" "$6"
+}
+bin='Running unittests src/main.rs (bin)'
+lib='Running unittests src/lib.rs (lib)'
+it='Running tests/it.rs (it)'
+doc='Doc-tests alpha'
+doctest='alpha/src/lib.rs - Example (line 2)'
+case "$*" in
+    "$workspace --no-run --message-format=json") exec /bin/cat artifacts ;;
+    "$workspace -- --color never")
+        if [ -f extra-failures ]; then
+            printf '%s\n\nrunning 3 tests\ntest accepts ... ok\ntest cases::slow ... ignored\ntest cases::generated::rejects ... FAILED\n\n' "$lib"
+            printf 'test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+            report "$bin" rejects ok ok 1 0
+            report "$it" integration ok ok 1 0
+            report "$doc" "$doctest" FAILED FAILED 0 1
+        else
+            printf '%s\n\nrunning 2 tests\ntest accepts ... ok\ntest cases::slow ... ignored\n\n' "$lib"
+            printf 'test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+            report "$bin" rejects FAILED FAILED 0 1
+            report "$it" integration FAILED FAILED 0 1
+        fi
+        exit 101 ;;
+    "$prefix -p alpha --bin alpha -- --color never --exact rejects")
+        report "$bin" rejects ok ok 1 0 ;;
+    "$prefix -p beta --test it -- --color never --exact integration")
+        report "$it" integration ok ok 1 0 ;;
+    "$prefix -p alpha --lib -- --color never --exact cases::generated::rejects")
+        report "$lib" cases::generated::rejects ok ok 1 0 ;;
+    "$prefix -p alpha --doc -- --color never --exact $doctest")
+        report "$doc" "$doctest" ok ok 1 0 ;;
+    *) exit 64 ;;
+esac
+"#).unwrap();
+    work.update(|view, _, _| view.tests.spawn_worker = true);
+    work.open(&root.join("alpha/src/main.rs"));
+
+    let rerun_enabled = |view: &Foundation| {
+        ActionId::RerunFailedTests
+            .spec()
+            .enabled(&view.action_context(), true)
+    };
+    let snapshot = |view: &Foundation| {
+        use crate::state::test_runs::RowKind;
+        let state = &view.tests.state;
+        let tree = state.visible_rows();
+        tree.rows()
+            .iter()
+            .filter_map(|row| tree.get(&row.key))
+            .filter(|row| row.kind == RowKind::Test)
+            .map(|row| {
+                let Scope::Test { file, names } = state.scope_for_result(row).unwrap() else {
+                    panic!("expected a named Cargo test");
+                };
+                let relative = file.strip_prefix(root).unwrap().display();
+                (format!("{relative}::{}", names.join("::")), row.status)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let invocations = root.join("cargo-invocations");
+    for (extra, failures, expected) in [
+        (
+            false,
+            [
+                "alpha/src/main.rs::rejects",
+                "beta/tests/it.rs::integration",
+            ],
+            [
+                "test --no-fail-fast --color never -p alpha --bin alpha -- --color never --exact rejects",
+                "test --no-fail-fast --color never -p beta --test it -- --color never --exact integration",
+            ],
+        ),
+        (
+            true,
+            [
+                "alpha/src/lib.rs::cases::generated::rejects",
+                "alpha/src/lib.rs::Example (line 2)",
+            ],
+            [
+                "test --no-fail-fast --color never -p alpha --doc -- --color never --exact alpha/src/lib.rs - Example (line 2)",
+                "test --no-fail-fast --color never -p alpha --lib -- --color never --exact cases::generated::rejects",
+            ],
+        ),
+    ] {
+        if extra {
+            fs::write(root.join("extra-failures"), "").unwrap();
+        }
+        work.update(|view, _, cx| view.run_tests(Scope::All, cx).unwrap());
+        work.until("the workspace run did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+        if extra {
+            work.open(&root.join("alpha/src/lib.rs"));
+            work.until("Rust discovery did not finish", |work| {
+                work.read(|view, _| {
+                    view.documents
+                        .active()
+                        .is_some_and(|doc| view.test_runner(doc).is_some())
+                })
+            });
+        }
+        let mut before = work.read(|view, _| {
+            assert_eq!(view.tests.state.error, None);
+            assert!(rerun_enabled(view));
+            snapshot(view)
+        });
+        assert_eq!(before["alpha/src/lib.rs::accepts"], Status::Passed);
+        assert_eq!(before["alpha/src/cases.rs::slow"], Status::Skipped);
+        for name in failures {
+            assert_eq!(
+                before.insert(name.into(), Status::Passed),
+                Some(Status::Failed),
+                "{name}"
+            );
+        }
+        fs::write(&invocations, "").unwrap();
+        work.update(|_, window, cx| window.dispatch_action(Box::new(RerunFailedTests), cx));
+        work.until("the failed-only Cargo run did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+        let actual = fs::read_to_string(&invocations).unwrap();
+        assert_eq!(actual.lines().collect::<Vec<_>>(), expected);
+        work.read(|view, _| {
+            assert_eq!(view.tests.state.error, None);
+            assert_eq!(snapshot(view), before);
+            assert!(!rerun_enabled(view));
+        });
+        work.update(|_, window, cx| window.dispatch_action(Box::new(RerunFailedTests), cx));
+        work.settle();
+        assert_eq!(fs::read_to_string(&invocations).unwrap(), actual);
+    }
+    cx.quit();
+}
+
+fn cargo_member_rows(linked: bool, cx: &mut TestAppContext) {
+    use crate::{cargo_run_tests::Fixture, state::test_runs::RowKind};
+
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = ['alpha']\n",
+    )
+    .unwrap();
+    let member = root.join("alpha");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("Cargo.toml"), "[package]\nname = 'alpha'\n").unwrap();
+    fs::write(
+        member.join("src/lib.rs"),
+        "#[test]\nfn accepts() {}\n#[test]\nfn rejects() { panic!(\"no\") }\n",
+    )
+    .unwrap();
+    let alias = root.with_file_name("linked workspace");
+    symlink(root, &alias).unwrap();
+    let opened_root = if linked { alias.clone() } else { root.clone() };
+    let mut work = fixture.open(&opened_root, true, false, cx);
+    let cargo =
+        PathBuf::from(work.read(|view, _| view.run_environment.clone().unwrap())).join("cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+    metadata) exit 1 ;;
+    locate-project) printf '%s/Cargo.toml\n' "$(cd .. && pwd -P)"; exit 0 ;;
+esac
+case "${PWD##*/}" in
+    alpha) cd .. ;;
+esac
+printf '%s\n' "$*" >> cargo-invocations
+case "$*" in
+    *--no-run*)
+        printf '{"reason":"compiler-artifact","executable":"%s/alpha-lib","manifest_path":"%s/alpha/Cargo.toml"}\n' \
+            "$(pwd -P)" "$(pwd -P)"
+        exit 0 ;;
+esac
+printf 'Running unittests src/lib.rs (alpha-lib)\n' >&2
+printf '%s\n' '' 'running 2 tests' 'test accepts ... ok' 'test rejects ... FAILED' '' 'failures:' '' \
+    '---- rejects stdout ----' "thread 'rejects' panicked at alpha/src/lib.rs:4:16:" 'no' '' \
+    'failures:' '    rejects' '' \
+    'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'
+exit 101
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    work.update(|view, _, _| view.tests.spawn_worker = true);
+    // The Project tree opens files through the root the user chose.
+    let opened = opened_root.join("alpha/src/lib.rs");
+    work.update(|view, window, cx| {
+        view.open_document(opened.clone(), cx);
+        view.focus_editor(window, cx);
+    });
+    work.until("Rust discovery did not finish", |work| {
+        work.read(|view, _| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.file.is_some() && view.test_runner(doc).is_some())
+        })
+    });
+    work.update(|view, _, cx| view.run_tests(Scope::All, cx).unwrap());
+    work.until("the Cargo run did not finish", |work| {
+        work.read(|view, _| view.tests.state.last.is_some() && !view.tests.state.running)
+    });
+    work.read(|view, _| {
+        let state = &view.tests.state;
+        assert_eq!(state.error, None);
+        let tree = state.visible_rows();
+        let rows = tree
+            .rows()
+            .iter()
+            .map(|row| {
+                let result = tree.get(&row.key).unwrap();
+                (row.depth, result.kind, result.name.clone(), result.status)
+            })
+            .collect::<Vec<_>>();
+        for (_, _, name, _) in &rows {
+            assert!(
+                !name.contains(&*root.to_string_lossy())
+                    && !name.contains(&*alias.to_string_lossy()),
+                "absolute path shown in the Tests window: {rows:?}"
+            );
+        }
+        let names = rows
+            .iter()
+            .map(|(depth, kind, name, _)| (*depth, *kind, name.as_str()))
+            .collect::<Vec<_>>();
+        assert!(
+            names.contains(&(2, RowKind::File, "alpha/src/lib.rs")),
+            "{rows:?}; cargo: {:?}",
+            fs::read_to_string(root.join("cargo-invocations"))
+        );
+        let failed = rows
+            .iter()
+            .position(|(_, kind, name, _)| *kind == RowKind::Test && name == "rejects")
+            .unwrap_or_else(|| panic!("{rows:?}"));
+        assert_eq!(rows[failed].3, Status::Failed);
+        let location = state.output_for(&tree.rows()[failed].key).failures[0]
+            .location
+            .clone()
+            .unwrap();
+        assert_eq!(
+            location.file.canonicalize().unwrap(),
+            member.join("src/lib.rs")
+        );
+    });
+    assert_eq!(
+        fs::read_to_string(root.join("cargo-invocations")).unwrap(),
+        "test --no-fail-fast --color never --workspace --no-run --message-format=json\n\
+         test --no-fail-fast --color never --workspace -- --color never\n"
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_test_rows_stay_project_relative_for_a_workspace_member(cx: &mut TestAppContext) {
+    cargo_member_rows(false, cx);
+}
+
+#[gpui::test]
+fn rust_test_rows_stay_project_relative_for_a_member_under_a_symlinked_root(
+    cx: &mut TestAppContext,
+) {
+    cargo_member_rows(true, cx);
+}
+
+#[gpui::test]
+fn jest_gutter_debug_is_available_under_a_symlinked_root(cx: &mut TestAppContext) {
+    use crate::state::dock::ToolWindowId;
+
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = example(&fixture).with_extension("ts");
+    fs::rename(file.with_extension("js"), &file).unwrap();
+    let alias = fixture.project.with_file_name("linked project");
+    symlink(&fixture.project, &alias).unwrap();
+
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| {
+        view.open_project(alias.clone(), cx);
+        view.begin_folder_trust(fixture.project.with_file_name("support"), cx);
+        view.open_document(alias.join(file.file_name().unwrap()), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.project_root.as_ref(), Some(&alias));
+        assert_eq!(view.server_trust(), Some(true));
+        assert!(!view.dock.showing(ToolWindowId::Tests));
+        assert_eq!(
+            view.tests.state.gutter_tests(&file)[1].chain,
+            ["math", "adds"]
+        );
+    });
+
+    let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows[0].enabled);
+        assert_eq!(rows[1].title(), "Debug 'adds'");
+        assert_eq!(rows[1].disabled_reason, None);
+        assert!(rows[1].enabled);
+    });
+}
+
+#[gpui::test]
+fn pytest_result_menu_keeps_its_debug_reason_after_a_cargo_run(cx: &mut TestAppContext) {
+    use crate::state::tooltip::Rect;
+
+    let fixture = Fixture::new(cx, true);
+    let python = fixture.project.join("test_example.py");
+    fs::write(&python, "def test_python():\n    pass\n").unwrap();
+    let view = open(&fixture, &python, cx);
+    view.read_with(cx, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(view.test_runner(doc).unwrap().kind, RunnerKind::Pytest);
+    });
+
+    let cargo = fixture.project.with_file_name("bin").join("cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+test "$1" = test
+printf 'Running unittests src/lib.rs (opaque/test)\n' >&2
+printf '\nrunning 1 test\ntest works ... ok\n'
+printf '\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let rust = fixture.project.join("src/lib.rs");
+    fs::create_dir(rust.parent().unwrap()).unwrap();
+    fs::write(&rust, "#[test] fn works() {}\n").unwrap();
+    fs::write(
+        fixture.project.join("Cargo.toml"),
+        "[package]\nname = 'example'\n",
+    )
+    .unwrap();
+    view.update(cx, |view, _| {
+        view.settings.rust_analyzer_path = "missing-rust-analyzer".into();
+        view.tests.spawn_worker = true;
+    });
+    let view = open(&fixture, &rust, cx);
+    view.update(cx, |view, cx| view.run_tests(Scope::All, cx).unwrap());
+    wait_for_worker(&view, cx, |view| !view.tests.state.running);
+
+    view.update(cx, |view, cx| {
+        assert_eq!(view.tests.last_runner, Some(RunnerKind::Cargo));
+        assert_eq!(view.tests.state.error, None);
+        for (file, label, reason) in [
+            (&rust, "works", "Debugging Rust tests is not supported yet"),
+            (
+                &python,
+                "test_python",
+                "Debugging pytest tests is not supported yet",
+            ),
+        ] {
+            let state = &view.tests.state;
+            let rows = state.visible_rows();
+            let key = rows
+                .rows()
+                .iter()
+                .find(|visible| {
+                    let row = rows.get(&visible.key).unwrap();
+                    row.name == label && state.file_for(row) == Some(file.as_path())
+                })
+                .unwrap()
+                .key
+                .clone();
+            view.open_test_result_menu(&key, Rect::default(), cx);
+            let debug = &view.menu.as_ref().unwrap().state.levels[0].rows[1];
+            assert_eq!(debug.title(), format!("Debug '{label}'"));
+            assert!(!debug.enabled);
+            assert_eq!(debug.disabled_reason, Some(reason));
+        }
     });
 }

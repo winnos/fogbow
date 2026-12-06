@@ -218,6 +218,10 @@ pub struct ActionContext {
     pub npm_manifest: bool,
     pub can_check_dependency_vulnerabilities: bool,
     pub ruff_intention: bool,
+    pub rust_analyzer_install_available: bool,
+    pub web_action_document: bool,
+    pub can_run_all_cargo_tests: bool,
+    pub rust_lsp_can_start: bool,
 }
 
 fn python_interpreter_menu(c: &ActionContext) -> bool {
@@ -285,6 +289,7 @@ impl ActionSpec {
             && handler_present
             && (self.id != ActionId::RunTestsWithCoverage || context.tests_can_rerun_with_coverage)
             && (self.enabled_rule.is_some_and(|rule| rule(context))
+                && !(self.id == ActionId::GoToDefinition && context.web_action_document)
                 || self.id == ActionId::GoToDefinition && context.local_definition)
     }
 
@@ -403,13 +408,19 @@ fn signature_command(c: &ActionContext) -> bool {
 }
 fn completion_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || c.can_web_complete || (c.server_ready && c.can_complete))
+        && (c.json_schema
+            || c.can_web_complete
+            || (c.server_ready && c.can_complete)
+            || (c.rust_lsp_can_start && !c.symbol_rename_active))
         && !c.read_only
         && !c.large_file
 }
 fn hover_command(c: &ActionContext) -> bool {
     caret_plain(c)
-        && (c.json_schema || c.can_web_hover || (c.server_ready && c.can_hover))
+        && (c.json_schema
+            || c.can_web_hover
+            || (c.server_ready && c.can_hover)
+            || c.rust_lsp_can_start)
         && c.selection_count == 1
         && !c.large_file
 }
@@ -574,11 +585,14 @@ fn replace_in_files_selected(c: &ActionContext) -> bool {
 }
 
 fn find_usages(c: &ActionContext) -> bool {
-    definition(c) && c.can_references
+    (definition(c) && c.can_references) || (active(c) && c.rust_lsp_can_start)
 }
 
 fn show_usages(c: &ActionContext) -> bool {
-    caret_command(c) && !c.large_file && (c.server_ready && c.can_references || c.server_starting)
+    caret_command(c)
+        && !c.large_file
+        && !c.web_action_document
+        && (c.server_ready && c.can_references || c.server_starting)
 }
 
 fn breakpoint_toggle(c: &ActionContext) -> bool {
@@ -658,7 +672,7 @@ fn code_action(c: &ActionContext) -> bool {
 }
 
 fn rename_symbol(c: &ActionContext) -> bool {
-    text_plain(c) && c.document_writable && c.can_rename_symbol
+    text_plain(c) && c.document_writable && (c.can_rename_symbol || c.rust_lsp_can_start)
 }
 
 fn refactor_this(c: &ActionContext) -> bool {
@@ -716,7 +730,7 @@ fn reformat(c: &ActionContext) -> bool {
 }
 
 fn optimize_imports(c: &ActionContext) -> bool {
-    text_command(c) && c.server_ready && c.can_code_action
+    text_command(c) && c.server_ready && c.can_code_action && !c.web_action_document
 }
 
 fn save_actions_running(c: &ActionContext) -> bool {
@@ -862,7 +876,8 @@ fn show_context_actions(c: &ActionContext) -> bool {
     if c.npm_manifest && text_plain(c) && c.document_writable {
         return true;
     }
-    code_action(c) || text_plain(c) && c.document_writable && c.stylelint_active
+    code_action(c)
+        || text_plain(c) && c.document_writable && (c.stylelint_active || c.rust_lsp_can_start)
 }
 
 fn stylelint_fix(c: &ActionContext) -> bool {

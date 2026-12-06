@@ -25,6 +25,7 @@ use tempest_lsp::{
     rpc::{TraceRecord, TraceSink},
     signature,
     sync::{Documents, uri_to_key},
+    web::ServerKind,
 };
 use tempest_project::DocumentKey;
 use tempest_text::{AppliedTransaction, Buffer};
@@ -714,6 +715,11 @@ enum Launch {
     Web(tempest_lsp::web::ServerKind),
     Vue(Arc<std::sync::OnceLock<String>>),
     Python,
+    Rust(
+        Option<crate::run_environment::Lookup>,
+        tempest_lsp::rust::Settings,
+        bool,
+    ),
 }
 
 impl Session {
@@ -795,6 +801,22 @@ impl Session {
         Self::spawn(root, trusted, environment, Launch::Web(kind))
     }
 
+    pub(crate) fn start_rust(
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+        login_path: Option<crate::run_environment::Lookup>,
+        settings: tempest_lsp::rust::Settings,
+        diagnostics: bool,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::spawn(
+            root,
+            trusted,
+            environment,
+            Launch::Rust(login_path, settings, diagnostics),
+        )
+    }
+
     pub(crate) fn vue_plugin_status(&self) -> Option<&str> {
         self.vue_plugin_status.as_ref()?.get().map(String::as_str)
     }
@@ -829,7 +851,7 @@ async fn run(
     launch: Launch,
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
-    quit: oneshot::Receiver<()>,
+    mut quit: oneshot::Receiver<()>,
 ) {
     let uri = match tempest_lsp::sync::path_to_uri(&root) {
         Ok(uri) => uri,
@@ -840,6 +862,13 @@ async fn run(
     };
     let typescript = matches!(&launch, Launch::TypeScript(_));
     let python = matches!(&launch, Launch::Python);
+    let kind = match &launch {
+        Launch::TypeScript(_) => None,
+        Launch::Web(kind) => Some(*kind),
+        Launch::Vue(_) => Some(ServerKind::Vue),
+        Launch::Python => Some(ServerKind::Python),
+        Launch::Rust(..) => Some(ServerKind::Rust),
+    };
     let (discovery, mut options, warning) = match launch {
         Launch::Web(kind @ tempest_lsp::web::ServerKind::Ruff) => {
             let discovery = tempest_lsp::python::discover_ruff(
@@ -901,6 +930,44 @@ async fn run(
             );
             (discovery, options, None)
         }
+        Launch::Rust(login_path, settings, diagnostics) => {
+            use tempest_lsp::rust;
+
+            if let Some(login_path) = login_path {
+                match select(&mut quit, login_path).await {
+                    Either::Left(_) => return,
+                    Either::Right((resolved, _)) => environment.path = resolved.path,
+                }
+            }
+            let quit_signal = std::cell::RefCell::new(&mut quit);
+            let cancelled = || {
+                !matches!(
+                    quit_signal.borrow_mut().try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                )
+            };
+            let discovery = rust::discover_cancellable(
+                &root,
+                trusted,
+                &environment.path,
+                &settings,
+                &cancelled,
+            );
+            if cancelled() {
+                return;
+            }
+            // Document keys use canonical paths even when the project was opened via a symlink.
+            let uri = root
+                .canonicalize()
+                .ok()
+                .and_then(|root| tempest_lsp::sync::path_to_uri(&root).ok())
+                .unwrap_or(uri);
+            (
+                discovery,
+                rust::options(root, uri, &settings, diagnostics),
+                None,
+            )
+        }
     };
     if typescript
         && trusted
@@ -956,6 +1023,7 @@ async fn run(
         &environment,
         apply_commands,
         command_trace,
+        kind,
         python_settings,
     ));
     if let Either::Right((_, session)) = select(session, quit).await {
@@ -988,6 +1056,7 @@ async fn sync_documents(
     environment: &Environment,
     apply_commands: Arc<ApplyCommands>,
     command_trace: Option<TraceSink>,
+    kind: Option<ServerKind>,
     python_settings: Option<Value>,
 ) {
     let request_timeout = environment.request_timeout;
@@ -1233,6 +1302,7 @@ async fn sync_documents(
                                         query,
                                         version,
                                         &diagnostics,
+                                        kind,
                                     );
                                     if let Some(style_request) = style_request {
                                         style_request.write(request).await
@@ -1320,7 +1390,7 @@ async fn sync_documents(
                         if let Some(connection) = current_connection(&documents, server)
                             .filter(|connection| connection.generation == generation)
                         {
-                            connection.router.notify(method, params).await
+                            connection.router.notify_with_params(method, params).await
                         } else {
                             Ok(())
                         }
@@ -1624,7 +1694,7 @@ async fn request(
     buffer: Option<Buffer>,
     query: Query,
 ) -> Result<Answer, tempest_lsp::rpc::Error> {
-    request_at_version(connection, key, buffer, query, 0, &[]).await
+    request_at_version(connection, key, buffer, query, 0, &[], None).await
 }
 
 async fn request_at_version(
@@ -1634,6 +1704,7 @@ async fn request_at_version(
     query: Query,
     version: u64,
     diagnostics: &[Diagnostic],
+    kind: Option<ServerKind>,
 ) -> Result<Answer, tempest_lsp::rpc::Error> {
     let encoding = connection.encoding;
     if let Query::WorkspaceSymbols { text } = query {
@@ -1842,11 +1913,18 @@ async fn request_at_version(
                 code_action::request(connection, &uri, range, diagnostics, &only, trigger).await?,
             )
         }
-        Query::Deliver { action, purpose } => {
-            Answer::Delivered(code_action::deliver(connection, &uri, &action, purpose).await?)
-        }
+        Query::Deliver { action, purpose } => Answer::Delivered(
+            code_action::deliver_for_server(connection, &uri, &action, purpose, kind).await?,
+        ),
         Query::ApplyAction { action, .. } => Answer::Delivered(
-            code_action::deliver(connection, &uri, &action, code_action::Purpose::Apply).await?,
+            code_action::deliver_for_server(
+                connection,
+                &uri,
+                &action,
+                code_action::Purpose::Apply,
+                kind,
+            )
+            .await?,
         ),
         Query::Followup { command, .. } => {
             code_action::execute_followup(connection, &command).await?;

@@ -9,6 +9,7 @@ pub struct Request {
     epoch: u64,
     origin: Option<(DocumentId, u64, SelectionSet)>,
     pub generation: u64,
+    pub(crate) web_origin: Option<super::completion::WebOrigin>,
 }
 impl Request {
     pub async fn cancelled(&self) {
@@ -38,6 +39,7 @@ impl Navigation {
             cancelled,
             epoch: self.epoch,
             generation,
+            web_origin: None,
             origin: docs
                 .active()
                 .map(|doc| (doc.id, doc.version, doc.selections.clone())),

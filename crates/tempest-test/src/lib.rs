@@ -40,3 +40,11 @@ pub mod pytest;
 
 #[cfg(unix)]
 pub use run::run_pytest_with_interpreter;
+
+pub mod libtest;
+
+mod discover_rust;
+pub use detect::detect_cargo;
+
+mod cargo;
+pub use cargo::{CargoTarget, CargoTargetKind};

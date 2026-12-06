@@ -10,6 +10,7 @@ pub(crate) fn primary(path: &Path) -> Option<(ServerKind, &'static str)> {
         "vue" => ServerKind::Vue,
         "svelte" => ServerKind::Svelte,
         "python" => ServerKind::Python,
+        "rust" => ServerKind::Rust,
         _ => return None,
     };
     Some((kind, language.lsp_language_id))

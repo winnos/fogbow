@@ -1,0 +1,14 @@
+{
+  "workspace_root": "$ROOT",
+  "packages": [
+    {
+      "name": "app",
+      "manifest_path": "$ROOT/Cargo.toml",
+      "targets": [
+        {"kind": ["lib"], "name": "app", "src_path": "$ROOT/src/lib.rs"},
+        {"kind": ["bin"], "name": "app", "src_path": "$ROOT/src/main.rs"},
+        {"kind": ["test"], "name": "smoke", "src_path": "$ROOT/tests/smoke.rs"}
+      ]
+    }
+  ]
+}

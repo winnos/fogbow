@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fmt,
     fs::{self, File},
     io::{self, Read},
@@ -26,6 +27,7 @@ const PRECEDENCE: &[RunnerKind] = &[
     RunnerKind::Mocha,
     RunnerKind::Playwright,
     RunnerKind::Cypress,
+    RunnerKind::Cargo,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +39,7 @@ pub enum RunnerKind {
     Playwright,
     Cypress,
     Pytest,
+    Cargo,
 }
 
 impl RunnerKind {
@@ -49,6 +52,7 @@ impl RunnerKind {
             Self::Playwright => "playwright",
             Self::Cypress => "cypress",
             Self::Pytest => "pytest",
+            Self::Cargo => "cargo",
         }
     }
 
@@ -98,6 +102,41 @@ pub fn detect(project_root: &Path, package_dir: &Path) -> Result<Option<Runner>,
     Ok(preferred_runner(&root, &package_dir, |_| true))
 }
 
+/// Find the nearest in-project Cargo manifest for a Rust file without running Cargo.
+pub fn detect_cargo(
+    project_root: &Path,
+    file: &Path,
+    path_env: &OsStr,
+) -> Result<Option<Runner>, DetectError> {
+    if file.extension() != Some(OsStr::new("rs")) {
+        return Ok(None);
+    }
+    let root = project_root.canonicalize().map_err(DetectError::Io)?;
+    let file = resolve_path(file).map_err(DetectError::Io)?;
+    if !file.starts_with(&root) {
+        return Err(DetectError::OutsideProject);
+    }
+    let Some(directory) = file.parent() else {
+        return Ok(None);
+    };
+    for package_dir in ancestry(&root, directory) {
+        let manifest = package_dir.join("Cargo.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let manifest = manifest.canonicalize().map_err(DetectError::Io)?;
+        if !manifest.starts_with(&root) {
+            return Err(DetectError::OutsideProject);
+        }
+        return Ok(Some(Runner {
+            kind: RunnerKind::Cargo,
+            package_dir: package_dir.to_owned(),
+            bin: tempest_process::find_executable_in(OsStr::new("cargo"), path_env, package_dir),
+        }));
+    }
+    Ok(None)
+}
+
 fn preferred_runner(
     root: &Path,
     package_dir: &Path,
@@ -114,6 +153,7 @@ fn preferred_runner(
         None => PRECEDENCE
             .iter()
             .copied()
+            .filter(|&kind| kind != RunnerKind::Cargo)
             .filter(|&kind| accepts(kind))
             .find_map(|kind| find_bin(kind).map(|bin| (kind, Some(bin)))),
     };
@@ -136,6 +176,7 @@ fn package_runners(root: &Path, package_dir: &Path) -> Vec<Runner> {
     PRECEDENCE
         .iter()
         .copied()
+        .filter(|&kind| kind != RunnerKind::Cargo)
         .filter_map(|kind| {
             let bin = dirs.clone().find_map(|dir| binary(dir, kind.name()));
             (bin.is_some() || declared.contains(&kind)).then(|| Runner {
@@ -345,6 +386,7 @@ fn declaration(dir: &Path) -> Vec<RunnerKind> {
     PRECEDENCE
         .iter()
         .copied()
+        .filter(|&kind| kind != RunnerKind::Cargo)
         .filter(|kind| {
             ["dependencies", "devDependencies"]
                 .into_iter()

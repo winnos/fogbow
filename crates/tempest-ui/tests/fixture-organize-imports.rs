@@ -114,8 +114,10 @@ fn the_pinned_server_returns_an_inline_organize_imports_edit() {
                         edit,
                         source,
                         rename,
+                        client_followup,
                     } => {
                         assert_eq!(rename, None);
+                        assert_eq!(client_followup, None);
                         (edit, source)
                     }
                     Delivered::Held => panic!("{kind} was held"),

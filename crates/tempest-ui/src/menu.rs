@@ -406,6 +406,8 @@ impl Foundation {
         self.project_menu_target = false;
         self.run_menu_target = false;
         self.tests.menu_target = None;
+        self.cargo_run.menu_scroll = None;
+        self.cargo_run.gutter_menu = None;
         self.tooltips.hide_on_input();
         if let Some(tree) = &self.project {
             tree.update(cx, |tree, cx| {
@@ -600,6 +602,13 @@ impl Foundation {
             return;
         }
         self.refresh_pending_angular_run_targets(true, cx);
+        self.refresh_pending_cargo_run(true, cx);
+        self.open_run_selector(cx);
+    }
+
+    fn open_run_selector(&mut self, cx: &mut Context<Self>) {
+        const VIRTUAL_CARGO_MENU_ROWS: usize = 128;
+        let context = self.action_context();
         self.recheck_run_selection();
         let saved = &self.run_configs.saved;
         let mut rows: Vec<_> = saved
@@ -622,6 +631,9 @@ impl Foundation {
             })
             .collect();
         self.append_angular_run_rows(&mut rows);
+        let first_cargo = rows.len();
+        self.append_cargo_run_rows(&mut rows);
+        let large_cargo_menu = rows.len() > first_cargo && rows.len() >= VIRTUAL_CARGO_MENU_ROWS;
         let mut edit = Row::action(ActionId::EditConfigurations, &context, true);
         if rows.is_empty() {
             edit.label = Some(ADD_CONFIGURATION.to_owned());
@@ -638,12 +650,57 @@ impl Foundation {
         });
         self.open_choice_menu(rows, self.run_widget_bounds.get(), cx);
         self.run_menu_target = true;
+        if large_cargo_menu {
+            self.cargo_run.menu_scroll = Some(UniformListScrollHandle::default());
+        }
         let menu = self.menu.as_mut().unwrap();
         menu.state.hover(0, selected, 0);
-        menu.scroll_to_highlight();
+        self.scroll_menu_to_highlight();
     }
 
-    fn select_run_configuration(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn scroll_menu_to_highlight(&self) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        if let Some(scroll) = &self.cargo_run.menu_scroll
+            && let Some(index) = menu.state.levels[0].highlighted
+        {
+            scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        } else {
+            menu.scroll_to_highlight();
+        }
+    }
+
+    pub(crate) fn refresh_open_cargo_run_menu(&mut self, cx: &mut Context<Self>) {
+        if self.run_menu_target && self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+            self.open_run_selector(cx);
+        }
+    }
+
+    pub(crate) fn refresh_open_cargo_gutter_menu(&mut self, cx: &mut Context<Self>) {
+        let anchor = self
+            .menu
+            .as_ref()
+            .filter(|menu| !menu.closing)
+            .map(|menu| menu.anchor);
+        let (Some((id, version, row)), Some(anchor)) = (self.cargo_run.gutter_menu, anchor) else {
+            return;
+        };
+        let current = self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.id == id && doc.version == version);
+        if !current || !self.show_cargo_gutter_menu(row, anchor, cx) {
+            self.clear_menu(cx);
+        }
+    }
+
+    fn select_run_configuration(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.run_menu_target || self.server_trust() != Some(true) {
             return;
         }
@@ -656,6 +713,14 @@ impl Foundation {
             self.angular_run_choice(index - saved_len - self.run_configs.temporary.len())
         {
             self.run_configs.record_temporary(&entry.name, entry.target);
+        } else if let Some(entry) =
+            self.cargo_run_choice(index - saved_len - self.run_configs.temporary.len())
+        {
+            self.run_configs.record_temporary(&entry.name, entry.target);
+            self.recheck_run_selection();
+            self.clear_menu(cx);
+            self.run_selected(window, cx);
+            return;
         }
         self.recheck_run_selection();
         self.clear_menu(cx);
@@ -713,6 +778,7 @@ impl Foundation {
             Effect::Run(id) => {
                 // Keep the target until the one action handler consumes it.
                 self.menu = None;
+                self.cargo_run.menu_scroll = None;
                 if let Some(tree) = &self.project {
                     tree.update(cx, |tree, cx| {
                         tree.context_target = None;
@@ -730,6 +796,11 @@ impl Foundation {
             Effect::Pick(index) if self.watcher_status_menu_visible() => {
                 self.pick_watcher_status_menu(index, window, cx);
             }
+            Effect::Pick(0) if self.web_language_server_menu_visible() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_rust_analyzer_restart(cx);
+                }
+            }
             Effect::Pick(index) if self.status_item_menu_visible() => {
                 if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
                     self.pick_status_item_menu(index, window, cx);
@@ -740,8 +811,13 @@ impl Foundation {
                     self.pick_python_interpreter_menu(index, cx);
                 }
             }
+            Effect::Pick(0) if self.cargo_run.gutter_menu.is_some() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_cargo_gutter_menu(window, cx);
+                }
+            }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
-            Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),
+            Effect::SelectConfiguration(index) => self.select_run_configuration(index, window, cx),
             Effect::Stripe(command) => {
                 self.clear_menu(cx);
                 match command {
@@ -750,9 +826,7 @@ impl Foundation {
                 }
             }
             Effect::None => {
-                if let Some(menu) = &self.menu {
-                    menu.scroll_to_highlight();
-                }
+                self.scroll_menu_to_highlight();
                 cx.notify();
             }
         }
@@ -871,17 +945,26 @@ impl Foundation {
                 .shadow(shadow(a.theme.shadow.popover))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-            if let Some(scroll) = &menu.scroll {
+            let scroll_height = || {
                 let viewport: f32 = window.viewport_size().height.into();
                 let above = menu.anchor.y;
                 let below = viewport - menu.anchor.y - menu.anchor.height;
-                let height = (above.max(below) - s.space.step_2).max(s.metric.menu_row_height);
-                panel = panel
-                    .max_h(length(height))
-                    .overflow_y_scroll()
-                    .track_scroll(scroll);
-            }
-            for (index, row) in level.rows.iter().enumerate() {
+                (above.max(below) - s.space.step_2).max(s.metric.menu_row_height)
+            };
+            let rows: &[Row] = if let Some(scroll) = &self.cargo_run.menu_scroll {
+                let height = scroll_height() - 2. * s.metric.menu_inset;
+                panel = panel.child(self.render_cargo_menu_list(level, height, scroll, cx));
+                &[]
+            } else {
+                if let Some(scroll) = &menu.scroll {
+                    panel = panel
+                        .max_h(length(scroll_height()))
+                        .overflow_y_scroll()
+                        .track_scroll(scroll);
+                }
+                level.rows.as_slice()
+            };
+            for (index, row) in rows.iter().enumerate() {
                 if row.is_separator() {
                     panel = panel.child(
                         div()
@@ -956,6 +1039,59 @@ impl Foundation {
         }
         Some(overlay.into_any_element())
     }
+
+    fn render_cargo_menu_list(
+        &self,
+        level: &crate::state::menu::Level,
+        height: f32,
+        scroll: &UniformListScrollHandle,
+        cx: &Context<Self>,
+    ) -> UniformList {
+        let row_height = cx.global::<ThemeAdapter>().scales.metric.menu_row_height;
+        let widest = level
+            .rows
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, row)| row.title().len())
+            .map(|(index, _)| index);
+        uniform_list(
+            "cargo-run-selector-list",
+            level.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                let level = &this.menu.as_ref().unwrap().state.levels[0];
+                let a = cx.global::<ThemeAdapter>();
+                let s = &a.scales;
+                range
+                    .map(|index| {
+                        let row = &level.rows[index];
+                        if row.is_separator() {
+                            div()
+                                .h(length(s.metric.menu_row_height))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(length(s.border.hairline))
+                                        .bg(color(a.theme.color.border_default)),
+                                )
+                                .into_any_element()
+                        } else {
+                            this.menu_row(row, 0, index, level.highlighted == Some(index), a, cx)
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .with_width_from_item(widest)
+        .h(length(
+            height
+                .max(row_height)
+                .min(row_height * level.rows.len() as f32),
+        ))
+        .track_scroll(scroll)
+    }
+
     fn menu_row(
         &self,
         row: &Row,
@@ -1138,7 +1274,9 @@ impl Foundation {
             }));
         }
         if let Some(reason) = row
-            .disabled_reason
+            .disabled_reason_detail
+            .as_deref()
+            .or(row.disabled_reason)
             .filter(|_| !row.enabled || (self.run_menu_target && row.configuration.is_some()))
         {
             let id = format!("menu-{depth}-{index}");

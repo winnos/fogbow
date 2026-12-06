@@ -34,6 +34,7 @@ pub enum SettingType {
     TailwindUnknownClass,
     TodoPatterns,
     KeepAwakeMode,
+    RustCheckCommand,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -209,6 +210,10 @@ settings_schema! {
     python_language_server_enabled: bool, "python.languageServer.enabled", Boolean, true, None, "Start basedpyright in trusted Python projects.";
     ruff_enabled: bool, "ruff.enabled", Boolean, true, None, "Use Ruff for Python lint diagnostics.";
     actions_on_save_reformat_python: bool, "actionsOnSave.reformatPython", Boolean, false, None, "Reformat Python with Ruff when saving with ⌘S.";
+    rust_analyzer_path: String, "rust.analyzer.path", String, String::new(), None, "Path to rust-analyzer. An empty path uses automatic discovery.";
+    rust_analyzer_arguments: String, "rust.analyzer.arguments", String, String::new(), None, "Arguments to pass to rust-analyzer, with shell-style quoting.";
+    rust_check_command: super::rust_settings::CheckCommand, "rust.checkOnSave.command", RustCheckCommand, super::rust_settings::CheckCommand::Check, None, "Use cargo check or cargo clippy for Rust diagnostics on save.";
+    rust_cargo_features: String, "rust.cargo.features", String, String::new(), None, "Cargo feature names separated by spaces or commas. Use all to enable all features.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -271,6 +276,16 @@ pub fn load(_previous: &Settings, source: Option<&str>) -> Result<Settings, Conf
                     format!("{key} must be between {min} and {max}"),
                 ));
             }
+        }
+        if key == "rust.analyzer.arguments"
+            && shlex::split(&settings.rust_analyzer_arguments).is_none()
+        {
+            return Err(ConfigError::at(
+                "settings.json",
+                source,
+                property.value.start(),
+                "rust.analyzer.arguments: Close the quote or escape in the arguments",
+            ));
         }
     }
     Ok(settings)
@@ -523,6 +538,10 @@ mod tests {
             "python.languageServer.enabled",
             "ruff.enabled",
             "actionsOnSave.reformatPython",
+            "rust.analyzer.path",
+            "rust.analyzer.arguments",
+            "rust.checkOnSave.command",
+            "rust.cargo.features",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

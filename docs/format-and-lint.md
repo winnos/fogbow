@@ -152,6 +152,11 @@ EditorConfig cleanup still runs before the write if the document is current.
 If the document changed or has an active composition, the save writes the
 last safe snapshot and leaves later edits in the editor.
 
+In Rust files, Reformat Code uses rust-analyzer and the toolchain's rustfmt.
+Selection formatting is available when rust-analyzer advertises it. If the
+server is missing, the action is disabled and its Command Palette row shows
+the install hint. Errors from the formatter appear in the status bar.
+
 ## Effective code style
 
 In a trusted folder Tempest runs the project's Prettier and ESLint to read their configuration when a file opens.

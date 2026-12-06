@@ -21,7 +21,12 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::Editor, &[Page::CodeStyle]),
     (
         Group::Languages,
-        &[Page::TypeScriptServer, Page::WebLanguages, Page::Python],
+        &[
+            Page::TypeScriptServer,
+            Page::WebLanguages,
+            Page::Python,
+            Page::Rust,
+        ],
     ),
     (Group::VersionControl, &[Page::VersionControl]),
     (Group::Completion, &[Page::PostfixTemplates]),
@@ -46,7 +51,12 @@ mod tests {
         assert!(matches!(group, Group::Languages));
         assert_eq!(
             *pages,
-            [Page::TypeScriptServer, Page::WebLanguages, Page::Python]
+            [
+                Page::TypeScriptServer,
+                Page::WebLanguages,
+                Page::Python,
+                Page::Rust
+            ]
         );
         assert!(groups.next().is_none());
     }
@@ -168,6 +178,11 @@ impl Foundation {
                     )
                 },
             )
+            .when(ActionId::RustSettings.spec().enabled(context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::RustSettings, window, cx| {
+                    this.open_settings_dialog(Page::Rust, window, cx);
+                }))
+            })
     }
 
     pub fn open_settings_dialog(
@@ -207,6 +222,9 @@ impl Foundation {
         }
         if page == Page::Python {
             self.load_python_settings(cx);
+        }
+        if page == Page::Rust {
+            self.load_rust_settings();
         }
         self.load_scope_settings();
         self.focus_region(FocusRegion::Query, window, cx);
@@ -286,6 +304,7 @@ impl Foundation {
         let marked = input.is_some_and(|input| input.composition().is_some());
         let aliases = self.settings_dialog.as_ref().unwrap().page == Page::Frameworks;
         let python = self.settings_dialog.as_ref().unwrap().page == Page::Python;
+        let rust = self.settings_dialog.as_ref().unwrap().page == Page::Rust;
         match key.key.as_str() {
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
@@ -325,6 +344,10 @@ impl Foundation {
                 return true;
             }
             "tab" if python => return true,
+            _ if rust && (input.is_none() || matches!(key.key.as_str(), "enter" | "tab")) => {
+                self.rust_settings_key(key, window, cx);
+                return true;
+            }
             "enter" if input.is_some() => {
                 self.apply_settings_memory(window, cx);
                 return true;
@@ -405,6 +428,7 @@ impl Foundation {
             Page::Frameworks => self.frameworks_settings_page(a, cx),
             Page::FileWatchers => self.settings_watchers_page(a, cx),
             Page::Python => self.python_settings_page(a, cx),
+            Page::Rust => self.rust_settings_page(a, cx),
         };
         Some(
             div()
@@ -1055,6 +1079,7 @@ fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
         Page::Frameworks => ("Frameworks", "settings-frameworks"),
         Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
         Page::Python => ("Python", "settings-python"),
+        Page::Rust => ("Rust", "settings-rust"),
     }
 }
 
@@ -1093,6 +1118,9 @@ fn settings_page_row(
             }
             if page == Page::Python {
                 this.load_python_settings(cx);
+            }
+            if page == Page::Rust {
+                this.load_rust_settings();
             }
             this.load_scope_settings();
             this.input.line_bounds = None;

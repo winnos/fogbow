@@ -176,7 +176,7 @@ impl Foundation {
         self.sync_coverage_documents(cx);
         self.sync_pytest_environment(cx);
         let Some(root) = self
-            .project_root
+            .canonical_file_operation_root
             .as_deref()
             .filter(|_| self.server_trust() == Some(true))
         else {
@@ -244,7 +244,12 @@ impl Foundation {
                         if python {
                             return python_tests::discover(&work_root, &lookup_path, &source);
                         }
-                        let runner =
+                        let runner = if is_rust_test_source(&lookup_path) {
+                            // The worker resolves Cargo from Run's PATH when invoked.
+                            tempest_test::detect_cargo(&work_root, &lookup_path, "".as_ref())
+                                .ok()
+                                .flatten()
+                        } else {
                             package_dir_for(&lookup_path, &work_root).and_then(|package| {
                                 runner_for_file(
                                     &work_root,
@@ -255,7 +260,8 @@ impl Foundation {
                                 )
                                 .ok()
                                 .flatten()
-                            });
+                            })
+                        };
                         let nodes = runner.as_ref().map_or_else(Vec::new, |runner| {
                             list_tests_for(runner.kind, &lookup_path, &source)
                         });
@@ -268,7 +274,7 @@ impl Foundation {
                         return;
                     }
                     let canonical = this.canonical_file_operation_root.as_deref();
-                    let current = this.project_root.as_deref().is_some_and(|root| {
+                    let current = canonical.is_some_and(|root| {
                         this.server_trust() == Some(true)
                             && this.documents.get(id).is_some_and(|doc| {
                                 doc.version == version
@@ -377,6 +383,7 @@ impl Foundation {
                 .map(str::to_owned)
                 .into_iter()
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -567,6 +574,18 @@ impl Foundation {
         if self.server_trust() != Some(true) {
             return Err("Running tests requires a trusted folder");
         }
+        if let Some(runner) = self.active_cargo_test_runner() {
+            return self.start_test_run(
+                RunnerKind::Cargo,
+                LastRun {
+                    package_dir: runner.package_dir,
+                    scope,
+                    options: RunnerOptions::default(),
+                    coverage,
+                },
+                cx,
+            );
+        }
         let runner = self
             .documents
             .active()
@@ -591,7 +610,7 @@ impl Foundation {
     fn start_test_run(
         &mut self,
         kind: RunnerKind,
-        request: LastRun,
+        mut request: LastRun,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.quit_started || self.project_switch_waiting {
@@ -618,6 +637,12 @@ impl Foundation {
         } else {
             None
         };
+        if kind == RunnerKind::Cargo {
+            if request.coverage {
+                return Err(COVERAGE_RUNNERS);
+            }
+            request.options = self.cargo_test_options(&request.package_dir);
+        }
         self.stop_tests(cx);
         if self.tests.last_runner != Some(kind) {
             self.tests.state.projects.clear();
@@ -794,6 +819,14 @@ impl Foundation {
             Some("A test run is already in progress")
         } else if python_tests::is_test_path(file) {
             self.pytest_problem()
+        } else if self.tests.last_runner == Some(RunnerKind::Cargo)
+            && is_rust_test_source(file)
+            && self
+                .canonical_file_operation_root
+                .as_deref()
+                .is_some_and(|root| file.starts_with(root))
+        {
+            None
         } else if !self
             .tests
             .last_runner
@@ -847,6 +880,16 @@ impl Foundation {
         let (Some(last), Some(scope)) = (&state.last, state.scope_for_result(row)) else {
             return;
         };
+        if self.tests.last_runner == Some(RunnerKind::Cargo) && is_rust_test_source(file) {
+            if let Some(package) = self
+                .canonical_file_operation_root
+                .as_deref()
+                .and_then(|root| package_dir_for(file, root))
+            {
+                self.start_test_result(RunnerKind::Cargo, package, scope, None, coverage, cx);
+            }
+            return;
+        }
         let package = last.package_dir.clone();
         let project = row.project.clone();
         if let Some(runner) = self
@@ -975,12 +1018,29 @@ impl Foundation {
                 }
                 Scope::PlaywrightFailed(groups)
             } else {
-                let tests: Vec<_> = self
+                let mut tests: Vec<_> = self
                     .tests
                     .state
                     .failed_for_last(kind)
                     .map(|(file, names)| (file.to_owned(), names.to_vec()))
                     .collect();
+                if kind == RunnerKind::Cargo {
+                    let original_len = tests.len();
+                    let mut exists = HashMap::new();
+                    tests.retain(|(file, _)| {
+                        *exists.entry(file.clone()).or_insert_with(|| {
+                            if matches!(file.try_exists(), Ok(false)) {
+                                self.tests.state.forget_cargo_failures(file);
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                    });
+                    if tests.len() != original_len {
+                        cx.notify();
+                    }
+                }
                 if tests.is_empty() {
                     return;
                 }
@@ -1025,6 +1085,17 @@ impl Foundation {
         }
         let coverage_epoch = self.tests.state.coverage.epoch;
         match event {
+            Ok(TestEvent::CargoTarget {
+                file,
+                source,
+                label,
+            }) => {
+                if let Some(root) = self.canonical_file_operation_root.as_deref() {
+                    self.tests
+                        .state
+                        .set_cargo_target(root, &file, source, label);
+                }
+            }
             Ok(event) => {
                 if let Some(runner) = self.tests.last_runner {
                     self.tests.state.apply_from_runner(epoch, &event, runner);
@@ -1124,16 +1195,34 @@ fn test_path<'a>(doc: &'a Document, root: &Path, canonical: Option<&Path>) -> Op
     } else {
         root
     };
-    (doc.merge().is_none()
+    let eligible = doc.merge().is_none()
         && doc.buffer.is_some()
         && doc.valid_utf8
         && doc.mode.language_features_enabled()
-        && path.starts_with(root)
-        && (is_test_path(path) || python_tests::is_test_path(path)))
-    .then_some(path)
+        && path.starts_with(root);
+    if eligible && is_rust_test_source(path) {
+        return Some(path);
+    }
+    (eligible && (is_test_path(path) || python_tests::is_test_path(path))).then_some(path)
+}
+
+fn is_rust_test_source(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rs")
 }
 
 impl Foundation {
+    pub(crate) fn has_rust_test_gutter(&self, doc: &Document) -> bool {
+        self.server_trust() == Some(true)
+            && self
+                .canonical_file_operation_root
+                .as_deref()
+                .is_some_and(|root| {
+                    test_path(doc, root, Some(root)).is_some_and(|path| {
+                        is_rust_test_source(path) && self.tests.state.has_gutter_tests(path)
+                    })
+                })
+    }
+
     pub(crate) fn test_discovery_ready(&self, doc: &Document) -> bool {
         self.tests
             .documents
@@ -1146,6 +1235,8 @@ impl Foundation {
             Some("Running tests requires a trusted folder")
         } else if self.tests.state.running {
             Some("A test run is already in progress")
+        } else if self.active_cargo_test_runner().is_some() {
+            None
         } else if let Some(runner) = self
             .documents
             .active()
@@ -1416,16 +1507,25 @@ impl Foundation {
                         .test_runner(doc)
                         .is_some_and(|runner| supports_coverage(runner.kind)))
             {
-                let scope =
+                let scope = if is_rust_test_source(key.path()) {
+                    Scope::Test {
+                        file: key.path().to_owned(),
+                        names: chain.clone(),
+                    }
+                } else {
                     self.tests
                         .state
-                        .scope_for(key.path(), chain, u32::try_from(row + 1).ok());
+                        .scope_for(key.path(), chain, u32::try_from(row + 1).ok())
+                };
                 let _ = self.run_tests_mode(scope, coverage, cx);
             }
         }
     }
 
     fn test_debug_key(&self, file: &Path, kind: Option<RunnerKind>) -> Option<TestDebugKey> {
+        if is_rust_test_source(file) || kind == Some(RunnerKind::Cargo) {
+            return None;
+        }
         Some(TestDebugKey {
             root: self.project_root.clone()?,
             file: file.to_owned(),
@@ -1446,18 +1546,15 @@ impl Foundation {
     }
 
     pub(crate) fn sync_test_debug_availability(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self
-            .project_root
-            .as_deref()
-            .filter(|_| self.server_trust() == Some(true))
-        else {
+        if self.project_root.is_none() || self.server_trust() != Some(true) {
             self.tests.debug_availability.clear();
             return;
-        };
+        }
         let gutter = self
-            .documents
-            .active()
-            .and_then(|doc| test_path(doc, root, self.canonical_file_operation_root.as_deref()))
+            .canonical_file_operation_root
+            .as_deref()
+            .zip(self.documents.active())
+            .and_then(|(root, doc)| test_path(doc, root, Some(root)))
             .filter(|file| !python_tests::is_test_path(file))
             .and_then(|file| self.test_debug_key(file, None));
         let selected = (self.dock.showing(crate::state::dock::ToolWindowId::Tests))
@@ -1535,8 +1632,15 @@ impl Foundation {
         file: &Path,
         kind: Option<RunnerKind>,
     ) -> Option<&'static str> {
+        let pytest = python_tests::is_test_path(file);
+        if !pytest
+            && self.server_trust() == Some(true)
+            && (is_rust_test_source(file) || kind == Some(RunnerKind::Cargo))
+        {
+            return Some("Debugging Rust tests is not supported yet");
+        }
         self.debug_start_disabled_reason().or_else(|| {
-            if python_tests::is_test_path(file) {
+            if pytest {
                 return Some(python_tests::DEBUG_UNAVAILABLE);
             }
             let key = self.test_debug_key(file, kind)?;
@@ -1605,6 +1709,7 @@ impl Foundation {
         let options = RunnerOptions {
             headed: self.tests.state.headed,
             projects: self.tests.state.selected_projects.clone(),
+            ..Default::default()
         };
         #[cfg(test)]
         let gate = self.tests.debug_lookup_gate.take();
@@ -1632,6 +1737,7 @@ impl Foundation {
                     RunnerOptions {
                         projects,
                         headed: options.headed,
+                        ..Default::default()
                     }
                 },
             )
@@ -1658,6 +1764,60 @@ impl Foundation {
             });
         })
         .detach();
+    }
+}
+
+impl Foundation {
+    pub(crate) fn active_rust_test_source(&self) -> bool {
+        self.documents
+            .active()
+            .and_then(Document::key)
+            .is_some_and(|key| is_rust_test_source(key.path()))
+    }
+
+    fn active_cargo_test_runner(&self) -> Option<Runner> {
+        let root = self.canonical_file_operation_root.as_deref()?;
+        let doc = self.documents.active()?;
+        let path = test_path(doc, root, Some(root))?;
+        // The worker resolves the executable using the injected or login-shell PATH.
+        tempest_test::detect_cargo(root, path, "".as_ref())
+            .ok()
+            .flatten()
+    }
+
+    fn cargo_test_options(&self, manifest_dir: &Path) -> RunnerOptions {
+        let workspace = self.cargo_run.workspaces.iter().find(|workspace| {
+            workspace.workspace_root == manifest_dir
+                || workspace.packages.iter().any(|package| {
+                    package
+                        .manifest_path
+                        .parent()
+                        .and_then(|dir| dir.canonicalize().ok())
+                        .as_deref()
+                        == Some(manifest_dir)
+                })
+        });
+        let cargo_targets = workspace
+            .into_iter()
+            .flat_map(|workspace| &workspace.packages)
+            .flat_map(|package| {
+                package.targets.iter().filter_map(|target| {
+                    Some(tempest_test::CargoTarget {
+                        package: package.name.clone(),
+                        kind: tempest_test::CargoTargetKind::from_metadata(&target.kind)?,
+                        name: target.name.clone(),
+                        src_path: target.src_path.clone(),
+                        manifest_dir: package.manifest_path.parent()?.to_owned(),
+                    })
+                })
+            })
+            .collect();
+        RunnerOptions {
+            cargo_targets,
+            cargo_features: crate::state::rust_settings::cargo_features(&self.settings),
+            cargo_workspace_root: workspace.map(|workspace| workspace.workspace_root.clone()),
+            ..Default::default()
+        }
     }
 }
 

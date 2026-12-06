@@ -33,6 +33,7 @@ impl Foundation {
                 this.folder_trust = Some(trust);
                 this.detect_repository(cx);
                 this.sync_language_server(cx);
+                this.refresh_cargo_run(cx);
                 cx.notify();
             });
         })
@@ -79,6 +80,7 @@ impl Foundation {
                 }));
                 this.detect_repository(cx);
                 this.sync_language_server(cx);
+                this.refresh_cargo_run(cx);
                 cx.notify();
             });
         })

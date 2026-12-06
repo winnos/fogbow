@@ -18,7 +18,7 @@ use gpui::{App, Global};
 
 use crate::state::run_environment::{DEADLINE, Resolution, resolve};
 
-type Lookup = Shared<BoxFuture<'static, Resolution>>;
+pub(crate) type Lookup = Shared<BoxFuture<'static, Resolution>>;
 
 #[derive(Clone)]
 pub(crate) struct Probe {

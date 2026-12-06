@@ -225,8 +225,7 @@ impl Foundation {
                 if this.popup_generation != generation {
                     return;
                 }
-                let server = this.lsp_status.connection.as_ref().map(|c| c.generation);
-                let answer = if request.is_current(&this.documents, server, this.lsp_epoch) {
+                let answer = if request.is_current(this) {
                     answer
                 } else {
                     let keymap = actions::effective_keymap(cx);

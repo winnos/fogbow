@@ -48,7 +48,7 @@ pub(super) fn run_pytest(
     }
     .ok_or(TestError::RunnerNotInstalled(kind))?;
     let directory = RunDirectory::new(&root, false).map_err(TestError::Io)?;
-    let (filename, source) = reporter_source(kind);
+    let (filename, source) = reporter_source(kind).expect("pytest reporter");
     fs::write(directory.path().join(filename), source).map_err(TestError::Io)?;
     let output = directory.path().join("result.json");
     let marker = new_marker().map_err(TestError::Io)?;

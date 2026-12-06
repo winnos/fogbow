@@ -55,6 +55,15 @@ pub fn start(
         view.update(cx, |view, _| view.prepare_frameworks_scene_driver());
     }
     let status_items_scene = status_items_kind(scene);
+    let rust_scene = rust_kind(scene);
+    if rust_scene.is_some() && !scene.name.ends_with("-live") {
+        let run_path = std::env::var_os("PATH").unwrap_or_default();
+        view.update(cx, |view, _| view.prepare_rust_scene_driver(run_path));
+    }
+    if scene.name == "rust-server-live" {
+        let run_path = std::env::var_os("PATH").unwrap_or_default();
+        view.update(cx, |view, _| view.prepare_rust_server_live_scene(run_path));
+    }
     let scopes_scene = scopes_kind(scene);
     if scopes_scene.is_some() {
         view.update(cx, |view, _| view.prepare_scopes_scene_driver());
@@ -327,6 +336,7 @@ pub fn start(
         let mut web_ready_frame = None;
         let mut nav_workbench_ready_frame = None;
         let mut frameworks_ready_frame = None;
+        let mut rust_ready_frame = None;
         let mut scopes_ready_frame = None;
         let mut status_items_ready_frame = None;
         let mut python_ready_frame = None;
@@ -423,6 +433,10 @@ pub fn start(
                             return false;
                         }
                         view.answer_folder_trust(false, cx);
+                        return false;
+                    }
+                    if rust_scene.is_some() && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
                         return false;
                     }
                     if scopes_scene.is_some() && view.trust_dialog_visible() {
@@ -1015,6 +1029,22 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
+            let rust_ready = rust_scene.is_none_or(|kind| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| {
+                    view.update(cx, |view, cx| advance_rust_scene(kind, view, window, cx))
+                }).unwrap_or(false);
+                if !ready {
+                    rust_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *rust_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = arranged && rust_ready;
             let scopes_ready = scopes_scene.is_none_or(|kind| {
                 let ready = foreground && steps_arranged && cx.update(|window, cx| {
                     view.update(cx, |view, cx| advance_scopes_scene(kind, view, window, cx))
@@ -1289,6 +1319,9 @@ fn arrange(
                     continue;
                 }
                 view.arrange_tree(tempest_ui::tree::TreeScene::Frameworks(kind.file()), cx);
+            }
+            Step::Rust(kind) => {
+                view.arrange_tree(tempest_ui::tree::TreeScene::Rust(kind.file()), cx)
             }
         }
     }
@@ -1772,6 +1805,28 @@ fn advance_frameworks_scene(
         view.arrange_frameworks_scene(kind, window, cx);
     }
     view.frameworks_scene_ready(kind)
+}
+
+fn rust_kind(scene: &Scene) -> Option<tempest_ui::state::rust_scenes::RustScene> {
+    scene.steps.iter().find_map(|step| match step {
+        Step::Rust(kind) => Some(*kind),
+        _ => None,
+    })
+}
+
+fn advance_rust_scene(
+    kind: tempest_ui::state::rust_scenes::RustScene,
+    view: &mut Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<Foundation>,
+) -> bool {
+    if !view.tree_scene_ready(cx) {
+        return false;
+    }
+    if !view.rust_scene_ready(kind) {
+        view.arrange_rust_scene(kind, window, cx);
+    }
+    view.rust_scene_ready(kind)
 }
 
 fn scopes_kind(scene: &Scene) -> Option<tempest_ui::state::scenes::ScopesScene> {
@@ -3770,6 +3825,56 @@ mod tests {
                 }
                 assert!(Instant::now() < deadline, "{name} did not reach readiness");
             }
+        }
+    }
+
+    #[gpui::test]
+    fn rust_highlight_uses_the_project_tree_and_the_driver_hook(cx: &mut gpui::TestAppContext) {
+        use tempest_ui::state::{rust_scenes::RustScene, theme::Appearance};
+        use tempest_ui::theme_adapter::ThemeAdapter;
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/rust-sample")
+            .canonicalize()
+            .unwrap();
+        let scene = tempest_ui::state::scenes::find("rust-highlight").unwrap();
+        let kind = RustScene::Highlight;
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::MainTree, Step::Rust(kind)]
+        );
+        assert!(scene.tree_required);
+        assert_eq!(rust_kind(scene), Some(kind));
+
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let (owner, mut visual) = analysis_test_window(root.clone(), cx);
+            visual.update(|window, cx| {
+                cx.set_global(ThemeAdapter::new(appearance));
+                owner.update(cx, |view, cx| {
+                    view.prepare_rust_scene_driver("/usr/bin:/bin".into());
+                    assert!(!view.rust_scene_ready(kind));
+                    arrange(scene, false, view, window, cx);
+                });
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                if visual.update(|window, cx| {
+                    owner.update(cx, |view, cx| advance_rust_scene(kind, view, window, cx))
+                }) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{appearance:?} did not reach readiness"
+                );
+            }
+            assert!(owner.read_with(&visual, |view, cx| view.tree_scene_ready(cx)));
+            assert!(root.join(kind.file()).is_file());
         }
     }
 

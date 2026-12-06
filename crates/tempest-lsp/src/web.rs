@@ -24,6 +24,8 @@ pub enum ServerKind {
     Svelte,
     Python,
     Ruff,
+    #[cfg(unix)]
+    Rust,
 }
 
 impl ServerKind {
@@ -37,10 +39,12 @@ impl ServerKind {
             Self::Svelte => "svelteserver",
             Self::Python => crate::python::EXECUTABLE,
             Self::Ruff => crate::python::RUFF_EXECUTABLE,
+            #[cfg(unix)]
+            Self::Rust => "rust-analyzer",
         }
     }
 
-    fn missing_reason(self) -> &'static str {
+    pub fn missing_reason(self) -> &'static str {
         match self {
             Self::Css => {
                 "CSS language server is not installed. Run `npm i -g vscode-langservers-extracted`"
@@ -52,11 +56,17 @@ impl ServerKind {
             Self::Vue | Self::Angular | Self::Svelte => crate::framework::missing_reason(self),
             Self::Python => crate::python::MISSING,
             Self::Ruff => crate::python::RUFF_MISSING,
+            #[cfg(unix)]
+            Self::Rust => crate::rust::MISSING,
         }
     }
 }
 
 pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> Discovery {
+    #[cfg(unix)]
+    if kind == ServerKind::Rust {
+        return crate::rust::discover(root, trusted, path, &crate::rust::Settings::default());
+    }
     if kind == ServerKind::Tailwind && !trusted {
         return Discovery::NotFound(
             "Tailwind CSS language server requires a trusted folder".into(),
@@ -149,6 +159,10 @@ fn found(command: PathBuf) -> Discovery {
 }
 
 pub fn install_hint(kind: ServerKind) -> Option<&'static str> {
+    #[cfg(unix)]
+    if kind == ServerKind::Rust {
+        return Some(kind.missing_reason());
+    }
     crate::framework::name(kind).map(|_| kind.missing_reason())
 }
 
@@ -164,6 +178,10 @@ fn vue_discovery(root: &Path, command: PathBuf) -> Discovery {
 
 /// Use the same root and trust decision as discovery.
 pub fn options(kind: ServerKind, root: PathBuf, root_uri: String, trusted: bool) -> Options {
+    #[cfg(unix)]
+    if kind == ServerKind::Rust {
+        return crate::rust::options(root, root_uri, &crate::rust::Settings::default(), true);
+    }
     let mut options = Options::new(root, root_uri);
     options.initialization_options = Some(initialization_options(kind));
     options.settings = Some(settings(kind));
@@ -185,6 +203,8 @@ pub fn initialization_options(kind: ServerKind) -> Value {
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
         ServerKind::Python => json!({}),
         ServerKind::Ruff => json!({}),
+        #[cfg(unix)]
+        ServerKind::Rust => crate::rust::configuration(&crate::rust::Settings::default(), true),
     }
 }
 
@@ -222,6 +242,8 @@ fn settings_for(kind: ServerKind, validate: Option<bool>) -> Value {
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
         ServerKind::Python => crate::python::default_settings(),
         ServerKind::Ruff => json!({}),
+        #[cfg(unix)]
+        ServerKind::Rust => crate::rust::settings(&crate::rust::Settings::default(), enabled),
     }
 }
 

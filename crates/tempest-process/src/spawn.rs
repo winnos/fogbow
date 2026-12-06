@@ -173,33 +173,61 @@ mod tests {
 /// standard I/O descriptors. The caller owns the parent pipe ends and the
 /// leader's reaping handle.
 pub fn spawn_clean(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
-    #[cfg(target_os = "macos")]
-    if let Some(add_chdir) = apple::add_chdir() {
-        return apple::spawn_impl(spec, stdin, add_chdir);
-    }
-    spawn_std(spec, stdin)
+    let Pipes {
+        pid,
+        stdin,
+        stdout,
+        stderr,
+    } = spawn_pipes(spec, stdin, false)?;
+    Ok(PipedChild {
+        pid,
+        stdin,
+        stdout,
+        stderr: stderr.expect("separate stderr requested"),
+    })
 }
 
-fn spawn_std(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
+pub(crate) struct Pipes {
+    pub pid: ChildPid,
+    pub stdin: Option<OwnedFd>,
+    pub stdout: OwnedFd,
+    pub stderr: Option<OwnedFd>,
+}
+
+pub(crate) fn spawn_pipes(spec: &Spec, stdin: SpawnStdin, merged: bool) -> io::Result<Pipes> {
+    #[cfg(target_os = "macos")]
+    if let Some(add_chdir) = apple::add_chdir() {
+        return apple::spawn_impl(spec, stdin, add_chdir, merged);
+    }
+    spawn_std(spec, stdin, merged)
+}
+
+fn spawn_std(spec: &Spec, stdin: SpawnStdin, merged: bool) -> io::Result<Pipes> {
     use std::{os::unix::process::CommandExt, process::Stdio};
 
     let mut command = spec.command();
-    command
-        .process_group(0)
-        .stdin(match stdin {
-            SpawnStdin::Null => Stdio::null(),
-            SpawnStdin::Piped => Stdio::piped(),
-            #[cfg(target_os = "macos")]
-            SpawnStdin::Fd(fd) => Stdio::from(fd),
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.process_group(0).stdin(match stdin {
+        SpawnStdin::Null => Stdio::null(),
+        SpawnStdin::Piped => Stdio::piped(),
+        #[cfg(target_os = "macos")]
+        SpawnStdin::Fd(fd) => Stdio::from(fd),
+    });
+    let stdout = if merged {
+        let (reader, writer) = io::pipe()?;
+        command
+            .stdout(Stdio::from(writer.try_clone()?))
+            .stderr(Stdio::from(writer));
+        Some(reader.into())
+    } else {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        None
+    };
     let mut child = command.spawn()?;
-    Ok(PipedChild {
+    Ok(Pipes {
         pid: ChildPid(child.id() as libc::pid_t),
         stdin: child.stdin.take().map(Into::into),
-        stdout: child.stdout.take().expect("piped stdout").into(),
-        stderr: child.stderr.take().expect("piped stderr").into(),
+        stdout: stdout.unwrap_or_else(|| child.stdout.take().expect("piped stdout").into()),
+        stderr: child.stderr.take().map(Into::into),
     })
 }
 
@@ -243,7 +271,8 @@ pub(crate) mod apple {
         spec: &Spec,
         stdin: SpawnStdin,
         add_chdir: AddChdir,
-    ) -> io::Result<PipedChild> {
+        merged: bool,
+    ) -> io::Result<Pipes> {
         spec.assert_valid_env();
         let argv = std::iter::once(spec.program.as_os_str())
             .chain(spec.args.iter().map(AsRef::as_ref))
@@ -266,8 +295,12 @@ pub(crate) mod apple {
         };
         let (stdout, child_stdout) = io::pipe()?;
         let child_stdout = above_stdio(child_stdout.into())?;
-        let (stderr, child_stderr) = io::pipe()?;
-        let child_stderr = above_stdio(child_stderr.into())?;
+        let stderr = if merged {
+            None
+        } else {
+            let (reader, writer) = io::pipe()?;
+            Some((reader, above_stdio(writer.into())?))
+        };
 
         check(unsafe { add_chdir(&mut actions.0, cwd.as_ptr()) })?;
         match &child_stdin {
@@ -283,7 +316,10 @@ pub(crate) mod apple {
             })?,
         }
         actions.dup(&child_stdout, libc::STDOUT_FILENO)?;
-        actions.dup(&child_stderr, libc::STDERR_FILENO)?;
+        actions.dup(
+            stderr.as_ref().map_or(&child_stdout, |(_, writer)| writer),
+            libc::STDERR_FILENO,
+        )?;
         let spawn_program = |program: &path::Path| {
             let program = c_string(program.as_os_str())?;
             let mut pid = 0;
@@ -317,12 +353,12 @@ pub(crate) mod apple {
             }
             search_path(spec, &env.path, spawn_program)?
         };
-        drop((child_stdin, child_stdout, child_stderr));
-        Ok(PipedChild {
+        drop((child_stdin, child_stdout));
+        Ok(Pipes {
             pid: ChildPid(pid),
             stdin,
             stdout: stdout.into(),
-            stderr: stderr.into(),
+            stderr: stderr.map(|(reader, _)| reader.into()),
         })
     }
 

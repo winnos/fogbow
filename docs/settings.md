@@ -111,6 +111,10 @@ use their defaults. For example:
 | `python.languageServer.enabled` | `true` | Start basedpyright in trusted Python projects. |
 | `ruff.enabled` | `true` | Use Ruff for Python lint diagnostics. |
 | `actionsOnSave.reformatPython` | `false` | Reformat Python with Ruff when saving with ⌘S. |
+| `rust.analyzer.path` | `""` | Path to rust-analyzer. An empty string uses automatic discovery. |
+| `rust.analyzer.arguments` | `""` | Arguments to pass to rust-analyzer, with shell-style quoting. |
+| `rust.checkOnSave.command` | `"check"` | Use `"check"` or `"clippy"` for Rust diagnostics on save. |
+| `rust.cargo.features` | `""` | Cargo feature names separated by spaces or commas. Use `all` on its own to enable all features. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -602,6 +606,9 @@ expanded when recent projects are available.
 | `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
 | `PythonInterpreterMenu` | Python Interpreter | Unbound | Built |
 | `PythonSettings` | Python Settings… | Unbound | Built |
+| `CopyRustAnalyzerInstallCommand` | Copy rust-analyzer Install Command | Unbound | Built |
+| `RustSettings` | Rust Settings… | Unbound | Built |
+| `RunAllTests` | Run All Tests | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1227,3 +1234,32 @@ Clear the field and apply it to remove the configured environment.
 debugpy, and pytest. **Copy** copies a missing tool's install command.
 The **Python language server enabled** and **Ruff enabled** switches control
 their respective servers. **Reformat with Ruff on save** is off by default.
+
+## Rust
+
+Changing `rust.analyzer.path` or `rust.analyzer.arguments` restarts rust-analyzer.
+Leave the path empty to discover the server automatically. Use quotes around
+arguments that contain spaces.
+
+`rust.checkOnSave.command` selects `cargo check` or `cargo clippy` for diagnostics
+on save. Set `rust.cargo.features` to feature names separated by spaces or commas,
+or use `all` to enable all features. These two settings take effect in the
+running server.
+
+Enable `actionsOnSave.reformatWeb` to reformat Rust files with rust-analyzer
+when saving with ⌘S.
+
+Open **Settings → Languages → Rust**, choose **Rust Settings…** in the Command
+Palette, or choose it from the Rust status menu. The page shows rust-analyzer's
+status and offers **Copy** when an install command is available.
+
+| Control | What to enter |
+|---|---|
+| Server path | An executable path. Relative paths start at the project root. Leave it empty for automatic discovery. |
+| Server arguments | Arguments with shell-style quoting. |
+| Check-on-save command | Choose `check` or `clippy`. |
+| Cargo features | Names separated by spaces or commas. Enter `all` to enable all features. |
+
+Select **Apply** or press Enter to save. Tab and Shift-Tab move through the
+controls. While Gõ Nhanh has marked text, Enter and Tab commit the text, and
+Escape cancels the marked span.

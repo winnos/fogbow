@@ -27,6 +27,7 @@ pub fn debug_command(
         RunnerKind::Playwright => vec!["test".into()],
         RunnerKind::Karma | RunnerKind::Cypress => return None,
         RunnerKind::Pytest => return None,
+        RunnerKind::Cargo => return None,
     };
     let root = project_root.canonicalize().ok()?;
     let package_dir = runner.package_dir.canonicalize().ok()?;
@@ -68,6 +69,7 @@ pub fn debug_command(
         }
         RunnerKind::Karma | RunnerKind::Cypress => return None,
         RunnerKind::Pytest => return None,
+        RunnerKind::Cargo => return None,
     }
     Some((entry, args))
 }
@@ -116,6 +118,9 @@ pub struct PlaywrightFailureGroup {
 pub struct RunnerOptions {
     pub headed: bool,
     pub projects: Vec<String>,
+    pub cargo_targets: Vec<crate::CargoTarget>,
+    pub cargo_features: Vec<String>,
+    pub cargo_workspace_root: Option<PathBuf>,
 }
 
 /// Build the runner's anchored name pattern for the supplied chains.
@@ -125,6 +130,7 @@ pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
         RunnerKind::Vitest => " > ",
         RunnerKind::Playwright => " › ",
         RunnerKind::Pytest => "::",
+        RunnerKind::Cargo => "::",
     };
     let patterns = name_patterns(chains, joiner);
     match patterns.as_slice() {
@@ -221,6 +227,7 @@ fn failed_invocations(
 /// Construct argument lists for sequential runner invocations without using a shell.
 /// Scoped Playwright arguments use the report path with a `test-list` extension.
 /// Cypress arguments use e2e mode. `run` selects the mode from the project config.
+/// Cargo currently has no invocations.
 pub fn arguments(
     kind: RunnerKind,
     scope: &Scope,
@@ -233,6 +240,9 @@ pub fn arguments(
     }
     if kind == RunnerKind::Karma {
         return vec![karma_arguments(reporter)];
+    }
+    if kind == RunnerKind::Cargo {
+        return Vec::new();
     }
     invocations(scope)
         .into_iter()
@@ -290,6 +300,7 @@ impl Invocation {
             RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
             RunnerKind::Cypress => return self.cypress_arguments(reporter, Mode::E2e),
             RunnerKind::Pytest => unreachable!("pytest uses exact nodeids"),
+            RunnerKind::Cargo => unreachable!("Cargo does not use JavaScript runner arguments"),
         };
         if let Some(file) = &self.file {
             if kind == RunnerKind::Jest {
@@ -323,6 +334,7 @@ impl Invocation {
                 | RunnerKind::Playwright
                 | RunnerKind::Cypress => {}
                 RunnerKind::Pytest => {}
+                RunnerKind::Cargo => {}
             }
         }
         args

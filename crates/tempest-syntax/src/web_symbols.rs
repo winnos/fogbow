@@ -13,6 +13,13 @@ pub enum Kind {
     Mixin,
     Function,
     Element,
+    Struct,
+    Enum,
+    Trait,
+    Impl,
+    Module,
+    Constant,
+    Method,
 }
 
 #[derive(Debug)]

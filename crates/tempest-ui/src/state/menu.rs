@@ -19,6 +19,7 @@ pub struct Row {
     pub annotation: Option<&'static str>,
     pub checked: bool,
     pub disabled_reason: Option<&'static str>,
+    pub disabled_reason_detail: Option<String>,
     stripe: Option<StripeCommand>,
 }
 impl Row {
@@ -35,6 +36,7 @@ impl Row {
             annotation: None,
             checked: false,
             disabled_reason: None,
+            disabled_reason_detail: None,
             stripe: None,
         }
     }
@@ -51,6 +53,7 @@ impl Row {
             annotation: None,
             checked: false,
             disabled_reason: None,
+            disabled_reason_detail: None,
             stripe: None,
         }
     }

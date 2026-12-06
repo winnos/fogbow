@@ -17,10 +17,11 @@ use crate::{
         intention_bulb::Target,
         intentions::{ActionList, EslintAction, Row, Section},
         line_input::LineInput,
-        lsp::{Answer, Command, Query, REFACTOR_PREVIEW_WAITING},
+        lsp::{Answer, Query, REFACTOR_PREVIEW_WAITING},
         measurement,
         refactor::{
-            EditPlan, FsOp, Preview, SourceVersions, Sources, resolve_bytes, resolve_with_source,
+            EditPlan, FsOp, PlanError, Preview, SourceVersions, Sources, resolve_bytes,
+            resolve_with_source,
         },
         tooltip::Rect,
     },
@@ -44,7 +45,7 @@ use std::{
     time::Duration,
 };
 use tempest_lsp::{
-    code_action::{Action, Delivered, EditSource, Purpose, Trigger},
+    code_action::{Action, ClientFollowup, Delivered, EditSource, Purpose, Trigger},
     lifecycle::Encoding,
     rpc::Error,
 };
@@ -126,6 +127,7 @@ pub(crate) enum PreviewState {
 pub(crate) struct Prepared {
     rename: Option<ExtractRename>,
     followup: Option<(Target, tempest_lsp::command::Command)>,
+    client_followup: Option<(Target, ClientFollowup)>,
     pub(crate) plan: EditPlan,
     pub(crate) model: Option<RefCell<Preview>>,
     offsets: Vec<usize>,
@@ -170,6 +172,7 @@ impl Prepared {
         Self {
             rename: None,
             followup: None,
+            client_followup: None,
             plan,
             model,
             offsets,
@@ -183,6 +186,7 @@ impl Prepared {
         origin.preview = open_dock || self.needs_dock();
         origin.continuation = self.rename.clone();
         origin.followup = self.followup.clone();
+        origin.client_followup = self.client_followup.clone();
         origin
     }
 
@@ -271,26 +275,52 @@ pub(crate) fn register(
 impl Foundation {
     pub(crate) fn intentions_target(&self) -> Option<Target> {
         let doc = self.documents.active()?;
-        let connection = self.lsp_status.connection.as_ref()?;
-        connection.capabilities.code_action.as_ref()?;
         if self.server_trust() != Some(true)
             || doc.read_only_reason.is_some()
             || !doc.mode.language_features_enabled()
         {
             return None;
         }
-        let key = self.lsp_attached.get(&doc.id)?.clone();
+        let picked = self.language_action_target(doc.id)?;
+        picked.connection.capabilities.code_action.as_ref()?;
         Some(Target {
-            epoch: self.lsp_epoch,
-            generation: connection.generation,
+            epoch: self.intentions_epoch(&picked),
+            generation: picked.connection.generation,
             document: doc.id,
             version: doc.version,
-            key,
+            key: picked.key?.clone(),
             selection: *doc.selections.selections.first()?,
         })
     }
 
+    fn intentions_epoch(&self, picked: &crate::web_completion::Target<'_>) -> u64 {
+        // Replacing a web session can reuse the old handshake generation.
+        picked.origin.map_or(self.lsp_epoch, |(server, _)| server.0)
+    }
+
+    pub(crate) fn intentions_connection(
+        &self,
+        target: &Target,
+    ) -> Option<crate::web_completion::Target<'_>> {
+        let picked = self.language_action_target(target.document)?;
+        (self.server_trust() == Some(true)
+            && picked.key == Some(&target.key)
+            && self.intentions_epoch(&picked) == target.epoch
+            && picked.connection.generation == target.generation)
+            .then_some(picked)
+    }
+
+    fn intentions_sources(&self, document: DocumentId) -> Sources {
+        if let Some(kind) = self.web_action_server_kind(document) {
+            return Sources::capture(&self.documents, |key| self.web_document_version(kind, key));
+        }
+        self.refactor_sources()
+    }
+
     pub(crate) fn open_intentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.defer_starting_rust_window_action(window, cx, Self::open_intentions) {
+            return;
+        }
         self.open_intentions_at(false, window, cx);
     }
 
@@ -334,6 +364,10 @@ impl Foundation {
         let Some(target) = self.intentions_target() else {
             return;
         };
+        let kind = self.web_action_server_kind(target.document);
+        if kind.is_some() {
+            self.sync_web_document_for_action(target.document, cx);
+        }
         self.close_completion();
         self.close_signature();
         let mut popup = IntentionsPopup::new(
@@ -344,6 +378,7 @@ impl Foundation {
         popup.at_bulb = at_bulb;
         popup.window = Some(window.window_handle());
         popup.mode = mode;
+        popup.list.server = kind;
         popup.list.rename = !matches!(mode, Mode::Family(_)) && self.rename_target().is_some();
         popup.list.refactor_families = mode == Mode::Refactor;
         popup.list.project_file = mode == Mode::Refactor
@@ -369,7 +404,7 @@ impl Foundation {
             let mut actions: Vec<_> = actions
                 .iter()
                 .filter(|action| match mode {
-                    Mode::Context => action.is_supported(),
+                    Mode::Context => action.is_supported_for(kind),
                     _ => crate::state::refactor_menu::is_refactoring(action),
                 })
                 .cloned()
@@ -530,15 +565,10 @@ impl Foundation {
         target: &Target,
         query: Query,
     ) -> Option<oneshot::Receiver<Result<Answer, Error>>> {
-        let (reply, incoming) = oneshot::channel();
-        self.lsp_session.as_ref()?.send(Command::Request {
-            key: Some(target.key.clone()),
-            version: target.version,
-            generation: target.generation,
-            query,
-            reply,
-        });
-        Some(incoming)
+        Some(
+            self.intentions_connection(target)?
+                .send(target.version, query),
+        )
     }
 
     fn request_intentions(&mut self, target: Target, cx: &mut Context<Self>) {
@@ -552,7 +582,7 @@ impl Foundation {
             },
             trigger: Trigger::Invoked,
         };
-        let versions = Rc::new(self.refactor_sources().versions());
+        let versions = Rc::new(self.intentions_sources(target.document).versions());
         let Some(incoming) = self.intentions_request(&target, query) else {
             self.close_intentions(cx);
             return;
@@ -680,6 +710,9 @@ impl Foundation {
             self.intentions_eslint.cancel();
             self.intentions.as_mut().unwrap().at_bulb = false;
             self.sync_language_server(cx);
+            if self.web_action_server_kind(current.document).is_some() {
+                self.sync_web_document_for_action(current.document, cx);
+            }
             self.request_intentions(current, cx);
             return false;
         }
@@ -734,7 +767,9 @@ impl Foundation {
                     }
                     let versions = listing_versions
                         .filter(|_| uses_listing_versions(&action))
-                        .unwrap_or_else(|| Rc::new(this.refactor_sources().versions()));
+                        .unwrap_or_else(|| {
+                            Rc::new(this.intentions_sources(target.document).versions())
+                        });
                     let incoming = this.intentions_request(
                         &target,
                         Query::Deliver {
@@ -843,20 +878,27 @@ impl Foundation {
         versions: &SourceVersions,
         cx: &Context<Self>,
     ) -> Option<Task<Result<Prepared, String>>> {
-        let (edit, source, rename, followup) = match delivered {
+        let (edit, source, rename, followup, client_followup) = match delivered {
             Delivered::Edit {
                 edit,
                 source,
                 rename,
-            } => (edit, source, rename, None),
+                client_followup,
+            } => (
+                edit,
+                source,
+                rename,
+                None,
+                client_followup.map(|command| (target.clone(), command)),
+            ),
             Delivered::EditThenCommand {
                 edit,
                 source,
                 command,
-            } => (edit, source, None, Some((target.clone(), command))),
+            } => (edit, source, None, Some((target.clone(), command)), None),
             _ => return None,
         };
-        let connection = self.lsp_status.connection.as_ref()?;
+        let connection = self.intentions_connection(target)?.connection;
         let root = self.canonical_file_operation_root.clone()?;
         let encoding = match source {
             EditSource::TsserverRequest => Encoding::Utf16,
@@ -865,12 +907,31 @@ impl Foundation {
         if self.intentions_target().as_ref() != Some(target) {
             return None;
         }
-        let sources = self.refactor_sources().at_request(versions, None);
+        let sources = self
+            .intentions_sources(target.document)
+            .at_request(versions, None);
+        let web = self.web_action_server_kind(target.document).is_some();
         let label = label.to_owned();
         let target = target.clone();
         Some(cx.background_executor().spawn(async move {
-            let mut plan = resolve_with_source(&edit, encoding, &sources, &root, source)
-                .map_err(|error| error.to_string())?;
+            let mut plan =
+                resolve_with_source(&edit, encoding, &sources, &root, source).map_err(|error| {
+                    if web {
+                        let relative = |path: std::path::PathBuf| {
+                            path.strip_prefix(&root).unwrap_or(&path).to_owned()
+                        };
+                        return match error {
+                            PlanError::Stale(path) => PlanError::Stale(relative(path)),
+                            PlanError::InvalidRange(path) => {
+                                PlanError::InvalidRange(relative(path))
+                            }
+                            PlanError::Overlap(path) => PlanError::Overlap(relative(path)),
+                            error => error,
+                        }
+                        .to_string();
+                    }
+                    error.to_string()
+                })?;
             if followup.is_some() && !plan.ops.is_empty() {
                 return Err("A follow-up command for resource changes is unsupported".into());
             }
@@ -879,6 +940,7 @@ impl Foundation {
             let mut prepared = Prepared::new(plan);
             prepared.rename = rename;
             prepared.followup = followup;
+            prepared.client_followup = client_followup;
             Ok(prepared)
         }))
     }
@@ -993,7 +1055,7 @@ impl Foundation {
             .as_ref()
             .and_then(|popup| popup.versions.clone())
             .filter(|_| uses_listing_versions(&action))
-            .unwrap_or_else(|| Rc::new(self.refactor_sources().versions()));
+            .unwrap_or_else(|| Rc::new(self.intentions_sources(target.document).versions()));
         self.close_intentions(cx);
         let title = action.title.clone();
         self.start_intention_delivery(
@@ -1037,6 +1099,40 @@ impl Foundation {
             revision,
             cx,
         );
+    }
+
+    pub(crate) fn run_client_intention_followup(
+        &mut self,
+        target: &Target,
+        command: ClientFollowup,
+        from_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.documents.active != Some(target.document)
+            || self.intentions_connection(target).is_none()
+        {
+            return;
+        }
+        if from_preview
+            && !self.dock.maximized()
+            && self.tool_window_focused(crate::state::dock::ToolWindowId::RefactorPreview)
+        {
+            self.focus.set(FocusRegion::Editor);
+        }
+        if !self.editor_focused() {
+            return;
+        }
+        match command {
+            ClientFollowup::Rename => {
+                let doc = self.documents.active().unwrap();
+                if let Some(selection) = doc.selections.selections.first() {
+                    self.begin_symbol_rename(selection.head, None, cx);
+                }
+            }
+            ClientFollowup::SignatureHelp => {
+                self.show_signature_help(cx);
+            }
+        }
     }
 
     pub(crate) fn start_intention_delivery(

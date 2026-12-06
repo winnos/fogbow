@@ -2061,6 +2061,16 @@ pub struct Measurement {
     pub code_vision: Option<CodeVisionReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub navigation_dropdown: Option<NavigationDropdownReadings>,
+    #[serde(skip)]
+    pub(crate) rust: Option<RustReadings>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RustReadings {
+    pub(crate) outline_build_ms: Option<f64>,
+    pub(crate) structure_adopt_ms: Option<f64>,
+    pub(crate) filter_ms: Vec<f64>,
+    pub(crate) structure_request: Option<(String, f64)>,
 }
 
 /// Nested spans are inclusive; CPU time distinguishes work from descheduling.

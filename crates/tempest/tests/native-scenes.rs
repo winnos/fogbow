@@ -805,6 +805,131 @@ fn pinned_css_language_server_completion_scene_settles_and_sigterm_reaps_it() {
 }
 
 #[test]
+fn signal_quit_reaps_rust_analyzer_and_its_cargo_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+    for forced in [false, true] {
+        let stage = tempfile::tempdir().unwrap();
+        let root = stage.path().join("rust-project");
+        let bin = root.join("node_modules/.bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "fn example() {}\n").unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"example\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let server = bin.join("rust-analyzer");
+        fs::write(
+            &server,
+            include_bytes!("../../tempest-ui/src/rust_lsp/fake-rust-analyzer.py"),
+        )
+        .unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+        let metadata = bin.join("cargo");
+        fs::write(
+            &metadata,
+            r#"#!/bin/sh
+case "$1" in
+    metadata)
+        printf '%s' "$$" > cargo-metadata.pid
+        exec /bin/sleep 60
+        ;;
+    test)
+        if [ -f stall-rust-shutdown ]; then
+            trap '' TERM
+        fi
+        /bin/sleep 60 &
+        child=$!
+        if [ ! -f stall-rust-shutdown ]; then
+            trap 'wait "$child" || :; exit 0' TERM
+        fi
+        printf '%s %s\n' "$$" "$child" > cargo-test.pid
+        wait "$child"
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&metadata, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("hold-cargo-test-for-shutdown"), "").unwrap();
+        if forced {
+            fs::write(root.join("stall-rust-shutdown"), "").unwrap();
+        }
+        let mut scene = Scene::start_fixture("rust-server-live", &root);
+        scene.wait_ready();
+        let project = scene._temp.path().join("rust-project");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let metadata = loop {
+            if let Some(pid) = fs::read_to_string(project.join("cargo-metadata.pid"))
+                .ok()
+                .and_then(|text| text.parse::<i32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "Cargo metadata did not start");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let (test, test_binary) = loop {
+            if let Some(pids) = fs::read_to_string(project.join("cargo-test.pid"))
+                .ok()
+                .and_then(|text| {
+                    let (test, binary) = text.trim().split_once(' ')?;
+                    Some((test.parse::<i32>().ok()?, binary.parse::<i32>().ok()?))
+                })
+            {
+                break pids;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Cargo test did not start\n{}",
+                scene.log()
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        scene.record_groups();
+        assert!(scene.groups.contains(&metadata));
+        assert!(scene.groups.contains(&test));
+        assert_eq!(unsafe { libc::getpgid(test_binary) }, test);
+        let analyzer = fs::read_to_string(project.join("rust-analyzer-started"))
+            .unwrap()
+            .parse::<i32>()
+            .unwrap();
+        let pids = fs::read_to_string(project.join("rust-cargo-pids")).unwrap();
+        let (cargo, descendant) = pids.trim().split_once(' ').unwrap();
+        let cargo = cargo.parse::<i32>().unwrap();
+        let descendant = descendant.parse::<i32>().unwrap();
+        assert!(scene.groups.contains(&analyzer) && scene.groups.contains(&cargo));
+        assert_ne!(analyzer, cargo);
+        assert_eq!(unsafe { libc::getpgid(descendant) }, cargo);
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        let status = scene.wait_for_exit();
+        assert!(status.success(), "SIGTERM: {status}\n{}", scene.log());
+        assert!(!group_exists(analyzer), "rust-analyzer survived SIGTERM");
+        assert!(!group_exists(cargo), "Cargo group survived SIGTERM");
+        assert!(!group_exists(metadata), "Cargo metadata survived SIGTERM");
+        assert!(!group_exists(test), "Cargo test group survived SIGTERM");
+        assert_eq!(unsafe { libc::kill(test_binary, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        assert_eq!(unsafe { libc::kill(descendant, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        let log = fs::read_to_string(project.join("rust-analyzer.jsonl")).unwrap();
+        assert!(log.contains("\"shutdown\""));
+        assert_eq!(log.contains("\"exit\""), !forced);
+    }
+}
+
+#[test]
 fn signal_quit_reaps_the_tailwind_secondary_process_group() {
     let console = fs::metadata("/dev/console").expect("macOS console device");
     if console.uid() != unsafe { libc::geteuid() } {

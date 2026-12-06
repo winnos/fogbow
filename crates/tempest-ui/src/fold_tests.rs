@@ -1,6 +1,6 @@
 use crate::{
     foundation::Foundation,
-    input::tests::{setup, state},
+    input::tests::{setup, setup_document, state},
     state::{
         diagnostics::{Diagnostic, Severity},
         documents::Document,
@@ -63,6 +63,16 @@ fn rows(owner: &Entity<Foundation>, visual: &VisualTestContext) -> Vec<(usize, u
 
 fn at(source: &str, word: &str) -> Selection {
     Selection::caret(source.find(word).unwrap())
+}
+
+#[gpui::test]
+fn rust_folding_hides_the_function_body_with_fold_all(cx: &mut TestAppContext) {
+    let source = "fn run() {\n    step();\n}\nfn step() {}\n";
+    let (_temp, owner, mut visual) = setup_document(cx, "lib.rs", source.as_bytes());
+    visual.simulate_keystrokes("alt-cmd-{");
+    visual.run_until_parked();
+    assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    assert_eq!(state(&owner, &visual).0, source);
 }
 
 #[gpui::test]

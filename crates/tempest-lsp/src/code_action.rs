@@ -5,6 +5,7 @@ use crate::{
     lifecycle::Connection,
     rpc::Error,
     sync::{Position, Range, path_to_uri},
+    web::ServerKind,
     workspace_edit::{self, WorkspaceEdit},
 };
 use serde::Deserialize;
@@ -133,6 +134,15 @@ pub enum Purpose {
     Apply,
 }
 
+pub const RUST_RENAME: &str = "rust-analyzer.rename";
+pub const RUST_PARAMETER_HINTS: &str = "rust-analyzer.triggerParameterHints";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientFollowup {
+    Rename,
+    SignatureHelp,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivered {
     Edit {
@@ -141,6 +151,7 @@ pub enum Delivered {
         source: EditSource,
         /// Position in the initiating document after applying the edit.
         rename: Option<Position>,
+        client_followup: Option<ClientFollowup>,
     },
     /// Commit the edit before executing the advertised command.
     EditThenCommand {
@@ -166,6 +177,14 @@ impl Delivered {
 const APPLY_REFACTORING: &str = "_typescript.applyRefactoring";
 const MOVE_TO_FILE: &str = "refactor.move.file";
 
+fn is_rust(server: Option<ServerKind>) -> bool {
+    match server {
+        #[cfg(unix)]
+        Some(ServerKind::Rust) => true,
+        _ => false,
+    }
+}
+
 fn is_refactor_kind(kind: &str) -> bool {
     matches!(
         kind,
@@ -181,12 +200,24 @@ fn is_refactor_kind(kind: &str) -> bool {
 
 impl Action {
     pub fn is_supported(&self) -> bool {
+        self.is_supported_for(None)
+    }
+
+    pub fn is_supported_for(&self, server: Option<ServerKind>) -> bool {
         self.raw["disabled"].is_null()
             && self.kind.as_deref().is_none_or(|kind| {
                 matches!(kind, "quickfix" | "source")
                     || kind.starts_with("quickfix.")
                     || kind.starts_with("source.")
                     || is_refactor_kind(kind)
+                    || (is_rust(server)
+                        && matches!(
+                            kind,
+                            "" | "refactor"
+                                | "refactor.extract"
+                                | "refactor.inline"
+                                | "refactor.rewrite"
+                        ))
             })
     }
 }
@@ -197,7 +228,17 @@ pub async fn deliver(
     action: &Action,
     purpose: Purpose,
 ) -> Result<Delivered, Error> {
-    if !action.is_supported() {
+    deliver_for_server(connection, uri, action, purpose, None).await
+}
+
+pub async fn deliver_for_server(
+    connection: Connection,
+    uri: &str,
+    action: &Action,
+    purpose: Purpose,
+    server: Option<ServerKind>,
+) -> Result<Delivered, Error> {
+    if !action.is_supported_for(server) {
         return Err(Error::Unsupported);
     }
     if missing_move_target(action) {
@@ -213,7 +254,7 @@ pub async fn deliver(
             .is_some_and(|options| options.resolve)
     {
         resolved = resolve(connection.clone(), action).await?;
-        if !resolved.is_supported() {
+        if !resolved.is_supported_for(server) {
             return Err(Error::Unsupported);
         }
         (&resolved, EditSource::Resolved)
@@ -229,6 +270,18 @@ pub async fn deliver(
                     command: command.clone(),
                 })
             }
+            Some(command) if is_rust(server) && command.command.starts_with("rust-analyzer.") => {
+                Ok(Delivered::Edit {
+                    edit: edit.clone(),
+                    source,
+                    rename: None,
+                    client_followup: match command.command.as_str() {
+                        RUST_RENAME => Some(ClientFollowup::Rename),
+                        RUST_PARAMETER_HINTS => Some(ClientFollowup::SignatureHelp),
+                        _ => None,
+                    },
+                })
+            }
             Some(_) => Err(Error::Protocol(
                 "The code action's follow-up command is unsupported".into(),
             )),
@@ -236,6 +289,7 @@ pub async fn deliver(
                 edit: edit.clone(),
                 source,
                 rename: None,
+                client_followup: None,
             }),
         };
     }
@@ -262,6 +316,7 @@ pub async fn deliver(
                     edit,
                     source: EditSource::TsserverRequest,
                     rename,
+                    client_followup: None,
                 });
             }
             "_typescript.applyCodeActionCommand"
@@ -869,6 +924,7 @@ mod tests {
                     edit,
                     source: EditSource::TsserverRequest,
                     rename: None,
+                    client_followup: None,
                 } = deliver(connection.clone(), URI, &moved, Purpose::Apply)
                     .await
                     .unwrap()
@@ -915,6 +971,7 @@ mod tests {
                     edit,
                     source: EditSource::TsserverRequest,
                     rename: None,
+                    client_followup: None,
                 } = deliver(connection, URI, &action, Purpose::Apply)
                     .await
                     .unwrap()

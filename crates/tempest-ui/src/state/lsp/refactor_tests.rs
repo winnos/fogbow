@@ -274,7 +274,7 @@ fn delivery_resolves_the_original_action_and_maps_its_edit() {
         let edit = workspace_edit::parse(&json!({"changes":{(&uri):[]}})).unwrap();
         assert!(
             matches!(result, Answer::Delivered(code_action::Delivered::Edit {
-            edit: actual, source: code_action::EditSource::Resolved, rename: None,
+            edit: actual, source: code_action::EditSource::Resolved, rename: None, client_followup: None,
         }) if actual == edit)
         );
         session.shutdown().await;

@@ -62,6 +62,12 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let rust_scenes =
+        b"rust-highlight\nrust-server-live\nrust-status-not-installed\nrust-completion\nrust-diagnostics\nrust-settings\nrust-run-gutter\nperf-rust\nrust-tests-window\n";
+    assert!(output.stdout.ends_with(rust_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - rust_scenes.len());
     let python_perf = b"perf-python-typing\n";
     assert!(output.stdout.ends_with(python_perf));
     output

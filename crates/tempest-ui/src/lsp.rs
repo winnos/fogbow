@@ -5,9 +5,11 @@ use crate::{
         documents::{Document, DocumentId},
         lsp::{Command, Event, Mark, Session},
     },
+    web_completion::Target,
 };
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
+use tempest_lsp::web::ServerKind;
 use tempest_project::DocumentKey;
 
 pub(crate) fn server_language(doc: &Document) -> Option<&'static str> {
@@ -23,6 +25,35 @@ pub(crate) fn server_language(doc: &Document) -> Option<&'static str> {
     Some(language.lsp_language_id)
 }
 impl Foundation {
+    pub(crate) fn web_action_server_kind(&self, id: DocumentId) -> Option<ServerKind> {
+        let (kind, _) = crate::state::web_lsp::primary(&self.documents.get(id)?.path)?;
+        matches!(kind, ServerKind::Rust).then_some(kind)
+    }
+
+    pub(crate) fn language_action_target(&self, id: DocumentId) -> Option<Target<'_>> {
+        let doc = self.documents.get(id)?;
+        if server_language(doc).is_some() {
+            let key = doc.key()?;
+            if self.lsp_attached.get(&id) != Some(key) || doc.server_snapshot().is_none() {
+                return None;
+            }
+            return Some(Target::new(
+                self.lsp_session.as_ref()?,
+                self.lsp_status.connection.as_ref()?,
+                key,
+                None,
+            ));
+        }
+        let kind = self.web_action_server_kind(id)?;
+        let (session, connection, key, server) = self.web_document_server_for(id, kind)?;
+        Some(Target::new(
+            session,
+            connection,
+            key,
+            Some((server, connection.generation)),
+        ))
+    }
+
     pub(crate) fn sync_language_server(&mut self, cx: &mut Context<Self>) {
         self.validate_symbol_rename(cx);
         self.invalidate_held_preview();
@@ -241,7 +272,7 @@ impl Foundation {
     pub(crate) fn language_server_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.tailwind_unknown_input_saved(id, cx);
         self.sync_language_server(cx);
-        self.sync_web_document_for_action(id, cx);
+        self.sync_web_document_on_save(id, cx);
         if let Some(key) = self.lsp_attached.get(&id)
             && let Some(session) = &self.lsp_session
         {

@@ -1916,8 +1916,8 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `web-status-css-ready` | Squall Light | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
 | `web-status-not-installed` | Squall Dark | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
 | `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
-| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
-| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
+| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group, with Web Languages below TypeScript Server, Python below Web Languages, and Rust below Python. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
+| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group, with Web Languages below TypeScript Server, Python below Web Languages, and Rust below Python. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
 | `web-css-structure` | Squall Dark | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-css-structure` | Squall Light | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-html-structure` | Squall Dark | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
@@ -2199,8 +2199,8 @@ an inactive icon to see its title.
 
 In both Squall themes, `settings-version-control`, `settings-todo`, `settings-code-vision` and
 `settings-debugger` show a single selectable row without a chevron for the corresponding page.
-In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server and
-Web Languages. Debugger, TODO and Code Vision keep that order, and Frameworks and then Tools with
+In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server,
+Web Languages, Python and Rust. Debugger, TODO and Code Vision keep that order, and Frameworks and then Tools with
 File Watchers follow them as the last rows.
 
 ## M6 frameworks and packages
@@ -2333,3 +2333,26 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 | `yaml-structure` | Squall Light | The highlighted `config/train.yaml` shows document roots, nested keys and named sequence items. | pending-manager |
 | `md-structure` | Squall Dark | The highlighted `README.md` shows nested headings in Structure and breadcrumbs. | pending-manager |
 | `md-structure` | Squall Light | The highlighted `README.md` shows nested headings in Structure and breadcrumbs. | pending-manager |
+
+## Rust
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `rust-highlight` | Squall Dark | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
+| `rust-highlight` | Squall Light | `src/lib.rs` is selected in Project. Rust keywords, doc comments, attributes, lifetimes, strings and the `format!` macro are highlighted. | pending-manager |
+| `rust-status-not-installed` | Squall Dark | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
+| `rust-status-not-installed` | Squall Light | The Rust status menu shows the missing server reason, `rustup component add rust-analyzer`, and an enabled Copy row. | pending-manager |
+| `rust-completion` | Squall Dark | Member completion at `self.re` shows `render` and `repeat`, with Project and the ready Rust status visible. | pending-manager |
+| `rust-completion` | Squall Light | Member completion at `self.re` shows `render` and `repeat`, with Project and the ready Rust status visible. | pending-manager |
+| `rust-diagnostics` | Squall Dark | Error and warning squiggles are visible in `src/lib.rs`. Problems counts one error and one warning. | pending-manager |
+| `rust-diagnostics` | Squall Light | Error and warning squiggles are visible in `src/lib.rs`. Problems counts one error and one warning. | pending-manager |
+| `rust-settings` | Squall Dark | Rust is last under Languages. The page shows the server install command and Copy, a configured path and arguments, clippy selected, and Cargo features. | pending-manager |
+| `rust-settings` | Squall Light | Rust is last under Languages. The page shows the server install command and Copy, a configured path and arguments, clippy selected, and Cargo features. | pending-manager |
+| `rust-run-gutter` | Squall Dark | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
+| `rust-run-gutter` | Squall Light | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
+| `rust-tests-window` | Squall Dark | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
+| `rust-tests-window` | Squall Light | The Tests window groups passed, failed and ignored tests and a doctest under their Cargo targets. The failed test is selected and its panic output is visible. | pending-manager |
+
+In both `rust-run-gutter` captures, check the failed icon on the `tests` module,
+the passed icon on `greets_the_given_name`, and the failed icon on
+`greets_rust_by_default`.

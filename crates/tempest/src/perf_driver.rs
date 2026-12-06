@@ -3684,6 +3684,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-navigation-dropdown" => Some(run_navigation_dropdown),
         "perf-frameworks" => Some(run_frameworks),
         "perf-python-typing" => Some(run_python_typing),
+        "perf-rust" => Some(run_rust),
         _ => None,
     }
 }
@@ -6269,5 +6270,113 @@ fn run_python_typing<'a>(
         tempest_ui::python_perf::finish_python_typing(&samples);
         cx.update(|_, cx| cx.quit())
             .expect("Python typing shutdown");
+    })
+}
+
+fn run_rust<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    use tempest_ui::rust_perf::{KEYS, filters_completed, request_structure};
+
+    Box::pin(async move {
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(5),
+            |view| view.server_trust() == Some(false),
+            "the untrusted Rust performance project",
+        )
+        .await;
+        cx.update(|_, cx| {
+            view.update(cx, Foundation::open_perf_rust)
+                .unwrap_or_else(|error| fail(error));
+        })
+        .expect("Rust performance window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(20),
+            Foundation::perf_rust_outline_ready,
+            "the highlighted Rust file and its local outline",
+        )
+        .await;
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.show_perf_rust_structure(window, cx))
+                .unwrap_or_else(|error| fail(error));
+        })
+        .expect("Rust Structure window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            Foundation::perf_rust_structure_ready,
+            "the adopted Rust Structure and symbol breadcrumbs",
+        )
+        .await;
+        let workload = cx
+            .update(|_, cx| view.read(cx).begin_perf_rust_typing())
+            .expect("Rust typing window")
+            .unwrap_or_else(|| fail("the Rust typing workload"));
+        for index in 0..KEYS {
+            let key = if index.is_multiple_of(2) {
+                "x"
+            } else {
+                "backspace"
+            };
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                });
+            })
+            .expect("Rust typing window");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(5),
+                |_| workload.typed(index + 1),
+                "a submitted Rust editor keystroke",
+            )
+            .await;
+        }
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            Foundation::perf_rust_structure_ready,
+            "Structure and breadcrumbs for the edited Rust fixture",
+        )
+        .await;
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.focus_perf_structure_filter(window, cx))
+        })
+        .expect("Rust Structure filter");
+        for index in 0..KEYS {
+            let (key, query) = if index.is_multiple_of(2) {
+                ("9", "9")
+            } else {
+                ("backspace", "")
+            };
+            cx.update(|window, _| {
+                window.on_next_frame(move |window, cx| {
+                    require_foreground(window);
+                    request_structure(query);
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                });
+            })
+            .expect("Rust Structure filter input");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(5),
+                |_| filters_completed(index + 1),
+                "an adopted Rust Structure filter",
+            )
+            .await;
+        }
+        workload.finish().unwrap_or_else(|error| fail(error));
+        cx.update(|_, cx| cx.quit())
+            .expect("Rust performance shutdown");
     })
 }

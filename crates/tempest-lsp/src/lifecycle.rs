@@ -31,6 +31,9 @@ use tokio::{
     signal::unix::{Signal, SignalKind, signal},
 };
 
+#[cfg(target_os = "macos")]
+mod process_tree;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ServerId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +102,10 @@ pub struct Options {
     pub launch_args: Vec<std::ffi::OsString>,
     pub typescript_plugins: Vec<Value>,
     pub direct_args: Option<Vec<std::ffi::OsString>>,
+    /// The server starts tools in process groups of their own.
+    pub separate_child_groups: bool,
+    /// Additional environment variables for the server and its children.
+    pub launch_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
@@ -115,6 +122,8 @@ impl Options {
             launch_args: Vec::new(),
             typescript_plugins: Vec::new(),
             direct_args: None,
+            separate_child_groups: false,
+            launch_env: Vec::new(),
         }
     }
 }
@@ -276,6 +285,8 @@ impl Drop for Transport {
 struct ServerChild {
     pid: Option<ChildPid>,
     exited: Signal,
+    #[cfg(target_os = "macos")]
+    separate_groups: Option<Arc<Mutex<process_tree::Groups>>>,
 }
 #[cfg(unix)]
 impl ServerChild {
@@ -283,11 +294,27 @@ impl ServerChild {
         self.pid.as_ref().map(ChildPid::id)
     }
 
-    fn kill_group(&self) {
+    #[cfg(target_os = "macos")]
+    fn remember_descendants(&self) {
+        if let Some(pid) = self.id()
+            && let Some(groups) = &self.separate_groups
+        {
+            groups.lock().unwrap().extend_from(pid);
+        }
+    }
+
+    fn kill_groups(&mut self) -> Vec<u32> {
+        #[cfg(target_os = "macos")]
+        self.remember_descendants();
         if let Some(pid) = self.id() {
             // Keep the leader unreaped while signaling its process group.
             unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
         }
+        #[cfg(target_os = "macos")]
+        if let Some(groups) = &self.separate_groups {
+            return groups.lock().unwrap().kill_recorded();
+        }
+        Vec::new()
     }
 
     fn has_exited(pid: u32) -> io::Result<bool> {
@@ -315,35 +342,68 @@ impl ServerChild {
 
     async fn observe_exit(&mut self) -> io::Result<()> {
         let pid = self.id().expect("running language server");
+        #[cfg(target_os = "macos")]
+        let mut sampling = self.separate_groups.as_ref().map(|groups| {
+            let mut interval = tokio::time::interval(Duration::from_millis(250));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            (groups, interval)
+        });
         while !Self::has_exited(pid)? {
-            self.exited
-                .recv()
-                .await
-                .ok_or_else(|| io::Error::other("language-server exit listener closed"))?;
+            let exited = self.exited.recv();
+            #[cfg(target_os = "macos")]
+            let exited = if let Some((groups, sampling)) = &mut sampling {
+                match select(Box::pin(exited), Box::pin(sampling.tick())).await {
+                    Either::Left((signal, _)) => signal,
+                    Either::Right(_) => {
+                        groups.lock().unwrap().extend_from(pid);
+                        continue;
+                    }
+                }
+            } else {
+                exited.await
+            };
+            #[cfg(not(target_os = "macos"))]
+            let exited = exited.await;
+            exited.ok_or_else(|| io::Error::other("language-server exit listener closed"))?;
         }
         Ok(())
     }
 
     async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         self.observe_exit().await?;
-        self.kill_group();
-        self.pid.take().unwrap().wait()
+        let groups = self.kill_groups();
+        let status = self.pid.take().unwrap().wait();
+        self.wait_for_groups(groups).await;
+        status
     }
 
     async fn kill(&mut self) -> io::Result<()> {
-        self.kill_group();
+        let groups = self.kill_groups();
         if let Some(pid) = self.pid.take() {
             tokio::task::spawn_blocking(move || pid.wait())
                 .await
                 .map_err(io::Error::other)??;
         }
+        self.wait_for_groups(groups).await;
         Ok(())
+    }
+
+    async fn wait_for_groups(&mut self, groups: Vec<u32>) {
+        let groups = groups.into_iter();
+        #[cfg(target_os = "macos")]
+        let groups = groups.chain(
+            self.separate_groups
+                .take()
+                .into_iter()
+                .flat_map(|groups| groups.lock().unwrap().kill_orphaned()),
+        );
+        futures::future::join_all(groups.map(wait_for_group_exit)).await;
     }
 }
 #[cfg(unix)]
 impl Drop for ServerChild {
     fn drop(&mut self) {
-        self.kill_group();
+        self.kill_groups();
     }
 }
 enum End {
@@ -380,6 +440,7 @@ fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> 
             command
         };
         command.args(args);
+        command.envs(options.launch_env.iter().map(|(name, value)| (name, value)));
         return Ok(command);
     }
     let mut command = if options.external_launch || found.forced_tsserver_path.is_some() {
@@ -408,6 +469,7 @@ fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> 
     };
     command.arg("--stdio");
     command.args(&options.launch_args);
+    command.envs(options.launch_env.iter().map(|(name, value)| (name, value)));
     Ok(command)
 }
 
@@ -441,6 +503,8 @@ fn spawn_server(command: Command) -> io::Result<(ServerChild, Sender, Receiver, 
     let child = ServerChild {
         pid: Some(pid),
         exited,
+        #[cfg(target_os = "macos")]
+        separate_groups: None,
     };
     let stdin = Sender::from_owned_fd(stdin.expect("piped language-server stdin"))?;
     let stdout = Receiver::from_owned_fd(stdout)?;
@@ -497,6 +561,18 @@ async fn supervise(
                 }
             };
         let process_id = child.id().unwrap();
+        #[cfg(target_os = "macos")]
+        let remember_descendants = {
+            let groups = options
+                .separate_child_groups
+                .then(Arc::<Mutex<process_tree::Groups>>::default);
+            child.separate_groups.clone_from(&groups);
+            move || {
+                if let Some(groups) = &groups {
+                    groups.lock().unwrap().extend_from(process_id);
+                }
+            }
+        };
         let (router, mut incoming) = Router::start(stdout, stdin, options.trace.clone());
         let progress = crate::progress::Tracker::new(id);
         progress.register(&router);
@@ -568,6 +644,8 @@ async fn supervise(
                 .await
                 .map_err(|_| rpc::Error::Protocol("TypeScript verification timed out".into()))??;
             }
+            #[cfg(target_os = "macos")]
+            remember_descendants();
             *connection.lock().unwrap() = Some(Connection {
                 router: router.clone(),
                 encoding,
@@ -585,6 +663,10 @@ async fn supervise(
                     rpc::Event::Notification { method, params } => {
                         crate::crash::Observer::notification(&observer, &method, &params);
                         if method == "$/progress" {
+                            #[cfg(target_os = "macos")]
+                            if params["value"]["kind"] == "begin" {
+                                remember_descendants();
+                            }
                             if let Some(update) = progress.update(params) {
                                 let _ = events.send(Event::Progress(update));
                             }
@@ -636,6 +718,8 @@ async fn supervise(
             let _ = events.send(Event::Progress(update));
         }
         if matches!(end, End::Quit) {
+            #[cfg(target_os = "macos")]
+            child.remember_descendants();
             if was_ready {
                 let _ = tokio::time::timeout(Duration::from_secs(2), async {
                     let _ = router.request("shutdown", Value::Null).await;

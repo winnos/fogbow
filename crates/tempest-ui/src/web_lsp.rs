@@ -3,14 +3,14 @@ use crate::{
     foundation::Foundation,
     state::{
         documents::{Document, DocumentId},
-        lsp::{Answer, Command, Environment, Event, Session, Status},
+        lsp::{Answer, Command, Event, Session, Status},
         web_lsp::primary,
     },
 };
 use gpui::{BackgroundExecutor, Context, Task};
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
 };
 use tempest_lsp::{
     lifecycle::{ServerId, State},
@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 
 type Reply = Result<Result<Answer, Error>, oneshot::error::RecvError>;
 pub(crate) type Incoming = oneshot::Receiver<Result<Answer, Error>>;
+type RustAction = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>)>;
 
 pub(crate) async fn receive_with_tailwind<A>(
     [primary, tailwind]: [Option<Incoming>; 2],
@@ -82,17 +83,17 @@ struct WebSession {
     resync: HashSet<DocumentId>,
     events: Task<()>,
     start_waiters: Vec<oneshot::Sender<()>>,
+    rust_linked_projects: crate::rust_lsp::LinkedProjects,
+    rust_flycheck_pending: bool,
+    rust_starting_action: Option<(crate::state::navigation::Request, RustAction)>,
 }
 
 impl WebSession {
-    fn start(
+    fn new(
         kind: ServerKind,
-        root: PathBuf,
-        trusted: bool,
-        environment: Environment,
+        (session, mut incoming): (Session, tokio::sync::mpsc::UnboundedReceiver<Event>),
         cx: &mut Context<Foundation>,
     ) -> Self {
-        let (session, mut incoming) = Session::start_web(kind, root, trusted, environment);
         let events = cx.spawn(async move |this, cx| {
             while let Some(event) = incoming.recv().await {
                 if this
@@ -116,6 +117,19 @@ impl WebSession {
             resync: HashSet::new(),
             events,
             start_waiters: Vec::new(),
+            rust_linked_projects: Default::default(),
+            rust_flycheck_pending: false,
+            rust_starting_action: None,
+        }
+    }
+
+    fn run_pending_rust_flycheck(&mut self) {
+        if self.rust_flycheck_pending
+            && self.resync.is_empty()
+            && let Some(connection) = &self.status.connection
+        {
+            crate::rust_lsp::run_flycheck(&self.session, connection.generation);
+            self.rust_flycheck_pending = false;
         }
     }
 }
@@ -175,6 +189,74 @@ impl Foundation {
             self.sync_web_documents(trusted, Some(id), cx);
             self.sync_vue_typescript_guests(Some(id));
         }
+    }
+
+    pub(crate) fn sync_web_document_on_save(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.web_action_server_kind(id) != Some(ServerKind::Rust)
+            || self.web_lsp.sessions.contains_key(&ServerKind::Rust)
+        {
+            self.sync_web_document_for_action(id, cx);
+        }
+    }
+
+    pub(crate) fn rust_lsp_can_start(&self) -> bool {
+        self.power_save()
+            && self.server_trust() == Some(true)
+            && !self.web_lsp.sessions.contains_key(&ServerKind::Rust)
+            && !self.lsp_shutdown_started
+            && !self.web_language_restart_running()
+            && !self.project_switch_waiting
+            && crate::framework_lsp::setting(&self.settings, ServerKind::Rust)
+            && self.documents.active().is_some_and(|doc| {
+                self.web_action_server_kind(doc.id) == Some(ServerKind::Rust)
+                    && doc.key().is_some()
+                    && doc.mode.language_features_enabled()
+                    && doc.valid_utf8
+                    && doc.buffer.is_some()
+            })
+    }
+
+    pub(crate) fn defer_starting_rust_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> bool {
+        if !self.rust_lsp_can_start() {
+            return false;
+        }
+        let id = self.documents.active.unwrap();
+        self.sync_web_document_for_action(id, cx);
+        let Some(web) = self
+            .web_lsp
+            .sessions
+            .get_mut(&ServerKind::Rust)
+            .filter(|web| {
+                matches!(web.status.state, Some(State::Starting)) && web.attached.contains_key(&id)
+            })
+        else {
+            return false;
+        };
+        let origin = self.navigation.checkpoint(&self.documents, 0);
+        web.rust_starting_action = Some((origin, Box::new(action)));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn defer_starting_rust_window_action(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+        action: fn(&mut Self, &mut gpui::Window, &mut Context<Self>),
+    ) -> bool {
+        let window = window.window_handle();
+        self.defer_starting_rust_action(cx, move |_, cx| {
+            let owner = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| action(this, window, cx));
+                });
+            });
+        })
     }
 
     fn sync_web_documents(
@@ -258,15 +340,33 @@ impl Foundation {
                 };
                 let web = match self.web_lsp.sessions.entry(kind) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(_) if power_save => continue,
+                    std::collections::hash_map::Entry::Vacant(_)
+                        if power_save && (kind != ServerKind::Rust || !trusted) =>
+                    {
+                        continue;
+                    }
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(WebSession::start(
-                            kind,
-                            root.clone(),
-                            trusted,
-                            self.lsp_environment.clone(),
-                            cx,
-                        ))
+                        let environment = self.lsp_environment.clone();
+                        let session = if kind == ServerKind::Rust {
+                            let login_path = trusted.then(|| {
+                                crate::run_environment::path(
+                                    self.run_environment.as_ref(),
+                                    &mut self.runs.path_probe,
+                                    cx,
+                                )
+                            });
+                            crate::rust_lsp::start(
+                                root.clone(),
+                                trusted,
+                                environment,
+                                login_path,
+                                crate::state::rust_settings::analyzer(settings),
+                                !power_save,
+                            )
+                        } else {
+                            Session::start_web(kind, root.clone(), trusted, environment)
+                        };
+                        entry.insert(WebSession::new(kind, session, cx))
                     }
                 };
                 if web.attached.contains_key(&doc.id) && !self.rename.holds(doc.id) {
@@ -291,6 +391,18 @@ impl Foundation {
                 } else if !self.rename.holds(doc.id)
                     && let Some(buffer) = doc.server_snapshot()
                 {
+                    if kind == ServerKind::Rust
+                        && trusted
+                        && let Some(root) = canonical_root
+                        && web.rust_linked_projects.attach(root, key.path())
+                    {
+                        web.rust_linked_projects.configure(
+                            &web.session,
+                            Some(root),
+                            settings,
+                            !power_save,
+                        );
+                    }
                     web.session.send(Command::Open {
                         key: key.clone(),
                         language: language.into(),
@@ -309,14 +421,31 @@ impl Foundation {
                 doc.web_edits = None;
             }
         }
+        // Queue flycheck after all full-text document updates.
+        if !power_save && let Some(web) = self.web_lsp.sessions.get_mut(&ServerKind::Rust) {
+            web.run_pending_rust_flycheck();
+        }
     }
 
     pub(crate) fn set_web_validation_power_save(&mut self, on: bool) {
         self.set_vue_guest_power_save(on);
         for (&kind, web) in &mut self.web_lsp.sessions {
-            web.session.send(Command::ConfigureWeb(
-                tempest_lsp::web::validation_settings(kind, !on),
-            ));
+            if kind == ServerKind::Rust {
+                web.rust_linked_projects.configure(
+                    &web.session,
+                    self.canonical_file_operation_root.as_deref(),
+                    &self.settings,
+                    !on,
+                );
+                web.rust_flycheck_pending = !on;
+                if on && let Some(connection) = &web.status.connection {
+                    crate::rust_lsp::pause_flycheck(&web.session, connection.generation);
+                }
+            } else {
+                web.session.send(Command::ConfigureWeb(
+                    tempest_lsp::web::validation_settings(kind, !on),
+                ));
+            }
             web.published.clear();
             if !on {
                 web.resync.extend(web.attached.keys().copied());
@@ -333,6 +462,17 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn configure_rust_language_server(&self) {
+        if let Some(web) = self.web_lsp.sessions.get(&ServerKind::Rust) {
+            web.rust_linked_projects.configure(
+                &web.session,
+                self.canonical_file_operation_root.as_deref(),
+                &self.settings,
+                !self.power_save(),
+            );
+        }
+    }
+
     pub(crate) fn start_detected_tailwind(&mut self, cx: &mut Context<Self>) {
         let kind = ServerKind::Tailwind;
         if !self.web_lsp.tailwind.detected
@@ -344,7 +484,11 @@ impl Foundation {
         }
         if let Some(root) = self.project_root.clone() {
             self.web_lsp.sessions.entry(kind).or_insert_with(|| {
-                WebSession::start(kind, root, true, self.lsp_environment.clone(), cx)
+                WebSession::new(
+                    kind,
+                    Session::start_web(kind, root, true, self.lsp_environment.clone()),
+                    cx,
+                )
             });
         }
     }
@@ -448,6 +592,21 @@ impl Foundation {
                     for doc in &mut self.documents.tabs {
                         remove_diagnostics(doc, server);
                     }
+                } else if kind == ServerKind::Rust {
+                    if !power_save {
+                        web.run_pending_rust_flycheck();
+                    } else if let Some(connection) = &web.status.connection {
+                        crate::rust_lsp::pause_flycheck(&web.session, connection.generation);
+                    }
+                }
+                if kind == ServerKind::Rust && !matches!(state, State::Starting) {
+                    let pending = web.rust_starting_action.take();
+                    if matches!(state, State::Ready { .. })
+                        && let Some((origin, action)) = pending
+                        && self.navigation.origin_current(&origin, &self.documents)
+                    {
+                        action(self, cx);
+                    }
                 }
             }
             Event::Synced {
@@ -500,6 +659,9 @@ impl Foundation {
             Event::Progress(progress) if web.status.server == Some(progress.server) => {
                 cx.notify();
                 return;
+            }
+            Event::InlayHintRefresh { server, generation } if kind == ServerKind::Rust => {
+                self.inlay_refresh_for_server(server, generation, cx);
             }
             _ => return,
         }
@@ -723,6 +885,25 @@ impl Foundation {
                 .is_some_and(|&(local, _)| local == doc.version))
         .then_some((connection, key, server))
     }
+
+    pub(crate) fn web_document_version(
+        &self,
+        kind: ServerKind,
+        key: &DocumentKey,
+    ) -> Option<(u64, i32)> {
+        self.web_lsp.sessions.get(&kind)?.versions.get(key).copied()
+    }
+
+    pub(crate) fn record_web_document_version(
+        &mut self,
+        kind: ServerKind,
+        key: DocumentKey,
+        version: (u64, i32),
+    ) {
+        if let Some(web) = self.web_lsp.sessions.get_mut(&kind) {
+            web.versions.insert(key, version);
+        }
+    }
 }
 
 pub(crate) const SCENE_GENERATION: u64 = u64::MAX;
@@ -802,7 +983,11 @@ impl Foundation {
             let root = self.project_root.clone()?;
             self.web_lsp.sessions.insert(
                 kind,
-                WebSession::start(kind, root, trusted, self.lsp_environment.clone(), cx),
+                WebSession::new(
+                    kind,
+                    Session::start_web(kind, root, trusted, self.lsp_environment.clone()),
+                    cx,
+                ),
             );
         }
         let web = self.web_lsp.sessions.get_mut(&kind)?;

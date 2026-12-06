@@ -549,6 +549,9 @@ mod config_schemas {
                 SettingType::KeepAwakeMode => {
                     json!({"type": "string", "enum": ["off", "whileRunning", "on"]})
                 }
+                SettingType::RustCheckCommand => {
+                    json!({"type": "string", "enum": ["check", "clippy"]})
+                }
             };
             property["default"] = (spec.default)();
             property["description"] = json!(spec.description);

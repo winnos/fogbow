@@ -132,6 +132,7 @@ pub(crate) struct Origin {
     pub(crate) history: HistoryMark,
     pub(crate) open_created: Option<(DocumentId, PathBuf)>,
     pub(crate) atomic_preview: bool,
+    pub(crate) client_followup: Option<(Target, tempest_lsp::code_action::ClientFollowup)>,
 }
 
 pub(crate) enum HistoryMark {
@@ -174,6 +175,7 @@ impl Origin {
             history: HistoryMark::Refactor,
             open_created: None,
             atomic_preview: false,
+            client_followup: None,
         }
     }
 
@@ -234,6 +236,9 @@ impl Foundation {
     }
 
     pub(crate) fn action_document_is_live(&self, target: &Target) -> bool {
+        if self.web_action_server_kind(target.document).is_some() {
+            return self.intentions_connection(target).is_some();
+        }
         self.lsp_epoch == target.epoch
             && self
                 .lsp_status
@@ -744,6 +749,9 @@ impl Foundation {
                             && this.documents.active == Some(source)
                         {
                             this.open_document(path, cx);
+                        }
+                        if let Some((target, command)) = origin.client_followup.take() {
+                            this.run_client_intention_followup(&target, command, from_preview, cx);
                         }
                     }
                     Err(error) => {

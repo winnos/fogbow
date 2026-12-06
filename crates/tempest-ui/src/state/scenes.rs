@@ -98,6 +98,7 @@ pub enum Step {
     Scopes(ScopesScene),
     StatusItems(StatusItemsScene),
     Python(super::python_scenes::PythonScene),
+    Rust(super::rust_scenes::RustScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {
@@ -5089,6 +5090,92 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "rust-highlight",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Highlight),
+        ],
+    },
+    Scene {
+        name: "rust-server-live",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::ServerLive),
+        ],
+    },
+    Scene {
+        name: "rust-status-not-installed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::StatusNotInstalled),
+        ],
+    },
+    Scene {
+        name: "rust-completion",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Completion),
+        ],
+    },
+    Scene {
+        name: "rust-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Diagnostics),
+        ],
+    },
+    Scene {
+        name: "rust-settings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::Settings),
+        ],
+    },
+    Scene {
+        name: "rust-run-gutter",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::RunGutter),
+        ],
+    },
+    Scene {
+        name: "perf-rust",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
+        name: "rust-tests-window",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Rust(super::rust_scenes::RustScene::TestsWindow),
+        ],
     },
 ];
 

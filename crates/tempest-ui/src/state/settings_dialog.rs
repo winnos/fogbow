@@ -18,6 +18,7 @@ pub enum Page {
     Frameworks,
     FileWatchers,
     Python,
+    Rust,
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +101,7 @@ pub struct SettingsDialog {
     pub(crate) conda_path: LineInput,
     pub(crate) conda_scroll: Cell<f32>,
     pub(crate) conda_error: Option<String>,
+    pub(crate) rust: Option<super::rust_settings::Draft>,
 }
 
 impl SettingsDialog {
@@ -149,6 +151,7 @@ impl SettingsDialog {
             conda_path: LineInput::default(),
             conda_scroll: Cell::default(),
             conda_error: None,
+            rust: None,
         }
     }
 

@@ -46,6 +46,9 @@ fn supported(doc: &Document) -> bool {
     if crate::python_outline::supports(&doc.path) {
         return doc.mode.language_features_enabled() && doc.valid_utf8;
     }
+    if tempest_syntax::rust_symbols::supports(&doc.path) {
+        return doc.mode.language_features_enabled() && doc.valid_utf8;
+    }
     doc.mode.language_features_enabled() && doc.valid_utf8 && web_symbols::supports(&doc.path)
 }
 
@@ -107,11 +110,12 @@ impl Foundation {
         let buffer = buffer.snapshot();
         let path = doc.path.clone();
         let measure = crate::web_perf::measuring_outline(&path);
+        let measure_rust = crate::rust_perf::measuring(&path);
         let task = cx.spawn(async move |this, cx| {
             if delay {
                 cx.background_executor().timer(QUIET).await;
             }
-            let data = cx
+            let (data, rust_elapsed) = cx
                 .background_executor()
                 .spawn(async move {
                     let started = std::time::Instant::now();
@@ -119,7 +123,7 @@ impl Foundation {
                     if measure {
                         crate::web_perf::record_outline_build(started.elapsed());
                     }
-                    data
+                    (data, measure_rust.then(|| started.elapsed()))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -142,6 +146,9 @@ impl Foundation {
                         data,
                         shifts: Vec::new(),
                     });
+                    if let Some(elapsed) = rust_elapsed {
+                        crate::rust_perf::outline_built(elapsed);
+                    }
                 }
                 cx.notify();
             });
@@ -157,6 +164,10 @@ pub(crate) fn build_web_outline(path: &std::path::Path, source: &str) -> Outline
     }
     if crate::python_outline::supports(path) {
         return crate::python_outline::build(path, source);
+    }
+    if tempest_syntax::rust_symbols::supports(path) {
+        let (symbols, truncated) = tempest_syntax::rust_symbols::outline(path, source);
+        return outline_data(symbols, truncated);
     }
     let (symbols, truncated) = web_symbols::outline(path, source);
     outline_data(symbols, truncated)
@@ -175,6 +186,13 @@ pub(crate) fn outline_data(symbols: Vec<web_symbols::Symbol>, truncated: bool) -
                     Kind::Property => 7,
                     Kind::Variable => 13,
                     Kind::Mixin | Kind::Function => 12,
+                    Kind::Struct => 23,
+                    Kind::Enum => 10,
+                    Kind::Trait => 11,
+                    Kind::Impl => 5,
+                    Kind::Module => 2,
+                    Kind::Constant => 14,
+                    Kind::Method => 6,
                 },
                 deprecated: false,
                 range: symbol.range,

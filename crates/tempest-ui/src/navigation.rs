@@ -101,6 +101,11 @@ impl Foundation {
         if self.start_python_definition(cx) {
             return true;
         }
+        if self.defer_starting_rust_action(cx, |this, cx| {
+            this.go_to_definition(cx);
+        }) {
+            return true;
+        }
         if self.start_framework_definition(cx) {
             return true;
         }
@@ -134,19 +139,21 @@ impl Foundation {
             }
             (session, connection, key, u64::from(connection.process_id))
         } else {
-            let Some((session, connection)) = self
-                .lsp_session
-                .as_ref()
-                .zip(self.lsp_status.connection.as_ref())
+            let Some(target) = self
+                .language_action_target(id)
+                .filter(|target| target.origin.is_none())
             else {
                 return false;
             };
-            let Some(key) = doc.key().filter(|key| {
-                self.lsp_attached.get(&doc.id) == Some(*key) && doc.server_snapshot().is_some()
-            }) else {
+            let Some(key) = target.key else {
                 return false;
             };
-            (session, connection, key, connection.generation)
+            (
+                target.session,
+                target.connection,
+                key,
+                target.connection.generation,
+            )
         };
         let (reply, incoming) = tokio::sync::oneshot::channel();
         session.send(Command::Definition {
@@ -447,6 +454,12 @@ impl Foundation {
             )
     }
     pub(crate) fn definition_generation(&self, request: &Request) -> Option<u64> {
+        if let Some(origin) = request.web_origin {
+            return self
+                .language_action_target(self.documents.active?)
+                .filter(|target| target.origin == Some(origin))?
+                .definition_generation();
+        }
         if let Some(generation) = self
             .documents
             .active

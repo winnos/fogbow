@@ -286,6 +286,7 @@ pub struct Foundation {
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
     pub(crate) status_items: crate::status_items::Widget,
     pub(crate) python: crate::python::Host,
+    pub(crate) cargo_run: crate::cargo_run::CargoRun,
 }
 
 impl Foundation {
@@ -570,6 +571,7 @@ impl Foundation {
             angular_run_refresh: Default::default(),
             status_items: Default::default(),
             python: Default::default(),
+            cargo_run: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -762,6 +764,14 @@ impl Foundation {
                     crate::framework_lsp::setting(&settings, kind)
                         != crate::framework_lsp::setting(&self.settings, kind)
                 });
+                let rust_launch_changed = settings.rust_analyzer_path
+                    != self.settings.rust_analyzer_path
+                    || settings.rust_analyzer_arguments != self.settings.rust_analyzer_arguments;
+                let cargo_features_changed =
+                    settings.rust_cargo_features != self.settings.rust_cargo_features;
+                let rust_configuration_changed = settings.rust_check_command
+                    != self.settings.rust_check_command
+                    || cargo_features_changed;
                 self.settings = settings;
                 self.sync_keep_awake(Some(self.settings.keep_awake_mode), cx);
                 self.sync_python_language_server(cx);
@@ -773,6 +783,14 @@ impl Foundation {
                     self.sync_stylelint(cx);
                 }
                 self.framework_settings_changed(framework_settings_changed, cx);
+                if rust_launch_changed {
+                    self.retire_web_language_server(tempest_lsp::web::ServerKind::Rust, cx);
+                } else if rust_configuration_changed {
+                    self.configure_rust_language_server();
+                }
+                if cargo_features_changed && !self.cargo_run.workspaces.is_empty() {
+                    self.refresh_open_cargo_run_menu(cx);
+                }
                 if tailwind_lint_changed {
                     self.sync_tailwind_unknown_classes(cx);
                 }
@@ -1019,6 +1037,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.attach_cargo_run(&project, cx);
         self.project = Some(project);
         self.attach_nav_workbench_project(cx);
         self.sync_python_interpreters(false, cx);
@@ -1491,6 +1510,10 @@ impl Foundation {
             if dialog.page == crate::state::settings_dialog::Page::Python {
                 return (self.python_trust() == Some(true)).then_some(&dialog.conda_path);
             }
+            if dialog.page == crate::state::settings_dialog::Page::Rust {
+                let draft = dialog.rust.as_ref()?;
+                return draft.input(draft.focus?);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1576,6 +1599,9 @@ impl Foundation {
             }
             if dialog.page == crate::state::settings_dialog::Page::Python {
                 return python_trusted.then_some(&mut dialog.conda_path);
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Rust {
+                return dialog.rust.as_mut()?.input_mut();
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
@@ -1859,6 +1885,10 @@ impl Foundation {
 
     pub(crate) fn action_context(&self) -> ActionContext {
         let trash_locked = self.active_document_is_trashing();
+        let target = self
+            .documents
+            .active
+            .and_then(|id| self.language_action_target(id));
         let mut context = ActionContext {
             has_comment_token: self.documents.active().is_some_and(|doc| {
                 tempest_syntax::comment_tokens_for_path(
@@ -1933,10 +1963,7 @@ impl Foundation {
                     .history
                     .target(crate::state::navigation::Direction::Forward)
                     .is_some(),
-            server_ready: self.language_server_ready()
-                && self.documents.active().is_some_and(|doc| {
-                    self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
-                }),
+            server_ready: target.is_some(),
             server_connected: self.language_server_ready(),
             can_complete: self.completion_server_available(),
             json_schema: self
@@ -1960,18 +1987,28 @@ impl Foundation {
             web_language_document: self.active_web_server_kind().is_some(),
             web_servers_restartable: self.web_servers_restartable(),
             local_definition: self.local_definition_available(),
+            web_action_document: self
+                .documents
+                .active
+                .is_some_and(|id| self.web_action_server_kind(id).is_some()),
+            rust_lsp_can_start: self.rust_lsp_can_start(),
             ..Default::default()
         };
         context.popup_open |= self.intentions.is_some();
         if let Some(connection) = &self.lsp_status.connection {
             let capabilities = &connection.capabilities;
-            context.can_hover = capabilities.hover;
-            context.can_signature = capabilities.signature_help.is_some();
-            context.can_type_definition = capabilities.type_definition;
-            context.can_implementation = capabilities.implementation;
-            context.can_references = capabilities.references;
-            context.can_document_symbols = capabilities.document_symbol;
             context.can_workspace_symbols = capabilities.workspace_symbol;
+            if !context.web_action_document {
+                context.can_hover = capabilities.hover;
+                context.can_signature = capabilities.signature_help.is_some();
+                context.can_type_definition = capabilities.type_definition;
+                context.can_implementation = capabilities.implementation;
+                context.can_document_symbols = capabilities.document_symbol;
+            }
+        }
+        if let Some(target) = target {
+            let capabilities = &target.connection.capabilities;
+            context.can_references = capabilities.references;
             context.can_code_action =
                 capabilities.code_action.is_some() && self.server_trust() == Some(true);
         }
@@ -2059,6 +2096,7 @@ impl Foundation {
         context.bookmark_target = self.bookmark_target().is_some();
         context.bookmarks_available = self.bookmarks.is_some();
         context.local_definition |= self.framework_definition_generation().is_some();
+        context.local_definition |= context.rust_lsp_can_start;
         context.local_definition |= self
             .documents
             .active
@@ -2073,6 +2111,9 @@ impl Foundation {
         context.can_check_dependency_vulnerabilities = self.can_check_dependency_vulnerabilities();
         context.local_definition |= self.python_definition_generation().is_some();
         self.ruff_intention_action_context(&mut context);
+        context.rust_analyzer_install_available = self.rust_analyzer_install_command().is_some();
+        context.can_run_all_cargo_tests =
+            context.can_run_tests_in_file && self.active_rust_test_source();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2862,6 +2903,11 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(ActionId::RunAllTests.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::RunAllTests, _, cx| {
+                    let _ = this.run_tests(tempest_test::Scope::All, cx);
+                }))
+            })
             .map(|el| self.register_dock_actions(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::CloseProject.spec(), cx),

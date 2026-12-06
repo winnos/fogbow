@@ -1,6 +1,7 @@
 //! The caret snapshot and cached code actions for the inline lightbulb.
 use super::{diagnostics::Severity, documents::DocumentId};
 use tempest_lsp::code_action::Action;
+use tempest_lsp::web::ServerKind;
 use tempest_project::DocumentKey;
 use tempest_text::Selection;
 
@@ -34,9 +35,16 @@ pub(crate) enum Bulb {
 }
 
 impl Bulb {
-    pub fn from_actions(actions: &[Action], line_severity: Option<Severity>) -> Option<Self> {
+    pub fn from_actions(
+        actions: &[Action],
+        line_severity: Option<Severity>,
+        server: Option<ServerKind>,
+    ) -> Option<Self> {
         let mut bulb = None;
-        for action in actions.iter().filter(|action| action.is_supported()) {
+        for action in actions
+            .iter()
+            .filter(|action| action.is_supported_for(server))
+        {
             match action
                 .kind
                 .as_deref()
@@ -84,9 +92,9 @@ mod tests {
             raw: serde_json::json!({"kind":kind}).into(),
         });
         assert!(actions.iter().all(Action::is_supported));
-        assert!(Bulb::from_actions(&actions, None).is_none());
+        assert!(Bulb::from_actions(&actions, None, None).is_none());
 
         actions[0].kind = Some("refactor.inline.variable".into());
-        assert!(Bulb::from_actions(&actions, None) == Some(Bulb::Available));
+        assert!(Bulb::from_actions(&actions, None, None) == Some(Bulb::Available));
     }
 }

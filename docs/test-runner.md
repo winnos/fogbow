@@ -458,3 +458,27 @@ The selected Python interpreter's environment must have pytest installed.
 When pytest is missing, copy the install command from the Python
 Interpreter menu. After installation, choose that interpreter again to
 refresh availability. Debug Test is unavailable for pytest.
+
+## Cargo
+
+In a trusted project, opening a Rust file in a Cargo package lists its
+`#[test]` functions and the inline modules containing them. Discovery uses the
+editor buffer and refreshes after edits. Execution uses the saved source, the
+nearest in-project `Cargo.toml`, and Cargo from the Run environment.
+
+Choose **Run** in the gutter menu beside a test or module. Cargo runs a single
+test by its exact qualified name. A module run matches its qualified path as
+a substring of the test name.
+**Run Tests in File** selects the Cargo targets that include the active file.
+**Run All Tests** runs the Cargo workspace. These commands use the features
+configured in **Settings → Languages → Rust**.
+
+Results stream into the Tests window. File paths are relative to the project.
+Select a failed test to view its output. The runner marks the file running and
+updates each test as libtest reports its result. Rust test debugging and
+coverage are unavailable from the gutter.
+
+**Rerun Failed Tests** groups failed tests by Cargo package and target and
+passes their exact names to libtest. Failed doctests use `--doc`. When static
+discovery cannot find a test, such as a test emitted by a macro, the result
+appears under its target's root source file and reruns by its full name.

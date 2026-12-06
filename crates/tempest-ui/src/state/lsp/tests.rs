@@ -1755,6 +1755,7 @@ impl ReferencePeer {
                                 query,
                                 version,
                                 &[],
+                                None,
                             );
                             tokio::spawn(async move {
                                 let result =
@@ -2389,6 +2390,7 @@ pub(crate) fn memory_events(sizes_mb: &[u64]) -> Vec<Event> {
                 Arc::new(ApplyCommands::default()),
                 None,
                 None,
+                None,
             );
             match select(Box::pin(session), Box::pin(collect)).await {
                 Either::Right((events, _)) => events,
@@ -2968,5 +2970,84 @@ fn a_primer_that_uses_the_timeout_budget_leaves_no_time_to_send_the_query() {
             &style_frames(&fixture),
             &[CONFIGURATION, CONFIGURATION, PRIMER, PRIMER, RESOLVE],
         );
+    });
+}
+
+#[test]
+fn rust_discovery_uses_the_run_path_and_reaps_rustup_on_quit() {
+    use crate::state::run_environment::Resolution;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let login_bin = root.join("login-bin");
+    let app_bin = root.join("app-bin");
+    let pids = root.join("pids");
+    for directory in [&login_bin, &app_bin, &pids] {
+        fs::create_dir(directory).unwrap();
+    }
+    symlink("/usr/bin/false", app_bin.join("rustup")).unwrap();
+    let rustup = login_bin.join("rustup");
+    fs::write(
+        &rustup,
+        r#"#!/bin/sh
+[ "$1" != warm ] || exit 0
+[ "$1" = which ] && [ "$2" = rust-analyzer ] || exit 2
+[ "$PATH" = "${0%/*}" ] || exit 3
+/bin/sleep 60 &
+child=$!
+: > "pids/rustup-$$.pid"
+wait "$child"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&rustup, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        std::process::Command::new(rustup)
+            .arg("warm")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let environment = Environment {
+        path: app_bin.into_os_string(),
+        ..Environment::default()
+    };
+    let login_path = futures::future::ready(Resolution {
+        path: login_bin.into_os_string(),
+        used_fallback: false,
+    })
+    .boxed()
+    .shared();
+
+    runtime().block_on(async {
+        let (session, _events) = Session::start_rust(
+            root,
+            true,
+            environment,
+            Some(login_path),
+            Default::default(),
+            true,
+        );
+        let groups = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let groups = recorded_pids(&pids);
+                if !groups.is_empty() {
+                    break groups;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("rustup never started from the Run PATH");
+        assert_eq!(groups.len(), 1);
+        assert!(process_group_alive(groups[0]));
+        tokio::time::timeout(Duration::from_secs(1), session.shutdown())
+            .await
+            .expect("quit waited for the rustup probe timeout");
+        assert_process_groups_stopped(&groups);
     });
 }

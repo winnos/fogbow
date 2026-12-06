@@ -41,3 +41,6 @@ pub mod web;
 
 pub mod framework;
 pub mod python;
+
+#[cfg(unix)]
+pub mod rust;

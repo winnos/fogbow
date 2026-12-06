@@ -476,6 +476,65 @@ fn language_server_does_not_inherit_a_foreign_descriptor() {
     });
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn rust_cargo_group_spawned_after_the_last_snapshot_is_reaped() {
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/usr/bin/python3");
+        command.current_dir(root.path()).arg("-c").arg(
+            r#"
+import subprocess, sys
+sys.stdin.buffer.read(1)
+cargo = subprocess.Popen(
+    ["/bin/sleep", "30"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+print(cargo.pid, flush=True)
+sys.stdin.buffer.read(1)
+"#,
+        );
+        let (mut child, mut stdin, stdout, _stderr) = spawn_server(command).unwrap();
+        child.separate_groups = Some(Default::default());
+        let server = child.id().unwrap();
+        // Take the final snapshot before the peer is allowed to start Cargo.
+        child.remember_descendants();
+        stdin.write_all(b"c").await.unwrap();
+        let cargo: libc::pid_t = BufReader::new(stdout)
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(unsafe { libc::getpgid(cargo) }, cargo);
+        assert_eq!(
+            unsafe { libc::kill(server as libc::pid_t, libc::SIGKILL) },
+            0
+        );
+        // Wait for the kernel to orphan Cargo without polling the sampler.
+        while !ServerChild::has_exited(server).unwrap() {
+            child.exited.recv().await.unwrap();
+        }
+        assert_eq!(unsafe { libc::killpg(cargo, 0) }, 0);
+        let status = child.wait().await.unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        let survived = unsafe { libc::killpg(cargo, 0) } == 0;
+        if survived {
+            unsafe { libc::killpg(cargo, libc::SIGKILL) };
+        }
+        assert!(
+            !survived,
+            "the unsampled Cargo group survived server cleanup"
+        );
+    });
+}
+
 fn process_peer_launcher() -> PathBuf {
     use std::{io::Write, os::unix::fs::PermissionsExt, sync::OnceLock, time::Instant};
 
@@ -1944,6 +2003,75 @@ fn typescript_plugins_reach_initialization_options() {
         initialize_params(&options, &found)["initializationOptions"]["plugins"],
         json!([plugin])
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_launch_uses_stdio_without_a_flag_and_advertises_completion_resolution() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = crate::rust::Settings {
+        args: vec!["--log-file".into(), "analyzer.log".into()],
+        ..Default::default()
+    };
+    let options = crate::rust::options(root.path().into(), "file:///test".into(), &settings, true);
+    let mut found = found();
+    found.command = root.path().join("rust-analyzer");
+    let command = super::launch_command(&found, &options).unwrap();
+    assert_eq!(
+        command.as_std().get_args().collect::<Vec<_>>(),
+        ["--log-file", "analyzer.log"]
+    );
+    let params = initialize_params(&options, &found);
+    assert_eq!(params["capabilities"]["workspace"]["configuration"], true);
+    assert_eq!(
+        params["capabilities"]["textDocument"]["completion"]["completionItem"]["resolveSupport"]["properties"],
+        json!(["documentation", "detail", "additionalTextEdits"])
+    );
+    assert_eq!(
+        params["initializationOptions"],
+        crate::rust::configuration(&settings, true)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_launch_disables_toolchain_auto_install_for_the_server_and_its_children() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut found = found();
+    found.command = root.path().join("rust-analyzer");
+    fs::write(
+        &found.command,
+        r#"#!/bin/sh
+test "$RUSTUP_AUTO_INSTALL" = 0 || exit 31
+/bin/sh -c 'test "$RUSTUP_AUTO_INSTALL" = 0' || exit 32
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&found.command, fs::Permissions::from_mode(0o755)).unwrap();
+    let options = crate::rust::options(
+        root.path().into(),
+        "file:///test".into(),
+        &Default::default(),
+        true,
+    );
+    run(async {
+        let command = super::launch_command(&found, &options).unwrap();
+        let auto_install_override = command.as_std().get_envs().any(|(name, value)| {
+            name == "RUSTUP_AUTO_INSTALL" && value.is_some_and(|value| value == "0")
+        });
+        let (mut child, _stdin, _stdout, _stderr) = super::spawn_server(command).unwrap();
+        let status = child.wait().await.unwrap();
+        assert!(
+            status.success(),
+            "Rust launch left toolchain auto-install enabled ({status})"
+        );
+        assert!(
+            auto_install_override,
+            "Rust launch must override the parent environment"
+        );
+    });
 }
 
 #[test]

@@ -19,6 +19,8 @@ use crate::{
         tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow},
+    web_completion,
+    web_lsp::Incoming,
 };
 use gpui::{
     AnyElement, App, Context, Div, ElementInputHandler, EntityInputHandler, KeyDownEvent,
@@ -35,8 +37,10 @@ use tempest_lsp::{
     lifecycle::{Encoding, ServerId},
     rename::Prepared,
     rpc::Error,
+    web::ServerKind,
     workspace_edit::WorkspaceEdit,
 };
+use tempest_project::DocumentKey;
 use tempest_text::{Buffer, Selection, SelectionSet};
 
 const UNAVAILABLE: &str = "This symbol cannot be renamed";
@@ -76,11 +80,14 @@ enum NameKind {
     Member,
     Private,
     Quoted,
+    ServerValidated,
 }
 
 impl NameKind {
     fn prepared(buffer: &Buffer, range: &Range<usize>, path: &Path) -> Self {
-        if quoted_range(buffer, range) {
+        if tempest_syntax::language_for_path(path).is_some_and(|language| language.id == "rust") {
+            Self::ServerValidated
+        } else if quoted_range(buffer, range) {
             Self::Quoted
         } else if buffer.slice(range.clone()).is_ok_and(|name| {
             name.chunks()
@@ -106,6 +113,7 @@ impl NameKind {
                 !name.trim().is_empty()
                     && !name.contains(['\r', '\n', '\u{2028}', '\u{2029}', '\\', '\'', '"'])
             }
+            Self::ServerValidated => !name.trim().is_empty() && !name.contains(['\r', '\n']),
         }
     }
 }
@@ -282,32 +290,63 @@ pub(crate) fn register(
 impl Foundation {
     pub(crate) fn rename_target(&self) -> Option<Target> {
         let doc = self.documents.active()?;
-        let connection = self.lsp_status.connection.as_ref()?;
-        connection.capabilities.rename.as_ref()?;
         if self.server_trust() != Some(true)
             || doc.read_only_reason.is_some()
             || doc.view.is_some()
             || doc.file.is_none()
             || !doc.mode.language_features_enabled()
-            || crate::lsp::server_language(doc).is_none()
             || self.file_operation
             || self.active_document_is_trashing()
         {
             return None;
         }
-        let key = doc.key()?.clone();
+        let picked = self.language_action_target(doc.id)?;
+        picked.connection.capabilities.rename.as_ref()?;
         Some(Target {
-            epoch: self.lsp_epoch,
-            generation: connection.generation,
+            epoch: self.rename_epoch(&picked),
+            generation: picked.connection.generation,
             document: doc.id,
             version: doc.version,
-            key,
+            key: picked.key?.clone(),
             selection: *doc.selections.selections.first()?,
         })
     }
 
+    fn rename_epoch(&self, picked: &web_completion::Target<'_>) -> u64 {
+        // Replacing a web session can reuse the old handshake generation.
+        picked.origin.map_or(self.lsp_epoch, |(server, _)| server.0)
+    }
+
+    fn rename_connection(&self, target: &Target) -> Option<web_completion::Target<'_>> {
+        let picked = self.language_action_target(target.document)?;
+        (self.server_trust() == Some(true)
+            && picked.key == Some(&target.key)
+            && self.rename_epoch(&picked) == target.epoch
+            && picked.connection.generation == target.generation)
+            .then_some(picked)
+    }
+
+    fn rename_request(&self, target: &Target, query: Query) -> Option<Incoming> {
+        Some(self.rename_connection(target)?.send(target.version, query))
+    }
+
+    fn rename_version(
+        &self,
+        kind: Option<ServerKind>,
+        server: ServerId,
+        key: &DocumentKey,
+    ) -> Option<(u64, i32)> {
+        match kind {
+            None => self.lsp_versions.get(&(server, key.clone())).copied(),
+            Some(kind) => self.web_document_version(kind, key),
+        }
+    }
+
     fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.input_composition().is_some() {
+            return;
+        }
+        if self.defer_starting_rust_window_action(window, cx, Self::rename_symbol) {
             return;
         }
         if self.rename.linked.is_some() {
@@ -392,6 +431,11 @@ impl Foundation {
             field_members,
         });
         self.sync_language_server(cx);
+        if let Some(id) = self.documents.active
+            && self.web_action_server_kind(id).is_some()
+        {
+            self.sync_web_document_for_action(id, cx);
+        }
         self.sync_symbol_rename(cx);
         cx.notify();
     }
@@ -416,13 +460,8 @@ impl Foundation {
                         .as_ref()
                         .is_some_and(|snippet| snippet.mirror_complete(&doc.selections))
             });
-            let valid_connection = linked.server.is_none()
-                || self.lsp_epoch == target.epoch
-                    && self
-                        .lsp_status
-                        .connection
-                        .as_ref()
-                        .is_some_and(|c| c.generation == target.generation);
+            let valid_connection =
+                linked.server.is_none() || self.rename_connection(target).is_some();
             if !editor_owns_rename || !valid_document || !valid_connection {
                 self.cancel_symbol_rename(cx);
             }
@@ -453,25 +492,32 @@ impl Foundation {
         if pending.task.is_some() {
             return;
         }
-        let Some((server, protocol)) =
-            self.lsp_versions
-                .iter()
-                .find_map(|((server, key), (local, protocol))| {
-                    (key == &target.key && *local == target.version).then_some((*server, *protocol))
-                })
+        let Some(picked) = self.rename_connection(&target) else {
+            return;
+        };
+        let Some(server) = picked
+            .origin
+            .map(|(server, _)| server)
+            .or(self.lsp_status.server)
         else {
             return;
         };
-        let connection = self.lsp_status.connection.as_ref().unwrap();
+        let kind = self.web_action_server_kind(target.document);
+        let Some((_, protocol)) = self
+            .rename_version(kind, server, &target.key)
+            .filter(|(local, _)| *local == target.version)
+        else {
+            return;
+        };
+        let connection = picked.connection;
         let encoding = connection.encoding;
         let prepare = connection
             .capabilities
             .rename
             .as_ref()
             .is_some_and(|rename| rename.prepare)
-            .then(|| self.intentions_request(&target, Query::PrepareRename { byte }))
-            .flatten();
-        let highlights = self.intentions_request(&target, Query::Highlights { byte });
+            .then(|| picked.send(target.version, Query::PrepareRename { byte }));
+        let highlights = picked.send(target.version, Query::Highlights { byte });
         let buffer = self
             .documents
             .get(target.document)
@@ -494,10 +540,8 @@ impl Foundation {
                     default_behavior: true,
                 })
             };
-            let ranges = if prepared.is_ok()
-                && let Some(reply) = highlights
-            {
-                match reply.await {
+            let ranges = if prepared.is_ok() {
+                match highlights.await {
                     Ok(Ok(Answer::Highlights(ranges))) => {
                         ranges.into_iter().map(|(range, _)| range).collect()
                     }
@@ -588,21 +632,27 @@ impl Foundation {
         if restored
             && version != linked.target.version
             && let Some(server) = linked.server
-            && let Some(connection) = &self.lsp_status.connection
-            && connection.generation == linked.target.generation
-            && self.lsp_epoch == linked.target.epoch
-            && let Some(session) = &self.lsp_session
         {
-            let key = linked.target.key;
-            // Rebase only the session's local version. The server's bytes and
-            // protocol version already match the reverted document.
-            session.send(Command::Change {
-                key: key.clone(),
-                records: Vec::new(),
-                version,
-            });
-            self.lsp_versions
-                .insert((server, key), (version, linked.protocol));
+            let kind = self.web_action_server_kind(id);
+            if let Some(picked) = self.rename_connection(&linked.target) {
+                let key = linked.target.key;
+                // The server already holds the reverted bytes and protocol version.
+                picked.session.send(Command::Change {
+                    key: key.clone(),
+                    records: Vec::new(),
+                    version,
+                });
+                if let Some(kind) = kind {
+                    self.record_web_document_version(kind, key, (version, linked.protocol));
+                } else {
+                    self.lsp_versions
+                        .insert((server, key), (version, linked.protocol));
+                }
+            } else if kind.is_some() {
+                // A crash replay can still hold the pre-rename local version.
+                // Reopen the restored snapshot through the normal web sync.
+                self.documents.get_mut(id).unwrap().web_edits = None;
+            }
         }
         self.request_syntax(id, Vec::new(), cx);
         self.reset_caret(cx);
@@ -639,6 +689,7 @@ impl Foundation {
                 }
                 NameKind::Private => "Enter a valid private identifier other than #constructor.",
                 NameKind::Quoted => "Enter a property name without quotes or escapes.",
+                NameKind::ServerValidated => "Enter a name on one line.",
             });
             cx.notify();
             return;
@@ -656,11 +707,12 @@ impl Foundation {
         let quoted_only = matches!(linked.name_kind, NameKind::Quoted)
             && (!identifier(&new_name) || reserved(&new_name));
         let server = linked.server;
+        let kind = self.web_action_server_kind(linked.target.document);
         let versions = Sources::capture(&self.documents, |key| {
-            self.lsp_versions.get(&(server?, key.clone())).copied()
+            self.rename_version(kind, server?, key)
         })
         .versions();
-        let Some(reply) = self.intentions_request(
+        let Some(reply) = self.rename_request(
             &linked.target,
             Query::Rename {
                 byte: linked.byte,
@@ -701,7 +753,7 @@ impl Foundation {
                     };
                     let root = this.canonical_file_operation_root.clone()?;
                     let sources = Sources::capture(&this.documents, |key| {
-                        this.lsp_versions.get(&(server?, key.clone())).copied()
+                        this.rename_version(kind, server?, key)
                     })
                     .at_request(&versions, Some(target.key.path()));
                     this.rename.pending = Some(Pending {
@@ -1176,6 +1228,14 @@ impl Foundation {
                 .is_some_and(|input| input.composition().is_some()),
             _ => false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn symbol_rename_error(&self) -> Option<&str> {
+        self.rename
+            .error
+            .as_ref()
+            .map(|(_, message)| message.as_str())
     }
 }
 

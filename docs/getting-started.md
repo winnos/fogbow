@@ -90,6 +90,9 @@ npm i -g typescript-language-server typescript**. Quit Tempest and launch it
 with `open` from a terminal that has the tools on PATH. Run, Test and Debug
 resolve PATH through your login shell.
 
+For language-server features in Rust projects, install rust-analyzer with
+`rustup component add rust-analyzer`.
+
 ## Folder trust and the language server
 
 **Don't Trust** is the default choice and Tempest asks again the next time

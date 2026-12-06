@@ -60,11 +60,15 @@ impl Foundation {
     pub(crate) fn symbol_crumbs_available(&self) -> bool {
         !self.dock.maximized()
             && self.documents.active().is_some_and(|doc| {
-                doc.view.is_none()
+                let available = doc.view.is_none()
                     && doc.buffer.is_some()
                     && doc.key().is_some()
                     && doc.valid_utf8
-                    && doc.mode.language_features_enabled()
+                    && doc.mode.language_features_enabled();
+                if tempest_syntax::rust_symbols::supports(&doc.path) {
+                    return available;
+                }
+                available
                     && (crate::lsp::server_language(doc).is_some()
                         || crate::python_outline::supports(&doc.path)
                         || tempest_syntax::web_symbols::supports(&doc.path))

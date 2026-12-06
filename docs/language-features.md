@@ -1090,3 +1090,60 @@ nested keys, or Markdown headings grouped by level. YAML sequence items use
 their first scalar mapping pair when one is available. The breadcrumbs
 follow the caret through the same hierarchy. Both use local syntax and work
 in an untrusted folder. Power Save pauses outline refreshes while you edit.
+
+## Rust
+
+Rust source files (`.rs`) have syntax highlighting. **Toggle Comment**
+uses `//` and **Toggle Block Comment** wraps a selection in `/* … */`.
+
+Structure and breadcrumbs show functions, structs, enums, traits,
+implementations, inline modules, constants, and methods. Methods appear under
+their trait or implementation, and items appear under their inline module.
+The outline works without a language server. In Power Save, the outline
+refreshes when you save.
+
+Folding covers multiline blocks, item bodies, parameter and argument lists,
+grouped imports, macro token trees, and block comments.
+
+In a trusted folder, Tempest starts one rust-analyzer session for the project
+when you open a Rust file. It looks on Run's PATH, then asks rustup for the
+project toolchain's rust-analyzer. Install it with
+`rustup component add rust-analyzer` when needed. Tempest ships without the
+server. Completion, including auto-imports, hover, and diagnostics work on
+open Rust files. Saving a Rust file lets rust-analyzer run its check-on-save.
+A rust-analyzer crash can be reported as out of memory by the shared
+language-server crash detector.
+
+While a Rust file is active, the status segment shows **Rust** when the
+server is ready and adds **starting**, **not installed**, **needs trust**,
+or **failed** as appropriate. Open the segment for details. When the
+server is missing, **Copy** copies the rustup command shown in the menu,
+including the project toolchain if rustup identified it.
+
+**Go to Definition** jumps to a Rust symbol's definition. When rust-analyzer
+returns several locations, choose a destination from the list.
+**Find Usages** groups references by file and shows project-relative paths
+for files inside the project.
+
+**Rename Symbol** starts linked editing at a Rust symbol. Multi-file changes
+open in Refactor Preview and can be undone together after applying.
+
+Rust inlay hints use rust-analyzer's hint kinds. Use `editor.inlayHints.enabled`
+or **Toggle Inlay Hints** to hide or show them. The four hint kind settings
+apply to TypeScript and JavaScript. Power Save pauses Rust inlay hints.
+
+**Show Context Actions** previews and applies rust-analyzer's quick fixes
+and assists. An assist can start inline rename or show signature help at
+the caret after the edit. Power Save pauses automatic checks for Rust
+context actions. You can still open them on demand.
+
+Rust project detection starts with `Cargo.toml` in the opened folder and in
+its immediate subfolders. Opening a Rust file in a deeper crate adds its nearest
+`Cargo.toml` alongside those manifests. If an ancestor declares a Cargo
+workspace, Tempest leaves the crate to that workspace.
+
+Power Save keeps rust-analyzer running and pauses native diagnostics and
+check-on-save. Tempest clears Rust diagnostics. When you leave Power Save,
+Tempest resynchronizes open Rust files and runs one workspace check.
+
+[Rust settings](settings.md#rust) covers the server path, arguments, check-on-save command, and Cargo features.

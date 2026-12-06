@@ -86,7 +86,7 @@ const HASH_COMMENTS: CommentTokens = CommentTokens {
     block_close: "",
 };
 
-static LANGUAGES: LazyLock<[LanguageConfig; 16]> = LazyLock::new(|| {
+static LANGUAGES: LazyLock<[LanguageConfig; 17]> = LazyLock::new(|| {
     let javascript = tree_sitter_javascript::HIGHLIGHT_QUERY;
     let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
     let typescript = tree_sitter_typescript::HIGHLIGHTS_QUERY;
@@ -257,6 +257,20 @@ static LANGUAGES: LazyLock<[LanguageConfig; 16]> = LazyLock::new(|| {
             lsp_language_id: "markdown",
             grammar: tree_sitter_md::LANGUAGE.into(),
             highlight_query: include_str!("markdown.scm").to_owned(),
+            servers: &[],
+        },
+        LanguageConfig {
+            id: "rust",
+            comment_tokens: Some(SCRIPT_COMMENTS),
+            extensions: &["rs"],
+            lsp_language_id: "rust",
+            grammar: tree_sitter_rust::LANGUAGE.into(),
+            highlight_query: [
+                tree_sitter_rust::HIGHLIGHTS_QUERY,
+                // Match the specificity of @constant.builtin so the later pattern wins.
+                "[(integer_literal) (float_literal)] @number.literal",
+            ]
+            .join("\n"),
             servers: &[],
         },
     ]
@@ -538,6 +552,8 @@ pub mod angular_templates;
 pub mod emmet_context;
 pub mod html_tags;
 pub mod sfc;
+
+pub mod rust_symbols;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use parse::parser_bytes_read;
