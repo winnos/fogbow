@@ -1,0 +1,96 @@
+//! Events shared by the external agent adapters and the chat model.
+
+use std::{path::PathBuf, process::ExitStatus};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentEvent {
+    SessionReady {
+        session_id: String,
+        can_load: bool,
+    },
+    TextDelta(String),
+    TextBreak,
+    ThoughtDelta(String),
+    ToolCall {
+        id: String,
+        kind: ToolKind,
+        title: String,
+        detail: Option<String>,
+        edit: Option<ProposedEdit>,
+    },
+    ToolUpdate {
+        id: String,
+        status: ToolStatus,
+        detail: Option<String>,
+    },
+    PermissionRequest {
+        request_id: String,
+        tool: ToolKind,
+        title: String,
+        detail: Option<String>,
+        edit: Option<ProposedEdit>,
+    },
+    PermissionCancelled {
+        request_id: String,
+    },
+    WriteRequest {
+        request_id: String,
+        edit: ProposedEdit,
+    },
+    TurnEnd(TurnEnd),
+    Exited {
+        status: Option<ExitStatus>,
+        stderr_tail: Vec<u8>,
+    },
+    ProtocolError(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Run,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposedEdit {
+    pub path: PathBuf,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEnd {
+    EndTurn,
+    Cancelled,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptPart {
+    Text(String),
+    FileRef { path: PathBuf },
+    FileContent { path: PathBuf, text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Deny { message: String },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionMode {
+    #[default]
+    Ask,
+    FullAccess,
+}
