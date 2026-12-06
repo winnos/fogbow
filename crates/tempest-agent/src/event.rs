@@ -22,6 +22,8 @@ pub enum AgentEvent {
         id: String,
         status: ToolStatus,
         detail: Option<String>,
+        /// If present, replace the previous diff, including clearing it.
+        edit: Option<Option<ProposedEdit>>,
     },
     AppliedEdit {
         id: String,

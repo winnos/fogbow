@@ -61,6 +61,7 @@ fn interleaved_tools_split_text_even_when_one_message_has_three_assistant_lines(
                 id: "toolu_fixture_01".into(),
                 status: ToolStatus::Completed,
                 detail: Some("fixture output".into()),
+                edit: None,
             },
             AgentEvent::ToolCall {
                 id: "toolu_fixture_02".into(),
@@ -75,6 +76,7 @@ fn interleaved_tools_split_text_even_when_one_message_has_three_assistant_lines(
                 id: "toolu_fixture_02".into(),
                 status: ToolStatus::Failed,
                 detail: Some("fixture failure".into()),
+                edit: None,
             },
             AgentEvent::TurnEnd(TurnEnd::EndTurn),
         ]

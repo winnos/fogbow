@@ -122,6 +122,7 @@ impl Decoder {
                                 id: id.into(),
                                 status,
                                 detail: content_text(&block["content"]),
+                                edit: None,
                             }));
                         }
                     }

@@ -100,7 +100,7 @@ pub(super) fn tool_path<'a>(name: &str, input: &'a Value) -> Option<&'a Path> {
         .map(Path::new)
 }
 
-pub(super) fn project_path(root: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn project_path(root: &Path, path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
@@ -116,7 +116,7 @@ pub(super) fn relative_path(root: &Path, canonical: &Path) -> PathBuf {
         .to_owned()
 }
 
-pub(super) fn file_text(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn file_text(path: &Path) -> io::Result<Option<String>> {
     match read_bounded(path, MAX_LINE_BYTES as u64) {
         Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(io::Error::other),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

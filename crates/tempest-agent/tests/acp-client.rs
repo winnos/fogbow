@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 use tempest_agent::{
-    event::AgentEvent,
+    event::{AgentEvent, PromptPart, ProposedEdit, ToolKind, ToolStatus, TurnEnd},
     preset::Protocol,
     session::{self, Config, Session},
 };
@@ -123,6 +123,15 @@ fn ready(can_load: bool) -> AgentEvent {
     }
 }
 
+fn assert_reaped(start: &Value) {
+    let pid = start["pid"].as_i64().unwrap() as libc::pid_t;
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}
+
 async fn successful_tail(session: Session, events: &mut Events) {
     assert!(session.shutdown().await.unwrap().success());
     assert!(
@@ -170,12 +179,7 @@ fn unsupported_version_closes_and_reaps_without_opening_a_session() {
         );
         let log = fake.log();
         assert_eq!(log.len(), 2);
-        let pid = log[0]["pid"].as_i64().unwrap() as libc::pid_t;
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
+        assert_reaped(&log[0]);
         assert!(session.shutdown().await.unwrap().success());
     });
 }
@@ -217,5 +221,272 @@ fn refuses_to_load_when_the_capability_is_absent() {
         );
         successful_tail(session, &mut events).await;
         assert_eq!(fake.log().len(), 2);
+    });
+}
+
+fn prompt(session: &Session, text: &str) {
+    assert!(session.prompt(vec![PromptPart::Text(text.into())]));
+}
+
+fn start_steps() -> Vec<Value> {
+    let mut steps = fixture("handshake").as_array().unwrap().clone();
+    steps.pop();
+    steps
+}
+
+fn expect_prompt(text: &str) -> Value {
+    json!({"expect": {
+        "id": 3, "method": "session/prompt",
+        "params": {"sessionId": SESSION_ID, "prompt": [{"type": "text", "text": text}]}
+    }})
+}
+
+#[test]
+fn streams_text_and_encodes_context_using_the_negotiated_capability() {
+    run(async {
+        for embedded in [false, true] {
+            let mut steps = fixture("text-turn");
+            if embedded {
+                steps[1]["send"]["result"]["agentCapabilities"] =
+                    json!({"promptCapabilities": {"embeddedContext": true}});
+                steps[4]["expect"]["params"]["prompt"][2] = json!({"type": "resource", "resource": {
+                    "uri": "file://{ROOT}/src%20file.rs", "text": "local draft"
+                }});
+            }
+            let fake = Fake::scenario(steps);
+            let (session, mut events) = session::start(fake.config()).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            let file: PathBuf = "src file.rs".into();
+            assert!(session.prompt(vec![
+                PromptPart::Text("Read".into()),
+                PromptPart::FileRef { path: file.clone() },
+                PromptPart::FileContent {
+                    path: file,
+                    text: "local draft".into()
+                },
+            ]));
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::ThoughtDelta("Working".into()),
+                "wire prompt: {}",
+                fake.log()
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .replace(fake.canonical.to_str().unwrap(), "{ROOT}")
+            );
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TextDelta("This is ".into())
+            );
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TextDelta("a reply.".into())
+            );
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TurnEnd(TurnEnd::EndTurn)
+            );
+            successful_tail(session, &mut events).await;
+        }
+    });
+}
+
+#[test]
+fn tool_cards_replace_content_split_text_and_show_disk_edits_applied_without_asking() {
+    run(async {
+        let fake = Fake::scenario(fixture("tool-turn"));
+        fs::write(fake.canonical.join("note.txt"), "before\n").unwrap();
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Edit");
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TextDelta("Before.".into())
+        );
+        let id = "tool-fixture";
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::ToolCall {
+                id: id.into(),
+                kind: ToolKind::Edit,
+                title: "Edit fixture".into(),
+                detail: Some("note.txt".into()),
+                edit: Some(ProposedEdit {
+                    path: "note.txt".into(),
+                    old_text: Some("before\n".into()),
+                    new_text: "proposed\n".into(),
+                }),
+            }
+        );
+        fs::write(fake.canonical.join("snapshot-ready"), "").unwrap();
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::ToolUpdate {
+                id: id.into(),
+                status: ToolStatus::Completed,
+                detail: Some("Applied.".into()),
+                edit: Some(None),
+            }
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::AppliedEdit {
+                id: id.into(),
+                title: "Applied without asking (allowed by the agent's own settings)".into(),
+                edit: Some(ProposedEdit {
+                    path: "note.txt".into(),
+                    old_text: Some("before\n".into()),
+                    new_text: "after\n".into(),
+                }),
+            }
+        );
+        assert_eq!(next(&mut events).await, AgentEvent::TextBreak);
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TextDelta("After.".into())
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn stop_sends_cancel_and_answers_permissions_before_finishing() {
+    run(async {
+        for result in [
+            json!({"id": 3, "result": {"stopReason": "cancelled"}}),
+            json!({"id": 3, "result": {"stopReason": "end_turn"}}),
+            json!({"id": 3, "error": {"code": -32800, "message": "Request cancelled"}}),
+        ] {
+            let mut steps = fixture("cancel");
+            steps[9]["send"] = result;
+            let fake = Fake::scenario(steps);
+            let (session, mut events) = session::start(fake.config()).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            prompt(&session, "Wait");
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TextDelta("Permission pending".into())
+            );
+            assert!(session.interrupt());
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TurnEnd(TurnEnd::Cancelled)
+            );
+            successful_tail(session, &mut events).await;
+            assert_eq!(fake.log().len(), 6);
+        }
+    });
+}
+
+#[test]
+fn an_ignored_cancel_reaps_then_loads_or_opens_on_the_next_prompt() {
+    run(async {
+        for can_load in [true, false] {
+            let mut first = start_steps();
+            first[1]["send"]["result"]["agentCapabilities"] = json!({"loadSession": can_load});
+            let mut second = first.clone();
+            let resumed = if can_load {
+                SESSION_ID
+            } else {
+                "sess-fixture-new"
+            };
+            if can_load {
+                second[2]["expect"]["method"] = json!("session/load");
+                second[2]["expect"]["params"]["sessionId"] = json!(SESSION_ID);
+                second[3]["send"]["result"] = json!(null);
+            } else {
+                second[3]["send"]["result"]["sessionId"] = json!(resumed);
+            }
+            let mut second_prompt = expect_prompt("Next");
+            second_prompt["expect"]["params"]["sessionId"] = json!(resumed);
+            first.extend([
+                expect_prompt("Wait"),
+                json!({"send": {"method": "session/update", "params": {
+                    "sessionId": SESSION_ID, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Waiting"}}
+                }}}),
+                json!({"expect": {"method": "session/cancel", "params": {"sessionId": SESSION_ID}}}),
+                json!({"hold": true}),
+            ]);
+            second.extend([
+                second_prompt,
+                json!({"send": {"id": 3, "result": {"stopReason": "end_turn"}}}),
+                json!({"hold": true}),
+            ]);
+            let fake = Fake::scenario(json!({"start": first, "restart": second}));
+            let mut config = fake.config();
+            config.stop_timeout = Duration::from_millis(100);
+            let (session, mut events) = session::start(config).unwrap();
+            assert_eq!(next(&mut events).await, ready(can_load));
+            prompt(&session, "Wait");
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TextDelta("Waiting".into())
+            );
+            assert!(session.interrupt());
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TurnEnd(TurnEnd::StoppedRestarted)
+            );
+            let first_log = fake.log();
+            assert_eq!(first_log.len(), 5);
+            assert_reaped(&first_log[0]);
+            prompt(&session, "Next");
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::SessionReady {
+                    session_id: resumed.into(),
+                    can_load
+                }
+            );
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TurnEnd(TurnEnd::EndTurn)
+            );
+            successful_tail(session, &mut events).await;
+        }
+    });
+}
+
+#[test]
+fn unknown_updates_and_other_sessions_are_ignored() {
+    run(async {
+        let fake = Fake::scenario(fixture("unknown-update"));
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Ignore");
+        assert_eq!(next(&mut events).await, AgentEvent::TextDelta("OK".into()));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn agent_exit_mid_turn_settles_before_reporting_the_exit_status() {
+    run(async {
+        let mut steps = start_steps();
+        steps.extend([expect_prompt("Exit"), json!({"exit": 7})]);
+        let fake = Fake::scenario(json!(steps));
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        assert_eq!(next(&mut events).await, ready(false));
+        prompt(&session, "Exit");
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::Error(
+                "The ACP agent exited during the turn.".into()
+            ))
+        );
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::Exited { status: Some(status), .. } if status.code() == Some(7))
+        );
+        assert_reaped(&fake.log()[0]);
+        assert_eq!(session.shutdown().await.unwrap().code(), Some(7));
     });
 }
