@@ -170,11 +170,15 @@ pub(crate) fn listener_url(url: &str, address: IpAddr, port: u16) -> Option<&str
     if authority.port != port {
         return None;
     }
+    let accepts_loopback = address.is_loopback() || address.is_unspecified();
     if authority.host.eq_ignore_ascii_case("localhost") {
-        return Some(url);
+        return accepts_loopback.then_some(url);
     }
     let host = authority.ip()?;
-    (host.is_loopback() || host == address).then_some(url)
+    (host == address
+        || (host.is_loopback() && accepts_loopback)
+        || (host.is_unspecified() && address.is_unspecified()))
+    .then_some(url)
 }
 
 pub(crate) fn listener_browser_url(url: &str) -> Option<Cow<'_, str>> {

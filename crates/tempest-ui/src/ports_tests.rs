@@ -5,6 +5,7 @@ use tempest_process::ports::{Listener, MAX_LISTENERS};
 use crate::state::{
     ports::{Decision, Root, Row, Scheduler, Source, Trigger, merge, replace_rows},
     runs::RunId,
+    url_scan::listener_browser_url,
 };
 
 fn socket(pid: u32, port: u16, address: &str) -> Listener {
@@ -109,6 +110,49 @@ fn port_urls_use_only_printed_hosts_matching_the_listener_policy() {
         );
         assert_eq!(rows[0].url, expected, "{address}, {printed}");
     }
+}
+
+#[test]
+fn port_urls_reject_printed_loopback_hosts_for_specific_non_loopback_listeners() {
+    let urls = [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ]
+    .map(|printed| {
+        let root = Root {
+            pid: 1,
+            source: Source::Run(RunId(8)),
+            url: Some(printed.into()),
+        };
+        let rows = merge(
+            vec![socket(1, 8080, "192.0.2.10")],
+            &BTreeMap::from([(1, &root)]),
+        );
+        rows.into_iter().next().unwrap().url
+    });
+    assert_eq!(urls, ["http://192.0.2.10:8080"; 3]);
+}
+
+#[test]
+fn port_urls_keep_printed_paths_across_unspecified_address_families() {
+    let urls = [
+        ("::", "http://0.0.0.0:3000/docs"),
+        ("0.0.0.0", "http://[::]:3000/docs"),
+    ]
+    .map(|(address, printed)| {
+        let root = Root {
+            pid: 1,
+            source: Source::Run(RunId(8)),
+            url: Some(printed.into()),
+        };
+        let rows = merge(
+            vec![socket(1, 3000, address)],
+            &BTreeMap::from([(1, &root)]),
+        );
+        listener_browser_url(&rows[0].url).unwrap().into_owned()
+    });
+    assert_eq!(urls, ["http://localhost:3000/docs"; 2]);
 }
 
 #[test]
