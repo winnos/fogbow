@@ -471,6 +471,12 @@ impl Foundation {
                 if reason == lsp_python::MISSING || reason == lsp_python::RUFF_MISSING =>
             {
                 let selected = self.python.model.selected.as_deref();
+                if kind == ServerKind::Python {
+                    return ToolStatus::hint(Hint {
+                        reason: reason.clone(),
+                        command: crate::state::python::basedpyright_install_command(root, selected),
+                    });
+                }
                 let manager = tools::manager(root);
                 if selected.is_none() && manager == tools::Manager::Pip {
                     return ToolStatus::detail(reason);

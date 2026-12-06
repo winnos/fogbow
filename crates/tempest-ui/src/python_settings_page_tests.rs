@@ -276,3 +276,24 @@ fn the_python_settings_scene_reaches_idle_in_both_themes(cx: &mut TestAppContext
         });
     }
 }
+
+#[gpui::test]
+fn missing_basedpyright_without_an_interpreter_has_a_settings_copy(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let mut work = fixture(root.path(), support.path(), true, cx);
+    open(&mut work);
+    work.until("the Python tools did not settle", |work| {
+        work.read(|view, _| view.python.tools.is_some())
+    });
+    work.read(|view, _| assert!(view.python.model.current().is_none()));
+    work.click("settings-python-copy-basedpyright");
+    cx.update(|app| {
+        assert_eq!(
+            app.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("pipx install basedpyright")
+        );
+    });
+}

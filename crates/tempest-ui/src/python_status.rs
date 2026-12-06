@@ -203,13 +203,6 @@ impl Foundation {
         }
         if let Some(detail) = self.python_server_detail() {
             rows.extend([Row::separator(), info(detail.into())]);
-        } else if server_hint.is_none()
-            && self.python_server_suffix() == Some("server not installed")
-        {
-            rows.extend([
-                Row::separator(),
-                info("basedpyright is not installed".into()),
-            ]);
         }
         if let Some(detail) = self.ruff_server_detail() {
             rows.extend([Row::separator(), info(detail.into())]);
@@ -274,4 +267,27 @@ fn info(label: String) -> Row {
     let mut row = Row::choice(label, 0);
     row.enabled = false;
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Command;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn missing_basedpyright_without_an_interpreter_has_a_status_copy(cx: &mut TestAppContext) {
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        fixture.view(cx).update(cx, |view, _| {
+            view.python.model = Default::default();
+            view.web_lsp.scene_status = Some((
+                tempest_lsp::web::ServerKind::Python,
+                tempest_lsp::lifecycle::State::NotFound(tempest_lsp::python::MISSING.into()),
+            ));
+            let (rows, commands) = view.python_menu_rows();
+            assert!(rows.iter().any(|row| row.title() == "Copy"));
+            assert!(commands.iter().any(|command| {
+                matches!(command, Command::Copy(text) if text == "pipx install basedpyright")
+            }));
+        });
+    }
 }

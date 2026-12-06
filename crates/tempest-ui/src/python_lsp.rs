@@ -81,23 +81,14 @@ impl Foundation {
             return None;
         }
         let root = self.project_root.as_deref()?;
-        let manager = tools::manager(root);
         let entry = self.python.model.current();
         let target = entry.and_then(|entry| entry.selectable());
-        if manager == Manager::Pip && target.is_none() {
-            return None;
-        }
         Some(Hint {
             reason: entry.map_or_else(
                 || "basedpyright is not installed".into(),
                 |entry| format!("basedpyright is not installed in {}", entry.source.label()),
             ),
-            command: tools::install_command(
-                manager,
-                "basedpyright",
-                root,
-                target.unwrap_or_else(|| Path::new("python3")),
-            ),
+            command: crate::state::python::basedpyright_install_command(root, target),
         })
     }
 

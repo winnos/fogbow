@@ -76,3 +76,11 @@ pub(crate) fn debugpy_hint(root: &Path, interpreter: &Path, environment: &str) -
         command: tools::install_command(tools::manager(root), "debugpy", root, interpreter),
     }
 }
+
+pub(crate) fn basedpyright_install_command(root: &Path, interpreter: Option<&Path>) -> String {
+    use tempest_python::tools;
+    interpreter.map_or_else(
+        || "pipx install basedpyright".into(),
+        |path| tools::install_command(tools::manager(root), "basedpyright", root, path),
+    )
+}
