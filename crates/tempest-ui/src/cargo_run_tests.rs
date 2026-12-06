@@ -426,3 +426,83 @@ fn cargo_run_selector_opens_with_three_hundred_examples(cx: &mut TestAppContext)
     assert!(work.bounds(LAST_ROW).is_some());
     cx.quit();
 }
+
+#[gpui::test]
+fn cargo_run_project_switch_reaps_a_running_cargo_run_and_its_child(cx: &mut TestAppContext) {
+    use crate::run_tests::wait;
+
+    let fixture = crate::run_tests::Fixture::new(cx, true);
+    crate_at(&fixture.project);
+    let cargo = fixture.project.join("cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = metadata ]; then exec /bin/cat metadata.json; fi
+/bin/sleep 60 &
+child=$!
+printf '%s %s\n' "$$" "$child" > run.pid
+wait "$child"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| {
+        view.run_environment = Some(fixture.project.clone().into_os_string());
+        view.refresh_cargo_run(cx);
+    });
+    wait(cx, |cx| {
+        view.read_with(cx, |view, _| view.cargo_run.workspaces.len() == 1)
+    });
+    fixture
+        .window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.toggle_run_menu(cx);
+                let menu = &mut view.menu.as_mut().unwrap().state;
+                let index = menu.levels[0]
+                    .rows
+                    .iter()
+                    .position(|row| row.title() == "cargo run")
+                    .unwrap();
+                let effect = menu.activate(0, index);
+                view.menu_effect(effect, window, cx);
+            })
+        })
+        .unwrap();
+    let pid_file = fixture.project.join("run.pid");
+    wait(cx, |_| {
+        fs::read_to_string(&pid_file).is_ok_and(|text| text.ends_with('\n'))
+    });
+    let text = fs::read_to_string(&pid_file).unwrap();
+    let (cargo, child) = text.trim().split_once(' ').unwrap();
+    let (cargo, child): (libc::pid_t, libc::pid_t) =
+        (cargo.parse().unwrap(), child.parse().unwrap());
+    let alive = |pid| unsafe { libc::kill(pid, 0) } == 0;
+    assert!(alive(cargo) && alive(child));
+    assert_eq!(unsafe { libc::getpgid(child) }, cargo);
+
+    cx.update(|app| {
+        app.dispatch_action(&crate::project_switch::OpenRecentProject {
+            path: fixture.next.clone(),
+        })
+    });
+    wait(cx, |cx| {
+        fixture.view(cx).read_with(cx, |view, _| {
+            view.project_root.as_ref() == Some(&fixture.next)
+        })
+    });
+    let survivors = [cargo, child]
+        .into_iter()
+        .filter(|pid| alive(*pid))
+        .collect::<Vec<_>>();
+    for pid in &survivors {
+        unsafe { libc::kill(*pid, libc::SIGKILL) };
+    }
+    assert!(
+        survivors.is_empty(),
+        "cargo run processes survived: {survivors:?}"
+    );
+    cx.quit();
+}

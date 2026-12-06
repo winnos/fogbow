@@ -334,3 +334,111 @@ fn rust_settings_scene_reaches_idle_in_both_squall_themes(cx: &mut TestAppContex
         work.update(|view, _, _| assert!(view.take_web_language_servers_for_shutdown().is_empty()));
     }
 }
+
+fn draft_text(work: &Workbench, field: Field) -> String {
+    work.read(|view, _| {
+        view.settings_dialog
+            .as_ref()
+            .unwrap()
+            .rust
+            .as_ref()
+            .unwrap()
+            .input(field)
+            .unwrap()
+            .text()
+            .to_string()
+    })
+}
+
+#[gpui::test]
+fn rust_settings_clicking_apply_commits_a_telex_path_and_saves_it(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("phân tích");
+    fs::write(&program, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = workbench(root.path(), config.path(), cx);
+    open(&mut work);
+    enter_text(&mut work, Field::Path, "phân ");
+    work.mark("tich");
+    work.mark("tích");
+    work.update(|view, window, cx| {
+        // "phân " is five UTF-16 units; the marked word follows it.
+        assert_eq!(view.marked_text_range(window, cx), Some(5..9));
+        assert_eq!(view.text_target().unwrap().text(), "phân tích");
+    });
+    work.click("settings-rust-apply");
+    work.read(|view, _| {
+        assert!(view.text_target().unwrap().composition().is_none());
+        assert_eq!(view.settings.rust_analyzer_path, "phân tích");
+        let draft = view
+            .settings_dialog
+            .as_ref()
+            .unwrap()
+            .rust
+            .as_ref()
+            .unwrap();
+        assert_eq!(draft.error, None);
+        assert_eq!(draft.focus, Some(Field::Path));
+    });
+    let stored = fs::read_to_string(config.path().join("settings.json")).unwrap();
+    assert!(
+        stored.contains("\"rust.analyzer.path\": \"phân tích\""),
+        "{stored}"
+    );
+}
+
+#[gpui::test]
+fn rust_settings_clicking_another_field_commits_telex_into_the_first_only(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = workbench(root.path(), config.path(), cx);
+    open(&mut work);
+    enter_text(&mut work, Field::Features, "nhanh");
+    enter_text(&mut work, Field::Arguments, "--log-file ");
+    work.mark("nhat");
+    work.mark("nhật");
+    work.click(Field::Features.key());
+    assert_eq!(focus(&work), Some(Field::Features));
+    assert_eq!(draft_text(&work, Field::Arguments), "--log-file nhật");
+    assert_eq!(draft_text(&work, Field::Features), "nhanh");
+    work.update(|view, window, cx| {
+        assert_eq!(view.marked_text_range(window, cx), None);
+        assert!(view.text_target().unwrap().composition().is_none());
+    });
+
+    // A second composition belongs to the newly focused field; Escape drops it
+    // without touching the committed Arguments text.
+    work.keys("end");
+    work.mark(" aw");
+    work.mark(" ă");
+    work.update(|view, window, cx| {
+        assert_eq!(view.marked_text_range(window, cx), Some(5..7));
+        assert_eq!(view.text_target().unwrap().text(), "nhanh ă");
+    });
+    work.keys("escape");
+    assert_eq!(focus(&work), Some(Field::Features));
+    assert_eq!(draft_text(&work, Field::Features), "nhanh");
+    assert_eq!(draft_text(&work, Field::Arguments), "--log-file nhật");
+    assert_eq!(
+        fs::read_to_string(config.path().join("settings.json")).unwrap(),
+        ORIGINAL
+    );
+
+    work.keys("enter");
+    let stored = fs::read_to_string(config.path().join("settings.json")).unwrap();
+    assert!(
+        stored.contains("\"rust.analyzer.arguments\": \"--log-file nhật\""),
+        "{stored}"
+    );
+    assert!(
+        stored.contains("\"rust.cargo.features\": \"nhanh\""),
+        "{stored}"
+    );
+    work.read(|view, _| {
+        assert_eq!(view.settings.rust_analyzer_arguments, "--log-file nhật");
+        assert_eq!(analyzer(&view.settings).args, ["--log-file", "nhật"]);
+    });
+}

@@ -1173,6 +1173,77 @@ fn rust_lsp_project_switch_waits_for_forced_cleanup(cx: &mut TestAppContext) {
     cx.quit();
 }
 
+#[gpui::test]
+fn rust_lsp_project_switch_reaps_after_a_graceful_shutdown(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    let pids = work.process_ids(cx);
+    let next = work
+        .fixture
+        .root
+        .canonicalize()
+        .unwrap()
+        .with_file_name("next");
+    fs::create_dir(&next).unwrap();
+    let mut visual = VisualTestContext::from_window(work.window.into(), cx);
+    visual.update(|window, cx| {
+        work.owner.update(cx, |view, cx| {
+            view.request_project_switch(next.clone(), window, cx);
+            view.sync_project_switch(window, cx);
+        });
+    });
+    wait(cx, |cx| {
+        foundation(work.window, cx).read_with(cx, |view, _| {
+            view.project_root.as_deref() == Some(next.as_path())
+        })
+    });
+    assert_reaped(pids);
+    assert_eq!(work.messages("shutdown").len(), 1);
+    assert_eq!(work.messages("exit").len(), 1);
+    foundation(work.window, cx).read_with(cx, |view, _| {
+        assert!(view.web_server_state(ServerKind::Rust).is_none());
+    });
+    cx.quit();
+}
+
+/// Kills a Cargo process group the test observed, so a failing run leaves no orphan.
+struct CargoGroup(i32);
+
+impl Drop for CargoGroup {
+    fn drop(&mut self) {
+        unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    }
+}
+
+#[gpui::test]
+#[ignore = "lang-rust: Cargo children of a crashed rust-analyzer outlive it (separate groups are only collected at quit or kill)"]
+fn rust_lsp_crash_reaps_the_servers_cargo_group(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    work.open("src/lib.rs", cx);
+    work.ready(cx);
+    let (server, cargo, descendant) = work.process_ids(cx);
+    let _guard = CargoGroup(cargo);
+    let started = work.fixture.root.join("rust-analyzer-started");
+    // An abrupt crash: the server gets no chance to stop its own tools.
+    assert_eq!(unsafe { libc::kill(server, libc::SIGKILL) }, 0);
+    wait(cx, |_| {
+        fs::read_to_string(&started).is_ok_and(|pid| pid.trim() != server.to_string())
+    });
+    work.ready(cx);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while process_group_alive(cargo) && Instant::now() < deadline {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !process_group_alive(cargo),
+        "Cargo group {cargo} of crashed server {server} survived"
+    );
+    assert_eq!(unsafe { libc::kill(descendant, 0) }, -1);
+    cx.quit();
+}
+
 impl Workbench {
     fn code_action_ready(&self, case: &str, byte: usize, cx: &mut TestAppContext) -> DocumentId {
         fs::write(self.fixture.root.join("rust-code-action"), case).unwrap();
