@@ -1,0 +1,4 @@
+[
+  {"send":{"type":"control_request","request_id":"perm-fixture-01","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"toolu_fixture_01","input":{"questions":[]}}}},
+  {"expect":{"type":"control_response","response":{"request_id":"perm-fixture-01","subtype":"success","response":{"behavior":"deny","message":"Ask in the chat instead."}}}}
+]

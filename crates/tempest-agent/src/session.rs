@@ -21,6 +21,7 @@ pub struct Config {
     pub permission_mode: PermissionMode,
     pub resume: Option<String>,
     pub initialize_timeout: Duration,
+    pub stop_timeout: Duration,
 }
 
 impl Config {
@@ -38,6 +39,7 @@ impl Config {
             permission_mode: PermissionMode::Ask,
             resume: None,
             initialize_timeout: Duration::from_secs(60),
+            stop_timeout: Duration::from_secs(5),
         }
     }
 }

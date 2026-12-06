@@ -1,0 +1,4 @@
+[
+  {"send":{"type":"control_request","request_id":"perm-fixture-01","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"toolu_fixture_01","input":{"file_path":"{ROOT}/new.txt","content":"fixture"}}}},
+  {"expect":{"type":"control_response","response":{"request_id":"perm-fixture-01","subtype":"success","response":{"behavior":"allow","updatedInput":{"file_path":"{ROOT}/new.txt","content":"fixture"}}}}}
+]

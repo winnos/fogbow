@@ -23,6 +23,11 @@ pub enum AgentEvent {
         status: ToolStatus,
         detail: Option<String>,
     },
+    AppliedEdit {
+        id: String,
+        title: String,
+        edit: Option<ProposedEdit>,
+    },
     PermissionRequest {
         request_id: String,
         tool: ToolKind,
@@ -73,6 +78,7 @@ pub struct ProposedEdit {
 pub enum TurnEnd {
     EndTurn,
     Cancelled,
+    StoppedRestarted,
     Error(String),
 }
 

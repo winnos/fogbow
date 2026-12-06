@@ -11,7 +11,10 @@ use std::{
 use serde_json::{Value, json};
 use tempest_agent::{
     claude::wire::SIGN_IN_HINT,
-    event::{AgentEvent, PromptPart, TurnEnd},
+    event::{
+        AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus,
+        TurnEnd,
+    },
     session::{self, Config, Session},
 };
 use tempest_project::TrustStore;
@@ -33,6 +36,10 @@ struct Fake {
 
 impl Fake {
     fn new(steps: Vec<Value>) -> Self {
+        Self::scenario(json!(steps))
+    }
+
+    fn scenario(steps: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let canonical = dir.path().canonicalize().unwrap().join("project");
         fs::create_dir(&canonical).unwrap();
@@ -228,7 +235,7 @@ fn resume_passes_the_session_id_and_uses_the_canonical_root() {
 #[test]
 fn a_rejected_resume_signals_the_saved_session_should_be_read_only() {
     run(async {
-        let fake = Fake::new(vec![json!({"exit": 3})]);
+        let fake = Fake::scenario(json!({"start": handshake(), "resume": [{"exit":3}]}));
         let mut config = fake.config();
         config.resume = Some(SESSION_ID.into());
         let (session, mut events) = session::start(config).unwrap();
@@ -292,5 +299,414 @@ fn mid_turn_exit_finishes_the_turn_with_an_error_then_reports_status() {
             if status.code() == Some(7))
         );
         assert_eq!(session.shutdown().await.unwrap().code(), Some(7));
+    });
+}
+
+fn turn_start() -> Vec<Value> {
+    let mut steps = handshake();
+    steps.extend([expect_prompt("one", "default"), ready()]);
+    steps
+}
+
+fn permission_case(steps: &str) -> Fake {
+    let mut scenario = turn_start();
+    scenario.extend(serde_json::from_str::<Vec<Value>>(steps).unwrap());
+    scenario.extend([result(), json!({"hold": true})]);
+    Fake::new(scenario)
+}
+
+#[test]
+fn ask_mode_round_trips_the_edit_input_when_the_user_allows_it() {
+    run(async {
+        let fake = permission_case(include_str!("fixtures/claude/scenario-ask-allow.json"));
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        let AgentEvent::PermissionRequest {
+            request_id,
+            detail,
+            tool,
+            ..
+        } = next(&mut events).await
+        else {
+            panic!("expected a permission card")
+        };
+        assert_eq!(request_id, "perm-fixture-01");
+        assert_eq!(tool, ToolKind::Edit);
+        assert_eq!(detail.as_deref(), Some("new.txt"));
+        assert!(session.decide(request_id, Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn ask_mode_sends_the_users_denial_message() {
+    run(async {
+        let fake = permission_case(include_str!("fixtures/claude/scenario-ask-deny.json"));
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        let AgentEvent::PermissionRequest { request_id, .. } = next(&mut events).await else {
+            panic!("expected a permission card")
+        };
+        assert!(session.decide(
+            request_id,
+            Decision::Deny {
+                message: "Declined in chat.".into()
+            }
+        ));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn full_access_allows_the_tool_without_emitting_a_permission_card() {
+    run(async {
+        let fake = permission_case(include_str!("fixtures/claude/scenario-full-access.json"));
+        let mut config = fake.config();
+        config.permission_mode = PermissionMode::FullAccess;
+        let (session, mut events) = session::start(config).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+        assert_eq!(fake.log()[0]["argv"][10], "acceptEdits");
+    });
+}
+
+#[test]
+fn ask_user_question_is_redirected_to_chat_in_both_modes() {
+    run(async {
+        for mode in [PermissionMode::Ask, PermissionMode::FullAccess] {
+            let fake = permission_case(include_str!(
+                "fixtures/claude/scenario-ask-user-question.json"
+            ));
+            let mut config = fake.config();
+            config.permission_mode = mode;
+            let (session, mut events) = session::start(config).unwrap();
+            prompt(&session, "one");
+            assert_eq!(next(&mut events).await, session_ready());
+            assert_eq!(
+                next(&mut events).await,
+                AgentEvent::TurnEnd(TurnEnd::EndTurn)
+            );
+            successful_tail(session, &mut events).await;
+        }
+    });
+}
+
+#[test]
+fn interrupt_first_denies_pending_permission_and_treats_an_error_result_as_cancelled() {
+    run(async {
+        let mut steps = turn_start();
+        steps.extend(
+            serde_json::from_str::<Vec<Value>>(include_str!(
+                "fixtures/claude/scenario-interrupt.json"
+            ))
+            .unwrap(),
+        );
+        steps.push(json!({"hold":true}));
+        let fake = Fake::new(steps);
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert!(matches!(
+            next(&mut events).await,
+            AgentEvent::PermissionRequest { .. }
+        ));
+        assert!(session.interrupt());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::PermissionCancelled {
+                request_id: "perm-fixture-01".into()
+            }
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::Cancelled)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+fn request(id: &str, tool: &str, input: Value) -> Value {
+    json!({"send":{"type":"control_request","request_id":id,"request":{
+        "subtype":"can_use_tool","tool_name":tool,"tool_use_id":format!("tool-{id}"),"input":input
+    }}})
+}
+
+fn expect_decision(id: &str, response: Value) -> Value {
+    json!({"expect":{"type":"control_response","response":{"request_id":id,"subtype":"success","response":response}}})
+}
+
+#[test]
+fn a_cancelled_or_crashed_request_cannot_be_approved_late() {
+    run(async {
+        let mut steps = turn_start();
+        steps.extend([
+            request(
+                "perm-fixture-cancelled",
+                "Read",
+                json!({"file_path":"{ROOT}/old.txt"}),
+            ),
+            json!({"send":{"type":"control_cancel_request","request_id":"perm-fixture-cancelled"}}),
+            request(
+                "perm-fixture-live",
+                "Read",
+                json!({"file_path":"{ROOT}/new.txt"}),
+            ),
+            expect_decision("perm-fixture-live", json!({"behavior":"allow"})),
+            request(
+                "perm-fixture-crash",
+                "Read",
+                json!({"file_path":"{ROOT}/file.txt"}),
+            ),
+            json!({"exit":7}),
+        ]);
+        let fake = Fake::new(steps);
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::PermissionRequest { request_id, .. } if request_id == "perm-fixture-cancelled")
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::PermissionCancelled {
+                request_id: "perm-fixture-cancelled".into()
+            }
+        );
+        assert!(session.decide("perm-fixture-cancelled", Decision::Allow));
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::PermissionRequest { request_id, .. } if request_id == "perm-fixture-live")
+        );
+        assert!(session.decide("perm-fixture-live", Decision::Allow));
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::PermissionRequest { request_id, .. } if request_id == "perm-fixture-crash")
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::PermissionCancelled {
+                request_id: "perm-fixture-crash".into()
+            }
+        );
+        assert!(matches!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::Error(_))
+        ));
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::Exited { status: Some(status), .. } if status.code() == Some(7))
+        );
+        assert_eq!(session.shutdown().await.unwrap().code(), Some(7));
+        assert_eq!(fake.log().len(), 4);
+    });
+}
+
+#[test]
+fn an_ignored_interrupt_reaps_and_resumes_on_the_next_prompt() {
+    run(async {
+        let mut first = turn_start();
+        first.extend([
+            json!({"send":{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Running"}}}}),
+            json!({"expect":{"type":"control_request","request":{"subtype":"interrupt"}}}),
+            json!({"hold":true}),
+        ]);
+        let mut resumed = handshake();
+        resumed.extend([
+            expect_prompt("two", SESSION_ID),
+            ready(),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::scenario(json!({"start":first,"resume":resumed}));
+        let mut config = fake.config();
+        config.stop_timeout = Duration::from_millis(250);
+        let (session, mut events) = session::start(config).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TextDelta("Running".into())
+        );
+        assert!(session.interrupt());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::StoppedRestarted)
+        );
+        let pid = fake.log()[0]["pid"].as_i64().unwrap() as libc::pid_t;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        assert_eq!(
+            fake.log()
+                .iter()
+                .filter(|row| row.get("argv").is_some())
+                .count(),
+            1
+        );
+        prompt(&session, "two");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+        let log = fake.log();
+        let launches = log
+            .iter()
+            .filter(|row| row.get("argv").is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(launches.len(), 2);
+        assert_eq!(
+            &launches[1]["argv"].as_array().unwrap()[11..],
+            &["--resume", SESSION_ID]
+        );
+    });
+}
+
+#[test]
+fn full_access_denies_external_edits_and_allows_new_files_under_the_symlinked_root() {
+    run(async {
+        let mut steps = turn_start();
+        for (id, tool, path) in [
+            ("hosts", "Write", "/etc/hosts"),
+            ("parent", "Edit", "{ROOT}/../x"),
+            ("link-existing", "MultiEdit", "{ROOT}/link-out/existing.txt"),
+            ("link-missing", "Write", "{ROOT}/link-out/new.txt"),
+            ("dangling", "Write", "{ROOT}/dangling.txt"),
+        ] {
+            steps.extend([
+                request(id, tool, json!({"file_path":path})),
+                expect_decision(id, json!({"behavior":"deny"})),
+            ]);
+        }
+        let path = "{ROOT}/../linked-project/new.txt";
+        steps.extend([
+            request(
+                "inside",
+                "Write",
+                json!({"file_path":path,"content":"fixture"}),
+            ),
+            expect_decision(
+                "inside",
+                json!({"behavior":"allow","updatedInput":{"file_path":path,"content":"fixture"}}),
+            ),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        let outside = fake.canonical.parent().unwrap().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("existing.txt"), "outside").unwrap();
+        symlink(&outside, fake.canonical.join("link-out")).unwrap();
+        symlink(
+            outside.join("missing.txt"),
+            fake.canonical.join("dangling.txt"),
+        )
+        .unwrap();
+        let mut config = fake.config();
+        config.permission_mode = PermissionMode::FullAccess;
+        let (session, mut events) = session::start(config).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn ask_mode_labels_an_external_edit_without_reading_its_target() {
+    run(async {
+        let mut steps = turn_start();
+        steps.extend([
+            request(
+                "outside",
+                "Write",
+                json!({"file_path":"/etc/hosts","content":"fixture"}),
+            ),
+            expect_decision("outside", json!({"behavior":"deny"})),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::PermissionRequest { request_id, detail: Some(detail), edit: None, .. }
+            if request_id == "outside" && detail == "/etc/hosts (outside this project)"));
+        assert!(session.decide(
+            "outside",
+            Decision::Deny {
+                message: "Declined.".into()
+            }
+        ));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn a_successful_edit_without_a_permission_request_emits_a_read_only_diff() {
+    run(async {
+        let mut steps = turn_start();
+        steps.extend([
+            json!({"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[
+                {"type":"tool_use","id":"toolu_fixture_01","name":"Write","input":{"file_path":"{ROOT}/file.txt","content":"after"}}
+            ]}}}),
+            json!({"wait_for_file":"{ROOT}/observed"}),
+            json!({"write":{"path":"{ROOT}/file.txt","text":"after"}}),
+            json!({"send":{"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":"toolu_fixture_01","content":"done"}
+            ]}}}),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        fs::write(fake.canonical.join("file.txt"), "before").unwrap();
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::ToolCall { id, kind: ToolKind::Edit, .. } if id == "toolu_fixture_01"));
+        fs::write(fake.canonical.join("observed"), "").unwrap();
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::ToolUpdate { id, status: ToolStatus::Completed, .. } if id == "toolu_fixture_01"));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::AppliedEdit {
+                id: "toolu_fixture_01".into(),
+                title: "Applied without asking (allowed by the agent's own settings)".into(),
+                edit: Some(ProposedEdit {
+                    path: "file.txt".into(),
+                    old_text: Some("before".into()),
+                    new_text: "after".into()
+                }),
+            }
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
     });
 }
