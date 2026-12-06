@@ -1916,8 +1916,8 @@ The `git-editor-menu-git` scene now also shows **Annotate with Git Blame** as th
 | `web-status-css-ready` | Squall Light | The **CSS** segment opens a menu with **Running**, Restart and Web Languages Settings. | pending-manager |
 | `web-status-not-installed` | Squall Dark | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
 | `web-status-not-installed` | Squall Light | The **CSS · not installed** menu shows `npm i -g vscode-langservers-extracted`. | pending-manager |
-| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
-| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group with two pages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
+| `web-settings-languages` | Squall Dark | The sidebar has one **Languages** group, with Web Languages below TypeScript Server and Rust below Web Languages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
+| `web-settings-languages` | Squall Light | The sidebar has one **Languages** group, with Web Languages below TypeScript Server and Rust below Web Languages. The bottom of **Web Languages** shows the checked Tailwind hints, Stylelint, and both Emmet options. | pending-manager |
 | `web-css-structure` | Squall Dark | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-css-structure` | Squall Light | Structure shows the SCSS variable and nested rule with a disclosure chevron and full-width selection. | pending-manager |
 | `web-html-structure` | Squall Dark | Structure shows the nested HTML elements and the `main.card` label. | pending-manager |
@@ -2199,8 +2199,8 @@ an inactive icon to see its title.
 
 In both Squall themes, `settings-version-control`, `settings-todo`, `settings-code-vision` and
 `settings-debugger` show a single selectable row without a chevron for the corresponding page.
-In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server and
-Web Languages. Debugger, TODO and Code Vision keep that order, and Frameworks and then Tools with
+In `settings-code-style`, Languages still has a chevron and expands to TypeScript Server,
+Web Languages and Rust. Debugger, TODO and Code Vision keep that order, and Frameworks and then Tools with
 File Watchers follow them as the last rows.
 
 ## M6 frameworks and packages
