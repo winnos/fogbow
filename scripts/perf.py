@@ -982,12 +982,9 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
 ))
 
 
-PYTHON_INFORMATIONAL_ROWS = {'python_keystroke_p95': None}
-
-
 def python_typing_readings(record):
     if record is None:
-        return PYTHON_INFORMATIONAL_ROWS.copy()
+        return {'python_keystroke_p95': None}
     workload = record.get('python_typing')
     if not isinstance(workload, dict) or workload.get('complete') is not True:
         raise RuntimeError('perf-python-typing requires a completed workload record')
@@ -2074,7 +2071,7 @@ def compare(limits, values, snippet=None):
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            if name.startswith('large_untracked_'):
+            if name.startswith('large_untracked_') or name == 'python_keystroke_p95':
                 rows.append(f'{name} | {limit:g} {unit} | n/a | NOT MEASURED')
                 continue
             status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95', 'completion_keystroke_p95', 'completion_filter_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
@@ -2110,7 +2107,6 @@ def compare(limits, values, snippet=None):
                             *WEB_INFORMATIONAL_ROWS.items(), *INLINE_VALUES_INFORMATIONAL_ROWS.items(),
                             *COVERAGE_INFORMATIONAL_ROWS.items(), *TODO_TREE_INFORMATIONAL_ROWS.items(),
                             *CODE_VISION_INFORMATIONAL_ROWS.items(),
-                            *PYTHON_INFORMATIONAL_ROWS.items(),
                             *NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
@@ -2133,7 +2129,6 @@ def compare(limits, values, snippet=None):
               or name in TEST_TREE_INFORMATIONAL_ROWS or name in PROBLEMS_TREE_INFORMATIONAL_ROWS
               or name in TODO_TREE_INFORMATIONAL_ROWS
               or name in CODE_VISION_INFORMATIONAL_ROWS
-              or name in PYTHON_INFORMATIONAL_ROWS
               or name in NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS

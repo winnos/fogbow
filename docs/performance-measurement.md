@@ -2031,8 +2031,8 @@ discovery, including when Python tools are present on the host PATH.
 The driver repeats 50 pairs of typing `:` on an over-indented `else` clause
 and pressing Enter. It checks clause alignment and suite indentation, waits
 for current syntax highlighting after each edit, and waits for the updated
-breadcrumb path after each pair. Each sample spans input to the submitted
-editor frame. The `python_keystroke_p95` row requires at least 100 valid
-submissions and uses nearest-rank p95.
-
-The row is informational. The proposed target for Manager approval is 10 ms.
+breadcrumb path after each pair. The driver sends each key from
+`window.on_next_frame`, as the other editor typing workloads do. Each sample
+measures key-down to submission of the editor frame that paints the edit.
+The `python_keystroke_p95` row requires at least 100 valid submissions and
+gates their nearest-rank p95 at **10 ms**.

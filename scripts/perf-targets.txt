@@ -30,6 +30,7 @@ signature_keystroke_p95 10 ms
 usage_keystroke_p95 10 ms
 symbol_keystroke_p95 10 ms
 structure_results_p95 150 ms
+python_keystroke_p95 10 ms
 completion_keystroke_p95 10 ms
 completion_filter_p95 50 ms
 large_untracked_interactive 400 ms

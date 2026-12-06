@@ -3849,9 +3849,6 @@ class PythonTypingPerfTests(unittest.TestCase):
         record = {'python_typing': workload}
         values = perf.python_typing_readings(record)
         self.assertEqual(values, {'python_keystroke_p95': 95})
-        rows, missed = perf.compare({}, values)
-        self.assertIn('python_keystroke_p95 | informational | 95.000 ms | informational', rows)
-        self.assertFalse(missed)
         workload['keystrokes'].pop()
         with self.assertRaisesRegex(RuntimeError, '100 valid submissions'):
             perf.python_typing_readings(record)
@@ -3871,6 +3868,21 @@ class PythonTypingPerfTests(unittest.TestCase):
         workload.update(complete=True, discovery='PATH')
         with self.assertRaisesRegex(RuntimeError, 'discovery disabled'):
             perf.python_typing_readings({'python_typing': workload})
+
+    def test_python_typing_is_gated_at_10_ms(self):
+        name = 'python_keystroke_p95'
+        limits = perf.load_targets(Path(__file__).with_name('perf-targets.txt'))
+        self.assertEqual(limits.get(name), (10, 'ms'))
+        for value, reading, verdict in (
+            (None, 'n/a', 'NOT MEASURED'),
+            (10, '10.000 ms', 'met'),
+            (10.001, '10.001 ms', 'missed'),
+        ):
+            with self.subTest(value=value):
+                rows, missed = perf.compare(limits, {name: value})
+                self.assertEqual([row for row in rows if row.startswith(f'{name} |')],
+                                 [f'{name} | 10 ms | {reading} | {verdict}'])
+                self.assertEqual(missed, verdict == 'missed')
 
 
 if __name__ == '__main__':
