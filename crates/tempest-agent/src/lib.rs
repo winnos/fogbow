@@ -3,3 +3,5 @@
 pub mod discovery;
 pub mod ndjson;
 pub mod preset;
+#[cfg(unix)]
+pub mod process;
