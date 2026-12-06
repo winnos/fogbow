@@ -347,6 +347,31 @@ fn rust_linked_manifest_links_a_deep_ancestor_workspace() {
 }
 
 #[test]
+fn rust_linked_manifest_prefers_an_independent_nested_workspace_root() {
+    let fixture = Fixture::new();
+    let outer = fixture.root.join("services/backend");
+    let sandbox = outer.join("sandbox");
+    fs::create_dir_all(outer.join("src")).unwrap();
+    fs::write(outer.join("src/lib.rs"), "").unwrap();
+    fs::create_dir_all(sandbox.join("src")).unwrap();
+    fs::write(
+        outer.join("Cargo.toml"),
+        "[package]\nname = 'backend'\nversion = '0.1.0'\n[workspace]\nexclude = ['sandbox']\n",
+    )
+    .unwrap();
+    let manifest = sandbox.join("Cargo.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = 'sandbox'\nversion = '0.1.0'\n[workspace]\n",
+    )
+    .unwrap();
+    let source = sandbox.join("src/lib.rs");
+    fs::write(&source, "").unwrap();
+
+    assert_eq!(linked_manifest(&fixture.root, &source), Some(manifest));
+}
+
+#[test]
 fn rust_linked_projects_keep_root_and_shallow_manifests() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

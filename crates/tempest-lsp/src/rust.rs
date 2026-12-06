@@ -230,6 +230,9 @@ pub fn linked_manifest(root: &Path, file: &Path) -> Option<PathBuf> {
     if !deep(&manifest) {
         return None;
     }
+    if declares_workspace(&manifest) {
+        return Some(manifest);
+    }
     let workspace = ancestors
         .map(|dir| dir.join("Cargo.toml"))
         .find(|path| declares_workspace(path));
