@@ -65,7 +65,7 @@ fn formattable(doc: &Document) -> bool {
         && (is_script_path(&doc.path) || crate::state::web_lsp::primary(&doc.path).is_some())
 }
 
-fn uses_rust_formatter(doc: &Document) -> bool {
+fn formats_with_rust_analyzer(doc: &Document) -> bool {
     matches!(primary(&doc.path), Some((ServerKind::Rust, _)))
 }
 
@@ -163,7 +163,7 @@ impl Foundation {
     }
 
     pub(crate) fn prettier_selected_for(&self, doc: &Document) -> bool {
-        !uses_rust_formatter(doc)
+        !formats_with_rust_analyzer(doc)
             && self.settings.prettier_enabled
             && self.code_quality.prettier.root == self.canonical_file_operation_root
             && self
@@ -176,8 +176,10 @@ impl Foundation {
 
     pub(crate) fn rust_reformat_disabled_reason(&self) -> Option<&str> {
         let doc = self.documents.active()?;
-        (formattable(doc) && uses_rust_formatter(doc) && self.web_document_server(doc.id).is_none())
-            .then(|| self.web_formatter_unavailable(ServerKind::Rust))
+        (formattable(doc)
+            && formats_with_rust_analyzer(doc)
+            && self.web_document_server(doc.id).is_none())
+        .then(|| self.web_formatter_unavailable(ServerKind::Rust))
     }
 
     /// Compute an edit without applying it. The caller can cancel a local tool run.
@@ -214,7 +216,10 @@ impl Foundation {
                 None,
             );
         };
-        if self.documents.get(id).is_some_and(uses_rust_formatter)
+        if self
+            .documents
+            .get(id)
+            .is_some_and(formats_with_rust_analyzer)
             || !self.settings.prettier_enabled
             || self.canonical_file_operation_root.is_none()
         {
