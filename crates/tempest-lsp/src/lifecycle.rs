@@ -312,9 +312,8 @@ impl ServerChild {
             unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
         }
         #[cfg(target_os = "macos")]
-        if let Some(groups) = self.separate_groups.take() {
-            let recorded = std::mem::take(&mut *groups.lock().unwrap());
-            return recorded.kill();
+        if let Some(groups) = &self.separate_groups {
+            return groups.lock().unwrap().kill_recorded();
         }
         Vec::new()
     }
@@ -375,7 +374,7 @@ impl ServerChild {
         self.observe_exit().await?;
         let groups = self.kill_groups();
         let status = self.pid.take().unwrap().wait();
-        futures::future::join_all(groups.into_iter().map(wait_for_group_exit)).await;
+        self.wait_for_groups(groups).await;
         status
     }
 
@@ -386,8 +385,20 @@ impl ServerChild {
                 .await
                 .map_err(io::Error::other)??;
         }
-        futures::future::join_all(groups.into_iter().map(wait_for_group_exit)).await;
+        self.wait_for_groups(groups).await;
         Ok(())
+    }
+
+    async fn wait_for_groups(&mut self, groups: Vec<u32>) {
+        let groups = groups.into_iter();
+        #[cfg(target_os = "macos")]
+        let groups = groups.chain(
+            self.separate_groups
+                .take()
+                .into_iter()
+                .flat_map(|groups| groups.lock().unwrap().kill_orphaned()),
+        );
+        futures::future::join_all(groups.map(wait_for_group_exit)).await;
     }
 }
 #[cfg(unix)]

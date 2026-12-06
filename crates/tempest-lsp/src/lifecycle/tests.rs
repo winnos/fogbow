@@ -476,6 +476,65 @@ fn language_server_does_not_inherit_a_foreign_descriptor() {
     });
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn rust_cargo_group_spawned_after_the_last_snapshot_is_reaped() {
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/usr/bin/python3");
+        command.current_dir(root.path()).arg("-c").arg(
+            r#"
+import subprocess, sys
+sys.stdin.buffer.read(1)
+cargo = subprocess.Popen(
+    ["/bin/sleep", "30"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+print(cargo.pid, flush=True)
+sys.stdin.buffer.read(1)
+"#,
+        );
+        let (mut child, mut stdin, stdout, _stderr) = spawn_server(command).unwrap();
+        child.separate_groups = Some(Default::default());
+        let server = child.id().unwrap();
+        // Take the final snapshot before the peer is allowed to start Cargo.
+        child.remember_descendants();
+        stdin.write_all(b"c").await.unwrap();
+        let cargo: libc::pid_t = BufReader::new(stdout)
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(unsafe { libc::getpgid(cargo) }, cargo);
+        assert_eq!(
+            unsafe { libc::kill(server as libc::pid_t, libc::SIGKILL) },
+            0
+        );
+        // Wait for the kernel to orphan Cargo without polling the sampler.
+        while !ServerChild::has_exited(server).unwrap() {
+            child.exited.recv().await.unwrap();
+        }
+        assert_eq!(unsafe { libc::killpg(cargo, 0) }, 0);
+        let status = child.wait().await.unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        let survived = unsafe { libc::killpg(cargo, 0) } == 0;
+        if survived {
+            unsafe { libc::killpg(cargo, libc::SIGKILL) };
+        }
+        assert!(
+            !survived,
+            "the unsampled Cargo group survived server cleanup"
+        );
+    });
+}
+
 fn process_peer_launcher() -> PathBuf {
     use std::{io::Write, os::unix::fs::PermissionsExt, sync::OnceLock, time::Instant};
 
