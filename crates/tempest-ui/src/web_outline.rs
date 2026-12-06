@@ -107,11 +107,12 @@ impl Foundation {
         let buffer = buffer.snapshot();
         let path = doc.path.clone();
         let measure = crate::web_perf::measuring_outline(&path);
+        let measure_rust = crate::rust_perf::measuring(&path);
         let task = cx.spawn(async move |this, cx| {
             if delay {
                 cx.background_executor().timer(QUIET).await;
             }
-            let data = cx
+            let (data, rust_elapsed) = cx
                 .background_executor()
                 .spawn(async move {
                     let started = std::time::Instant::now();
@@ -119,7 +120,7 @@ impl Foundation {
                     if measure {
                         crate::web_perf::record_outline_build(started.elapsed());
                     }
-                    data
+                    (data, measure_rust.then(|| started.elapsed()))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -142,6 +143,9 @@ impl Foundation {
                         data,
                         shifts: Vec::new(),
                     });
+                    if let Some(elapsed) = rust_elapsed {
+                        crate::rust_perf::outline_built(elapsed);
+                    }
                 }
                 cx.notify();
             });

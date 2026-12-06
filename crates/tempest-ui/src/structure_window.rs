@@ -159,6 +159,10 @@ impl Foundation {
             return;
         };
         let data = outline.data.clone();
+        let measure_rust = self
+            .documents
+            .get(stamp.document)
+            .is_some_and(|doc| crate::rust_perf::measuring(&doc.path));
         self.structure.building = None;
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel = cancelled.clone();
@@ -237,6 +241,12 @@ impl Foundation {
                             );
                         }
                     });
+                }
+                if measure_rust {
+                    crate::rust_perf::structure_adopted(
+                        &structure.presented.query,
+                        structure.model.visible().len(),
+                    );
                 }
                 cx.notify();
             });

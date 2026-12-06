@@ -697,3 +697,5 @@ mod rust_settings_page_tests;
 mod cargo_run;
 #[cfg(test)]
 mod cargo_run_tests;
+
+pub mod rust_perf;

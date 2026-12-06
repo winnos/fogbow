@@ -4909,6 +4909,12 @@ pub const SCENES: &[Scene] = &[
             Step::Rust(super::rust_scenes::RustScene::RunGutter),
         ],
     },
+    Scene {
+        name: "perf-rust",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
