@@ -2415,11 +2415,13 @@ fn rust_test_runs_from_the_gutter_and_updates_the_tests_window(cx: &mut TestAppC
     let mut work = fixture.open(&alias, true, false, cx);
     let path = work.read(|view, _| view.run_environment.clone().unwrap());
     let cargo = PathBuf::from(path).join("cargo");
+    // Swap the shim atomically: the metadata probe may already be executing the fixture's shim.
+    let staged = cargo.with_file_name("cargo.next");
     fs::write(
-        cargo,
+        &staged,
         r#"#!/bin/sh
 set -eu
-if [ "$*" = 'metadata --format-version 1 --no-deps --offline' ]; then
+if [ "$*" = "metadata --format-version 1 --no-deps --offline --manifest-path $(/bin/pwd -P)/Cargo.toml" ]; then
     exec /bin/cat metadata.json
 fi
 printf '%s\n' "$*" >> cargo-invocations
@@ -2445,6 +2447,8 @@ exit 101
 "#,
     )
     .unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(staged, cargo).unwrap();
     work.update(|view, window, cx| {
         view.tests.spawn_worker = true;
         view.settings.rust_cargo_features = "trace, cli".into();
