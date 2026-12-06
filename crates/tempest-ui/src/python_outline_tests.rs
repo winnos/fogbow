@@ -63,16 +63,21 @@ fn the_outline_is_ready_in_an_untrusted_folder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn rows_update_after_an_edit(cx: &mut TestAppContext) {
+fn structure_and_breadcrumbs_update_after_an_edit(cx: &mut TestAppContext) {
     let (_root, mut work) = outline_workbench(cx);
     rename_method(&mut work);
-    work.until("the renamed method", |work| {
+    work.until("the renamed method in Structure and breadcrumbs", |work| {
         work.read(|view, _| {
-            view.active_outline()
-                .1
-                .is_some_and(|outline| outline.data.nodes[2].name == "train")
+            let tree = view.structure.model.visible();
+            view.structure_presentation_ready()
+                && tree.rows().iter().any(|row| {
+                    tree.get(&row.key)
+                        .is_some_and(|symbol| symbol.name == "train")
+                })
+                && view.breadcrumb_path_ready("train")
         })
     });
+    assert!(work.bounds("breadcrumb-train").is_some());
 }
 
 #[gpui::test]
