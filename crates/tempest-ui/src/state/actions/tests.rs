@@ -1499,6 +1499,7 @@ fn enabled_rule_table() {
             ToggleZen,
             TogglePresentation,
             PythonInterpreterMenu,
+            PythonSettings,
         ]))
         .copied()
         .collect()
@@ -1507,6 +1508,9 @@ fn enabled_rule_table() {
         let mut expected = expected;
         if context.has_project && !context.dialog_open && !context.popup_open {
             expected.insert(PythonInterpreterMenu);
+        }
+        if !context.dialog_open && !context.popup_open {
+            expected.insert(PythonSettings);
         }
         for spec in ACTIONS
             .iter()
@@ -1925,6 +1929,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         TogglePresentation,
         QuickSwitch,
         PythonInterpreterMenu,
+        PythonSettings,
     ];
     assert_eq!(
         ACTIONS
@@ -2704,4 +2709,11 @@ fn python_interpreter_action_is_unbound_and_requires_a_project() {
     assert!(!spec.enabled(&context, true));
     context.has_project = true;
     assert!(spec.enabled(&context, true));
+}
+
+#[test]
+fn python_settings_is_an_unbound_palette_action() {
+    let spec = ActionId::PythonSettings.spec();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    assert!(spec.enabled(&ActionContext::default(), true));
 }

@@ -1,4 +1,7 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::detect::{project_relative, venv_value};
 
@@ -40,41 +43,43 @@ pub fn install_command(manager: Manager, package: &str, root: &Path, interpreter
 }
 
 pub fn has_module(interpreter: &Path, name: &str) -> bool {
+    module_path(interpreter, name).is_some()
+}
+
+pub fn module_path(interpreter: &Path, name: &str) -> Option<PathBuf> {
     if name.is_empty()
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
     {
-        return false;
+        return None;
     }
-    let Some(lib) =
-        environment(interpreter).and_then(|directory| fs::read_dir(directory.join("lib")).ok())
-    else {
-        return false;
-    };
-    lib.flatten().any(|version| {
+    let lib = fs::read_dir(environment(interpreter)?.join("lib")).ok()?;
+    lib.flatten().find_map(|version| {
         if !version.file_name().to_str().is_some_and(|name| {
             name.strip_prefix("python3.")
                 .is_some_and(|minor| minor.parse::<u32>().is_ok())
         }) {
-            return false;
+            return None;
         }
         let packages = version.path().join("site-packages");
-        packages.join(name).join("__init__.py").is_file()
-            || fs::read_dir(packages)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|entry| {
-                    entry.file_name().to_str().is_some_and(|directory| {
-                        directory
-                            .strip_suffix(".dist-info")
-                            .and_then(|stem| stem.split_once('-'))
-                            .is_some_and(|(package, version)| {
-                                package == name && !version.is_empty()
-                            })
-                    }) && entry.path().is_dir()
-                })
+        let module = packages.join(name);
+        if module.join("__init__.py").is_file() {
+            return Some(module);
+        }
+        fs::read_dir(packages)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .find(|entry| {
+                entry.file_name().to_str().is_some_and(|directory| {
+                    directory
+                        .strip_suffix(".dist-info")
+                        .and_then(|stem| stem.split_once('-'))
+                        .is_some_and(|(package, version)| package == name && !version.is_empty())
+                }) && entry.path().is_dir()
+            })
+            .map(|entry| entry.path())
     })
 }
 

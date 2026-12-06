@@ -4929,6 +4929,16 @@ pub const SCENES: &[Scene] = &[
             Step::Python(super::python_scenes::PythonScene::RunDialog),
         ],
     },
+    Scene {
+        name: "py-settings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::Settings),
+        ],
+    },
 ];
 
 // The native shutdown test uses a live session. This route is outside the capture inventory.

@@ -1482,6 +1482,9 @@ impl Foundation {
             if dialog.page == crate::state::settings_dialog::Page::Scopes {
                 return self.scope_settings()?.input();
             }
+            if dialog.page == crate::state::settings_dialog::Page::Python {
+                return (self.python_trust() == Some(true)).then_some(&dialog.conda_path);
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1541,6 +1544,10 @@ impl Foundation {
         if self.settings_dialog.is_some() {
             let trusted = self.watcher_folder_trusted();
             let alias_trusted = self.server_trust() == Some(true);
+            let python_trusted =
+                self.settings_dialog.as_ref().is_some_and(|dialog| {
+                    dialog.page == crate::state::settings_dialog::Page::Python
+                }) && self.python_trust() == Some(true);
             let dialog = self.settings_dialog.as_mut()?;
             if dialog.page == crate::state::settings_dialog::Page::Todo {
                 return Some(&mut dialog.todo_input);
@@ -1560,6 +1567,9 @@ impl Foundation {
                     .is_none()
                     .then(|| dialog.scopes.as_mut()?.input_mut())
                     .flatten();
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Python {
+                return python_trusted.then_some(&mut dialog.conda_path);
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)

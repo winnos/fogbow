@@ -2294,3 +2294,5 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 | `py-debug-hint` | Squall Light | Debug is disabled for the selected Python configuration and the interpreter menu shows the debugpy reason, command and Copy. | pending-manager |
 | `py-run-dialog` | Squall Dark | Run Configurations shows a Python module named app, with arguments, working directory and launcher. | pending-manager |
 | `py-run-dialog` | Squall Light | Run Configurations shows a Python module named app, with arguments, working directory and launcher. | pending-manager |
+| `py-settings` | Squall Dark | The Python page shows the selected environment, conda path, tool status and Copy, and the Ruff settings. | pending-manager |
+| `py-settings` | Squall Light | The Python page shows the selected environment, conda path, tool status and Copy, and the Ruff settings. | pending-manager |

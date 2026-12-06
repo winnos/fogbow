@@ -65,6 +65,7 @@ impl Foundation {
                     self.arrange_python_run_dialog(window, cx);
                     self.hold_scene_caret(cx);
                 }
+                PythonScene::Settings => self.arrange_python_settings_scene(window, cx),
             }
         }
     }
@@ -112,6 +113,12 @@ impl Foundation {
                                 draft.python_run().is_some_and(|run| run.module)
                                     && draft.text(Field::PythonEntry) == "app"
                             })
+                }
+                PythonScene::Settings => {
+                    self.settings_dialog.as_ref().is_some_and(|dialog| {
+                        dialog.page == crate::state::settings_dialog::Page::Python
+                    }) && self.settings_sidebar_revealed()
+                        && self.input.line_bounds.is_some()
                 }
             }
     }
@@ -175,6 +182,7 @@ impl Foundation {
             PythonScene::Structure => return,
             PythonScene::DebugHint | PythonScene::DebugLive => return,
             PythonScene::RunDialog => return,
+            PythonScene::Settings => return,
         };
         self.python.model.replace(entries);
         let anchor = self.python.widget.bounds.get();

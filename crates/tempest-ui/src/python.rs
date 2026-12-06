@@ -31,6 +31,7 @@ pub(crate) struct Host {
     poetry_environment: Option<PathBuf>,
     stopped: bool,
     pub(crate) debugpy: HashMap<PathBuf, bool>,
+    pub(crate) tools: Option<crate::python_settings_page::Tools>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -42,6 +43,7 @@ struct Request {
     probe: bool,
     trusted: bool,
     check_debugpy: bool,
+    check_tools: bool,
 }
 
 struct Job {
@@ -84,6 +86,10 @@ impl Foundation {
             probe: trusted && !self.power_save(),
             trusted,
             check_debugpy: !self.power_save(),
+            check_tools: !self.power_save()
+                && self.settings_dialog.as_ref().is_some_and(|dialog| {
+                    dialog.page == crate::state::settings_dialog::Page::Python
+                }),
         };
         if !refresh && self.python.requested.as_ref() == Some(&request) {
             return;
@@ -92,6 +98,7 @@ impl Foundation {
             if previous.root != request.root {
                 self.python.model = Model::default();
                 self.python.debugpy.clear();
+                self.python.tools = None;
             }
             if previous.root != request.root || !trusted {
                 self.python.trusted_detection = false;
@@ -163,8 +170,19 @@ impl Foundation {
                         })
                         .collect()
                 });
+            let tools = entries
+                .as_ref()
+                .filter(|_| request.check_tools && !worker_cancelled.load(Ordering::Acquire))
+                .map(|entries| {
+                    crate::python_settings_page::Tools::discover(
+                        &request.root,
+                        entries.iter().find_map(|entry| entry.selectable()),
+                        trusted,
+                        &request.path,
+                    )
+                });
             let _ = done.send(());
-            let _ = result.send((entries, poetry, debugpy));
+            let _ = result.send((entries, poetry, debugpy, tools));
         };
         cx.background_executor()
             .spawn(async move {
@@ -184,7 +202,7 @@ impl Foundation {
                 }
                 let cancelled = cancelled.load(Ordering::Acquire);
                 this.python.job = None;
-                if let Ok((Some(entries), poetry, debugpy)) = result
+                if let Ok((Some(entries), poetry, debugpy, tools)) = result
                     && !cancelled
                     && !this.web_lsp.seeded_features
                 {
@@ -192,6 +210,9 @@ impl Foundation {
                     this.python.model.replace(entries);
                     if let Some(debugpy) = debugpy {
                         this.python.debugpy = debugpy;
+                    }
+                    if let Some(tools) = tools {
+                        this.python.tools = Some(tools);
                     }
                     this.python.trusted_detection = trusted;
                     this.sync_python_language_server(cx);

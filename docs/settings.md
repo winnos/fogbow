@@ -596,6 +596,7 @@ expanded when recent projects are available.
 | `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
 | `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
 | `PythonInterpreterMenu` | Python Interpreter | Unbound | Built |
+| `PythonSettings` | Python Settings… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1206,3 +1207,18 @@ project-relative bundler config in Manual mode. The selection is stored in
 Open **Scopes** in the Settings sidebar to add, duplicate, edit or remove named
 sets of project files. A live count previews the selected pattern. Apply saves
 the list to the project's configuration. [Named scopes](scopes.md)
+
+## Python
+
+Open **Python Settings…** from the command palette, or choose **Python** in
+the last **Languages** group in Settings. The interpreter list shares the
+project selection with the Python status menu.
+
+In a trusted folder, enter a conda environment path and choose **Apply** to
+refresh the interpreter list. A relative path is resolved from the project.
+Clear the field and apply it to remove the configured environment.
+
+**Tools** shows the resolved locations and states of basedpyright, Ruff,
+debugpy, and pytest. **Copy** copies a missing tool's install command.
+The **Python language server enabled** and **Ruff enabled** switches control
+their respective servers. **Reformat with Ruff on save** is off by default.

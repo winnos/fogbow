@@ -1246,3 +1246,21 @@ fn settings_same_name_single_page_groups_are_selectable_leaves(cx: &mut TestAppC
     assert!(work.bounds("settings-typescript-server").is_some());
     assert!(work.bounds("settings-web-languages").is_some());
 }
+
+#[gpui::test]
+fn the_python_action_opens_its_own_languages_group_at_the_end(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.visual
+        .simulate_resize(size(length(1440.), length(900.)));
+    work.visual.dispatch_action(actions::PythonSettings);
+    work.settle();
+
+    let tools = work.bounds("settings-tools-group").unwrap();
+    let python = work.bounds("settings-python-group").unwrap();
+    assert!(tools.bottom() <= python.top());
+    assert!(work.bounds("settings-languages-group").is_some());
+    assert!(work.bounds("settings-python").is_some());
+    assert!(work.bounds("settings-python-page").is_some());
+    work.read(|view, _| assert_eq!(view.settings_dialog.as_ref().unwrap().page, Page::Python));
+}

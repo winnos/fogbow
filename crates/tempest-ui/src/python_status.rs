@@ -1,4 +1,8 @@
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui::{prelude::*, *};
 use tempest_python::detect::project_relative;
@@ -234,6 +238,7 @@ impl Foundation {
                 &self.action_context(),
                 true,
             ),
+            Row::action(ActionId::PythonSettings, &self.action_context(), true),
         ]);
         (rows, commands)
     }
@@ -245,12 +250,7 @@ impl Foundation {
         self.clear_menu(cx);
         match command {
             Command::Select(path) => {
-                if let Some(root) = self.project_root.as_deref()
-                    && self.python.model.entries.iter().any(|entry| {
-                        entry.selectable() == Some(&path)
-                            && (self.python_trust() == Some(true) || !requires_trust(root, entry))
-                    })
-                {
+                if self.can_select_python_interpreter(&path) {
                     self.select_python_interpreter(&path, cx);
                 }
             }
@@ -258,6 +258,15 @@ impl Foundation {
                 crate::clipboard_history::write(ClipboardItem::new_string(command), cx);
             }
         }
+    }
+
+    pub(crate) fn can_select_python_interpreter(&self, path: &Path) -> bool {
+        self.project_root.as_deref().is_some_and(|root| {
+            self.python.model.entries.iter().any(|entry| {
+                entry.selectable() == Some(path)
+                    && (self.python_trust() == Some(true) || !requires_trust(root, entry))
+            })
+        })
     }
 }
 

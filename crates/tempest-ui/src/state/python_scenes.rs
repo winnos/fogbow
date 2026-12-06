@@ -10,6 +10,7 @@ pub enum PythonScene {
     DebugHint,
     DebugLive,
     RunDialog,
+    Settings,
 }
 
 impl PythonScene {
@@ -22,6 +23,7 @@ impl PythonScene {
                 | Self::Tests
                 | Self::DebugHint
                 | Self::DebugLive
+                | Self::Settings
         )
     }
 
@@ -34,6 +36,7 @@ impl PythonScene {
             Self::Structure => "src/app/models.py",
             Self::DebugHint | Self::DebugLive => "src/app/main.py",
             Self::RunDialog => "src/app/main.py",
+            Self::Settings => "src/app/main.py",
         }
     }
 }
