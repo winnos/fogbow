@@ -430,3 +430,21 @@ Vitest 5.1 matches positional file filters by prefix or substring. Debugging
 `a.test.ts` can also execute tests named the same way in
 `a.test.ts.extra.test.ts`. The whole-file fallback can also execute that second
 file.
+
+## Cargo
+
+In a trusted project, opening a Rust file in a Cargo package lists its
+`#[test]` functions and the inline modules containing them. Discovery uses the
+editor buffer and refreshes after edits. Execution uses the saved source, the
+nearest in-project `Cargo.toml`, and Cargo from the Run environment.
+
+Choose **Run** in the gutter menu beside a test or module. Cargo runs a single
+test with its exact qualified name and a module with its qualified prefix.
+**Run Tests in File** selects the Cargo targets that include the active file.
+**Run All Tests** runs the Cargo workspace. These commands use the features
+configured in **Settings → Languages → Rust**.
+
+Results stream into the Tests window. File paths are relative to the project.
+Select a failed test to view its output. The runner marks the file running and
+updates each test as libtest reports its result. Rust test debugging and
+coverage are unavailable from the gutter.

@@ -2604,6 +2604,13 @@ fn cargo_run_streams_and_attributes_duplicate_workspace_headers() {
         ..cargo_request(&fixture, Scope::All)
     };
     let events = until_completed(&run(&request, &fixture.trust).unwrap());
+    for (package, directory) in [("alpha", &alpha), ("beta", &beta)] {
+        let path = directory.join("tests/it.rs");
+        let name = format!("{package} · test it");
+        assert!(events.iter().any(|event| matches!(event,
+            TestEvent::CargoTarget { file, source, label: Some(label) }
+                if file == &path && source == &path && label == &name)));
+    }
     let results = events
         .iter()
         .filter_map(|event| match event {

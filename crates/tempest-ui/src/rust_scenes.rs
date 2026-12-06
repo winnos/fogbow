@@ -16,10 +16,15 @@ use tempest_lsp::{
     lifecycle::{Encoding, ServerId, State},
     web::{ServerKind, install_hint},
 };
+use tempest_test::{RunnerKind, Scope, Status, TestEvent, TestReport};
 use tempest_text::{EditCommand, EditKind};
 
 pub(crate) const RUST_SCENE_SERVER: ServerId = ServerId(3);
 const METHODS: [&str; 2] = ["render", "repeat"];
+const GUTTER_TESTS: [(&str, Status); 2] = [
+    ("greets_the_given_name", Status::Passed),
+    ("greets_rust_by_default", Status::Failed),
+];
 
 impl Foundation {
     pub fn prepare_rust_scene_driver(&mut self, run_path: OsString) {
@@ -86,6 +91,9 @@ impl Foundation {
                 self.run_tests(tempest_test::Scope::All, cx)
                     .expect("start scene Cargo tests");
             }
+            RustScene::RunGutter if self.tests.state.last.is_none() => {
+                self.arrange_rust_test_gutter(cx);
+            }
             _ => {}
         }
     }
@@ -125,7 +133,20 @@ impl Foundation {
                         && self.lsp_shutdown_started
                 }
                 RustScene::RunGutter => {
-                    self.cargo_gutter_scene_ready() && self.lsp_shutdown_started
+                    self.cargo_gutter_scene_ready()
+                        && self.lsp_shutdown_started
+                        && !self.tests.state.running
+                        && self.documents.active().is_some_and(|doc| {
+                            self.test_discovery_ready(doc)
+                                && doc.key().is_some_and(|key| {
+                                    let tests = self.tests.state.gutter_tests(key.path());
+                                    GUTTER_TESTS.iter().all(|(name, status)| {
+                                        tests.iter().any(|test| {
+                                            test.chain == ["tests", *name] && test.status == *status
+                                        })
+                                    })
+                                })
+                        })
                 }
             }
     }
@@ -134,6 +155,49 @@ impl Foundation {
         self.project_root
             .as_ref()
             .is_some_and(|root| root.join("hold-cargo-test-for-shutdown").is_file())
+    }
+
+    fn arrange_rust_test_gutter(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let Some(runner) = self.test_runner(doc) else {
+            return;
+        };
+        let file = doc.key().expect("listed Rust test file").path().to_owned();
+        let epoch = self.tests.state.begin(crate::state::test_runs::LastRun {
+            package_dir: runner.package_dir.clone(),
+            scope: Scope::File(file.clone()),
+            options: Default::default(),
+            coverage: false,
+        });
+        self.tests.last_runner = Some(RunnerKind::Cargo);
+        for (name, status) in GUTTER_TESTS {
+            self.update_test_run(
+                epoch,
+                Ok(TestEvent::Finished {
+                    file: file.clone(),
+                    test: TestReport {
+                        names: vec!["tests".into(), name.into()],
+                        status,
+                        line: None,
+                        failures: Vec::new(),
+                        duration_ms: None,
+                        projects: Vec::new(),
+                    },
+                }),
+                cx,
+            );
+        }
+        self.update_test_run(
+            epoch,
+            Ok(TestEvent::Completed {
+                report: None,
+                code: Some(101),
+                signal: None,
+            }),
+            cx,
+        );
     }
 
     fn arrange_rust_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {

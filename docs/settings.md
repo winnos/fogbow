@@ -597,6 +597,7 @@ expanded when recent projects are available.
 | `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
 | `CopyRustAnalyzerInstallCommand` | Copy rust-analyzer Install Command | Unbound | Built |
 | `RustSettings` | Rust Settings… | Unbound | Built |
+| `RunAllTests` | Run All Tests | Unbound | Built |
 
 <!-- /actions -->
 

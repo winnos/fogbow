@@ -163,7 +163,7 @@ impl Foundation {
     pub(crate) fn sync_test_discovery(&mut self, cx: &mut Context<Self>) {
         self.sync_coverage_documents(cx);
         let Some(root) = self
-            .project_root
+            .canonical_file_operation_root
             .as_deref()
             .filter(|_| self.server_trust() == Some(true))
         else {
@@ -205,7 +205,12 @@ impl Foundation {
                     .background_executor()
                     .spawn(async move {
                         let source = snapshot.to_string();
-                        let runner =
+                        let runner = if is_rust_test_source(&lookup_path) {
+                            // The worker resolves Cargo from Run's PATH when invoked.
+                            tempest_test::detect_cargo(&work_root, &lookup_path, "".as_ref())
+                                .ok()
+                                .flatten()
+                        } else {
                             package_dir_for(&lookup_path, &work_root).and_then(|package| {
                                 runner_for_file(
                                     &work_root,
@@ -216,7 +221,8 @@ impl Foundation {
                                 )
                                 .ok()
                                 .flatten()
-                            });
+                            })
+                        };
                         let nodes = runner.as_ref().map_or_else(Vec::new, |runner| {
                             list_tests_for(runner.kind, &lookup_path, &source)
                         });
@@ -224,12 +230,16 @@ impl Foundation {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    let current = this.project_root.as_deref().is_some_and(|root| {
-                        this.server_trust() == Some(true)
-                            && this.documents.get(id).is_some_and(|doc| {
-                                doc.version == version && test_path(doc, root) == Some(&work_path)
-                            })
-                    });
+                    let current =
+                        this.canonical_file_operation_root
+                            .as_deref()
+                            .is_some_and(|root| {
+                                this.server_trust() == Some(true)
+                                    && this.documents.get(id).is_some_and(|doc| {
+                                        doc.version == version
+                                            && test_path(doc, root) == Some(&work_path)
+                                    })
+                            });
                     if current
                         && let Some(entry) = this.tests.documents.get_mut(&id)
                         && entry.version == version
@@ -731,6 +741,14 @@ impl Foundation {
             Some("Tests are unavailable while the project is closing")
         } else if self.tests.state.running {
             Some("A test run is already in progress")
+        } else if self.tests.last_runner == Some(RunnerKind::Cargo)
+            && is_rust_test_source(file)
+            && self
+                .canonical_file_operation_root
+                .as_deref()
+                .is_some_and(|root| file.starts_with(root))
+        {
+            None
         } else if !self
             .tests
             .last_runner
@@ -773,6 +791,16 @@ impl Foundation {
         ) else {
             return;
         };
+        if self.tests.last_runner == Some(RunnerKind::Cargo) && is_rust_test_source(file) {
+            if let Some(package) = self
+                .canonical_file_operation_root
+                .as_deref()
+                .and_then(|root| package_dir_for(file, root))
+            {
+                self.start_test_result(RunnerKind::Cargo, package, scope, None, coverage, cx);
+            }
+            return;
+        }
         let package = last.package_dir.clone();
         let project = row.project.clone();
         if let Some(runner) = self
@@ -949,6 +977,17 @@ impl Foundation {
         }
         let coverage_epoch = self.tests.state.coverage.epoch;
         match event {
+            Ok(TestEvent::CargoTarget {
+                file,
+                source,
+                label,
+            }) => {
+                if let Some(root) = self.canonical_file_operation_root.as_deref() {
+                    self.tests
+                        .state
+                        .set_cargo_target(root, &file, source, label);
+                }
+            }
             Ok(event) => {
                 if let Some(runner) = self.tests.last_runner {
                     self.tests.state.apply_from_runner(epoch, &event, runner);
@@ -1042,16 +1081,34 @@ fn supports_coverage(kind: RunnerKind) -> bool {
 
 fn test_path<'a>(doc: &'a Document, root: &Path) -> Option<&'a Path> {
     let path = doc.key()?.path();
-    (doc.merge().is_none()
+    let eligible = doc.merge().is_none()
         && doc.buffer.is_some()
         && doc.valid_utf8
         && doc.mode.language_features_enabled()
-        && path.starts_with(root)
-        && is_test_path(path))
-    .then_some(path)
+        && path.starts_with(root);
+    if eligible && is_rust_test_source(path) {
+        return Some(path);
+    }
+    (eligible && is_test_path(path)).then_some(path)
+}
+
+fn is_rust_test_source(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rs")
 }
 
 impl Foundation {
+    pub(crate) fn has_rust_test_gutter(&self, doc: &Document) -> bool {
+        self.server_trust() == Some(true)
+            && self
+                .canonical_file_operation_root
+                .as_deref()
+                .is_some_and(|root| {
+                    test_path(doc, root).is_some_and(|path| {
+                        is_rust_test_source(path) && self.tests.state.has_gutter_tests(path)
+                    })
+                })
+    }
+
     pub(crate) fn test_discovery_ready(&self, doc: &Document) -> bool {
         self.tests
             .documents
@@ -1327,16 +1384,25 @@ impl Foundation {
                         .test_runner(doc)
                         .is_some_and(|runner| supports_coverage(runner.kind)))
             {
-                let scope =
+                let scope = if is_rust_test_source(key.path()) {
+                    Scope::Test {
+                        file: key.path().to_owned(),
+                        names: chain.clone(),
+                    }
+                } else {
                     self.tests
                         .state
-                        .scope_for(key.path(), chain, u32::try_from(row + 1).ok());
+                        .scope_for(key.path(), chain, u32::try_from(row + 1).ok())
+                };
                 let _ = self.run_tests_mode(scope, coverage, cx);
             }
         }
     }
 
     fn test_debug_key(&self, file: &Path, kind: Option<RunnerKind>) -> Option<TestDebugKey> {
+        if is_rust_test_source(file) || kind == Some(RunnerKind::Cargo) {
+            return None;
+        }
         Some(TestDebugKey {
             root: self.project_root.clone()?,
             file: file.to_owned(),
@@ -1444,6 +1510,11 @@ impl Foundation {
         file: &Path,
         kind: Option<RunnerKind>,
     ) -> Option<&'static str> {
+        if self.server_trust() == Some(true)
+            && (is_rust_test_source(file) || kind == Some(RunnerKind::Cargo))
+        {
+            return Some("Debugging Rust tests is not supported yet");
+        }
         self.debug_start_disabled_reason().or_else(|| {
             let key = self.test_debug_key(file, kind)?;
             self.tests
@@ -1570,17 +1641,17 @@ impl Foundation {
 }
 
 impl Foundation {
+    pub(crate) fn active_rust_test_source(&self) -> bool {
+        self.documents
+            .active()
+            .and_then(Document::key)
+            .is_some_and(|key| is_rust_test_source(key.path()))
+    }
+
     fn active_cargo_test_runner(&self) -> Option<Runner> {
         let root = self.canonical_file_operation_root.as_deref()?;
         let doc = self.documents.active()?;
-        let path = doc.key()?.path();
-        if doc.merge().is_some()
-            || doc.buffer.is_none()
-            || !doc.valid_utf8
-            || !doc.mode.language_features_enabled()
-        {
-            return None;
-        }
+        let path = test_path(doc, root)?;
         // The worker resolves the executable using the injected or login-shell PATH.
         tempest_test::detect_cargo(root, path, "".as_ref())
             .ok()

@@ -2391,3 +2391,268 @@ fn the_coverage_action_matches_the_run_handlers_eligibility(cx: &mut TestAppCont
         assert!(!enabled(view), "coverage is enabled for Playwright");
     });
 }
+
+#[gpui::test]
+fn rust_test_runs_from_the_gutter_and_updates_the_tests_window(cx: &mut TestAppContext) {
+    use crate::{
+        actions::{RunAllTests, RunTestsInFile},
+        cargo_run_tests::{Fixture, crate_at},
+        run_lane_tests::paint,
+        state::{actions::ActionId, dock::ToolWindowId, test_runs::RowKind, theme::Appearance},
+        theme_adapter::{ThemeAdapter, length},
+    };
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let alias = fixture.root.with_file_name("linked project");
+    symlink(&fixture.root, &alias).unwrap();
+    let file = fixture.root.join("src/main.rs");
+    fs::write(
+        &file,
+        "fn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn accepts() {}\n    #[test]\n    fn rejects() {}\n}\n",
+    )
+    .unwrap();
+    let mut work = fixture.open(&alias, true, false, cx);
+    let path = work.read(|view, _| view.run_environment.clone().unwrap());
+    let cargo = PathBuf::from(path).join("cargo");
+    fs::write(
+        cargo,
+        r#"#!/bin/sh
+set -eu
+if [ "$*" = 'metadata --format-version 1 --no-deps --offline' ]; then
+    exec /bin/cat metadata.json
+fi
+printf '%s\n' "$*" >> cargo-invocations
+scoped='test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never'
+workspace='test --no-fail-fast --color never --workspace --features trace,cli -- --color never'
+case "$*" in
+    "$scoped --exact tests::rejects") exact=1 ;;
+    "$scoped tests::"|"$scoped"|"$workspace") exact=0 ;;
+    *) exit 64 ;;
+esac
+printf 'Running unittests src/main.rs (opaque/app)\n' >&2
+if [ "$exact" = 1 ]; then
+    printf '\nrunning 1 test\n'
+else
+    printf '\nrunning 2 tests\ntest tests::accepts ... ok\n'
+fi
+printf '%s\n' 'test tests::rejects ... FAILED' '' 'failures:' '' \
+    '---- tests::rejects stdout ----' 'rejection output from Rust' \
+    "thread 'tests::rejects' panicked at src/main.rs:8:5:" 'expected rejection' '' \
+    'failures:' '    tests::rejects' ''
+printf 'test result: FAILED. %s passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n' "$((1 - exact))"
+exit 101
+"#,
+    )
+    .unwrap();
+    work.update(|view, window, cx| {
+        view.tests.spawn_worker = true;
+        view.settings.rust_cargo_features = "trace, cli".into();
+        window.activate_window();
+        window.resize(gpui::size(length(1440.), length(900.)));
+        view.focus_editor(window, cx);
+    });
+    work.open(&file);
+    work.until(
+        "Rust discovery did not publish the three gutter rows",
+        |work| {
+            work.read(|view, _| {
+                view.tests.state.gutter_tests(&file).len() == 3 && view.cargo_gutter_scene_ready()
+            })
+        },
+    );
+    let observed = paint(&mut work.visual);
+    for row in [0, 3, 5, 7] {
+        assert_eq!(observed.icons[&row].0, Status::Unknown, "row {row}");
+    }
+    crate::git_gutter_tests::click(&mut work.visual, observed.icons[&7].2.center());
+    work.read(|view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.title(), row.enabled, row.disabled_reason))
+                .collect::<Vec<_>>(),
+            [
+                ("Run 'rejects'", true, None),
+                (
+                    "Debug 'rejects'",
+                    false,
+                    Some("Debugging Rust tests is not supported yet")
+                ),
+                (
+                    "Run 'rejects' with Coverage",
+                    false,
+                    Some("Coverage is available for Jest, Vitest and Mocha")
+                ),
+            ]
+        );
+    });
+    work.click("menu-row-0-0");
+    work.until("the scoped Cargo run did not finish", |work| {
+        work.read(|view, _| view.tests.state.last.is_some() && !view.tests.state.running)
+    });
+    assert_eq!(
+        paint(&mut work.visual).icons[&7].0,
+        Status::Failed,
+        "Cargo invocation: {:?}",
+        fs::read_to_string(fixture.root.join("cargo-invocations"))
+    );
+    work.read(|view, _| {
+        assert!(view.dock.showing(ToolWindowId::Tests));
+        assert_eq!(view.tests.state.error, None);
+        let state = &view.tests.state;
+        let tree = state.visible_rows();
+        let rows = tree
+            .rows()
+            .iter()
+            .map(|row| {
+                let result = tree.get(&row.key).unwrap();
+                (row.depth, result.kind, result.name.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (0, RowKind::Root, "Test results"),
+                (1, RowKind::CargoTarget, "app · bin app"),
+                (2, RowKind::File, "src/main.rs"),
+                (3, RowKind::Suite, "tests"),
+                (4, RowKind::Test, "accepts"),
+                (4, RowKind::Test, "rejects"),
+            ]
+        );
+        let failed = &tree.rows()[5].key;
+        assert!(
+            state
+                .output_for(failed)
+                .console
+                .contains("rejection output from Rust")
+        );
+        assert_eq!(
+            state.output_for(failed).failures[0]
+                .location
+                .as_ref()
+                .unwrap()
+                .file,
+            file
+        );
+        assert_eq!(state.gutter_tests(&file)[1].status, Status::Unknown);
+    });
+    work.click("tests-row-5");
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        work.update(|_, window, cx| {
+            cx.set_global(ThemeAdapter::new(appearance));
+            window.refresh();
+        });
+        work.settle();
+        assert!(work.bounds("tests-console").is_some(), "{appearance:?}");
+    }
+
+    let menu_at = paint(&mut work.visual).icons[&3].2.center();
+    crate::git_gutter_tests::click(&mut work.visual, menu_at);
+    work.read(|view, _| {
+        assert_eq!(
+            view.menu.as_ref().unwrap().state.levels[0].rows[0].title(),
+            "Run 'tests'"
+        );
+    });
+    work.click("menu-row-0-0");
+    work.until("the module run did not update the other test", |work| {
+        work.read(|view, _| {
+            !view.tests.state.running
+                && view.tests.state.gutter_tests(&file)[1].status == Status::Passed
+        })
+    });
+    assert_eq!(paint(&mut work.visual).icons[&5].0, Status::Passed);
+
+    for action in [
+        Box::new(RunTestsInFile) as Box<dyn gpui::Action>,
+        Box::new(RunAllTests),
+    ] {
+        work.update(|view, window, cx| {
+            assert!(
+                ActionId::RunAllTests
+                    .spec()
+                    .enabled(&view.action_context(), true)
+            );
+            window.dispatch_action(action, cx);
+        });
+        work.until("the Cargo action did not finish", |work| {
+            work.read(|view, _| !view.tests.state.running)
+        });
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("cargo-invocations"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never --exact tests::rejects",
+            "test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never tests::",
+            "test --no-fail-fast --color never -p app --bin app --features trace,cli -- --color never",
+            "test --no-fail-fast --color never --workspace --features trace,cli -- --color never",
+        ]
+    );
+    work.update(|view, window, cx| {
+        view.focus_editor(window, cx);
+        view.select_at(0, false, false, cx);
+        view.edit(
+            tempest_text::EditCommand::Insert("\n"),
+            EditKind::Isolated,
+            cx,
+        );
+    });
+    work.settle();
+    work.read(|view, _| assert_eq!(view.tests.state.gutter_tests(&file)[0].row, 3));
+    cx.executor().advance_clock(DISCOVERY_DEBOUNCE);
+    work.until(
+        "edited Rust tests did not move after the debounce",
+        |work| work.read(|view, _| view.tests.state.gutter_tests(&file)[0].row == 4),
+    );
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_test_runs_require_trust_and_a_cargo_manifest(cx: &mut TestAppContext) {
+    use crate::{
+        cargo_run_tests::{Fixture, crate_at},
+        run_lane_tests::paint,
+    };
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let file = fixture.root.join("src/lib.rs");
+    fs::write(&file, "#[test]\nfn works() {}\n").unwrap();
+    let mut untrusted = fixture.open(&fixture.root, false, false, cx);
+    untrusted.update(|view, _, cx| view.answer_folder_trust(false, cx));
+    untrusted.open(&file);
+    assert!(paint(&mut untrusted.visual).icons.is_empty());
+    untrusted.update(|view, _, cx| {
+        let reason = Some("Running tests requires a trusted folder");
+        assert_eq!(view.test_run_disabled_reason(), reason);
+        assert_eq!(view.run_tests(Scope::File(file.clone()), cx).err(), reason);
+    });
+    assert!(!fixture.root.join("metadata.calls").exists());
+
+    let mut trusted = fixture.open(&fixture.root, true, false, cx);
+    trusted.open(&file);
+    trusted.until("Rust test-only file did not get its own lane", |work| {
+        work.read(|view, _| view.has_rust_test_gutter(view.documents.active().unwrap()))
+    });
+    assert_eq!(paint(&mut trusted.visual).icons[&1].0, Status::Unknown);
+
+    let standalone = Fixture::new();
+    let file = standalone.root.join("loose.rs");
+    fs::write(&file, "#[test]\nfn works() {}\n").unwrap();
+    let mut trusted = standalone.open(&standalone.root, true, false, cx);
+    trusted.open(&file);
+    trusted.until("standalone Rust discovery did not settle", |work| {
+        work.read(|view, _| view.test_discovery_ready(view.documents.active().unwrap()))
+    });
+    assert!(paint(&mut trusted.visual).icons.is_empty());
+    assert_eq!(
+        trusted.read(|view, _| view.test_run_disabled_reason()),
+        Some("No installed test runner for the active file")
+    );
+    cx.quit();
+}

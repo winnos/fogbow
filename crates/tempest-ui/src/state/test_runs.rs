@@ -125,6 +125,7 @@ pub enum RowKind {
     Suite,
     Test,
     Project,
+    CargoTarget,
 }
 
 pub struct ResultRow {
@@ -232,9 +233,61 @@ pub struct TestRuns {
     jest_all: bool,
     query: String,
     filtered_rows: Option<VirtualTree<ResultRow>>,
+    cargo_files: HashMap<PathBuf, CargoFile>,
+}
+
+struct CargoFile {
+    relative: String,
+    targets: BTreeMap<PathBuf, String>,
+}
+
+impl CargoFile {
+    fn group(&self) -> (String, String) {
+        let mut part = String::from("cargo:");
+        for source in self.targets.keys() {
+            part.push_str(&source.to_string_lossy());
+            part.push('\0');
+        }
+        let label = self
+            .targets
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        (part, label)
+    }
 }
 
 impl TestRuns {
+    pub(crate) fn set_cargo_target(
+        &mut self,
+        root: &Path,
+        file: &Path,
+        source: PathBuf,
+        label: Option<String>,
+    ) {
+        let relative = |path: &Path| {
+            path.strip_prefix(root)
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        let (Some(path), Some(target)) = (relative(file), relative(&source)) else {
+            return;
+        };
+        let file = self
+            .cargo_files
+            .entry(file.to_owned())
+            .or_insert_with(|| CargoFile {
+                relative: path,
+                targets: BTreeMap::new(),
+            });
+        let label = label.unwrap_or(target);
+        if file.targets.get(&source) != Some(&label) {
+            file.targets.insert(source, label);
+            self.rows_dirty = true;
+        }
+    }
+
     pub fn expect_listing(&mut self, file: &Path, version: u64) {
         self.listings.entry(file.to_owned()).or_default().version = version;
     }
@@ -286,6 +339,12 @@ impl TestRuns {
                 })
                 .collect()
         })
+    }
+
+    pub(crate) fn has_gutter_tests(&self, file: &Path) -> bool {
+        self.listings
+            .get(file)
+            .is_some_and(|listing| !listing.rows.is_empty())
     }
 
     pub fn gutter_tests_on_row(&self, file: &Path, row: usize) -> &[GutterTest] {
@@ -808,42 +867,97 @@ impl TestRuns {
     fn result_nodes(&self, query: &str) -> (Vec<Node<ResultRow>>, BTreeSet<Key>) {
         let mut branches = BTreeSet::new();
         let mut key = vec!["results".into()];
-        let children = self
-            .tree
-            .files
-            .iter()
-            .enumerate()
-            .filter_map(|(index, file)| {
-                let part = file.path.to_string_lossy().into_owned();
+        let mut children = Vec::new();
+        let mut cargo_groups = BTreeMap::<_, Vec<Node<ResultRow>>>::new();
+        for (index, file) in self.tree.files.iter().enumerate() {
+            let cargo = self.cargo_files.get(&file.path);
+            let group = cargo.map(CargoFile::group);
+            let file_query = if let Some((part, label)) = &group {
                 key.push(part.clone());
-                let mut indices = vec![index];
-                let children =
-                    result_children(&file.children, &mut indices, &mut key, &mut branches, query);
-                if !children.is_empty() {
-                    branches.insert(key.clone());
+                if name_matches(label, query) {
+                    ""
+                } else {
+                    query
                 }
+            } else {
+                query
+            };
+            let part = file.path.to_string_lossy().into_owned();
+            key.push(part.clone());
+            let mut indices = vec![index];
+            let test_rows = result_children(
+                &file.children,
+                &mut indices,
+                &mut key,
+                &mut branches,
+                file_query,
+            );
+            if !test_rows.is_empty() {
+                branches.insert(key.clone());
+            }
+            key.pop();
+            if group.is_some() {
                 key.pop();
-                let name = file
-                    .path
-                    .file_name()
-                    .unwrap_or(file.path.as_os_str())
-                    .to_string_lossy();
-                (!children.is_empty() || name_matches(&name, query)).then(|| Node {
+            }
+            let name = cargo.map_or_else(
+                || {
+                    file.path
+                        .file_name()
+                        .unwrap_or(file.path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                },
+                |file| file.relative.clone(),
+            );
+            if !test_rows.is_empty() || name_matches(&name, file_query) {
+                let row = Node {
                     part,
                     value: ResultRow {
                         kind: RowKind::File,
-                        name: name.into_owned(),
+                        name,
                         status: file.status,
                         duration_ms: None,
                         line: Some(1),
                         indices,
                         project: None,
                     },
-                    expandable: !children.is_empty(),
-                    children: Some(children),
-                })
-            })
-            .collect::<Vec<_>>();
+                    expandable: !test_rows.is_empty(),
+                    children: Some(test_rows),
+                };
+                if let Some(group) = group {
+                    cargo_groups.entry(group).or_default().push(row);
+                } else {
+                    children.push(row);
+                }
+            }
+        }
+        children.extend(cargo_groups.into_iter().map(|((part, name), files)| {
+            branches.insert(vec!["results".into(), part.clone()]);
+            let status = [
+                Status::Running,
+                Status::Failed,
+                Status::Passed,
+                Status::Skipped,
+                Status::Todo,
+            ]
+            .into_iter()
+            .find(|status| files.iter().any(|file| file.value.status == *status))
+            .unwrap_or(Status::Unknown);
+            Node {
+                part,
+                value: ResultRow {
+                    name,
+                    kind: RowKind::CargoTarget,
+                    status,
+                    duration_ms: None,
+                    line: None,
+                    indices: Vec::new(),
+                    project: None,
+                },
+                expandable: true,
+                children: Some(files),
+            }
+        }));
         if !children.is_empty() {
             branches.insert(key);
         }
@@ -918,6 +1032,12 @@ impl TestRuns {
     pub(crate) fn scope_for_result(&self, row: &ResultRow) -> Option<Scope> {
         let file = self.file_for(row)?;
         let mut chain = self.source_chain(row)?;
+        if self.cargo_files.contains_key(file) && !chain.is_empty() {
+            return Some(Scope::Test {
+                file: file.to_owned(),
+                names: chain,
+            });
+        }
         if self.listings.contains_key(file) {
             return Some(self.scope_for(file, &chain, row.line));
         }
@@ -943,7 +1063,7 @@ impl TestRuns {
                 }
             }
             RowKind::File => Scope::File(file.to_owned()),
-            RowKind::Root => return None,
+            RowKind::Root | RowKind::CargoTarget => return None,
         })
     }
 
@@ -951,7 +1071,7 @@ impl TestRuns {
         let Some(row) = self.visible_rows().get(key) else {
             return OutputView::default();
         };
-        if row.kind == RowKind::Root {
+        if matches!(row.kind, RowKind::Root | RowKind::CargoTarget) {
             return OutputView {
                 failures: Vec::new(),
                 console: self.run_output.display(self.run_truncated),
@@ -1143,6 +1263,12 @@ fn name_matches(name: &str, query: &str) -> bool {
 }
 
 pub fn package_dir_for(file: &Path, root: &Path) -> Option<PathBuf> {
+    if file.extension().is_some_and(|ext| ext == "rs") {
+        return tempest_test::detect_cargo(root, file, "".as_ref())
+            .ok()
+            .flatten()
+            .map(|runner| runner.package_dir);
+    }
     file.parent()?
         .ancestors()
         .take_while(|directory| directory.starts_with(root))

@@ -133,6 +133,12 @@ pub enum TestEvent {
     FileStarted {
         file: PathBuf,
     },
+    /// A Cargo harness reported results for this source file.
+    CargoTarget {
+        file: PathBuf,
+        source: PathBuf,
+        label: Option<String>,
+    },
 }
 
 impl TestTree {
@@ -265,6 +271,7 @@ impl TestTree {
             TestEvent::FileStarted { file } => {
                 self.file_mut(file).status = Status::Running;
             }
+            TestEvent::CargoTarget { .. } => {}
         }
     }
 

@@ -722,6 +722,7 @@ mod local {
         modules: Option<Modules>,
         tests: HashMap<String, (PathBuf, Vec<String>)>,
         files: BTreeMap<PathBuf, bool>,
+        label: Option<String>,
     }
 
     struct Results<'a> {
@@ -741,6 +742,27 @@ mod local {
     }
 
     impl Results<'_> {
+        fn target_label(&self, source: &Path) -> Option<String> {
+            let matches = |target: &&CargoTarget| target.src_path == source;
+            let conventional;
+            let target = if let Some(target) = self.job.target.as_ref().filter(matches) {
+                target
+            } else if let Some(target) = self.targets.iter().find(matches) {
+                target
+            } else {
+                conventional = conventional_targets(self.root, source);
+                conventional.iter().find(matches)?
+            };
+            let kind = match target.kind {
+                CargoTargetKind::Lib => "lib",
+                CargoTargetKind::Bin => "bin",
+                CargoTargetKind::Test => "test",
+                CargoTargetKind::Example => "example",
+                CargoTargetKind::Bench => "bench",
+            };
+            Some(format!("{} · {kind} {}", target.package, target.name))
+        }
+
         fn target_file(&self, header: &libtest::Target) -> Option<PathBuf> {
             match header {
                 libtest::Target::Executable { source, executable } => {
@@ -780,8 +802,9 @@ mod local {
         fn apply(&mut self, event: libtest::Event) {
             match event {
                 libtest::Event::TargetStarted(header) => {
-                    let file = self.target_file(&header);
-                    if file.is_none() && matches!(header, libtest::Target::Executable { .. }) {
+                    let source = self.target_file(&header);
+                    let label = source.as_deref().and_then(|file| self.target_label(file));
+                    if source.is_none() && matches!(header, libtest::Target::Executable { .. }) {
                         self.trustworthy = false;
                         let _ = self.sender.send(TestEvent::Output {
                             stderr: true,
@@ -790,18 +813,26 @@ mod local {
                         });
                     }
                     let files: Vec<_> = if self.job.files.is_empty() {
-                        file.iter().cloned().collect()
+                        source.iter().cloned().collect()
                     } else {
                         self.job.files.iter().cloned().collect()
                     };
                     for file in files {
+                        if let Some(source) = &source {
+                            let _ = self.sender.send(TestEvent::CargoTarget {
+                                file: file.clone(),
+                                source: source.clone(),
+                                label: label.clone(),
+                            });
+                        }
                         let _ = self.sender.send(TestEvent::FileStarted { file });
                     }
                     self.active = Some(ActiveTarget {
                         header,
-                        modules: file.map(|file| Modules::new(self.root, &file)),
+                        modules: source.map(|file| Modules::new(self.root, &file)),
                         tests: HashMap::new(),
                         files: BTreeMap::new(),
+                        label,
                     });
                 }
                 libtest::Event::TestFinished {
@@ -888,6 +919,17 @@ mod local {
                 return;
             }
             let failed = status == Status::Failed;
+            if self.job.files.is_empty()
+                && file != target_file
+                && !active.files.contains_key(&file)
+                && !target_file.as_os_str().is_empty()
+            {
+                let _ = self.sender.send(TestEvent::CargoTarget {
+                    file: file.clone(),
+                    source: target_file.to_owned(),
+                    label: active.label.clone(),
+                });
+            }
             *active.files.entry(file.clone()).or_default() |= failed;
             active
                 .tests

@@ -2083,6 +2083,8 @@ impl Foundation {
         self.npm_action_context(&mut context);
         context.can_check_dependency_vulnerabilities = self.can_check_dependency_vulnerabilities();
         context.rust_analyzer_install_available = self.rust_analyzer_install_command().is_some();
+        context.can_run_all_cargo_tests =
+            context.can_run_tests_in_file && self.active_rust_test_source();
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -2870,6 +2872,11 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(ActionId::RunAllTests.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::RunAllTests, _, cx| {
+                    let _ = this.run_tests(tempest_test::Scope::All, cx);
+                }))
+            })
             .map(|el| self.register_dock_actions(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::CloseProject.spec(), cx),

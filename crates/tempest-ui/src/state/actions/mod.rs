@@ -219,6 +219,7 @@ pub struct ActionContext {
     pub can_check_dependency_vulnerabilities: bool,
     pub rust_analyzer_install_available: bool,
     pub web_action_document: bool,
+    pub can_run_all_cargo_tests: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;

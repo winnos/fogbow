@@ -72,6 +72,9 @@ impl Foundation {
         if self.cargo_main_row(doc).is_some() {
             return a.scales.metric.gutter_run_lane + a.scales.metric.gutter_run_padding_left;
         }
+        if self.has_rust_test_gutter(doc) {
+            return a.scales.metric.gutter_run_lane + a.scales.metric.gutter_run_padding_left;
+        }
         if !doc.is_diff()
             && doc.merge().is_none()
             && crate::state::test_subject::is_test_path(&doc.path)

@@ -205,6 +205,10 @@ cargo test -p tempest-dap --test dap real
 Browser discovery currently supports macOS. Windows support is outside this core.
 [Public exports](../crates/tempest-dap/src/lib.rs)
 
+Rust debugging with lldb-dap or CodeLLDB needs a stdio or TCP transport in
+`tempest-dap`, launch before `configurationDone`, a native program launch
+route and `runInTerminal` handling.
+
 Click in the line-number gutter to add or remove a line breakpoint, or press
 ⌘F8 to toggle it at the primary caret. Option-click a breakpoint to disable
 or re-enable it. A disabled breakpoint appears muted and stays on its line.

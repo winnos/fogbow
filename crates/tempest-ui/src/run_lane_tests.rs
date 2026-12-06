@@ -481,7 +481,12 @@ fn rust_run_lane_uses_metadata_and_the_scene_settles_in_both_themes(cx: &mut Tes
     let alias = fixture.root.with_file_name("linked project");
     std::os::unix::fs::symlink(&fixture.root, &alias).unwrap();
     let targets = [
-        ("bin", "app", "src/main.rs", "\nfn main() {}\n"),
+        (
+            "bin",
+            "app",
+            "src/main.rs",
+            include_str!("../../../fixtures/rust-sample/src/main.rs"),
+        ),
         ("bin", "worker", "src/cli.rs", "fn main() {}\n"),
         ("example", "demo", "examples/demo.rs", "fn main() {}\n"),
         ("lib", "app", "src/lib.rs", "fn main() {}\n"),
@@ -514,13 +519,19 @@ fn rust_run_lane_uses_metadata_and_the_scene_settles_in_both_themes(cx: &mut Tes
         let mut work = fixture.open(&alias, true, false, cx);
         work.update(|_, window, cx| {
             window.activate_window();
+            window.resize(gpui::size(length(1440.), length(900.)));
             cx.set_global(ThemeAdapter::new(appearance));
         });
         crate::rust_scenes_tests::arrange_until_ready(&mut work, scene);
         let observed = paint(&mut work.visual);
-        let (status, icon, bounds) = observed.icons[&1];
+        let (status, icon, bounds) = observed.icons[&2];
         assert_eq!((status, icon), (Status::Unknown, "icons/play.svg"));
-        assert_eq!(observed.icons.len(), 1);
+        assert_eq!(observed.icons.len(), 4);
+        assert_eq!(observed.icons[&16].0, Status::Passed);
+        assert_eq!(observed.icons[&16].1, "icons/circle-check.svg");
+        assert_eq!(observed.icons[&21].0, Status::Failed);
+        assert_eq!(observed.icons[&21].1, "icons/circle-x.svg");
+        assert_eq!(observed.icons[&12].0, Status::Failed, "module status");
         work.read(|view, _| {
             assert!(view.scene_caret_held());
             assert!(view.language_server_process_id().is_none());

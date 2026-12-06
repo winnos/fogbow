@@ -2286,3 +2286,7 @@ File Watchers follow them as the last rows.
 | `rust-settings` | Squall Light | Rust is last under Languages. The page shows the server install command and Copy, a configured path and arguments, clippy selected, and Cargo features. | pending-manager |
 | `rust-run-gutter` | Squall Dark | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
 | `rust-run-gutter` | Squall Light | `src/main.rs` is selected in Project and the gutter shows an idle play icon beside `fn main`. | pending-manager |
+
+In both `rust-run-gutter` captures, check the failed icon on the `tests` module,
+the passed icon on `greets_the_given_name`, and the failed icon on
+`greets_rust_by_default`.

@@ -86,6 +86,10 @@ def prepare_rust_run_gutter(project, bin_dir):
             'name': 'rust-sample',
             'manifest_path': str(project / 'Cargo.toml'),
             'targets': [{
+                'name': 'rust_sample',
+                'kind': ['lib'],
+                'src_path': str(project / 'src/lib.rs'),
+            }, {
                 'name': 'rust-sample',
                 'kind': ['bin'],
                 'src_path': str(project / 'src/main.rs'),
