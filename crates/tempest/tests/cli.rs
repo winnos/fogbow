@@ -68,6 +68,23 @@ fn scene_inventory_is_available_without_a_folder() {
     output
         .stdout
         .truncate(output.stdout.len() - rust_scenes.len());
+    let status_items_scenes = concat!(
+        "status-items\n",
+        "status-items-idle\n",
+        "status-items-narrow\n",
+        "status-items-keep-awake-menu\n",
+        "status-items-terminals-menu\n",
+        "status-items-ports-popover\n",
+        "status-items-ports-empty\n",
+        "status-items-tasks-popover\n",
+        "status-items-context-menu\n",
+        "status-items-overflow-menu\n",
+    )
+    .as_bytes();
+    assert!(output.stdout.ends_with(status_items_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - status_items_scenes.len());
     let scopes_scenes = b"scopes-settings\nscopes-settings-invalid\nscopes-find-picker\n";
     assert!(output.stdout.ends_with(scopes_scenes));
     output

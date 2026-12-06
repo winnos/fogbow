@@ -2164,6 +2164,10 @@ impl Status {
             None => (Mark::None, "TypeScript not started".into()),
         }
     }
+
+    pub(crate) fn progress(&self) -> &[Progress] {
+        &self.progress
+    }
 }
 
 #[cfg(test)]

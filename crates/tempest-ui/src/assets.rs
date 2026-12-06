@@ -108,6 +108,9 @@ icons!(
     "highlighting-syntax",
     "highlighting-none",
     "power-save",
+    "coffee",
+    "plug",
+    "activity",
 );
 
 const BRAND_ASSETS: &[(&str, &[u8])] = &[(
@@ -172,7 +175,7 @@ mod tests {
 
     #[test]
     fn every_icon_name_in_the_registry_has_an_embedded_svg() {
-        assert_eq!(ICON_NAMES.len(), 75);
+        assert_eq!(ICON_NAMES.len(), 78);
         for name in ICON_NAMES {
             let path = format!("icons/{name}.svg");
             let data = Assets.load(&path).unwrap().unwrap();
@@ -183,6 +186,15 @@ mod tests {
             );
         }
         assert!(Assets.load("icons/unknown.svg").unwrap().is_none());
+    }
+
+    #[test]
+    fn status_bar_icons_match_recorded_sha256() {
+        for path in ["icons/coffee.svg", "icons/plug.svg", "icons/activity.svg"] {
+            let bytes = Assets.load(path).unwrap().unwrap();
+            let actual = format!("{:x}", Sha256::digest(&bytes));
+            assert_eq!(manifest_hash(path), Some(actual.as_str()), "{path}");
+        }
     }
 
     #[test]

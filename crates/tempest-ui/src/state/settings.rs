@@ -33,6 +33,7 @@ pub enum SettingType {
     ImportPathStyle,
     TailwindUnknownClass,
     TodoPatterns,
+    KeepAwakeMode,
     RustCheckCommand,
 }
 
@@ -200,6 +201,11 @@ settings_schema! {
     angular_language_server: bool, "frameworks.angular.languageServer", Boolean, true, None, "Start the Angular language server automatically in trusted folders.";
     svelte_language_server: bool, "frameworks.svelte.languageServer", Boolean, true, None, "Start the Svelte language server automatically in trusted folders.";
     npm_check_registry: bool, "npm.checkRegistry", Boolean, false, None, "Check the npm registry for newer dependency versions.";
+    status_bar_items_keep_awake: bool, "statusBar.items.keepAwake", Boolean, true, None, "Show Keep Awake in the status bar.";
+    status_bar_items_terminals: bool, "statusBar.items.terminals", Boolean, true, None, "Show Terminals in the status bar.";
+    status_bar_items_ports: bool, "statusBar.items.ports", Boolean, true, None, "Show Ports in the status bar.";
+    status_bar_items_background_tasks: bool, "statusBar.items.backgroundTasks", Boolean, true, None, "Show Background Tasks in the status bar.";
+    keep_awake_mode: super::keep_awake::Mode, "keepAwake.mode", KeepAwakeMode, super::keep_awake::Mode::Off, None, "Prevent idle system sleep while Tempest is open or while a run, test or debug session is active.";
     rust_analyzer_path: String, "rust.analyzer.path", String, String::new(), None, "Path to rust-analyzer. An empty path uses automatic discovery.";
     rust_analyzer_arguments: String, "rust.analyzer.arguments", String, String::new(), None, "Arguments to pass to rust-analyzer, with shell-style quoting.";
     rust_check_command: super::rust_settings::CheckCommand, "rust.checkOnSave.command", RustCheckCommand, super::rust_settings::CheckCommand::Check, None, "Use cargo check or cargo clippy for Rust diagnostics on save.";
@@ -309,6 +315,44 @@ mod tests {
     #[test]
     fn missing_file_yields_defaults() {
         assert_eq!(load(&previous(), None).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn status_bar_items_and_keep_awake_mode_load() {
+        let defaults = Settings::default();
+        assert!(defaults.status_bar_items_keep_awake);
+        assert!(defaults.status_bar_items_terminals);
+        assert!(defaults.status_bar_items_ports);
+        assert!(defaults.status_bar_items_background_tasks);
+        assert_eq!(
+            defaults.keep_awake_mode,
+            super::super::keep_awake::Mode::Off
+        );
+
+        let source = r#"{
+  "statusBar.items.keepAwake": false,
+  "statusBar.items.terminals": false,
+  "statusBar.items.ports": false,
+  "statusBar.items.backgroundTasks": false,
+  "keepAwake.mode": "whileRunning",
+}"#;
+        let settings = load(&defaults, Some(source)).unwrap();
+        assert!(!settings.status_bar_items_keep_awake);
+        assert!(!settings.status_bar_items_terminals);
+        assert!(!settings.status_bar_items_ports);
+        assert!(!settings.status_bar_items_background_tasks);
+        assert_eq!(
+            settings.keep_awake_mode,
+            super::super::keep_awake::Mode::WhileRunning,
+        );
+    }
+
+    #[test]
+    fn unknown_keep_awake_mode_reports_its_line() {
+        let error = load(&previous(), Some("{\n  \"keepAwake.mode\": \"always\"\n}")).unwrap_err();
+        assert_eq!(error.file, "settings.json");
+        assert_eq!(error.line, 2);
+        assert!(error.message.contains("keepAwake.mode"));
     }
 
     #[test]
@@ -481,6 +525,11 @@ mod tests {
             "frameworks.angular.languageServer",
             "frameworks.svelte.languageServer",
             "npm.checkRegistry",
+            "statusBar.items.keepAwake",
+            "statusBar.items.terminals",
+            "statusBar.items.ports",
+            "statusBar.items.backgroundTasks",
+            "keepAwake.mode",
             "rust.analyzer.path",
             "rust.analyzer.arguments",
             "rust.checkOnSave.command",

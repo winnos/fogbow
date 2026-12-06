@@ -3208,6 +3208,9 @@ class PowerSaveTests(unittest.TestCase):
             "complete": True,
             "off_keystrokes": [18] * 5 + [12] + [8] * 94,
             "on_keystrokes": [15] * 5 + [9] + [7] * 94,
+            "ports_scan_ms": 4.25,
+            "off_port_scans": 1,
+            "on_port_scans": 0,
         }}
 
     def test_opt_in(self):
@@ -3222,12 +3225,15 @@ class PowerSaveTests(unittest.TestCase):
         values = perf.power_save_readings(self.record())
         self.assertEqual(values, {
             "power_save_off_keystroke_p95": 12, "power_save_on_keystroke_p95": 9,
+            "ports_scan_ms": 4.25, "power_save_on_port_scans": 0,
         })
         rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
-        self.assertEqual([row for row in rows if row.startswith("power_save_")], [
+        self.assertEqual([row for row in rows if row.split(" | ")[0] in values], [
             "power_save_off_keystroke_p95 | informational | 12.000 ms | informational; above report threshold 10 ms",
             "power_save_on_keystroke_p95 | informational | 9.000 ms | informational; report above 10 ms",
+            "ports_scan_ms | informational | 4.250 ms | informational; report above 10 ms",
+            "power_save_on_port_scans | informational | 0 scans | informational",
         ])
 
     def test_incomplete_or_invalid_workload_is_rejected(self):
@@ -3236,6 +3242,12 @@ class PowerSaveTests(unittest.TestCase):
             ("off_keystrokes", [1] * 99, "exactly 100"),
             ("on_keystrokes", [1] * 101, "exactly 100"),
             ("on_keystrokes", [1] * 99 + [float("nan")], "invalid timing"),
+            ("off_port_scans", 0, "at least one port scan"),
+            ("off_port_scans", True, "at least one port scan"),
+            ("on_port_scans", 1, "zero port scans"),
+            ("on_port_scans", False, "zero port scans"),
+            ("ports_scan_ms", -1, "invalid timing"),
+            ("ports_scan_ms", float("inf"), "invalid timing"),
         ]:
             with self.subTest(field=field, error=error):
                 record = self.record()
@@ -3243,12 +3255,15 @@ class PowerSaveTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, error):
                     perf.power_save_readings(record)
 
-    def test_omitted_workload_reports_both_unmeasured_rows(self):
-        rows, missed = perf.compare({}, perf.power_save_readings(None))
+    def test_omitted_workload_reports_all_unmeasured_rows(self):
+        values = perf.power_save_readings(None)
+        rows, missed = perf.compare({}, values)
         self.assertFalse(missed)
-        self.assertEqual([row for row in rows if row.startswith("power_save_")], [
+        self.assertEqual([row for row in rows if row.split(" | ")[0] in values], [
             "power_save_off_keystroke_p95 | informational | n/a | NOT MEASURED",
             "power_save_on_keystroke_p95 | informational | n/a | NOT MEASURED",
+            "ports_scan_ms | informational | n/a | NOT MEASURED",
+            "power_save_on_port_scans | informational | n/a | NOT MEASURED",
         ])
 
 

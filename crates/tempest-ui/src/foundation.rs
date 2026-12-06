@@ -284,6 +284,7 @@ pub struct Foundation {
     pub(crate) angular_targets: Vec<tempest_run::AngularTarget>,
     pub(crate) npm_hints: crate::npm_hints::Host,
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
+    pub(crate) status_items: crate::status_items::Widget,
     pub(crate) cargo_run: crate::cargo_run::CargoRun,
 }
 
@@ -337,6 +338,7 @@ impl Foundation {
         })
         .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
+            crate::keep_awake::release(cx);
             this.flush_dock_layout();
             this.flush_analysis();
             let mut exits = std::mem::take(&mut this.child_exits);
@@ -353,7 +355,9 @@ impl Foundation {
             async {}
         });
         // The platform can retain the terminal input handler after the workbench is released.
-        cx.on_release(|this, cx| {
+        let workbench = cx.entity_id();
+        cx.on_release(move |this, cx| {
+            crate::keep_awake::forget(workbench, cx);
             drop(this.kill_child_processes(cx));
         })
         .detach();
@@ -564,6 +568,7 @@ impl Foundation {
             angular_targets: Vec::new(),
             npm_hints: Default::default(),
             angular_run_refresh: Default::default(),
+            status_items: Default::default(),
             cargo_run: Default::default(),
         };
         let weak = cx.weak_entity();
@@ -765,6 +770,7 @@ impl Foundation {
                     != self.settings.rust_check_command
                     || cargo_features_changed;
                 self.settings = settings;
+                self.sync_keep_awake(Some(self.settings.keep_awake_mode), cx);
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }
@@ -2196,6 +2202,7 @@ impl Render for Foundation {
         self.restart_for_pending_tsdk(cx);
         self.sync_sveltekit_routes(cx);
         self.sync_file_watchers(window, cx);
+        self.sync_status_items(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_symbol_rename(cx);
@@ -3216,6 +3223,10 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
+                if event.keystroke.key == "escape" && this.close_status_popover(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.evaluate_focused() {
                     if this.evaluate_panel_key(event, window, cx) {
                         cx.stop_propagation();
@@ -3405,6 +3416,12 @@ impl Render for Foundation {
                 div()
                     .id("statusbar")
                     .debug_selector(|| "statusbar".into())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.open_status_items_context_menu(event.position, cx)
+                        }),
+                    )
                     .flex_shrink_0()
                     .h(length(a.scales.metric.statusbar_height))
                     .border_t(length(a.scales.border.hairline))
@@ -3420,11 +3437,7 @@ impl Render for Foundation {
                     .text_color(color(a.theme.color.text_secondary))
                     .child(div().flex_shrink_0().child(self.server_status(a)))
                     .child(
-                        div()
-                            .min_w(length(a.scales.space.step_0))
-                            .flex()
-                            .items_center()
-                            .gap(length(a.scales.space.step_4))
+                        crate::status_items::RightGroup::new(a, self.status_items_element(a, cx))
                             .children(self.input.selection_cap.as_ref().map(|_| {
                                 div()
                                     .debug_selector(|| "selection-cap-note".into())
@@ -3517,6 +3530,7 @@ impl Render for Foundation {
             .children(self.render_run_dialog(a, cx))
             .children(self.render_settings_dialog(a, window, cx))
             .children(self.render_menu(a, window, cx))
+            .children(self.render_status_popover(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),
                 |el, tooltip| el.child(tooltip),
@@ -3912,7 +3926,14 @@ mod large_file_tests {
             .expect("actual painted highlighting widget");
         let position = visual.debug_bounds("caret-position").unwrap();
         let gap = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_4);
-        assert!((f32::from(position.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
+        let cluster = visual.debug_bounds("status-items").unwrap();
+        let keep_awake = visual.debug_bounds("status-item-keep-awake").unwrap();
+        assert!((f32::from(cluster.right() - bar.right()) + padding).abs() < 0.1);
+        let cluster_gap = f32::from(keep_awake.left() - position.right());
+        assert!(
+            (cluster_gap - gap).abs() < 0.1,
+            "gap from caret to status items: expected {gap}, got {cluster_gap}",
+        );
         let notice_gap = f32::from(widget.left() - notice.right());
         assert!(
             (notice_gap - gap).abs() < 0.1,

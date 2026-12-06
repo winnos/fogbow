@@ -546,6 +546,9 @@ mod config_schemas {
                         "additionalProperties": false,
                     },
                 }),
+                SettingType::KeepAwakeMode => {
+                    json!({"type": "string", "enum": ["off", "whileRunning", "on"]})
+                }
                 SettingType::RustCheckCommand => {
                     json!({"type": "string", "enum": ["check", "clippy"]})
                 }
