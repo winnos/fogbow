@@ -1,9 +1,10 @@
-//! Byte-oriented Content-Length framing, independent of JSON and LSP messages.
+//! Byte-oriented Content-Length and newline framing.
 use std::io;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024 * 1024;
+const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct FrameReader<R> {
     reader: BufReader<R>,
@@ -88,6 +89,64 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> 
     writer.write_all(body).await?;
     writer.flush().await
 }
+
+pub(crate) struct LineReader<R> {
+    reader: BufReader<R>,
+}
+
+pub(crate) enum Line {
+    Body(Vec<u8>),
+    Oversized,
+}
+
+impl<R: AsyncRead + Unpin> LineReader<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+        }
+    }
+
+    /// An oversized line is discarded through its delimiter before being reported.
+    pub(crate) async fn read_line(&mut self) -> io::Result<Option<Line>> {
+        let mut line = Vec::new();
+        let mut oversized = false;
+        loop {
+            let available = self.reader.fill_buf().await?;
+            if available.is_empty() {
+                return if oversized {
+                    Ok(Some(Line::Oversized))
+                } else {
+                    Ok((!line.iter().all(u8::is_ascii_whitespace)).then_some(Line::Body(line)))
+                };
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let size = newline.unwrap_or(available.len());
+            oversized |= line.len() + size > MAX_LINE_BYTES;
+            if !oversized {
+                line.extend_from_slice(&available[..size]);
+            }
+            self.reader.consume(size + usize::from(newline.is_some()));
+            if newline.is_some() {
+                if oversized {
+                    return Ok(Some(Line::Oversized));
+                }
+                if !line.iter().all(u8::is_ascii_whitespace) {
+                    return Ok(Some(Line::Body(line)));
+                }
+                line.clear();
+            }
+        }
+    }
+}
+
+pub(crate) async fn write_line<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    body: &[u8],
+) -> io::Result<()> {
+    writer.write_all(body).await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await
+}
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -100,6 +159,29 @@ mod tests {
             .build()
             .unwrap()
             .block_on(future);
+    }
+
+    #[test]
+    fn framing_lines_skip_blanks_and_recover_after_oversized_records() {
+        run(async {
+            let mut bytes = b" \r\n\n".to_vec();
+            bytes.extend(std::iter::repeat_n(b'x', MAX_LINE_BYTES + 1));
+            bytes.extend_from_slice(b"\n");
+            write_line(&mut bytes, br#"{"text":"valid"}"#)
+                .await
+                .unwrap();
+            bytes.extend_from_slice(b"last");
+            let mut reader = LineReader::new(bytes.as_slice());
+            assert!(matches!(
+                reader.read_line().await.unwrap(),
+                Some(Line::Oversized)
+            ));
+            assert!(matches!(reader.read_line().await.unwrap(),
+                Some(Line::Body(body)) if body == br#"{"text":"valid"}"#));
+            assert!(matches!(reader.read_line().await.unwrap(),
+                Some(Line::Body(body)) if body == b"last"));
+            assert!(reader.read_line().await.unwrap().is_none());
+        });
     }
     #[test]
     fn framing_roundtrip() {

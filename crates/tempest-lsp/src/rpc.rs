@@ -1,11 +1,14 @@
 //! Bidirectional JSON-RPC routing over an owned asynchronous transport.
-use crate::framing::{FrameReader, write_frame};
+use crate::framing::{FrameReader, Line, LineReader, write_frame, write_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fmt,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 use tokio::{
@@ -73,6 +76,13 @@ struct State {
     outgoing: mpsc::UnboundedSender<Outgoing>,
     events: mpsc::UnboundedSender<Event>,
     tasks: Mutex<Vec<AbortHandle>>,
+    lines: bool,
+    skipped_lines: AtomicUsize,
+}
+
+enum Framing<R> {
+    ContentLength(FrameReader<R>),
+    Lines(LineReader<R>),
 }
 impl State {
     fn close(&self, error: Error) {
@@ -180,6 +190,31 @@ pub struct Router {
 impl Router {
     pub fn start<R, W>(
         reader: R,
+        writer: W,
+        trace: Option<TraceSink>,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start_transport(
+            Framing::ContentLength(FrameReader::new(reader)),
+            writer,
+            trace,
+        )
+    }
+
+    /// Starts a newline-delimited transport with no protocol tracing or LSP cancellation.
+    pub fn start_lines<R, W>(reader: R, writer: W) -> (Self, mpsc::UnboundedReceiver<Event>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start_transport(Framing::Lines(LineReader::new(reader)), writer, None)
+    }
+
+    fn start_transport<R, W>(
+        mut reader: Framing<R>,
         mut writer: W,
         trace: Option<TraceSink>,
     ) -> (Self, mpsc::UnboundedReceiver<Event>)
@@ -187,6 +222,7 @@ impl Router {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        let lines = matches!(reader, Framing::Lines(_));
         let (outgoing, mut rx) = mpsc::unbounded_channel::<Outgoing>();
         let (events, event_rx) = mpsc::unbounded_channel();
         let state = Arc::new(State {
@@ -195,15 +231,20 @@ impl Router {
             outgoing,
             events,
             tasks: Mutex::default(),
+            lines,
+            skipped_lines: AtomicUsize::new(0),
         });
         let weak = Arc::downgrade(&state);
         let writer_trace = trace.clone();
         let write = tokio::spawn(async move {
             while let Some(outgoing) = rx.recv().await {
                 let bytes = serde_json::to_vec(&outgoing.message).expect("JSON value serializes");
-                let result = write_frame(&mut writer, &bytes)
-                    .await
-                    .map_err(|e| Error::Transport(e.to_string()));
+                let result = if lines {
+                    write_line(&mut writer, &bytes).await
+                } else {
+                    write_frame(&mut writer, &bytes).await
+                }
+                .map_err(|e| Error::Transport(e.to_string()));
                 if result.is_ok() {
                     record(&writer_trace, Direction::Sent, outgoing.message);
                 }
@@ -220,30 +261,48 @@ impl Router {
         });
         let weak = Arc::downgrade(&state);
         let read = tokio::spawn(async move {
-            let mut reader = FrameReader::new(reader);
             let error = loop {
-                let bytes = match reader.read_frame().await {
-                    Ok(Some(bytes)) => bytes,
-                    Ok(None) => break Error::Closed,
-                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                        break Error::Protocol(error.to_string());
-                    }
-                    Err(error) => break Error::Transport(error.to_string()),
+                let frame = match &mut reader {
+                    Framing::ContentLength(reader) => reader.read_frame().await.map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::InvalidData {
+                            Error::Protocol(error.to_string())
+                        } else {
+                            Error::Transport(error.to_string())
+                        }
+                    }),
+                    Framing::Lines(reader) => match reader.read_line().await {
+                        Ok(Some(Line::Body(body))) => Ok(Some(body)),
+                        Ok(Some(Line::Oversized)) => {
+                            Err(Error::Protocol("line exceeds size limit".into()))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(error) => Err(Error::Transport(error.to_string())),
+                    },
                 };
-                let message: Value = match serde_json::from_slice(&bytes) {
-                    Ok(message) => message,
-                    Err(error) => break Error::Protocol(error.to_string()),
-                };
-                if trace.is_some() {
-                    #[cfg(test)]
-                    RECEIVED_TRACE_COPIES.with(|count| count.set(count.get() + 1));
-                    record(&trace, Direction::Received, message.clone());
-                }
                 let Some(state) = weak.upgrade() else {
                     return;
                 };
-                if let Err(error) = state.dispatch(message) {
-                    break error;
+                let result = match frame {
+                    Ok(Some(bytes)) => match serde_json::from_slice::<Value>(&bytes) {
+                        Ok(message) => {
+                            if trace.is_some() {
+                                #[cfg(test)]
+                                RECEIVED_TRACE_COPIES.with(|count| count.set(count.get() + 1));
+                                record(&trace, Direction::Received, message.clone());
+                            }
+                            state.dispatch(message)
+                        }
+                        Err(error) => Err(Error::Protocol(error.to_string())),
+                    },
+                    Ok(None) => break Error::Closed,
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Err(Error::Protocol(_)) if lines => {
+                        state.skipped_lines.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(error) => break error,
+                    Ok(()) => {}
                 }
             };
             if let Some(state) = weak.upgrade() {
@@ -263,6 +322,10 @@ impl Router {
             }
         }
         (Self { state }, event_rx)
+    }
+    /// Number of malformed or oversized records discarded in newline mode.
+    pub fn skipped_lines(&self) -> usize {
+        self.state.skipped_lines.load(Ordering::Relaxed)
     }
     /// Handlers run on the transport executor and must return without blocking.
     pub fn register_request_handler(
@@ -356,7 +419,7 @@ impl Drop for RequestGuard {
                 .requests
                 .remove(&self.id)
                 .is_some();
-            if cancelled {
+            if cancelled && !state.lines {
                 let _ = state.enqueue(Outgoing {
                     message: call("$/cancelRequest", json!({"id": self.id})),
                     sent: None,
