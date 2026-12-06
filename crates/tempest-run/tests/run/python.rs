@@ -6,7 +6,9 @@ use std::{
 };
 use tempest_process::{Event, ExitStatus};
 use tempest_project::TrustStore;
-use tempest_run::{PythonEntry, PythonLauncher, PythonRun, run_python};
+use tempest_run::{
+    CONFIG_PATH, PythonEntry, PythonLauncher, PythonRun, Target, load_configurations, run_python,
+};
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -84,7 +86,7 @@ fn arguments_reach_the_process_unsplit() {
         format!(
             "<{}>\n<{}>\n<two words>\n<; echo nope>\n<>\n",
             f.bin.join("python").display(),
-            script.display()
+            alias.join("-app.py").display()
         )
     );
 }
@@ -143,5 +145,28 @@ fn a_script_link_replaced_after_load_cannot_escape_the_project() {
             .err()
             .as_deref(),
         Some("Invalid Python 'script'")
+    );
+}
+
+#[test]
+fn a_script_launch_keeps_the_opened_root_spelling() {
+    let f = Fixture::new(true);
+    let alias = f.root.with_file_name("project-link");
+    symlink(&f.root, &alias).unwrap();
+    let config = f.root.join(CONFIG_PATH);
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    fs::write(
+        config,
+        r#"{"configurations":[{"name":"App","type":"python","script":"-app.py","args":[],"cwd":".","launcher":"interpreter"}]}"#,
+    )
+    .unwrap();
+    let Target::Python(mut run) = load_configurations(&alias).unwrap().remove(0).target else {
+        panic!("expected a Python run configuration");
+    };
+    run.interpreter = Some(f.bin.join("python"));
+    let output = f.output(&run, &alias);
+    assert_eq!(
+        output.lines().nth(1).unwrap(),
+        format!("<{}>", alias.join("-app.py").display())
     );
 }

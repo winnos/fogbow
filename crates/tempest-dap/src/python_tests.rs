@@ -165,19 +165,13 @@ fn launch_arguments_carry_program_or_module_and_the_interpreter() {
         let pid = debuggee(&events);
         let launch: Value = serde_json::from_str(&project.read("launch.json")).unwrap();
         assert_eq!(launch["python"], json!([alias]));
-        assert_eq!(
-            launch["cwd"],
-            json!(project.root.path().canonicalize().unwrap())
-        );
+        assert_eq!(launch["cwd"], json!(project.root.path()));
         assert_eq!(launch["args"], json!(["arg with spaces", ""]));
         assert_eq!(launch["console"], "internalConsole");
         assert_eq!(launch["justMyCode"], true);
         assert_eq!(launch["subProcess"], false);
         if launch["module"].is_null() {
-            assert_eq!(
-                launch["program"],
-                json!(project.program.canonicalize().unwrap())
-            );
+            assert_eq!(launch["program"], json!(project.program));
         } else {
             assert_eq!(launch["module"], "pkg.app");
             assert!(launch["program"].is_null());
@@ -185,6 +179,27 @@ fn launch_arguments_carry_program_or_module_and_the_interpreter() {
         session.disconnect().unwrap();
         assert_gone(pid, true);
     }
+}
+
+#[test]
+fn a_python_debug_launch_keeps_the_opened_root_spelling() {
+    let project = Project::new("normal");
+    let parent = tempfile::tempdir().unwrap();
+    let alias = parent.path().join("opened-project");
+    std::os::unix::fs::symlink(project.root.path(), &alias).unwrap();
+    let canonical_root = project.root.path().canonicalize().unwrap();
+    let program = canonical_root.join("app.py");
+    let mut config = project.config(PythonTarget::Program(&program));
+    config.project_root = &alias;
+    config.cwd = &canonical_root;
+    let (session, events) =
+        Session::launch_python_cancellable(config, &project.trust(), &|| false).unwrap();
+    let pid = debuggee(&events);
+    let launch: Value = serde_json::from_str(&project.read("launch.json")).unwrap();
+    session.disconnect().unwrap();
+    assert_gone(pid, true);
+    assert_eq!(launch["program"], json!(alias.join("app.py")));
+    assert_eq!(launch["cwd"], json!(alias));
 }
 
 #[test]

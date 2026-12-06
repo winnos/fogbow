@@ -82,7 +82,8 @@ impl Session {
     ) -> Result<(Self, Receiver<SessionEvent>), SessionError> {
         let root = trusted_root(config.project_root, trust)?;
         check_cancelled(cancelled)?;
-        let cwd = project_path(config.cwd, &root)?;
+        let opened_root = std::path::absolute(config.project_root).map_err(SessionError::Io)?;
+        let cwd = opened_project_path(config.cwd, &root, &opened_root)?;
         let mut arguments = json!({
             "args": config.args, "cwd": dap_path(&cwd)?,
             "python": [dap_path(config.interpreter)?],
@@ -90,7 +91,11 @@ impl Session {
         });
         match config.target {
             PythonTarget::Program(program) => {
-                arguments["program"] = json!(dap_path(&project_path(program, &root)?)?);
+                arguments["program"] = json!(dap_path(&opened_project_path(
+                    program,
+                    &root,
+                    &opened_root
+                )?)?);
             }
             PythonTarget::Module(module) => arguments["module"] = json!(module),
         }
@@ -147,6 +152,23 @@ impl Session {
         }
         result
     }
+}
+
+fn opened_project_path(
+    path: &Path,
+    root: &Path,
+    opened_root: &Path,
+) -> Result<PathBuf, SessionError> {
+    let path = std::path::absolute(path).map_err(SessionError::Io)?;
+    let path = if let Ok(relative) = path.strip_prefix(root) {
+        let mut opened = opened_root.to_owned();
+        opened.extend(relative.iter());
+        opened
+    } else {
+        path
+    };
+    project_path(&path, root)?;
+    Ok(path)
 }
 
 #[cfg(test)]

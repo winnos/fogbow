@@ -76,7 +76,15 @@ mod launch {
         };
         match &run.entry {
             PythonEntry::Script(script) => {
-                let script = script
+                let script = std::path::absolute(script).map_err(|_| "Invalid Python 'script'")?;
+                let script = if let Ok(relative) = script.strip_prefix(&root) {
+                    std::path::absolute(project_root)
+                        .map_err(|_| "Invalid Python 'script'")?
+                        .join(relative)
+                } else {
+                    script
+                };
+                script
                     .canonicalize()
                     .ok()
                     .filter(|script| script.starts_with(&root) && script.is_file())
