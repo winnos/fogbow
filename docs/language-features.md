@@ -986,6 +986,111 @@ script, and style blocks. Expand a block to see HTML elements, script
 declarations, or stylesheet rules. The outline is available in untrusted
 folders, and Power Save pauses refreshes after edits.
 
+## Python
+
+Open [the Python sample](../fixtures/python-sample) for a small training
+project with Python source, pytest tests and data-format examples. Tempest
+requires folder trust to launch project-local interpreters and tools.
+
+### Highlighting, comments and folding
+
+Tempest highlights `.py`, `.pyi` and `.pyw` with Tree-sitter. Both comment
+commands toggle `#` at the start of the selected lines. Definitions, compound
+statements, multiline collections and multiline strings can fold through
+their final row. Reindent Lines preserves Python's significant whitespace.
+
+### Interpreters
+
+Click the Python status item or run **Python Interpreter** from the Command
+Palette. Tempest checks a saved choice, `.venv` (including uv and Poetry
+environments), `venv`, Poetry, the configured `python.condaEnvironmentPath`
+and system `python3`, in that order. The current row is checked. The choice
+is stored per project under `python/v1` in Tempest's application data.
+
+If a uv project has no environment yet, use **Copy** beside `uv sync`.
+Broken virtualenv links have a repair command. A project interpreter
+requires folder trust, and Power Save pauses the Poetry probe.
+
+### Language server
+
+Tempest looks for `basedpyright-langserver` in the selected interpreter's
+environment and then on PATH. With no interpreter selection it tries
+`.venv/bin` and `venv/bin` before PATH. Choosing a different interpreter
+restarts the server and points it at the new Python executable.
+
+The interpreter status carries the server's state. When basedpyright is
+missing, open the menu and use **Copy** beside the installation command.
+The server requires a trusted folder. Use
+`python.languageServer.enabled` to turn it off. A project without a
+Pyright configuration starts in standard type-checking mode. Ruff owns
+unused-import and unused-variable diagnostics when enabled, and project
+type-checker configuration takes precedence.
+
+### Go to Definition
+
+With basedpyright running, press **F12** or choose **Go to Definition**
+from a Python editor. A single result opens directly. Multiple results
+open the definition chooser with project-relative paths and line numbers.
+A ready Python server can answer an explicit definition request in Power Save.
+
+### Ruff
+
+Ruff reports lint diagnostics in the editor and Problems. Tempest looks in
+the selected environment before PATH in a trusted project. In an untrusted
+project, only an external PATH installation is eligible. Use the interpreter
+menu for Ruff's status and install command. The `ruff.enabled` setting
+controls the server, and Power Save Mode pauses linting as you type.
+
+### Quick fixes
+
+With Ruff running, press **⌥↵** or choose **Show Context Actions** at a Python
+diagnostic. Choose a Ruff quick fix to edit the active file. One **⌘Z** undoes
+the fix.
+
+### Run
+
+The Run selector accepts saved Python script and module configurations.
+Choose the current interpreter or use uv as the launcher.
+[Python configurations](run-scripts.md#python-configurations)
+
+### Indentation
+
+With `editor.autoIndent` enabled, Enter after a Python suite's colon adds one
+indentation unit. After a complete `return`, `pass`, `raise`, `break` or
+`continue`, Enter removes one indentation unit. Typing the colon for an
+over-indented `else`, `elif`, `except` or `finally` aligns the clause with
+its preceding header. Quoted punctuation and line comments are ignored.
+
+The rules use the document's indentation settings. `match` and `case` use
+ordinary colon indentation, with no automatic clause alignment.
+
+### Structure and breadcrumbs
+
+Open **Structure** to browse Python classes, methods, functions and
+module-level variables. Nested definitions appear under their enclosing
+symbol. The editor breadcrumbs follow the caret through that hierarchy.
+Both use local syntax and work in an untrusted folder. Power Save pauses
+outline refreshes while you edit.
+
+## TOML, YAML and Markdown
+
+Tree-sitter highlights TOML (`.toml`), YAML (`.yaml`, `.yml`) and Markdown
+(`.md`, `.markdown`). Markdown highlighting uses the block grammar for
+headings, markers, fenced code and reference-link destinations.
+
+In TOML and YAML, both comment commands toggle `#` line comments.
+In Markdown, **Toggle Block Comment** uses HTML comments. **Toggle Line
+Comment** leaves the text alone. [Folding](code-folding.md#toml-yaml-and-markdown)
+covers tables, nested YAML blocks, Markdown sections and fences.
+
+### Structure and breadcrumbs
+
+Open **Structure** to browse TOML tables and their keys, YAML documents and
+nested keys, or Markdown headings grouped by level. YAML sequence items use
+their first scalar mapping pair when one is available. The breadcrumbs
+follow the caret through the same hierarchy. Both use local syntax and work
+in an untrusted folder. Power Save pauses outline refreshes while you edit.
+
 ## Rust
 
 Rust source files (`.rs`) have syntax highlighting. **Toggle Comment**

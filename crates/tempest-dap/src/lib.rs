@@ -43,3 +43,6 @@ pub use launch::{BrowserConfig, BrowserRequest, BrowserTarget};
 
 /// The default Chromium remote debugging port used for browser attach.
 pub const DEFAULT_BROWSER_ATTACH_PORT: u16 = 9222;
+
+#[cfg(unix)]
+pub use launch::python::{PythonConfig, PythonTarget, probe_debugpy};

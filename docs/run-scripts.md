@@ -264,6 +264,45 @@ Save your files before debugging so breakpoint line numbers in the editor match
 the files Node executes. Switching projects, closing the workbench window or
 quitting requests that the debugging session disconnect.
 
+## Python configurations
+
+Add a configuration to `.tempest/run.json`, then select it in the project
+Run selector. This example runs the `app` module in a project with a
+`src/app` layout.
+
+```json
+{
+  "configurations": [
+    {
+      "name": "App",
+      "type": "python",
+      "module": "app",
+      "args": ["--label", "two words"],
+      "cwd": "src",
+      "launcher": "interpreter"
+    }
+  ]
+}
+```
+
+Use exactly one of `module` and `script`. A module name consists of dotted
+Python identifiers. A script such as `src/app/main.py` and the working
+directory are both relative to the project root. Use `"."` for the project
+root and `[]` for no arguments. Each argument
+is passed directly to the process.
+
+The `interpreter` launcher follows the current Python Interpreter selection.
+The `uv` launcher finds `uv` on PATH and uses `uv run SCRIPT` or
+`uv run -m MODULE`. uv may sync the environment as part of the run.
+A run requires a trusted folder and streams output to the Run window.
+
+In **Run Configurations**, choose the **Python** type and select **Script**
+or **Module** as the entry point. Enter the script path or module, the
+working directory, and optional arguments. Quotes group words into one
+argument. Tempest passes the arguments directly to the selected launcher.
+Choose **Interpreter** to use the active Python interpreter, or **uv** to
+use the project's uv workflow.
+
 ## Cargo
 
 In a trusted project, the Run selector shows Cargo rows after saved,

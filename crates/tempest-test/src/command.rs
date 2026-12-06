@@ -26,6 +26,7 @@ pub fn debug_command(
         RunnerKind::Mocha => Vec::new(),
         RunnerKind::Playwright => vec!["test".into()],
         RunnerKind::Karma | RunnerKind::Cypress => return None,
+        RunnerKind::Pytest => return None,
         RunnerKind::Cargo => return None,
     };
     let root = project_root.canonicalize().ok()?;
@@ -67,6 +68,7 @@ pub fn debug_command(
             args.extend(playwright_options(options.headed, &options.projects));
         }
         RunnerKind::Karma | RunnerKind::Cypress => return None,
+        RunnerKind::Pytest => return None,
         RunnerKind::Cargo => return None,
     }
     Some((entry, args))
@@ -127,6 +129,7 @@ pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
         RunnerKind::Jest | RunnerKind::Karma | RunnerKind::Mocha | RunnerKind::Cypress => " ",
         RunnerKind::Vitest => " > ",
         RunnerKind::Playwright => " › ",
+        RunnerKind::Pytest => "::",
         RunnerKind::Cargo => "::",
     };
     let patterns = name_patterns(chains, joiner);
@@ -232,6 +235,9 @@ pub fn arguments(
     output: &Path,
     coverage: Option<&Path>,
 ) -> Vec<Vec<OsString>> {
+    if kind == RunnerKind::Pytest {
+        return vec![crate::pytest::arguments(scope)];
+    }
     if kind == RunnerKind::Karma {
         return vec![karma_arguments(reporter)];
     }
@@ -293,6 +299,7 @@ impl Invocation {
             RunnerKind::Karma => return karma_arguments(reporter),
             RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
             RunnerKind::Cypress => return self.cypress_arguments(reporter, Mode::E2e),
+            RunnerKind::Pytest => unreachable!("pytest uses exact nodeids"),
             RunnerKind::Cargo => unreachable!("Cargo does not use JavaScript runner arguments"),
         };
         if let Some(file) = &self.file {
@@ -326,6 +333,7 @@ impl Invocation {
                 | RunnerKind::Mocha
                 | RunnerKind::Playwright
                 | RunnerKind::Cypress => {}
+                RunnerKind::Pytest => {}
                 RunnerKind::Cargo => {}
             }
         }

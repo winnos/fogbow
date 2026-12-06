@@ -107,6 +107,8 @@ impl Fixture {
             memory_mb: 768,
             request_timeout: Duration::from_secs(2),
             vue_typescript_plugin: false,
+            python: None,
+            ruff_bin: None,
         };
         Self {
             temp,
@@ -2386,6 +2388,7 @@ pub(crate) fn memory_events(sizes_mb: &[u64]) -> Vec<Event> {
                 output,
                 &environment,
                 Arc::new(ApplyCommands::default()),
+                None,
                 None,
                 None,
             );

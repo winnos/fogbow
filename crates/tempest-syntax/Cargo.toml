@@ -19,6 +19,10 @@ tree-sitter-css.workspace = true
 tree-sitter-html.workspace = true
 tree-sitter-scss.workspace = true
 tree-sitter-less.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-toml-ng.workspace = true
+tree-sitter-yaml.workspace = true
+tree-sitter-md.workspace = true
 tree-sitter-rust.workspace = true
 
 [dev-dependencies]

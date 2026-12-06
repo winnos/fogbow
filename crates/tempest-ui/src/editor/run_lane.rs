@@ -77,7 +77,9 @@ impl Foundation {
         }
         if !doc.is_diff()
             && doc.merge().is_none()
-            && crate::state::test_subject::is_test_path(&doc.path)
+            && (crate::state::test_subject::is_test_path(&doc.path)
+                || (self.server_trust() == Some(true)
+                    && crate::python_tests::is_test_path(&doc.path)))
         {
             a.scales.metric.gutter_run_lane + a.scales.metric.gutter_run_padding_left
         } else {

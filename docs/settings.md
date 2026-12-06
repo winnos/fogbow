@@ -107,6 +107,10 @@ use their defaults. For example:
 | `statusBar.items.ports` | `true` | Show Ports in the status bar. |
 | `statusBar.items.backgroundTasks` | `true` | Show Background Tasks in the status bar. |
 | `keepAwake.mode` | `"off"` | Use `off` to allow idle sleep, `whileRunning` to prevent it during a run, test or debug session, or `on` to prevent it while Tempest is open. |
+| `python.condaEnvironmentPath` | `""` | Path to a conda environment for Python interpreter discovery. |
+| `python.languageServer.enabled` | `true` | Start basedpyright in trusted Python projects. |
+| `ruff.enabled` | `true` | Use Ruff for Python lint diagnostics. |
+| `actionsOnSave.reformatPython` | `false` | Reformat Python with Ruff when saving with ⌘S. |
 | `rust.analyzer.path` | `""` | Path to rust-analyzer. An empty string uses automatic discovery. |
 | `rust.analyzer.arguments` | `""` | Arguments to pass to rust-analyzer, with shell-style quoting. |
 | `rust.checkOnSave.command` | `"check"` | Use `"check"` or `"clippy"` for Rust diagnostics on save. |
@@ -600,6 +604,8 @@ expanded when recent projects are available.
 | `FileWatchersSettings` | File Watchers… | Unbound | Built |
 | `FileWatchersStatusMenu` | File Watchers Status | Unbound | Built |
 | `CheckDependencyVulnerabilities` | Check Dependencies for Vulnerabilities | Unbound | Built |
+| `PythonInterpreterMenu` | Python Interpreter | Unbound | Built |
+| `PythonSettings` | Python Settings… | Unbound | Built |
 | `CopyRustAnalyzerInstallCommand` | Copy rust-analyzer Install Command | Unbound | Built |
 | `RustSettings` | Rust Settings… | Unbound | Built |
 | `RunAllTests` | Run All Tests | Unbound | Built |
@@ -848,6 +854,12 @@ undoes the changes made by the run. Save All, save-on-close and quit saves use
 the ordinary save flow. Enable `actionsOnSave.reformatWeb` to reformat CSS,
 SCSS, Less and HTML on ⌘S. The `actionsOnSave.reformat` setting controls
 JavaScript and TypeScript.
+
+Enable `actionsOnSave.reformatPython` to run Ruff followed by EditorConfig
+cleanup on ⌘S in Python files. This setting defaults to off. The Python save
+plan uses only these two steps. A save can ask Ruff to format in Power Save
+Mode. If Ruff is unavailable or formatting fails, the run reports the
+reason and continues to write the file.
 
 If you edit the file or start a composition during a run, Tempest discards the
 pending result and saves the snapshot from the last applied step. Your later
@@ -1207,6 +1219,21 @@ project-relative bundler config in Manual mode. The selection is stored in
 Open **Scopes** in the Settings sidebar to add, duplicate, edit or remove named
 sets of project files. A live count previews the selected pattern. Apply saves
 the list to the project's configuration. [Named scopes](scopes.md)
+
+## Python
+
+Open **Python Settings…** from the command palette, or open **Settings** and
+choose **Languages** → **Python**, below **Web Languages**. The interpreter
+list shares the project selection with the Python status menu.
+
+In a trusted folder, enter a conda environment path and choose **Apply** to
+refresh the interpreter list. A relative path is resolved from the project.
+Clear the field and apply it to remove the configured environment.
+
+**Tools** shows the resolved locations and states of basedpyright, Ruff,
+debugpy, and pytest. **Copy** copies a missing tool's install command.
+The **Python language server enabled** and **Ruff enabled** switches control
+their respective servers. **Reformat with Ruff on save** is off by default.
 
 ## Rust
 

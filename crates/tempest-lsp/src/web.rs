@@ -22,6 +22,8 @@ pub enum ServerKind {
     Vue,
     Angular,
     Svelte,
+    Python,
+    Ruff,
     #[cfg(unix)]
     Rust,
 }
@@ -35,6 +37,8 @@ impl ServerKind {
             Self::Vue => "vue-language-server",
             Self::Angular => "ngserver",
             Self::Svelte => "svelteserver",
+            Self::Python => crate::python::EXECUTABLE,
+            Self::Ruff => crate::python::RUFF_EXECUTABLE,
             #[cfg(unix)]
             Self::Rust => "rust-analyzer",
         }
@@ -50,6 +54,8 @@ impl ServerKind {
             }
             Self::Tailwind => "Tailwind CSS language server is not installed in the project",
             Self::Vue | Self::Angular | Self::Svelte => crate::framework::missing_reason(self),
+            Self::Python => crate::python::MISSING,
+            Self::Ruff => crate::python::RUFF_MISSING,
             #[cfg(unix)]
             Self::Rust => crate::rust::MISSING,
         }
@@ -68,6 +74,12 @@ pub fn discover(kind: ServerKind, root: &Path, trusted: bool, path: &OsStr) -> D
     }
     if !trusted && let Some(name) = crate::framework::name(kind) {
         return Discovery::NotFound(format!("{name} language server requires a trusted folder"));
+    }
+    if kind == ServerKind::Python {
+        return crate::python::discover(root, None, trusted, path);
+    }
+    if kind == ServerKind::Ruff {
+        return crate::python::discover_ruff(root, None, trusted, path);
     }
     let Ok(root) = root.canonicalize() else {
         return Discovery::NotFound("Project folder is unavailable".into());
@@ -175,6 +187,9 @@ pub fn options(kind: ServerKind, root: PathBuf, root_uri: String, trusted: bool)
     options.settings = Some(settings(kind));
     options.client_capabilities = Some(json!({"workspace": {"configuration": true}}));
     options.external_launch = !trusted;
+    if kind == ServerKind::Ruff {
+        options.direct_args = Some(vec!["server".into()]);
+    }
     if trusted {
         crate::framework::apply_launch_options(kind, None, &mut options);
     }
@@ -186,6 +201,8 @@ pub fn initialization_options(kind: ServerKind) -> Value {
         ServerKind::Css | ServerKind::Html => json!({"provideFormatter": true}),
         ServerKind::Tailwind => json!({}),
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
+        ServerKind::Python => json!({}),
+        ServerKind::Ruff => json!({}),
         #[cfg(unix)]
         ServerKind::Rust => crate::rust::configuration(&crate::rust::Settings::default(), true),
     }
@@ -223,6 +240,8 @@ fn settings_for(kind: ServerKind, validate: Option<bool>) -> Value {
             settings
         }
         ServerKind::Vue | ServerKind::Angular | ServerKind::Svelte => json!({}),
+        ServerKind::Python => crate::python::default_settings(),
+        ServerKind::Ruff => json!({}),
         #[cfg(unix)]
         ServerKind::Rust => crate::rust::settings(&crate::rust::Settings::default(), enabled),
     }

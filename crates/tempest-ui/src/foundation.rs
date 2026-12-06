@@ -285,6 +285,7 @@ pub struct Foundation {
     pub(crate) npm_hints: crate::npm_hints::Host,
     pub(crate) angular_run_refresh: crate::angular::RunTargetRefresh,
     pub(crate) status_items: crate::status_items::Widget,
+    pub(crate) python: crate::python::Host,
     pub(crate) cargo_run: crate::cargo_run::CargoRun,
 }
 
@@ -569,6 +570,7 @@ impl Foundation {
             npm_hints: Default::default(),
             angular_run_refresh: Default::default(),
             status_items: Default::default(),
+            python: Default::default(),
             cargo_run: Default::default(),
         };
         let weak = cx.weak_entity();
@@ -757,6 +759,7 @@ impl Foundation {
                 }
                 let stylelint_changed =
                     settings.stylelint_enabled != self.settings.stylelint_enabled;
+                let ruff_changed = settings.ruff_enabled != self.settings.ruff_enabled;
                 let framework_settings_changed = crate::framework_lsp::KINDS.map(|kind| {
                     crate::framework_lsp::setting(&settings, kind)
                         != crate::framework_lsp::setting(&self.settings, kind)
@@ -771,6 +774,11 @@ impl Foundation {
                     || cargo_features_changed;
                 self.settings = settings;
                 self.sync_keep_awake(Some(self.settings.keep_awake_mode), cx);
+                self.sync_python_language_server(cx);
+                if ruff_changed {
+                    self.sync_language_server(cx);
+                    self.refresh_python_interpreter_menu(cx);
+                }
                 if stylelint_changed {
                     self.sync_stylelint(cx);
                 }
@@ -1032,6 +1040,7 @@ impl Foundation {
         self.attach_cargo_run(&project, cx);
         self.project = Some(project);
         self.attach_nav_workbench_project(cx);
+        self.sync_python_interpreters(false, cx);
         cx.notify();
     }
 
@@ -1498,6 +1507,9 @@ impl Foundation {
             if dialog.page == crate::state::settings_dialog::Page::Scopes {
                 return self.scope_settings()?.input();
             }
+            if dialog.page == crate::state::settings_dialog::Page::Python {
+                return (self.python_trust() == Some(true)).then_some(&dialog.conda_path);
+            }
             if dialog.page == crate::state::settings_dialog::Page::Rust {
                 let draft = dialog.rust.as_ref()?;
                 return draft.input(draft.focus?);
@@ -1561,6 +1573,10 @@ impl Foundation {
         if self.settings_dialog.is_some() {
             let trusted = self.watcher_folder_trusted();
             let alias_trusted = self.server_trust() == Some(true);
+            let python_trusted =
+                self.settings_dialog.as_ref().is_some_and(|dialog| {
+                    dialog.page == crate::state::settings_dialog::Page::Python
+                }) && self.python_trust() == Some(true);
             let dialog = self.settings_dialog.as_mut()?;
             if dialog.page == crate::state::settings_dialog::Page::Todo {
                 return Some(&mut dialog.todo_input);
@@ -1580,6 +1596,9 @@ impl Foundation {
                     .is_none()
                     .then(|| dialog.scopes.as_mut()?.input_mut())
                     .flatten();
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Python {
+                return python_trusted.then_some(&mut dialog.conda_path);
             }
             if dialog.page == crate::state::settings_dialog::Page::Rust {
                 return dialog.rust.as_mut()?.input_mut();
@@ -2090,6 +2109,8 @@ impl Foundation {
             !context.symbol_rename_active && self.alias_completion_available();
         self.npm_action_context(&mut context);
         context.can_check_dependency_vulnerabilities = self.can_check_dependency_vulnerabilities();
+        context.local_definition |= self.python_definition_generation().is_some();
+        self.ruff_intention_action_context(&mut context);
         context.rust_analyzer_install_available = self.rust_analyzer_install_command().is_some();
         context.can_run_all_cargo_tests =
             context.can_run_tests_in_file && self.active_rust_test_source();
@@ -2395,6 +2416,7 @@ impl Render for Foundation {
             .map(|el| crate::file_watchers_status::register(el, &context, cx))
             .map(|el| crate::refactor_gen::register(el, &context, cx))
             .map(|el| crate::dependency_audit::register(el, &context, cx))
+            .map(|el| crate::python_status::register(el, &context, cx))
             .when(
                 self.can_edit_configurations()
                     && ActionId::EditConfigurations.spec().enabled(&context, true),

@@ -172,7 +172,7 @@ fn direct_test_runs_are_refused_during_quit_or_project_switch(cx: &mut TestAppCo
     });
 }
 
-fn wait_for_worker(
+pub(crate) fn wait_for_worker(
     view: &Entity<Foundation>,
     cx: &mut TestAppContext,
     ready: impl Fn(&Foundation) -> bool,
@@ -319,7 +319,7 @@ fn real_jest_gutter_run_reports_statuses_and_durations(cx: &mut TestAppContext) 
     );
 }
 
-fn choose_gutter_row(
+pub(crate) fn choose_gutter_row(
     fixture: &Fixture,
     view: &Entity<Foundation>,
     row: usize,

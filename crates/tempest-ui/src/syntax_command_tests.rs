@@ -2929,3 +2929,62 @@ fn a_javascript_file_without_a_tree_is_not_completed_but_still_moves_by_brackets
         (source.into(), Selection::caret(source.rfind('{').unwrap()))
     );
 }
+
+#[gpui::test]
+fn toggle_comment_uses_hash_in_python(cx: &mut TestAppContext) {
+    let original = "if ready:\n    return value\n";
+    let (temp, owner, mut visual) = setup(cx, original.as_bytes());
+    file_type(&temp, &owner, &mut visual, "sample.py");
+    select(
+        &owner,
+        &mut visual,
+        &[(
+            original.find("return").unwrap(),
+            original.find("return").unwrap(),
+        )],
+    );
+    visual.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&owner, &visual).0, "if ready:\n    # return value\n");
+    visual.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&owner, &visual).0, original);
+}
+
+#[gpui::test]
+fn block_comment_falls_back_to_line_comments_in_python(cx: &mut TestAppContext) {
+    let original = "x = 1\ny = 2\n";
+    let (temp, owner, mut visual) = setup(cx, original.as_bytes());
+    file_type(&temp, &owner, &mut visual, "sample.py");
+    visual.simulate_keystrokes("cmd-a alt-shift-a");
+    assert_eq!(state(&owner, &visual).0, "# x = 1\n# y = 2\n");
+    visual.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&owner, &visual).0, original);
+}
+
+#[gpui::test]
+fn both_comment_commands_use_hash_in_toml_and_yaml(cx: &mut TestAppContext) {
+    for (path, source) in [
+        ("sample.toml", "enabled = true\n"),
+        ("sample.yaml", "enabled: true\n"),
+    ] {
+        let (temp, owner, mut visual) = setup(cx, source.as_bytes());
+        file_type(&temp, &owner, &mut visual, path);
+        visual.simulate_keystrokes("cmd-/");
+        assert_eq!(state(&owner, &visual).0, format!("# {source}"));
+        visual.simulate_keystrokes("alt-shift-a");
+        assert_eq!(state(&owner, &visual).0, source);
+    }
+}
+
+#[gpui::test]
+fn markdown_line_comment_is_a_noop_and_block_comment_uses_html(cx: &mut TestAppContext) {
+    let source = "  # Heading\n";
+    let (temp, owner, mut visual) = setup(cx, source.as_bytes());
+    file_type(&temp, &owner, &mut visual, "sample.md");
+    visual.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&owner, &visual).0, source);
+    select(&owner, &mut visual, &[(2, source.len() - 1)]);
+    visual.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&owner, &visual).0, "  <!-- # Heading -->\n");
+    visual.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&owner, &visual).0, source);
+}

@@ -28,6 +28,12 @@ pub mod install;
 mod angular;
 pub use angular::{AngularTarget, angular_cli_missing, discover_angular_targets};
 
+mod python;
+pub use config::project_relative as configuration_relative_path;
+#[cfg(unix)]
+pub use python::run_python;
+pub use python::valid_module as valid_python_module;
+pub use python::{PythonEntry, PythonLauncher, PythonRun};
 #[cfg(unix)]
 mod cargo;
 #[cfg(unix)]

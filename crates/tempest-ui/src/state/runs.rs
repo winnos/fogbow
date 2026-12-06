@@ -40,6 +40,7 @@ impl From<&Target> for Identity {
             // A bare target lacks the saved configuration's name. An empty name
             // cannot match a saved configuration or create a Run.
             Target::JavaScriptDebug(_) => Self::Saved(String::new()),
+            Target::Python(_) => Self::Saved(String::new()),
         }
     }
 }
@@ -116,6 +117,7 @@ impl Runs {
             Target::Script { .. } => Kind::Script,
             Target::Command { .. } => Kind::Command,
             Target::JavaScriptDebug(_) => return Err(NotRunnable),
+            Target::Python(_) => Kind::Command,
         };
         let label = super::label::single_line(label);
         let id = if let Some(run) = self.entries.iter_mut().find(|run| run.identity == identity) {

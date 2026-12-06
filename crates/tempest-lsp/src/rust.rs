@@ -300,9 +300,8 @@ pub fn settings(settings: &Settings, diagnostics: bool) -> Value {
 
 pub fn options(root: PathBuf, root_uri: String, settings: &Settings, diagnostics: bool) -> Options {
     let mut options = Options::new(root, root_uri);
-    options.stdio_flag = false;
     options.separate_child_groups = true;
-    options.launch_args.clone_from(&settings.args);
+    options.direct_args = Some(settings.args.clone());
     options
         .launch_env
         .push(("RUSTUP_AUTO_INSTALL".into(), "0".into()));

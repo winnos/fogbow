@@ -15,7 +15,7 @@ use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread;
 use std::time::Duration;
 use tempest_process::{Event as ProcessEvent, ExitStatus, Killer, ProcessError, Running};
@@ -171,10 +171,15 @@ struct Shared {
     disconnecting: AtomicBool,
     js_debug: bool,
     adapter_id: &'static str,
+    debugpy_cleanup: Once,
     browser: Option<Arc<BrowserGuard>>,
 }
 
 impl Shared {
+    fn finish_debugpy(&self, killer: &Killer) {
+        self.debugpy_cleanup.call_once(|| finish_debugpy(killer));
+    }
+
     fn is_trusted(&self) -> bool {
         TrustStore::load(&self.trust_directory).is_trusted(&self.project_root)
     }
@@ -333,7 +338,9 @@ impl SessionShutdown {
     pub fn request(&self) {
         self.shared.disconnecting.store(true, Ordering::Release);
         self.shared.close_connections();
-        if let Some(killer) = &self.killer {
+        if let Some(killer) = &self.killer
+            && self.shared.adapter_id != "debugpy"
+        {
             killer.kill();
         }
         if let Some(browser) = &self.shared.browser {
@@ -345,13 +352,31 @@ impl SessionShutdown {
     /// Complete process cleanup before reporting the session worker's exit.
     pub fn wait_for_adapter(&self, timeout: Duration) {
         if let Some(killer) = &self.killer {
-            killer.kill_now_and_wait(timeout);
+            if self.shared.adapter_id == "debugpy" {
+                self.request();
+                self.shared.finish_debugpy(killer);
+            } else {
+                killer.kill_now_and_wait(timeout);
+            }
         }
     }
 
     /// Return the PID of the adapter process if this session owns one.
     pub fn adapter_pid(&self) -> Option<u32> {
         self.killer.as_ref().map(Killer::pid)
+    }
+}
+
+pub(crate) fn finish_debugpy(killer: &Killer) {
+    // Give the bridge's EOF handler time to disconnect before escalating.
+    // The bridge can spend 0.6 s on disconnect, 0.4 s on the adapter, and
+    // 0.2 s draining stderr during normal shutdown.
+    let grace = Duration::from_millis(1250);
+    if !killer.wait_for_exit(grace) {
+        killer.kill();
+        if !killer.wait_for_exit(grace) {
+            killer.kill_now_and_wait(Duration::from_millis(400));
+        }
     }
 }
 
@@ -370,15 +395,24 @@ impl Session {
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(Self, mpsc::Receiver<SessionEvent>), SessionError> {
         let (incoming, receiver) = mpsc::channel();
-        let root = (transport.connect)().map_err(SessionError::Io)?;
-        let root =
-            Connection::start(SessionId::ROOT, root, incoming.clone()).map_err(SessionError::Io)?;
-        if cancelled.is_some() {
-            // Keep a stalled handshake write inside the UI shutdown budget too.
-            root.set_write_timeout(Duration::from_secs(1))
-                .map_err(SessionError::Io)?;
-        }
         let killer = transport.process.as_ref().map(Running::killer);
+        let root = (|| {
+            let socket = (transport.connect)()?;
+            let connection = Connection::start(SessionId::ROOT, socket, incoming.clone())?;
+            if cancelled.is_some() {
+                // Keep a stalled handshake write inside the UI shutdown budget too.
+                connection.set_write_timeout(Duration::from_secs(1))?;
+            }
+            Ok(connection)
+        })()
+        .inspect_err(|_| {
+            if start.adapter_id == "debugpy"
+                && let Some(killer) = &killer
+            {
+                finish_debugpy(killer);
+            }
+        })
+        .map_err(SessionError::Io)?;
         if let Some(running) = transport.process.take() {
             let incoming = incoming.clone();
             thread::Builder::new()
@@ -387,6 +421,14 @@ impl Session {
                         if incoming.send(Incoming::Process(event)).is_err() {
                             break;
                         }
+                    }
+                })
+                .inspect_err(|_| {
+                    if start.adapter_id == "debugpy"
+                        && let Some(killer) = &killer
+                    {
+                        root.close();
+                        finish_debugpy(killer);
                     }
                 })
                 .map_err(SessionError::Io)?;
@@ -429,6 +471,7 @@ impl Session {
             disconnecting: AtomicBool::new(false),
             js_debug: transport.js_debug,
             adapter_id: start.adapter_id,
+            debugpy_cleanup: Once::new(),
             browser: transport.browser,
         });
         let supervisor = Supervisor {
@@ -444,7 +487,12 @@ impl Session {
             Err(error) => {
                 // Stop the adapter if its forwarder was already started.
                 if let Some(killer) = killer {
-                    killer.kill();
+                    if shared.adapter_id == "debugpy" {
+                        shared.close_connections();
+                        shared.finish_debugpy(&killer);
+                    } else {
+                        killer.kill();
+                    }
                 }
                 return Err(SessionError::Io(error));
             }
@@ -757,7 +805,9 @@ impl Supervisor {
     fn end(&mut self, reason: EndReason) {
         self.shared.close_connections();
         if let Some(killer) = &self.killer {
-            if self.shared.browser.is_some() {
+            if self.shared.adapter_id == "debugpy" {
+                self.shared.finish_debugpy(killer);
+            } else if self.shared.browser.is_some() {
                 // Stop new detached spawns before the final profile scan.
                 killer.kill_now_and_wait(Duration::from_millis(500));
             } else {
@@ -1008,6 +1058,16 @@ fn handshake(
         cancelled,
     )?;
     shared.initialize_capabilities(id, capabilities);
+    // debugpy requires launch before it can accept the configuration requests.
+    let launch_first = shared.adapter_id == "debugpy";
+    if launch_first {
+        check()?;
+        if !shared.is_trusted() {
+            return Err(SessionError::Untrusted);
+        }
+        connection.request_forwarded(request, arguments.clone());
+        wait_for_startup(connection.initialized(), cancelled)?;
+    }
     let mut configured = None;
     let mut configuration_done = false;
     loop {
@@ -1058,6 +1118,10 @@ fn handshake(
                 continue;
             }
             // Once the startup configuration is current, later updates use live replay.
+            if launch_first {
+                entry.started = true;
+                return Ok(());
+            }
             connection.request_forwarded(request, arguments);
             entry.started = true;
             return Ok(());

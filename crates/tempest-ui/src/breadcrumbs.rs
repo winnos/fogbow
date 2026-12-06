@@ -70,6 +70,7 @@ impl Foundation {
                 }
                 available
                     && (crate::lsp::server_language(doc).is_some()
+                        || crate::python_outline::supports(&doc.path)
                         || tempest_syntax::web_symbols::supports(&doc.path))
             })
     }

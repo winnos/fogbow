@@ -17,6 +17,7 @@ pub enum Page {
     Scopes,
     Frameworks,
     FileWatchers,
+    Python,
     Rust,
 }
 
@@ -97,6 +98,9 @@ pub struct SettingsDialog {
     pub(crate) alias_status: Option<String>,
     pub(crate) alias_error: Option<String>,
     pub(crate) alias_scroll: Cell<f32>,
+    pub(crate) conda_path: LineInput,
+    pub(crate) conda_scroll: Cell<f32>,
+    pub(crate) conda_error: Option<String>,
     pub(crate) rust: Option<super::rust_settings::Draft>,
 }
 
@@ -144,6 +148,9 @@ impl SettingsDialog {
             alias_status: None,
             alias_error: None,
             alias_scroll: Cell::default(),
+            conda_path: LineInput::default(),
+            conda_scroll: Cell::default(),
+            conda_error: None,
             rust: None,
         }
     }

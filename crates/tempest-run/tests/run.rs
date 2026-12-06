@@ -25,6 +25,8 @@ mod install;
 #[path = "run/angular.rs"]
 mod angular;
 
-#[cfg(unix)]
 #[path = "run/cargo.rs"]
 mod cargo;
+#[cfg(unix)]
+#[path = "run/python.rs"]
+mod python;

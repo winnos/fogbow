@@ -217,10 +217,15 @@ pub struct ActionContext {
     pub file_watchers_status: bool,
     pub npm_manifest: bool,
     pub can_check_dependency_vulnerabilities: bool,
+    pub ruff_intention: bool,
     pub rust_analyzer_install_available: bool,
     pub web_action_document: bool,
     pub can_run_all_cargo_tests: bool,
     pub rust_lsp_can_start: bool,
+}
+
+fn python_interpreter_menu(c: &ActionContext) -> bool {
+    c.has_project && !c.dialog_open && !c.popup_open
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -865,6 +870,9 @@ fn safe_delete(c: &ActionContext) -> bool {
 }
 
 fn show_context_actions(c: &ActionContext) -> bool {
+    if c.ruff_intention && text_plain(c) && c.document_writable {
+        return true;
+    }
     if c.npm_manifest && text_plain(c) && c.document_writable {
         return true;
     }

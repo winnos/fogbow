@@ -340,6 +340,8 @@ macro_rules! action_table {
             FileWatchersSettings, "FileWatchersSettings", "File Watchers…", None, None, 6, Some(always), true;
             FileWatchersStatusMenu, "FileWatchersStatusMenu", "File Watchers Status", None, None, 6, Some(file_watchers_status), false;
             CheckDependencyVulnerabilities, "CheckDependencyVulnerabilities", "Check Dependencies for Vulnerabilities", None, None, 6, Some(check_dependency_vulnerabilities), true;
+            PythonInterpreterMenu, "PythonInterpreterMenu", "Python Interpreter", None, None, 6, Some(python_interpreter_menu), true;
+            PythonSettings, "PythonSettings", "Python Settings…", None, None, 6, Some(always), true;
             CopyRustAnalyzerInstallCommand, "CopyRustAnalyzerInstallCommand", "Copy rust-analyzer Install Command", Some("Copy"), None, 3, Some(|context| context.rust_analyzer_install_available), false;
             RustSettings, "RustSettings", "Rust Settings…", None, None, 3, Some(always), true;
             RunAllTests, "RunAllTests", "Run All Tests", None, None, 5, Some(|context| context.can_run_all_cargo_tests), true;

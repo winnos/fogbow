@@ -210,6 +210,7 @@ impl Foundation {
                 self.refresh_pending_cargo_run(false, cx);
             }
             self.sync_npm_policy();
+            self.sync_python_interpreters(false, cx);
             cx.notify();
         }
     }

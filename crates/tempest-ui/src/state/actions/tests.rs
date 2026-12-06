@@ -1512,6 +1512,8 @@ fn enabled_rule_table() {
             ToggleDistractionFree,
             ToggleZen,
             TogglePresentation,
+            PythonInterpreterMenu,
+            PythonSettings,
             CopyRustAnalyzerInstallCommand,
             RunAllTests,
         ]))
@@ -1519,6 +1521,13 @@ fn enabled_rule_table() {
         .collect()
     );
     for (context, expected) in cases {
+        let mut expected = expected;
+        if context.has_project && !context.dialog_open && !context.popup_open {
+            expected.insert(PythonInterpreterMenu);
+        }
+        if !context.dialog_open && !context.popup_open {
+            expected.insert(PythonSettings);
+        }
         for spec in ACTIONS
             .iter()
             .filter(|spec| !FRAMEWORK_PACKAGE_ACTIONS.contains(&spec.id))
@@ -1935,6 +1944,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ToggleZen,
         TogglePresentation,
         QuickSwitch,
+        PythonInterpreterMenu,
+        PythonSettings,
         CopyRustAnalyzerInstallCommand,
         RustSettings,
         RunAllTests,
@@ -2707,4 +2718,21 @@ fn framework_and_package_actions_follow_the_enabled_rule_table() {
             assert!(!id.spec().enabled(&context, false), "{id:?}: {context:?}");
         }
     }
+}
+
+#[test]
+fn python_interpreter_action_is_unbound_and_requires_a_project() {
+    let spec = ActionId::PythonInterpreterMenu.spec();
+    let mut context = ActionContext::default();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    assert!(!spec.enabled(&context, true));
+    context.has_project = true;
+    assert!(spec.enabled(&context, true));
+}
+
+#[test]
+fn python_settings_is_an_unbound_palette_action() {
+    let spec = ActionId::PythonSettings.spec();
+    assert!(spec.is_built() && spec.palette_listable && spec.shortcut.is_none());
+    assert!(spec.enabled(&ActionContext::default(), true));
 }

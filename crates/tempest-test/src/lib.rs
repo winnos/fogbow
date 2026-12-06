@@ -36,6 +36,11 @@ pub use tree::{
     TestTree, TreeNode,
 };
 
+pub mod pytest;
+
+#[cfg(unix)]
+pub use run::run_pytest_with_interpreter;
+
 pub mod libtest;
 
 mod discover_rust;

@@ -102,13 +102,19 @@ impl Killer {
                 *state = State::Terminating;
             }
         }
+        self.wait_for_exit(timeout);
+    }
+
+    /// Wait for the process group to exit without sending it a signal.
+    pub fn wait_for_exit(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while unsafe { libc::killpg(self.pid as libc::pid_t, 0) } == 0 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
+                return false;
             };
             thread::sleep(remaining.min(Duration::from_millis(10)));
         }
+        true
     }
 
     /// Return the process group leader's PID.

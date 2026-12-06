@@ -456,3 +456,122 @@ fn web_root_must_stay_inside_the_project() {
         );
     }
 }
+
+fn python_entry(entry: &str) -> String {
+    format!(
+        r#"{{"configurations":[{{"name":"Python","type":"python","cwd":".","args":["a b",""],"launcher":"interpreter"{entry}}}]}}"#
+    )
+}
+
+fn python_round_trip(key: &str, value: &str) {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    write(root, &python_entry(&format!(r#","{key}":"{value}""#)));
+    let entries = load_configurations(root).unwrap();
+    save_configurations(root, &entries).unwrap();
+    assert_eq!(load_configurations(root).unwrap(), entries);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join(CONFIG_PATH)).unwrap()).unwrap();
+    assert_eq!(saved["configurations"][0][key], value);
+    assert_eq!(
+        saved["configurations"][0]["args"],
+        serde_json::json!(["a b", ""])
+    );
+    assert_eq!(saved["configurations"][0]["cwd"], ".");
+}
+
+#[test]
+fn a_python_script_entry_round_trips() {
+    python_round_trip("script", "scripts/my app.py");
+}
+
+#[test]
+fn a_python_module_entry_round_trips() {
+    python_round_trip("module", "app.mô_hình");
+}
+
+#[test]
+fn script_and_module_together_are_rejected() {
+    let project = tempdir().unwrap();
+    let err = error(
+        project.path(),
+        &python_entry(r#","script":"app.py","module":"app""#),
+    );
+    assert!(err.message.contains("'script' or 'module'"));
+}
+
+#[test]
+fn neither_script_nor_module_is_rejected() {
+    let project = tempdir().unwrap();
+    assert!(
+        error(project.path(), &python_entry(""))
+            .message
+            .contains("'script' or 'module'")
+    );
+}
+
+#[test]
+fn a_script_outside_the_project_is_rejected() {
+    let project = tempdir().unwrap();
+    let root = project.path().join("project");
+    fs::create_dir(&root).unwrap();
+    assert!(
+        error(&root, &python_entry(r#","script":"../app.py""#))
+            .message
+            .contains("'script'")
+    );
+    #[cfg(unix)]
+    {
+        let outside = project.path().join("app.py");
+        fs::write(&outside, "").unwrap();
+        std::os::unix::fs::symlink(outside, root.join("escape.py")).unwrap();
+        assert!(
+            error(&root, &python_entry(r#","script":"escape.py""#))
+                .message
+                .contains("'script'")
+        );
+    }
+}
+
+#[test]
+fn a_module_name_that_looks_like_an_option_is_rejected() {
+    let project = tempdir().unwrap();
+    for module in ["-app", "app..main", "app.1main", "app."] {
+        let source = python_entry(&format!(r#","module":"{module}""#));
+        assert!(error(project.path(), &source).message.contains("'module'"));
+    }
+}
+
+#[test]
+fn unknown_python_launcher_is_rejected() {
+    let project = tempdir().unwrap();
+    let source = python_entry(r#","module":"app""#).replace("interpreter", "shell");
+    assert!(
+        error(project.path(), &source)
+            .message
+            .contains("'launcher'")
+    );
+}
+
+#[test]
+fn the_resolved_interpreter_is_never_written() {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    write(
+        root,
+        &python_entry(r#","module":"app","interpreter":"/ignore-me""#),
+    );
+    let mut entries = load_configurations(root).unwrap();
+    let Target::Python(run) = &mut entries[0].target else {
+        panic!("expected Python")
+    };
+    assert!(run.interpreter.is_none());
+    run.interpreter = Some("/local-env/bin/python".into());
+    save_configurations(root, &entries).unwrap();
+    let saved = fs::read_to_string(root.join(CONFIG_PATH)).unwrap();
+    assert!(!saved.contains("local-env"));
+    let Target::Python(run) = &load_configurations(root).unwrap()[0].target else {
+        panic!("expected Python");
+    };
+    assert!(run.interpreter.is_none());
+}

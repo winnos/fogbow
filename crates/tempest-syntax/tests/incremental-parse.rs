@@ -173,3 +173,43 @@ fn an_implicit_semicolon_keeps_its_trailing_comment_after_edit_undo_and_redo() {
         assert_same_tree(state.tree().root_node(), full.tree().root_node());
     }
 }
+
+#[test]
+fn aligning_a_python_else_clause_reuses_unchanged_syntax_after_error_recovery() {
+    let language = language_for_path("training.py").unwrap();
+    let mut buffer = Buffer::new(
+        "from collections import defaultdict\n\nclass Model:\n    def train(self, active):\n        if active:\n            return 1\n            else\n            return 0\n",
+    );
+    let mut state = SyntaxState::new(language, &buffer).unwrap();
+    assert!(state.tree().root_node().has_error());
+    let unchanged = state.tree().root_node().named_child(0).unwrap();
+    assert_eq!(unchanged.kind(), "import_from_statement");
+    let unchanged_id = unchanged.id();
+
+    let start = buffer.to_string().find("            else").unwrap();
+    let mut selections = SelectionSet::caret(start);
+    let record = Transaction::new(
+        vec![Change::new(
+            start..start + "            else".len(),
+            "        else:",
+        )],
+        selections.clone(),
+        selections.clone(),
+    )
+    .apply(&mut buffer, &mut selections)
+    .unwrap();
+    state.apply(&record);
+    state.reparse(&buffer);
+    let fresh = SyntaxState::new(language, &buffer).unwrap();
+    let root = state.tree().root_node();
+    assert!(!root.has_error());
+    assert_same_tree(root, fresh.tree().root_node());
+    assert_eq!(root.named_child(0).unwrap().id(), unchanged_id);
+
+    let undone = record.invert().apply(&mut buffer, &mut selections).unwrap();
+    state.apply(&undone);
+    state.reparse(&buffer);
+    let fresh = SyntaxState::new(language, &buffer).unwrap();
+    assert!(state.tree().root_node().has_error());
+    assert_same_tree(state.tree().root_node(), fresh.tree().root_node());
+}

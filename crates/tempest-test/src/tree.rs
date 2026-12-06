@@ -157,8 +157,9 @@ impl TestTree {
     }
 
     fn replace_listing(&mut self, file: &Path, nodes: &[TestNode], known: Option<&[TestNode]>) {
+        let python = is_python(file);
         let file = self.file_mut(file);
-        file.children = relist(nodes, std::mem::take(&mut file.children), known);
+        file.children = relist(nodes, std::mem::take(&mut file.children), python, known);
         file.derive_status();
     }
 
@@ -179,8 +180,9 @@ impl TestTree {
                     .project_results_in_run
                     .get(file)
                     .is_some_and(|results| results.contains(names));
+                let python = is_python(file);
                 let file = self.file_mut(file);
-                if let Some(node) = ensure_chain(&mut file.children, names) {
+                if let Some(node) = ensure_chain(&mut file.children, names, python) {
                     if !has_project_result && selection.is_none() {
                         node.projects.clear();
                         node.status = Status::Running;
@@ -199,14 +201,22 @@ impl TestTree {
                         .entry(file.clone())
                         .or_default()
                         .insert(test.names.clone());
+                let python = is_python(file);
                 let file = self.file_mut(file);
-                apply_test(&mut file.children, test, merge || selection.is_some());
+                apply_test(
+                    &mut file.children,
+                    test,
+                    merge || selection.is_some(),
+                    python,
+                );
                 file.derive_status();
             }
             TestEvent::TestOutput {
                 file, names, text, ..
             } => {
-                if let Some(node) = ensure_chain(&mut self.file_mut(file).children, names) {
+                if let Some(node) =
+                    ensure_chain(&mut self.file_mut(file).children, names, is_python(file))
+                {
                     node.output.push(text.clone());
                 }
             }
@@ -252,17 +262,18 @@ impl TestTree {
                         }
                     }
                     for entry in &report.files {
+                        let python = is_python(&entry.path);
                         let file = self.file_mut(&entry.path);
                         file.failed = entry.failed;
                         file.message.clone_from(&entry.message);
                         if report.partial || selection.is_some() {
                             for test in &entry.tests {
-                                apply_test(&mut file.children, test, selection.is_some());
+                                apply_test(&mut file.children, test, selection.is_some(), python);
                             }
                         } else {
                             let mut children = Vec::new();
                             for test in &entry.tests {
-                                apply_test(&mut children, test, false);
+                                apply_test(&mut children, test, false, python);
                             }
                             restore_listing(&mut children, &mut file.children);
                             file.children = children;
@@ -362,27 +373,53 @@ fn derive_status(children: &mut [TreeNode]) -> Status {
     }
 }
 
-fn relist(listed: &[TestNode], old: Vec<TreeNode>, known: Option<&[TestNode]>) -> Vec<TreeNode> {
+fn is_python(file: &Path) -> bool {
+    file.extension().is_some_and(|extension| extension == "py")
+}
+
+fn parameter_case(name: &str) -> bool {
+    name.starts_with('[') && name.ends_with(']')
+}
+
+fn parameter_group(node: &TreeNode) -> bool {
+    node.kind == NodeKind::Suite
+        && node
+            .children
+            .iter()
+            .any(|child| parameter_case(&child.name))
+}
+
+fn relist(
+    listed: &[TestNode],
+    old: Vec<TreeNode>,
+    python: bool,
+    known: Option<&[TestNode]>,
+) -> Vec<TreeNode> {
     let mut previous: Vec<_> = old.into_iter().map(Some).collect();
     let mut nodes = Vec::with_capacity(listed.len());
     for entry in listed {
         let name = entry.name.as_deref().unwrap_or("<dynamic>");
         let existing = previous.iter_mut().find(|node| {
-            node.as_ref()
-                .is_some_and(|node| node.name == name && node.kind == entry.kind)
+            node.as_ref().is_some_and(|node| {
+                node.name == name
+                    && (node.kind == entry.kind
+                        || (python && entry.kind == NodeKind::Test && parameter_group(node)))
+            })
         });
         let mut node = existing
             .and_then(Option::take)
             .unwrap_or_else(|| TreeNode::new(entry.kind, name.to_owned()));
         node.line = Some(entry.line);
         node.dynamic = entry.dynamic || entry.name.is_none();
-        let known_children = known.map(|known| {
-            known
-                .iter()
-                .find(|known| known.name == entry.name && known.kind == entry.kind)
-                .map_or(&[][..], |known| known.children.as_slice())
-        });
-        node.children = relist(&entry.children, node.children, known_children);
+        if !(python && entry.kind == NodeKind::Test && parameter_group(&node)) {
+            let known_children = known.map(|known| {
+                known
+                    .iter()
+                    .find(|known| known.name == entry.name && known.kind == entry.kind)
+                    .map_or(&[][..], |known| known.children.as_slice())
+            });
+            node.children = relist(&entry.children, node.children, python, known_children);
+        }
         nodes.push(node);
     }
     if nodes.iter().any(|node| node.dynamic) {
@@ -397,30 +434,45 @@ fn relist(listed: &[TestNode], old: Vec<TreeNode>, known: Option<&[TestNode]>) -
     nodes
 }
 
-fn ensure_chain<'a>(siblings: &'a mut Vec<TreeNode>, names: &[String]) -> Option<&'a mut TreeNode> {
+fn ensure_chain<'a>(
+    siblings: &'a mut Vec<TreeNode>,
+    names: &[String],
+    python: bool,
+) -> Option<&'a mut TreeNode> {
     let (name, rest) = names.split_first()?;
     let kind = if rest.is_empty() {
         NodeKind::Test
     } else {
         NodeKind::Suite
     };
+    let parameter_parent = python && matches!(rest, [case] if parameter_case(case));
     let index = siblings
         .iter()
-        .position(|node| node.kind == kind && node.name == *name)
+        .position(|node| {
+            node.name == *name
+                && (node.kind == kind
+                    || (parameter_parent && node.kind == NodeKind::Test)
+                    || (python && rest.is_empty() && parameter_group(node)))
+        })
         .unwrap_or_else(|| {
             siblings.push(TreeNode::new(kind, name.clone()));
             siblings.len() - 1
         });
     let node = &mut siblings[index];
+    if node.kind != kind {
+        let line = node.line;
+        *node = TreeNode::new(kind, name.clone());
+        node.line = line;
+    }
     if rest.is_empty() {
         Some(node)
     } else {
-        ensure_chain(&mut node.children, rest)
+        ensure_chain(&mut node.children, rest, python)
     }
 }
 
-fn apply_test(children: &mut Vec<TreeNode>, test: &TestReport, merge: bool) {
-    if let Some(node) = ensure_chain(children, &test.names) {
+fn apply_test(children: &mut Vec<TreeNode>, test: &TestReport, merge: bool, python: bool) {
+    if let Some(node) = ensure_chain(children, &test.names, python) {
         node.line = node.line.or(test.line);
         if test.projects.is_empty() {
             node.status = test.status;

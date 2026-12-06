@@ -23,6 +23,9 @@ impl FolderTrust {
     pub fn answer(&self) -> Option<bool> {
         self.answer
     }
+    pub(crate) fn answer_for(&self, folder: &std::path::Path) -> Option<bool> {
+        self.answer.filter(|_| self.folder == folder)
+    }
     pub fn dont_trust(&mut self) {
         self.answer = Some(false);
     }

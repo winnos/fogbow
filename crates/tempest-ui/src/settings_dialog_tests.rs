@@ -1150,10 +1150,12 @@ fn one_languages_header_controls_all_settings_rows(cx: &mut TestAppContext) {
     let group = work.bounds("settings-languages-group").unwrap();
     let typescript = work.bounds("settings-typescript-server").unwrap();
     let web = work.bounds("settings-web-languages").unwrap();
+    let python = work.bounds("settings-python").unwrap();
     let rust = work.bounds("settings-rust").unwrap();
     assert_eq!(group.bottom(), typescript.top());
     assert_eq!(typescript.bottom(), web.top());
-    assert_eq!(web.bottom(), rust.top());
+    assert_eq!(web.bottom(), python.top());
+    assert_eq!(python.bottom(), rust.top());
     let editor = work.bounds("settings-editor-group").unwrap();
     let code_style = work.bounds("settings-code-style").unwrap();
     assert_eq!(editor.bottom(), code_style.top());
@@ -1167,10 +1169,12 @@ fn one_languages_header_controls_all_settings_rows(cx: &mut TestAppContext) {
     work.click("settings-languages-group");
     assert!(work.bounds("settings-typescript-server").is_none());
     assert!(work.bounds("settings-web-languages").is_none());
+    assert!(work.bounds("settings-python").is_none());
     assert!(work.bounds("settings-rust").is_none());
     assert!(work.bounds("settings-code-style").is_some());
     assert!(work.bounds("settings-version-control").is_some());
     work.click("settings-languages-group");
+    assert!(work.bounds("settings-python").is_some());
     work.click("settings-web-languages");
     assert!(work.bounds("settings-web-languages-page").is_some());
     work.read(|view, _| {
@@ -1248,4 +1252,24 @@ fn settings_same_name_single_page_groups_are_selectable_leaves(cx: &mut TestAppC
     work.click("settings-languages-group");
     assert!(work.bounds("settings-typescript-server").is_some());
     assert!(work.bounds("settings-web-languages").is_some());
+}
+
+#[gpui::test]
+fn the_python_action_opens_the_page_under_languages(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.visual
+        .simulate_resize(size(length(1440.), length(900.)));
+    work.visual.dispatch_action(actions::PythonSettings);
+    work.settle();
+
+    let web = work.bounds("settings-web-languages").unwrap();
+    let python = work.bounds("settings-python").unwrap();
+    assert!(web.bottom() <= python.top());
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-python").is_none());
+    work.click("settings-languages-group");
+    assert!(work.bounds("settings-python").is_some());
+    assert!(work.bounds("settings-python-page").is_some());
+    work.read(|view, _| assert_eq!(view.settings_dialog.as_ref().unwrap().page, Page::Python));
 }

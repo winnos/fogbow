@@ -407,6 +407,28 @@ fn every_test_gutter_scene_arranges_and_becomes_ready_in_both_themes(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_run_lane_is_reserved_for_python_test_files(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx, true);
+    let view = fixture.view(cx);
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    for (name, expected) in [
+        ("test_example.py", true),
+        ("helpers.py", false),
+        ("example_test.py", true),
+    ] {
+        let file = fixture.project.join(name);
+        fs::write(&file, "def test_example(): pass\n").unwrap();
+        view.update(&mut visual, |view, cx| view.open_document(file.clone(), cx));
+        visual.run_until_parked();
+        assert_eq!(
+            paint(&mut visual).rows[&0].run.size.width > length(0.),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[gpui::test]
 fn rust_run_lane_skips_non_targets_and_reuses_main_rows(cx: &mut TestAppContext) {
     use crate::cargo_run_tests::{Fixture, crate_at};
     use tempest_syntax::rust_symbols::main_scans;

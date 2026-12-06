@@ -1392,3 +1392,283 @@ fn sigterm_reaps_the_power_save_port_fixture() {
         "Power Save listener group {group} survived SIGTERM"
     );
 }
+
+#[test]
+fn python_scene_roots_outlive_the_ready_line() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    use tempest_ui::state::scenes::{SCENES, Step};
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/python-sample");
+    assert!(fixture.join("pyproject.toml").is_file());
+    assert!(!fixture.join(".venv").exists());
+    for entry in SCENES {
+        let Some(kind) = entry.steps.iter().find_map(|step| match step {
+            Step::Python(kind) => Some(*kind),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let mut scene = Scene::start_fixture(entry.name, &fixture);
+        scene.wait_ready();
+        let file = scene._temp.path().join("python-sample").join(kind.file());
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            fs::read(fixture.join(kind.file())).unwrap()
+        );
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            file.is_file(),
+            "{}: root disappeared after ready",
+            entry.name
+        );
+        assert!(
+            scene.child.try_wait().unwrap().is_none(),
+            "{} exited",
+            entry.name
+        );
+        scene.record_groups();
+        assert_eq!(
+            unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(
+            scene.wait_for_exit().success(),
+            "{} failed to quit",
+            entry.name
+        );
+    }
+}
+
+#[test]
+fn signal_quit_reaps_the_python_language_server_process_group() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("python-project");
+    let bin = root.join(".venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(root.join("main.py"), "value = 42\nFAKE_ERROR\n").unwrap();
+    for (name, bytes) in [
+        ("python", b"#!/bin/sh\nexit 0\n".as_slice()),
+        (
+            "basedpyright-langserver",
+            include_bytes!("../../tempest-ui/src/python_lsp/fake-python-server.py"),
+        ),
+        (
+            "ruff",
+            include_bytes!("../../tempest-ui/src/python_lsp/fake-python-server.py"),
+        ),
+    ] {
+        let binary = bin.join(name);
+        fs::write(&binary, bytes).unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Reuse a trusted live editor route. The alias resolves to the Python file
+    // through the normal document open path, outside the seeded capture scenes.
+    let route = "web-css-completion-live";
+    let target = tempest_ui::state::scenes::find(route)
+        .unwrap()
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            tempest_ui::state::scenes::Step::Web(kind) => Some(kind.file()),
+            _ => None,
+        })
+        .unwrap();
+    let alias = root.join(target);
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let relative = std::path::Path::new(target)
+        .parent()
+        .unwrap()
+        .components()
+        .fold(std::path::PathBuf::new(), |mut relative, _| {
+            relative.push("..");
+            relative
+        });
+    symlink(relative.join("main.py"), &alias).unwrap();
+
+    let mut scene = Scene::start_fixture(route, &root);
+    let copied = scene._temp.path().join("python-project");
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let groups = [
+        ("traffic.jsonl", "python-pids"),
+        ("ruff-traffic.jsonl", "ruff-pids"),
+    ]
+    .map(|(traffic_file, pid_file)| {
+        loop {
+            if fs::read_to_string(copied.join(traffic_file)).is_ok_and(|traffic| {
+                traffic.contains("\"textDocument/didOpen\"") && traffic.contains("main.py")
+            }) && let Ok(record) = fs::read_to_string(copied.join(pid_file))
+                && let Ok(pids) = record
+                    .split_whitespace()
+                    .map(str::parse)
+                    .collect::<Result<Vec<i32>, _>>()
+                && let Ok(pids) = <[i32; 3]>::try_from(pids)
+            {
+                break pids;
+            }
+            assert!(
+                scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "{traffic_file} did not record opening the native editor document\n{}",
+                scene.log()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+    scene.record_groups();
+    for pids in groups {
+        let group = pids[0];
+        assert!(scene.groups.contains(&group));
+        for pid in pids {
+            assert_eq!(unsafe { libc::getpgid(pid) }, group);
+        }
+        assert_eq!(unsafe { libc::killpg(group, libc::SIGSTOP) }, 0);
+    }
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while groups
+        .into_iter()
+        .flatten()
+        .any(|pid| unsafe { libc::kill(pid, 0) } == 0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "A Python language server or a descendant survived SIGTERM: {groups:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(groups.into_iter().all(|pids| !group_exists(pids[0])));
+}
+
+#[test]
+fn signal_quit_reaps_the_python_debug_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none() {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let console = fs::metadata("/dev/console").expect("macOS console device");
+    if console.uid() != unsafe { libc::geteuid() } {
+        eprintln!("skipped: no foreground macOS GUI session for the current user");
+        return;
+    }
+
+    let stage = tempfile::tempdir().unwrap();
+    let root = stage.path().join("python-debug");
+    let file = root.join("src/app/main.py");
+    let interpreter = root.join(".venv/bin/python");
+    let debugpy = root.join(".venv/lib/python3.12/site-packages/debugpy");
+    for dir in [
+        file.parent().unwrap(),
+        interpreter.parent().unwrap(),
+        &debugpy,
+        &root.join(".tempest"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(file, "answer = 42\n").unwrap();
+    fs::write(debugpy.join("__init__.py"), "").unwrap();
+    fs::write(root.join("debugpy-mode"), "normal").unwrap();
+    fs::write(root.join(".tempest/run.json"), r#"{"configurations":[{"name":"App","type":"python","script":"src/app/main.py","args":[],"cwd":".","launcher":"interpreter"}]}"#).unwrap();
+    fs::write(
+        root.join("fake_debugpy_adapter.py"),
+        include_bytes!("../../tempest-dap/src/bridge/fake_debugpy_adapter.py"),
+    )
+    .unwrap();
+    fs::write(
+        &interpreter,
+        include_bytes!("../../tempest-ui/src/python_debug/fake-python.sh"),
+    )
+    .unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+    for tool in ["basedpyright-langserver", "ruff"] {
+        let binary = interpreter.with_file_name(tool);
+        fs::write(&binary, b"#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut scene = Scene::start_fixture("python-debug-live", &root);
+    let copied = scene._temp.path().join("python-debug");
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let pids = ["bridge", "adapter", "debuggee"].map(|name| {
+        loop {
+            if let Ok(record) = fs::read_to_string(copied.join(name))
+                && let Ok(pid) = record.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            assert!(
+                scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "{name} did not start\n{}",
+                scene.log()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+    scene.record_groups();
+    let groups = pids.map(|pid| {
+        let group = unsafe { libc::getpgid(pid) };
+        assert!(
+            group > 1,
+            "could not record the process group for PID {pid}"
+        );
+        group
+    });
+    assert_eq!(BTreeSet::from(groups).len(), 3, "debug groups: {groups:?}");
+    assert_eq!(
+        unsafe { libc::kill(scene.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for target in pids.into_iter().chain(groups.map(|group| -group)) {
+        while unsafe { libc::kill(target, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "debug process or group {target} survived SIGTERM (PIDs {pids:?}, groups {groups:?})"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            continue;
+        }
+        let output = Command::new("/bin/ps")
+            .args(["-axo", "pid=,pgid=,stat=,comm="])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "ps failed: {}", output.status);
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let rows: Vec<_> = listing
+            .lines()
+            .filter(|line| {
+                line.split_whitespace()
+                    .nth(usize::from(target < 0))
+                    .and_then(|field| field.parse::<i32>().ok())
+                    == Some(target.abs())
+            })
+            .collect();
+        assert!(
+            target < 0 && error.raw_os_error() == Some(libc::EPERM) && rows.is_empty(),
+            "kill({target}, 0) returned {error}. Matching ps rows: {rows:?}"
+        );
+    }
+}

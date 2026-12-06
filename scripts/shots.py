@@ -74,6 +74,9 @@ def scene_project(scene, directory):
     if scene.startswith('status-items'):
         fixture = 'status-items-sample'
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture, symlinks=True)
+    if scene.startswith('py-') or scene in ('toml-structure', 'yaml-structure', 'md-structure'):
+        return shutil.copytree(ROOT / 'fixtures' / 'python-sample', directory / 'python-sample',
+                               symlinks=True)
     if scene.startswith('rust-'):
         fixture = 'rust-sample'
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture,

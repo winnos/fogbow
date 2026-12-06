@@ -24,6 +24,14 @@ fn language_for_path_maps_all_m1_extensions() {
         ("htm", "html", "html"),
         ("vue", "vue", "vue"),
         ("svelte", "svelte", "svelte"),
+        ("py", "python", "python"),
+        ("pyi", "python", "python"),
+        ("pyw", "python", "python"),
+        ("toml", "toml", "toml"),
+        ("yaml", "yaml", "yaml"),
+        ("yml", "yaml", "yaml"),
+        ("md", "markdown", "markdown"),
+        ("markdown", "markdown", "markdown"),
         ("rs", "rust", "rust"),
     ] {
         let language = language_for_path(format!("Dự án thử/source.d.{extension}")).unwrap();
@@ -42,12 +50,15 @@ fn language_for_path_maps_all_m1_extensions() {
 
 #[test]
 fn every_registered_highlight_query_compiles() {
-    assert_eq!(languages().len(), 13);
+    assert_eq!(languages().len(), 17);
     for language in languages() {
         let query = Query::new(&language.grammar, &language.highlight_query).unwrap();
         assert!(query.capture_names().contains(&"string"), "{}", language.id);
         if matches!(language.id, "vue" | "svelte") {
             assert!(query.capture_names().contains(&"tag"), "{}", language.id);
+            continue;
+        }
+        if matches!(language.id, "toml" | "yaml" | "markdown") {
             continue;
         }
         if !is_json_family(language.id) && language.id != "html" {
@@ -95,7 +106,15 @@ fn registered_grammars_parse_their_languages() {
 #[test]
 fn server_definitions_are_plain_lists_and_json_has_no_server() {
     for language in languages() {
+        if language.id == "python" {
+            assert!(language.servers.is_empty(), "{}", language.id);
+            continue;
+        }
         if matches!(language.id, "vue" | "svelte" | "rust") {
+            assert!(language.servers.is_empty(), "{}", language.id);
+            continue;
+        }
+        if matches!(language.id, "toml" | "yaml" | "markdown") {
             assert!(language.servers.is_empty(), "{}", language.id);
             continue;
         }
@@ -315,5 +334,47 @@ fn babel_json_config_files_use_json5() {
     ] {
         assert_eq!(json_dialect(path, None), Some(JsonDialect::Json5), "{path}");
         assert_eq!(language_for_path(path).unwrap().id, "json5", "{path}");
+    }
+}
+
+#[test]
+fn python_has_line_comments_only() {
+    for path in ["a.py", "a.pyi", "a.pyw"] {
+        let tokens = tempest_syntax::comment_tokens_for_path(path, None).unwrap();
+        assert_eq!(
+            (tokens.line, tokens.block_open, tokens.block_close),
+            ("#", "", ""),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_python_query_uses_registered_tokens_for_every_capture() {
+    let language = language_for_path("model.py").unwrap();
+    let query = Query::new(&language.grammar, &language.highlight_query).unwrap();
+    for capture in query.capture_names() {
+        assert_eq!(
+            tempest_syntax::Token::from_capture(capture).capture(),
+            *capture
+        );
+    }
+}
+
+#[test]
+fn data_formats_have_their_comment_tokens() {
+    for (path, expected) in [
+        ("a.toml", ("#", "", "")),
+        ("a.yaml", ("#", "", "")),
+        ("a.yml", ("#", "", "")),
+        ("a.md", ("", "<!--", "-->")),
+        ("a.markdown", ("", "<!--", "-->")),
+    ] {
+        let tokens = tempest_syntax::comment_tokens_for_path(path, None).unwrap();
+        assert_eq!(
+            (tokens.line, tokens.block_open, tokens.block_close),
+            expected,
+            "{path}"
+        );
     }
 }

@@ -21,7 +21,12 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::Editor, &[Page::CodeStyle]),
     (
         Group::Languages,
-        &[Page::TypeScriptServer, Page::WebLanguages, Page::Rust],
+        &[
+            Page::TypeScriptServer,
+            Page::WebLanguages,
+            Page::Python,
+            Page::Rust,
+        ],
     ),
     (Group::VersionControl, &[Page::VersionControl]),
     (Group::Completion, &[Page::PostfixTemplates]),
@@ -32,6 +37,30 @@ const SIDEBAR: &[(Group, &[Page])] = &[
     (Group::Frameworks, &[Page::Frameworks]),
     (Group::Tools, &[Page::FileWatchers]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{Group, Page, SIDEBAR};
+
+    #[test]
+    fn python_follows_web_languages_in_the_only_languages_group() {
+        let mut groups = SIDEBAR.iter().filter(|(group, pages)| {
+            matches!(group, Group::Languages) || pages.contains(&Page::Python)
+        });
+        let (group, pages) = groups.next().unwrap();
+        assert!(matches!(group, Group::Languages));
+        assert_eq!(
+            *pages,
+            [
+                Page::TypeScriptServer,
+                Page::WebLanguages,
+                Page::Python,
+                Page::Rust
+            ]
+        );
+        assert!(groups.next().is_none());
+    }
+}
 
 #[derive(IntoElement)]
 struct SettingsDialogFrame {
@@ -139,6 +168,16 @@ impl Foundation {
                     ))
                 },
             )
+            .when(
+                ActionId::PythonSettings.spec().enabled(context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::PythonSettings, window, cx| {
+                            this.open_settings_dialog(Page::Python, window, cx);
+                        }),
+                    )
+                },
+            )
             .when(ActionId::RustSettings.spec().enabled(context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::RustSettings, window, cx| {
                     this.open_settings_dialog(Page::Rust, window, cx);
@@ -180,6 +219,9 @@ impl Foundation {
         }
         if page == Page::Frameworks {
             self.load_alias_settings();
+        }
+        if page == Page::Python {
+            self.load_python_settings(cx);
         }
         if page == Page::Rust {
             self.load_rust_settings();
@@ -261,6 +303,7 @@ impl Foundation {
         let input = self.text_target();
         let marked = input.is_some_and(|input| input.composition().is_some());
         let aliases = self.settings_dialog.as_ref().unwrap().page == Page::Frameworks;
+        let python = self.settings_dialog.as_ref().unwrap().page == Page::Python;
         let rust = self.settings_dialog.as_ref().unwrap().page == Page::Rust;
         match key.key.as_str() {
             "enter" | "tab" if marked => self.commit_composition(),
@@ -296,6 +339,11 @@ impl Foundation {
             "up" | "down" if aliases && input.is_some() => {
                 return self.line_input_key(event, cx);
             }
+            "enter" if python && input.is_some() => {
+                self.apply_python_conda_path(window, cx);
+                return true;
+            }
+            "tab" if python => return true,
             _ if rust && (input.is_none() || matches!(key.key.as_str(), "enter" | "tab")) => {
                 self.rust_settings_key(key, window, cx);
                 return true;
@@ -379,6 +427,7 @@ impl Foundation {
             Page::Scopes => self.settings_scopes_page(a, cx),
             Page::Frameworks => self.frameworks_settings_page(a, cx),
             Page::FileWatchers => self.settings_watchers_page(a, cx),
+            Page::Python => self.python_settings_page(a, cx),
             Page::Rust => self.rust_settings_page(a, cx),
         };
         Some(
@@ -1029,6 +1078,7 @@ fn settings_page_identity(page: Page) -> (&'static str, &'static str) {
         Page::Scopes => ("Scopes", "settings-scopes"),
         Page::Frameworks => ("Frameworks", "settings-frameworks"),
         Page::FileWatchers => ("File Watchers", "settings-file-watchers"),
+        Page::Python => ("Python", "settings-python"),
         Page::Rust => ("Rust", "settings-rust"),
     }
 }
@@ -1065,6 +1115,9 @@ fn settings_page_row(
             }
             if page == Page::Frameworks {
                 this.load_alias_settings();
+            }
+            if page == Page::Python {
+                this.load_python_settings(cx);
             }
             if page == Page::Rust {
                 this.load_rust_settings();

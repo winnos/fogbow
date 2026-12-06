@@ -35,6 +35,8 @@ pub(crate) fn server_name(kind: ServerKind) -> &'static str {
         ServerKind::Vue => "Vue",
         ServerKind::Angular => "Angular",
         ServerKind::Svelte => "Svelte",
+        ServerKind::Python => "Python",
+        ServerKind::Ruff => "Ruff",
         ServerKind::Rust => "Rust",
     }
 }
@@ -79,6 +81,9 @@ impl Foundation {
     pub(crate) fn active_web_server_kind(&self) -> Option<ServerKind> {
         self.project_root.as_ref()?;
         let doc = self.documents.active()?;
+        if primary(&doc.path).is_some_and(|(kind, _)| kind == ServerKind::Python) {
+            return None;
+        }
         if crate::angular::language(&doc.path) == Some("typescript")
             && self.web_lsp.angular.angular(&doc.path)
         {

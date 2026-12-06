@@ -431,6 +431,34 @@ Vitest 5.1 matches positional file filters by prefix or substring. Debugging
 `a.test.ts.extra.test.ts`. The whole-file fallback can also execute that second
 file.
 
+## pytest
+
+Tempest recognizes pytest projects from `pytest.ini`, `conftest.py`,
+`[tool.pytest.ini_options]` in `pyproject.toml`, or pytest installed in the
+selected environment. Static discovery looks for `test_*.py` and `*_test.py`.
+It lists `test_*` functions and methods on `Test*` classes, as well as test
+methods on `unittest.TestCase` subclasses. Discovery reads the source.
+Custom `python_files` patterns are outside static discovery.
+
+Runs require a trusted folder and use the selected Python to run
+`python -m pytest`. Parametrized cases appear under the function after a
+run. **Rerun Failed** selects their exact pytest node IDs, including the
+parameter IDs. pytest coverage is unavailable.
+
+### Running pytest in the workbench
+
+Open a test file to see its declarations in the Tests window and its
+Run controls in the gutter. Discovery reads the open buffer and pauses in
+Power Save Mode. You can still run a listed test explicitly.
+
+Run a function from the gutter to run all its parameter cases. Expand
+the function in the Tests window after the run to select an individual case.
+
+The selected Python interpreter's environment must have pytest installed.
+When pytest is missing, copy the install command from the Python
+Interpreter menu. After installation, choose that interpreter again to
+refresh availability. Debug Test is unavailable for pytest.
+
 ## Cargo
 
 In a trusted project, opening a Rust file in a Cargo package lists its

@@ -101,8 +101,7 @@ pub struct Options {
     pub external_launch: bool,
     pub launch_args: Vec<std::ffi::OsString>,
     pub typescript_plugins: Vec<Value>,
-    /// Append the conventional `--stdio` flag when the server requires it.
-    pub stdio_flag: bool,
+    pub direct_args: Option<Vec<std::ffi::OsString>>,
     /// The server starts tools in process groups of their own.
     pub separate_child_groups: bool,
     /// Additional environment variables for the server and its children.
@@ -122,7 +121,7 @@ impl Options {
             external_launch: false,
             launch_args: Vec::new(),
             typescript_plugins: Vec::new(),
-            stdio_flag: true,
+            direct_args: None,
             separate_child_groups: false,
             launch_env: Vec::new(),
         }
@@ -415,6 +414,35 @@ enum End {
 
 fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> {
     let (root, path) = (&options.root, &options.path);
+    if let Some(args) = &options.direct_args {
+        let mut command = if options.external_launch {
+            let root = root.canonicalize()?;
+            let executable = found.command.canonicalize()?;
+            if executable.starts_with(&root) {
+                return Err(io::Error::other(
+                    "Language server is inside untrusted folder",
+                ));
+            }
+            let mut command = Command::new(&executable);
+            command
+                .current_dir(
+                    executable
+                        .parent()
+                        .ok_or_else(|| io::Error::other("Language server parent is unavailable"))?,
+                )
+                .env("PATH", crate::discovery::external_path(&root, path))
+                .env_remove("NODE_OPTIONS")
+                .env_remove("NODE_PATH");
+            command
+        } else {
+            let mut command = Command::new(&found.command);
+            command.current_dir(root).env("PATH", path);
+            command
+        };
+        command.args(args);
+        command.envs(options.launch_env.iter().map(|(name, value)| (name, value)));
+        return Ok(command);
+    }
     let mut command = if options.external_launch || found.forced_tsserver_path.is_some() {
         let root = root.canonicalize()?;
         let path = crate::discovery::external_path(&root, path);
@@ -439,9 +467,7 @@ fn launch_command(found: &Found, options: &Options) -> std::io::Result<Command> 
         command.current_dir(root).env("PATH", path);
         command
     };
-    if options.stdio_flag {
-        command.arg("--stdio");
-    }
+    command.arg("--stdio");
     command.args(&options.launch_args);
     command.envs(options.launch_env.iter().map(|(name, value)| (name, value)));
     Ok(command)

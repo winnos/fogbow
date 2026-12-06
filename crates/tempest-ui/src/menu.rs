@@ -806,6 +806,11 @@ impl Foundation {
                     self.pick_status_item_menu(index, window, cx);
                 }
             }
+            Effect::Pick(index) if self.python_interpreter_menu_visible() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_python_interpreter_menu(index, cx);
+                }
+            }
             Effect::Pick(0) if self.cargo_run.gutter_menu.is_some() => {
                 if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
                     self.pick_cargo_gutter_menu(window, cx);

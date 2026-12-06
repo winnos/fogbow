@@ -43,6 +43,9 @@ fn supported(doc: &Document) -> bool {
     if crate::sfc_outline::supports(&doc.path) {
         return doc.mode.language_features_enabled() && doc.valid_utf8;
     }
+    if crate::python_outline::supports(&doc.path) {
+        return doc.mode.language_features_enabled() && doc.valid_utf8;
+    }
     if tempest_syntax::rust_symbols::supports(&doc.path) {
         return doc.mode.language_features_enabled() && doc.valid_utf8;
     }
@@ -158,6 +161,9 @@ impl Foundation {
 pub(crate) fn build_web_outline(path: &std::path::Path, source: &str) -> OutlineData {
     if crate::sfc_outline::supports(path) {
         return crate::sfc_outline::build(path, source);
+    }
+    if crate::python_outline::supports(path) {
+        return crate::python_outline::build(path, source);
     }
     if tempest_syntax::rust_symbols::supports(path) {
         let (symbols, truncated) = tempest_syntax::rust_symbols::outline(path, source);

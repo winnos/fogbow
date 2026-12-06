@@ -134,6 +134,8 @@ impl Workbench {
             Field::WorkingDirectory => "run-dialog-directory",
             Field::Url => "run-dialog-url",
             Field::Port => "run-dialog-port",
+            Field::PythonEntry => "run-dialog-python-entry",
+            Field::PythonArguments => "run-dialog-python-arguments",
         });
         assert_eq!(
             self.read(|view, _| view.run_dialog.as_ref().unwrap().model.focus),
@@ -470,7 +472,7 @@ fn the_type_menu_offers_javascript_debug(cx: &mut TestAppContext) {
         let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
         assert_eq!(
             rows.iter().map(|row| row.title()).collect::<Vec<_>>(),
-            ["Script", "Command", "JavaScript Debug"]
+            ["Script", "Command", "JavaScript Debug", "Python"]
         );
     });
     app.click("menu-row-title-0-2");
@@ -856,4 +858,232 @@ fn the_browser_attach_port_placeholder_uses_the_adapter_default() {
     let placeholder = placeholder.lines().nth(1).unwrap().trim();
     assert_eq!(placeholder, "&BROWSER_ATTACH_PORT_PLACEHOLDER,");
     assert!(dialog.contains("|| tempest_dap::DEFAULT_BROWSER_ATTACH_PORT.to_string()"));
+}
+
+fn existing_python(cx: &mut TestAppContext) -> Workbench {
+    let mut app = Workbench::new(
+        cx,
+        Some(
+            r#"{"configurations":[{"name":"App","type":"python","module":"pkg.app","args":["--label","two words",""],"cwd":"src","launcher":"uv"}]}"#,
+        ),
+        Appearance::Dark,
+    );
+    fs::create_dir(app.root.join("src")).unwrap();
+    app.open();
+    app
+}
+
+#[gpui::test]
+fn the_python_kind_is_offered_and_saves_a_python_entry(cx: &mut TestAppContext) {
+    use tempest_run::{PythonEntry, PythonLauncher, PythonRun};
+    let mut app = Workbench::existing_command(cx);
+    app.click("run-dialog-add");
+    app.click("run-dialog-choice-0");
+    app.click("menu-row-title-0-3");
+    app.click("run-dialog-python-entry-kind");
+    app.click("menu-row-title-0-1");
+    app.field(Field::PythonEntry);
+    app.visual.simulate_input("pkg.app");
+    app.field(Field::PythonArguments);
+    app.visual
+        .simulate_input(r#"--label "tiếng Việt" '' '$(no-command)'"#);
+    app.click("run-dialog-python-launcher");
+    app.click("menu-row-title-0-1");
+    app.click("run-dialog-ok");
+    let saved = load_configurations(&app.root).unwrap();
+    assert_eq!(
+        saved[0].target,
+        Target::Command {
+            line: "npm run check".into(),
+            cwd: app.root.clone()
+        }
+    );
+    assert_eq!(
+        saved[1].target,
+        Target::Python(Box::new(PythonRun {
+            entry: PythonEntry::Module("pkg.app".into()),
+            args: ["--label", "tiếng Việt", "", "$(no-command)"]
+                .map(str::to_owned)
+                .into(),
+            cwd: app.root.clone(),
+            launcher: PythonLauncher::Uv,
+            interpreter: None,
+        })),
+    );
+}
+
+#[gpui::test]
+fn a_python_script_saved_in_the_dialog_runs_with_its_arguments(cx: &mut TestAppContext) {
+    use crate::{python_test_support::python_environment, state::trust::FolderTrust};
+
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    let script = app.root.join("main.py");
+    fs::write(&script, "print('hello')\n").unwrap();
+    let bin = python_environment(&app.root);
+    fs::write(
+        bin.join("python"),
+        b"#!/bin/sh\nprintf '%s\\n' \"$@\" > received-args\n",
+    )
+    .unwrap();
+    app.open();
+    app.click("run-dialog-add");
+    app.click("run-dialog-choice-0");
+    app.click("menu-row-title-0-3");
+    app.field(Field::PythonEntry);
+    app.visual.simulate_input("main.py");
+    app.field(Field::PythonArguments);
+    app.visual.simulate_input("'tiếng Việt'");
+    app.click("run-dialog-ok");
+    assert!(app.read(|view, _| view.run_dialog.is_none()));
+
+    let trust = FolderTrust::load(app.root.clone(), app.support.clone())
+        .persist()
+        .0;
+    app.update(|view, _, cx| {
+        view.folder_trust = Some(trust);
+        view.run_environment = Some(bin.into());
+        view.sync_python_interpreters(true, cx);
+    });
+    crate::run_tests::wait(cx, |_| {
+        app.read(|view, _| view.action_context().can_run_selected)
+    });
+    app.visual.dispatch_action(actions::RunSelected);
+    let output = app.root.join("received-args");
+    let expected = format!("{}\ntiếng Việt\n", script.display());
+    crate::run_tests::wait(cx, |_| {
+        fs::read_to_string(&output).is_ok_and(|value| value == expected)
+    });
+}
+
+#[gpui::test]
+fn an_existing_python_entry_loads_into_the_form(cx: &mut TestAppContext) {
+    use tempest_run::PythonLauncher;
+    let app = existing_python(cx);
+    app.read(|view, _| {
+        let draft = view.run_dialog.as_ref().unwrap().model.current().unwrap();
+        assert_eq!(draft.kind(), Kind::Python);
+        assert_eq!(draft.text(Field::PythonEntry), "pkg.app");
+        assert_eq!(draft.text(Field::WorkingDirectory), "src");
+        assert_eq!(
+            shlex::split(draft.text(Field::PythonArguments)).unwrap(),
+            ["--label", "two words", ""]
+        );
+        assert!(draft.python_run().unwrap().module);
+        assert_eq!(draft.python_run().unwrap().launcher, PythonLauncher::Uv);
+    });
+}
+
+#[gpui::test]
+fn switching_script_and_module_keeps_the_text(cx: &mut TestAppContext) {
+    let mut app = existing_python(cx);
+    for (index, module) in [("menu-row-title-0-0", false), ("menu-row-title-0-1", true)] {
+        app.click("run-dialog-python-entry-kind");
+        app.click(index);
+        app.read(|view, _| {
+            let draft = view.run_dialog.as_ref().unwrap().model.current().unwrap();
+            assert_eq!(draft.text(Field::PythonEntry), "pkg.app");
+            assert_eq!(draft.python_run().unwrap().module, module);
+        });
+    }
+}
+
+#[gpui::test]
+fn an_empty_script_or_module_is_invalid(cx: &mut TestAppContext) {
+    let mut app = existing_python(cx);
+    app.field(Field::PythonEntry);
+    app.visual.simulate_keystrokes("cmd-a backspace");
+    for (choice, expected) in [
+        ("menu-row-title-0-1", Invalid::PythonModule),
+        ("menu-row-title-0-0", Invalid::PythonScript),
+    ] {
+        app.click("run-dialog-python-entry-kind");
+        app.click(choice);
+        app.read(|view, _| {
+            let form = view.run_dialog.as_ref().unwrap();
+            assert_eq!(form.model.validate(&[], &app.root), [Err(expected)]);
+        });
+    }
+}
+
+#[gpui::test]
+fn enter_and_tab_commit_marked_text_in_each_python_field(cx: &mut TestAppContext) {
+    let mut app = existing_python(cx);
+    for (field, text, updated) in [
+        (Field::PythonEntry, "tiếng", "ứng_dụng"),
+        (Field::PythonArguments, "một hai", "một ba"),
+        (Field::WorkingDirectory, "thư mục", "thử nghiệm"),
+    ] {
+        mark_then_enter(&mut app, field, text);
+        app.mark(updated);
+        app.visual.simulate_keystrokes("tab");
+        app.committed(field, updated);
+        assert_eq!(
+            app.read(|view, _| view.run_dialog.as_ref().unwrap().model.focus),
+            Focus::Text(field),
+        );
+        app.visual.simulate_keystrokes("tab");
+        assert_ne!(
+            app.read(|view, _| view.run_dialog.as_ref().unwrap().model.focus),
+            Focus::Text(field),
+        );
+    }
+}
+
+#[gpui::test]
+fn escape_clears_only_the_composition_in_each_python_field(cx: &mut TestAppContext) {
+    let mut app = existing_python(cx);
+    for field in [
+        Field::PythonEntry,
+        Field::PythonArguments,
+        Field::WorkingDirectory,
+    ] {
+        app.field(field);
+        let text = app.read(|view, _| view.line_input.as_ref().unwrap().text());
+        app.mark("tiếng");
+        app.visual.simulate_keystrokes("escape");
+        app.committed(field, &text);
+    }
+    app.visual.simulate_keystrokes("escape");
+    assert!(app.read(|view, _| view.run_dialog.is_none()));
+}
+
+#[gpui::test]
+fn the_python_run_dialog_scene_reaches_idle_in_both_themes(cx: &mut TestAppContext) {
+    use crate::{state::python_scenes::PythonScene, tree::TreeScene};
+    let scene = PythonScene::RunDialog;
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut app = Workbench::new(cx, None, appearance);
+        let file = app.root.join(scene.file());
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "answer = 42\n").unwrap();
+        app.update(|view, window, cx| {
+            view.prepare_python_scene_driver();
+            view.arrange_tree(TreeScene::Python(scene.file()), cx);
+            view.arrange_python_scene(scene, window, cx);
+        });
+        crate::run_tests::wait(cx, |_| {
+            app.read(|view, _| {
+                view.web_document_ready(scene.file()) && view.can_edit_configurations()
+            })
+        });
+        app.update(|view, window, cx| view.arrange_python_scene(scene, window, cx));
+        crate::run_tests::wait(cx, |_| app.read(|view, _| view.python_scene_ready(scene)));
+        for id in [
+            "run-dialog-python-entry",
+            "run-dialog-python-arguments",
+            "run-dialog-directory",
+            "run-dialog-python-entry-kind",
+            "run-dialog-python-launcher",
+        ] {
+            assert!(app.visual.debug_bounds(id).is_some(), "{id}");
+        }
+        let cwd = app.visual.debug_bounds("run-dialog-directory").unwrap();
+        let footer = app.visual.debug_bounds("run-dialog-ok").unwrap();
+        assert!(cwd.bottom() <= footer.top());
+        app.read(|view, _| {
+            assert!(view.scene_caret_held());
+            let entry = view.run_dialog.as_ref().unwrap().model.current().unwrap();
+            assert_eq!(entry.text(Field::PythonEntry), "app");
+        });
+    }
 }

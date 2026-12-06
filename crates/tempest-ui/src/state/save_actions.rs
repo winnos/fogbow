@@ -14,6 +14,13 @@ pub(crate) enum Step {
 
 impl Step {
     pub(crate) fn plan(settings: &Settings, web: Option<ServerKind>) -> Vec<Self> {
+        if web == Some(ServerKind::Python) {
+            return if settings.actions_on_save_reformat_python {
+                vec![Self::Reformat, Self::Cleanup]
+            } else {
+                Vec::new()
+            };
+        }
         let mut steps = Vec::new();
         if settings.actions_on_save_optimize_imports {
             steps.push(Self::OptimizeImports);
@@ -109,5 +116,37 @@ mod tests {
             );
             assert_eq!(Step::plan(&settings, None), expected[bits & 7]);
         }
+    }
+
+    #[test]
+    fn the_python_plan_never_contains_imports_or_eslint_steps() {
+        let mut settings = Settings {
+            actions_on_save_optimize_imports: true,
+            actions_on_save_eslint_fix: true,
+            actions_on_save_stylelint_fix: true,
+            actions_on_save_reformat: true,
+            actions_on_save_reformat_web: true,
+            ..Settings::default()
+        };
+        assert!(Step::plan(&settings, Some(ServerKind::Python)).is_empty());
+        settings.actions_on_save_reformat_python = true;
+        assert_eq!(
+            Step::plan(&settings, Some(ServerKind::Python)),
+            [Step::Reformat, Step::Cleanup]
+        );
+    }
+
+    #[test]
+    fn a_css_document_still_uses_the_web_setting() {
+        let mut settings = Settings {
+            actions_on_save_reformat_python: true,
+            ..Settings::default()
+        };
+        assert!(Step::plan(&settings, Some(ServerKind::Css)).is_empty());
+        settings.actions_on_save_reformat_web = true;
+        assert_eq!(
+            Step::plan(&settings, Some(ServerKind::Css)),
+            [Step::Reformat, Step::Cleanup]
+        );
     }
 }
