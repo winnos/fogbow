@@ -704,6 +704,7 @@ fn playwright_debug_adds_the_selected_projects_and_headed() {
     let options = tempest_test::RunnerOptions {
         headed: true,
         projects: names(&["Desktop Chrome", "webkit"]),
+        ..Default::default()
     };
     let (_, args) = debug_command(root.path(), &runner, &file, None, &[], &options).unwrap();
     assert_eq!(

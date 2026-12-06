@@ -17,6 +17,7 @@ globset = "=0.4.21"
 
 [target.'cfg(unix)'.dependencies]
 tempest-interpreter = { path = "../tempest-interpreter" }
+toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde", "std"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true

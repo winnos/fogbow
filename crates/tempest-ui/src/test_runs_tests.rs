@@ -1882,6 +1882,87 @@ fn quitting_cancels_the_project_list_preflight(cx: &mut TestAppContext) {
     assert!(!process.alive());
 }
 
+fn live_cargo_test(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, [RunnerProcess; 2]) {
+    let fixture = Fixture::new(cx, true);
+    let bin = fixture.project.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+test "$1" = test && test "$2" = --no-fail-fast
+test "$*" = "test --no-fail-fast --color never --workspace --features trace,cli -- --color never"
+/bin/sleep 60 &
+child=$!
+trap 'wait "$child" || :; exit 0' TERM
+printf '%s %s\n' "$$" "$child" > cargo-test.pid
+printf 'Running unittests src/lib.rs (opaque/test)\n' >&2
+printf '\nrunning 1 test\ntest works ... ok\n'
+wait "$child"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let file = fixture.project.join("src/lib.rs");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    fs::write(&file, "#[test] fn works() {}\n").unwrap();
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| {
+        view.prepare_rust_scene_driver(bin.into());
+        view.tests.spawn_worker = true;
+        view.open_document(file.clone(), cx);
+    });
+    cx.run_until_parked();
+    // The document opens before the manifest exists, so no toolchain can start
+    // before the fixture's PATH has been installed.
+    fs::write(
+        fixture.project.join("Cargo.toml"),
+        "[package]\nname = 'example'\n",
+    )
+    .unwrap();
+    view.update(cx, |view, cx| {
+        view.settings.rust_cargo_features = "trace, cli".into();
+        view.run_tests(Scope::All, cx).unwrap();
+    });
+    wait_for_worker(&view, cx, |view| {
+        view.tests.state.tree.file(&file).is_some_and(|row| {
+            row.children
+                .iter()
+                .any(|test| test.name == "works" && test.status == Status::Passed)
+        })
+    });
+    let pids = fs::read_to_string(fixture.project.join("cargo-test.pid")).unwrap();
+    let (pid, child) = pids.trim().split_once(' ').unwrap();
+    let (pid, child) = (pid.parse().unwrap(), child.parse().unwrap());
+    assert_eq!(unsafe { libc::getpgid(child) }, pid);
+    (fixture, view, [RunnerProcess(pid), RunnerProcess(child)])
+}
+
+#[gpui::test]
+fn rust_cargo_test_group_exits_on_cmd_q(cx: &mut TestAppContext) {
+    let (fixture, view, processes) = live_cargo_test(cx);
+    cx.simulate_keystrokes(fixture.window.into(), "cmd-q");
+    assert!(view.read_with(cx, |view, _| view.quit_started));
+    cx.quit();
+    assert!(processes.iter().all(|process| !process.alive()));
+}
+
+#[gpui::test]
+fn rust_cargo_test_group_exits_on_project_switch(cx: &mut TestAppContext) {
+    let (fixture, view, processes) = live_cargo_test(cx);
+    cx.update(|app| {
+        app.dispatch_action(&OpenRecentProject {
+            path: fixture.next.clone(),
+        })
+    });
+    wait_for_worker(&view, cx, |_| {
+        processes.iter().all(|process| !process.alive())
+    });
+    assert!(!view.read_with(cx, |view, _| view.tests.state.running));
+    cx.quit();
+}
+
 fn trace_package(installed_at: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

@@ -329,6 +329,7 @@ impl Foundation {
                 .map(str::to_owned)
                 .into_iter()
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -519,6 +520,18 @@ impl Foundation {
         if self.server_trust() != Some(true) {
             return Err("Running tests requires a trusted folder");
         }
+        if let Some(runner) = self.active_cargo_test_runner() {
+            return self.start_test_run(
+                RunnerKind::Cargo,
+                LastRun {
+                    package_dir: runner.package_dir,
+                    scope,
+                    options: RunnerOptions::default(),
+                    coverage,
+                },
+                cx,
+            );
+        }
         let runner = self
             .documents
             .active()
@@ -541,7 +554,7 @@ impl Foundation {
     fn start_test_run(
         &mut self,
         kind: RunnerKind,
-        request: LastRun,
+        mut request: LastRun,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.quit_started || self.project_switch_waiting {
@@ -557,6 +570,12 @@ impl Foundation {
             .clone()
             .ok_or("Open a project to run tests")?;
         let trust_dir = trust.store().directory().to_owned();
+        if kind == RunnerKind::Cargo {
+            if request.coverage {
+                return Err(COVERAGE_RUNNERS);
+            }
+            request.options = self.cargo_test_options(&request.package_dir);
+        }
         self.stop_tests(cx);
         if self.tests.last_runner != Some(kind) {
             self.tests.state.projects.clear();
@@ -1045,6 +1064,8 @@ impl Foundation {
             Some("Running tests requires a trusted folder")
         } else if self.tests.state.running {
             Some("A test run is already in progress")
+        } else if self.active_cargo_test_runner().is_some() {
+            None
         } else if !self
             .documents
             .active()
@@ -1490,6 +1511,7 @@ impl Foundation {
         let options = RunnerOptions {
             headed: self.tests.state.headed,
             projects: self.tests.state.selected_projects.clone(),
+            ..Default::default()
         };
         #[cfg(test)]
         let gate = self.tests.debug_lookup_gate.take();
@@ -1517,6 +1539,7 @@ impl Foundation {
                     RunnerOptions {
                         projects,
                         headed: options.headed,
+                        ..Default::default()
                     }
                 },
             )
@@ -1543,6 +1566,60 @@ impl Foundation {
             });
         })
         .detach();
+    }
+}
+
+impl Foundation {
+    fn active_cargo_test_runner(&self) -> Option<Runner> {
+        let root = self.canonical_file_operation_root.as_deref()?;
+        let doc = self.documents.active()?;
+        let path = doc.key()?.path();
+        if doc.merge().is_some()
+            || doc.buffer.is_none()
+            || !doc.valid_utf8
+            || !doc.mode.language_features_enabled()
+        {
+            return None;
+        }
+        // The worker resolves the executable using the injected or login-shell PATH.
+        tempest_test::detect_cargo(root, path, "".as_ref())
+            .ok()
+            .flatten()
+    }
+
+    fn cargo_test_options(&self, manifest_dir: &Path) -> RunnerOptions {
+        let workspace = self.cargo_run.workspaces.iter().find(|workspace| {
+            workspace.workspace_root == manifest_dir
+                || workspace.packages.iter().any(|package| {
+                    package
+                        .manifest_path
+                        .parent()
+                        .and_then(|dir| dir.canonicalize().ok())
+                        .as_deref()
+                        == Some(manifest_dir)
+                })
+        });
+        let cargo_targets = workspace
+            .into_iter()
+            .flat_map(|workspace| &workspace.packages)
+            .flat_map(|package| {
+                package.targets.iter().filter_map(|target| {
+                    Some(tempest_test::CargoTarget {
+                        package: package.name.clone(),
+                        kind: tempest_test::CargoTargetKind::from_metadata(&target.kind)?,
+                        name: target.name.clone(),
+                        src_path: target.src_path.clone(),
+                        manifest_dir: package.manifest_path.parent()?.to_owned(),
+                    })
+                })
+            })
+            .collect();
+        RunnerOptions {
+            cargo_targets,
+            cargo_features: crate::state::rust_settings::cargo_features(&self.settings),
+            cargo_workspace_root: workspace.map(|workspace| workspace.workspace_root.clone()),
+            ..Default::default()
+        }
     }
 }
 

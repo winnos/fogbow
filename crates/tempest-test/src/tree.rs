@@ -129,6 +129,10 @@ pub enum TestEvent {
         files: Vec<PathBuf>,
     },
     InvocationEnded,
+    /// A runner announced a file or target before reporting its tests.
+    FileStarted {
+        file: PathBuf,
+    },
 }
 
 impl TestTree {
@@ -257,6 +261,9 @@ impl TestTree {
                         file.derive_status();
                     }
                 }
+            }
+            TestEvent::FileStarted { file } => {
+                self.file_mut(file).status = Status::Running;
             }
         }
     }

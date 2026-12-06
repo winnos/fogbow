@@ -68,7 +68,8 @@ pub enum TestError {
     PlaywrightFailedSelectionUnavailable,
     Io(io::Error),
     Process(ProcessError),
-    CargoUnavailable,
+    CargoWorkspaceUnavailable,
+    CargoUnselectablePath(PathBuf),
 }
 
 impl fmt::Display for TestError {
@@ -101,7 +102,10 @@ impl fmt::Display for TestError {
             ),
             Self::Io(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
-            Self::CargoUnavailable => f.write_str("Running Cargo tests is not supported yet"),
+            Self::CargoWorkspaceUnavailable => f.write_str("Could not locate the Cargo workspace"),
+            Self::CargoUnselectablePath(path) => {
+                write!(f, "No Cargo test target contains {}", path.display())
+            }
         }
     }
 }
@@ -172,10 +176,11 @@ impl From<InterpreterError> for RemoteTestError {
     }
 }
 
-enum RunState {
+pub(super) enum RunState {
     Running(RemoteKiller),
     Cancelled,
     Finished,
+    Starting,
 }
 
 /// Cancel the current process and any remaining invocations in a test run.
@@ -188,10 +193,13 @@ impl TestKiller {
     /// Returns whether this call accepted cancellation of an active run.
     pub fn kill(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        let RunState::Running(killer) = &*state else {
-            return false;
-        };
-        killer.kill();
+        match &*state {
+            RunState::Running(killer) => {
+                killer.kill();
+            }
+            RunState::Starting => {}
+            RunState::Cancelled | RunState::Finished => return false,
+        }
         *state = RunState::Cancelled;
         true
     }
@@ -203,6 +211,18 @@ pub struct TestRun {
 }
 
 impl TestRun {
+    pub(super) fn start_cargo(
+        work: impl FnOnce(Sender<TestEvent>, Arc<Mutex<RunState>>) + Send + 'static,
+    ) -> Self {
+        let state = Arc::new(Mutex::new(RunState::Starting));
+        let killer = TestKiller {
+            state: state.clone(),
+        };
+        let (sender, events) = mpsc::channel();
+        thread::spawn(move || work(sender, state));
+        Self { events, killer }
+    }
+
     pub fn events(&self) -> &Receiver<TestEvent> {
         &self.events
     }
@@ -339,12 +359,7 @@ fn run_inner(
         return Err(TestError::EmptyFailedSelection.into());
     }
     if request.runner == Some(RunnerKind::Cargo) {
-        return Err(if request.coverage {
-            TestError::CoverageUnavailable(RunnerKind::Cargo)
-        } else {
-            TestError::CargoUnavailable
-        }
-        .into());
+        return Ok(crate::cargo::run(request, root, trust_directory)?);
     }
     let runner = match request.runner {
         None => detect(&root, request.package_dir),
@@ -405,7 +420,7 @@ fn run_inner(
         return Err(TestError::NoCypressSpecs.into());
     }
     let directory = RunDirectory::new(&root, paths.is_some()).map_err(TestError::Io)?;
-    let (filename, source) = reporter_source(runner.kind).ok_or(TestError::CargoUnavailable)?;
+    let (filename, source) = reporter_source(runner.kind).ok_or(TestError::NoRunner)?;
     let reporter = directory.path().join(filename);
     fs::write(&reporter, source).map_err(TestError::Io)?;
     let marker = new_marker().map_err(TestError::Io)?;
@@ -1075,7 +1090,7 @@ fn spawn_checked(
     Ok(spawn(spec).map_err(TestError::Process)?.into())
 }
 
-fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
+pub(super) fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
     if TrustStore::load(directory).is_trusted(root) {
         Ok(())
     } else {
@@ -1083,7 +1098,7 @@ fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
     }
 }
 
-fn scoped_paths(
+pub(super) fn scoped_paths(
     mut scope: Scope,
     package: &Path,
     root: &Path,

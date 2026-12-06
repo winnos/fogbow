@@ -40,3 +40,6 @@ pub mod libtest;
 
 mod discover_rust;
 pub use detect::detect_cargo;
+
+mod cargo;
+pub use cargo::{CargoTarget, CargoTargetKind};

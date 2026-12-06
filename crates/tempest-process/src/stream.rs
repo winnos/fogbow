@@ -14,7 +14,8 @@ use std::{
 };
 
 use crate::{
-    PipedChild, ProcessError, SpawnStdin, Spec, spawn_clean,
+    ProcessError, SpawnStdin, Spec,
+    spawn::{Pipes, spawn_pipes},
     unix::{KILL_GRACE, observe_exit, signal_group},
 };
 
@@ -113,15 +114,23 @@ impl Killer {
 
 /// Start a child in its own process group with no stdin.
 pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
+    spawn_streams(spec, false)
+}
+
+/// Start a child with both output streams directed to the same pipe.
+pub fn spawn_merged(spec: &Spec) -> Result<Running, ProcessError> {
+    spawn_streams(spec, true)
+}
+
+fn spawn_streams(spec: &Spec, merged: bool) -> Result<Running, ProcessError> {
     let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
-    let PipedChild {
+    let Pipes {
         pid,
         stdout,
         stderr,
         ..
-    } = spawn_clean(spec, SpawnStdin::Null).map_err(ProcessError::Spawn)?;
+    } = spawn_pipes(spec, SpawnStdin::Null, merged).map_err(ProcessError::Spawn)?;
     let stdout = io::PipeReader::from(stdout);
-    let stderr = io::PipeReader::from(stderr);
     let killer = Killer {
         pid: pid.id(),
         state: Arc::new(Mutex::new(State::Running)),
@@ -131,8 +140,17 @@ pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
     let stdout_sender = sender.clone();
     let stdout_stop = Arc::clone(&stop);
     let stdout = thread::spawn(move || drain(stdout, &stdout_stop, &stdout_sender, Event::Stdout));
-    let stderr_sender = sender.clone();
-    let stderr = thread::spawn(move || drain(stderr, &stop, &stderr_sender, Event::Stderr));
+    let stderr = stderr.map(|stderr| {
+        let stderr_sender = sender.clone();
+        thread::spawn(move || {
+            drain(
+                io::PipeReader::from(stderr),
+                &stop,
+                &stderr_sender,
+                Event::Stderr,
+            )
+        })
+    });
     let waiter = killer.clone();
     thread::spawn(move || {
         let exited = observe_exit(waiter.pid, 0);
@@ -149,7 +167,9 @@ pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
         let _ = wake.shutdown(Shutdown::Write);
         drop(wake);
         let _ = stdout.join();
-        let _ = stderr.join();
+        if let Some(stderr) = stderr {
+            let _ = stderr.join();
+        }
         if let Ok(status) = status {
             let status = match status.code() {
                 Some(code) => ExitStatus::Code(code),

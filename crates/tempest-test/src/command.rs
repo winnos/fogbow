@@ -116,6 +116,9 @@ pub struct PlaywrightFailureGroup {
 pub struct RunnerOptions {
     pub headed: bool,
     pub projects: Vec<String>,
+    pub cargo_targets: Vec<crate::CargoTarget>,
+    pub cargo_features: Vec<String>,
+    pub cargo_workspace_root: Option<PathBuf>,
 }
 
 /// Build the runner's anchored name pattern for the supplied chains.

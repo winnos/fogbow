@@ -706,6 +706,7 @@ fn playwright_options_add_headed_and_project_flags() {
         options: RunnerOptions {
             headed: true,
             projects: vec!["Desktop Chrome".into(), "webkit".into()],
+            ..Default::default()
         },
         ..fixture.request(Scope::File(fixture.file.clone()))
     };
@@ -2448,7 +2449,7 @@ fn an_attachment_through_a_symlinked_project_root_keeps_its_real_path() {
 }
 
 #[test]
-fn cargo_execution_and_coverage_are_refused_before_spawning() {
+fn cargo_coverage_is_refused_before_spawning() {
     let mut fixture = Fixture::new();
     fixture.approve();
     fs::write(fixture.package.join("Cargo.toml"), "[package]").unwrap();
@@ -2456,10 +2457,6 @@ fn cargo_execution_and_coverage_are_refused_before_spawning() {
     executable(&cargo, "#!/bin/sh\n: > \"$0.ran\"\nexit 1\n");
     let mut request = fixture.request(Scope::All);
     request.runner = Some(RunnerKind::Cargo);
-    assert!(matches!(
-        run(&request, &fixture.trust),
-        Err(TestError::CargoUnavailable)
-    ));
     request.coverage = true;
     assert!(matches!(
         run(&request, &fixture.trust),
@@ -2471,4 +2468,476 @@ fn cargo_execution_and_coverage_are_refused_before_spawning() {
     assert!(
         tempest_test::arguments(RunnerKind::Cargo, &Scope::All, &cargo, &cargo, None).is_empty()
     );
+}
+
+const CARGO: &str = r#"#!/bin/sh
+set -eu
+scratch="$(cd "$(/usr/bin/dirname "$0")/.." && pwd -P)"
+printf 'cwd=%s\n' "$PWD" >> "$scratch/cargo-args"
+printf '%s\n' "$@" >> "$scratch/cargo-args"
+printf 'end\n' >> "$scratch/cargo-args"
+printf '%s\n' "$PATH" > "$scratch/cargo-path"
+test "$RUSTUP_AUTO_INSTALL" = 0
+case "$1" in
+    locate-project) /bin/cat "$scratch/workspace-manifest"; exit 0 ;;
+    test) ;;
+    *) exit 99 ;;
+esac
+for arg do
+    if [ "$arg" = --no-run ]; then
+        /bin/cat "$scratch/artifacts"
+        exit 0
+    fi
+done
+if [ -f "$scratch/cargo-body" ]; then
+    . "$scratch/cargo-body"
+fi
+if [ -f "$scratch/cargo-output" ]; then
+    while IFS= read -r line; do
+        case "$line" in
+            *Running*|*Doc-tests*) printf '%s\n' "$line" >&2 ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < "$scratch/cargo-output"
+fi
+exit "$(/bin/cat "$scratch/cargo-exit")"
+"#;
+
+fn cargo_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    executable(&fixture.scratch.join("bin/cargo"), CARGO);
+    fs::remove_file(fixture.scratch.join("bin/node")).unwrap();
+    fixture.path = fixture.scratch.join("bin").into_os_string();
+    fixture.write("cargo-exit", "0");
+    cargo_file(
+        &fixture.project,
+        "Cargo.toml",
+        "[package]\nname = 'sample-app'\n",
+    );
+    fixture
+}
+
+fn cargo_file(root: &Path, path: &str, content: &str) -> PathBuf {
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, content).unwrap();
+    file
+}
+
+fn cargo_request(fixture: &Fixture, scope: Scope) -> TestRequest<'_> {
+    TestRequest {
+        runner: Some(RunnerKind::Cargo),
+        package_dir: &fixture.project,
+        ..fixture.request(scope)
+    }
+}
+
+fn cargo_args(cwd: &Path, args: &[&str]) -> String {
+    format!("cwd={}\n{}\nend\n", cwd.display(), args.join("\n"))
+}
+
+#[test]
+fn cargo_run_streams_and_attributes_duplicate_workspace_headers() {
+    let fixture = cargo_fixture();
+    let root = &fixture.project;
+    cargo_file(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = ['crates/alpha', 'crates/beta']",
+    );
+    let alpha = root.join("crates/alpha");
+    let beta = root.join("crates/beta");
+    for (member, name) in [(&alpha, "alpha"), (&beta, "beta")] {
+        cargo_file(member, "Cargo.toml", &format!("[package]\nname = '{name}'"));
+        cargo_file(member, "src/lib.rs", "");
+        cargo_file(member, "tests/it.rs", "");
+    }
+    cargo_file(&alpha, "tests/unharnessed.rs", "");
+    cargo_file(&beta, "src/lib.rs", "#[test] fn unreported() {}");
+    fixture.write(
+        "workspace-manifest",
+        root.join("Cargo.toml").to_str().unwrap(),
+    );
+    let output = include_str!("fixtures/cargo-test-workspace.txt")
+        .replace(
+            "running 2 tests\ntest before_abort",
+            "running 3 tests\ntest before_abort",
+        )
+        .replace(
+            "target/debug/build/alpha/ddc6c04ed04a5f47/out/it-ddc6c04ed04a5f47",
+            "opaque/red/same",
+        )
+        .replace(
+            "target/debug/build/beta/3359f629402722b5/out/it-3359f629402722b5",
+            "opaque/blue/same",
+        );
+    let executables = output
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Running "))
+        .map(|line| line.rsplit_once(" (").unwrap().1.trim_end_matches(')'));
+    let artifacts = executables
+        .zip([&alpha, &alpha, &alpha, &beta, &beta])
+        .map(|(executable, member)| {
+            json!({
+                "reason": "compiler-artifact",
+                "executable": root.join(executable),
+                "manifest_path": member.join("Cargo.toml"),
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(artifacts.len(), 5);
+    fixture.write("artifacts", artifacts.join("\n") + "\n");
+    fixture.write("cargo-output", output);
+    fixture.write("cargo-exit", "101");
+    let alias = fixture.scratch.join("alias");
+    symlink(root, &alias).unwrap();
+    let member = alias.join("crates/alpha");
+    let request = TestRequest {
+        project_root: &alias,
+        package_dir: &member,
+        options: RunnerOptions {
+            cargo_features: vec!["serde".into(), "trace".into()],
+            ..Default::default()
+        },
+        ..cargo_request(&fixture, Scope::All)
+    };
+    let events = until_completed(&run(&request, &fixture.trust).unwrap());
+    let results = events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Finished { file, test } => {
+                Some((file.clone(), test.names.join("::"), test.status))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    use Status::{Failed, Passed, Skipped};
+    assert_eq!(
+        results,
+        [
+            (
+                alpha.join("src/lib.rs"),
+                "tests::captured_stdout".into(),
+                Failed
+            ),
+            (
+                alpha.join("src/lib.rs"),
+                "tests::expected_panic".into(),
+                Passed
+            ),
+            (alpha.join("src/lib.rs"), "tests::r#type".into(), Passed),
+            (alpha.join("src/lib.rs"), "tests::skipped".into(), Skipped),
+            (
+                alpha.join("src/lib.rs"),
+                "tests::skipped_with_reason".into(),
+                Skipped
+            ),
+            (alpha.join("tests/it.rs"), "ordinary_pass".into(), Passed),
+            (beta.join("src/lib.rs"), "before_abort".into(), Passed),
+            (beta.join("src/lib.rs"), "crash".into(), Failed),
+            (beta.join("src/lib.rs"), "unreported".into(), Failed),
+            (beta.join("tests/it.rs"), "ordinary_pass".into(), Passed),
+            (alpha.join("src/lib.rs"), "Wrapper (line 5)".into(), Passed),
+            (alpha.join("src/lib.rs"), "Wrapper (line 1)".into(), Passed),
+        ]
+    );
+    assert!(events.iter().any(|event| matches!(event,
+        TestEvent::TestOutput { file, text, .. }
+            if file == &alpha.join("src/lib.rs") && text.contains("first line\nsecond line"))));
+    assert!(events.iter().any(|event| matches!(event, TestEvent::FileFinished { file, failed: true, message: Some(message) }
+        if file == &beta.join("src/lib.rs") && message.contains("SIGABRT"))));
+    let Some(TestEvent::Completed {
+        report: Some(report),
+        code: Some(101),
+        signal: None,
+    }) = events.last()
+    else {
+        panic!("expected failed Cargo completion: {events:?}");
+    };
+    let failure = report
+        .files
+        .iter()
+        .find(|file| file.path == alpha.join("src/lib.rs"))
+        .unwrap();
+    assert!(failure.failed);
+    let location = failure.tests[0].failures[0].location.as_ref().unwrap();
+    assert_eq!(
+        (location.file.as_path(), location.line, location.column),
+        (alpha.join("src/lib.rs").as_path(), 17, Some(9))
+    );
+    let prefix = [
+        "test",
+        "--no-fail-fast",
+        "--color",
+        "never",
+        "--workspace",
+        "--features",
+        "serde,trace",
+    ];
+    assert_eq!(
+        fixture.read("cargo-args"),
+        [
+            cargo_args(
+                &alpha,
+                &["locate-project", "--workspace", "--message-format", "plain"]
+            ),
+            cargo_args(
+                root,
+                &[prefix.as_slice(), &["--no-run", "--message-format=json"]].concat()
+            ),
+            cargo_args(
+                root,
+                &[prefix.as_slice(), &["--", "--color", "never"]].concat()
+            ),
+        ]
+        .concat()
+    );
+    assert_eq!(
+        fixture.read("cargo-path").trim(),
+        fixture.scratch.join("bin").to_str().unwrap()
+    );
+    fixture.write("cargo-args", "");
+    fixture.write("cargo-output", "");
+    fixture.write("cargo-exit", "0");
+    let failed = results
+        .into_iter()
+        .filter(|(_, name, _)| matches!(name.as_str(), "tests::captured_stdout" | "crash"))
+        .map(|(file, name, _)| (file, name.split("::").map(str::to_owned).collect()))
+        .collect();
+    let rerun = TestRequest {
+        scope: Scope::Failed(failed),
+        options: RunnerOptions {
+            cargo_workspace_root: Some(alias.clone()),
+            ..Default::default()
+        },
+        ..request
+    };
+    let events = until_completed(&run(&rerun, &fixture.trust).unwrap());
+    assert!(matches!(
+        events.last(),
+        Some(TestEvent::Completed { code: Some(0), .. })
+    ));
+    assert_eq!(
+        fixture.read("cargo-args"),
+        [
+            cargo_args(
+                &alpha,
+                &[
+                    "test",
+                    "--no-fail-fast",
+                    "--color",
+                    "never",
+                    "-p",
+                    "alpha",
+                    "--lib",
+                    "--",
+                    "--color",
+                    "never",
+                    "--exact",
+                    "tests::captured_stdout"
+                ]
+            ),
+            cargo_args(
+                &beta,
+                &[
+                    "test",
+                    "--no-fail-fast",
+                    "--color",
+                    "never",
+                    "-p",
+                    "beta",
+                    "--lib",
+                    "--",
+                    "--color",
+                    "never",
+                    "--exact",
+                    "crash"
+                ]
+            ),
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn cargo_run_selects_conventional_targets_modules_and_grouped_failures() {
+    let fixture = cargo_fixture();
+    let root = &fixture.project;
+    let lib = cargo_file(
+        root,
+        "src/lib.rs",
+        "mod shared;\n#[path = \"different.rs\"] mod only_lib;\n",
+    );
+    cargo_file(root, "src/main.rs", "mod shared;\nfn main() {}");
+    let shared = cargo_file(root, "src/shared.rs", "#[test] fn shared_case() {}");
+    let only_lib = cargo_file(
+        root,
+        "src/different.rs",
+        "mod inner { #[test] fn fast() {} #[test] fn slower() {} }",
+    );
+    let integration = cargo_file(root, "tests/it.rs", "#[test] fn exact() {}");
+    let check = |scope, expected: &[&[&str]]| {
+        fixture.write("cargo-args", "");
+        let mut request = cargo_request(&fixture, scope);
+        request.options.cargo_features.push("all".into());
+        let events = until_completed(&run(&request, &fixture.trust).unwrap());
+        assert!(
+            matches!(
+                events.last(),
+                Some(TestEvent::Completed { code: Some(0), .. })
+            ),
+            "{events:?}"
+        );
+        let prefix = [
+            "test",
+            "--no-fail-fast",
+            "--color",
+            "never",
+            "-p",
+            "sample-app",
+        ];
+        assert_eq!(
+            fixture.read("cargo-args"),
+            expected
+                .iter()
+                .map(|selection| {
+                    let split = selection.iter().position(|arg| *arg == "--").unwrap();
+                    cargo_args(
+                        root,
+                        &[
+                            prefix.as_slice(),
+                            &selection[..split],
+                            &["--all-features", "--", "--color", "never"],
+                            &selection[split + 1..],
+                        ]
+                        .concat(),
+                    )
+                })
+                .collect::<String>()
+        );
+    };
+    check(
+        Scope::File(shared.clone()),
+        &[
+            &["--lib", "--", "shared::"],
+            &["--bin", "sample-app", "--", "shared::"],
+        ],
+    );
+    check(
+        Scope::Test {
+            file: only_lib.clone(),
+            names: vec!["inner".into()],
+        },
+        &[&["--lib", "--", "only_lib::inner::"]],
+    );
+    check(
+        Scope::Test {
+            file: integration.clone(),
+            names: vec!["exact".into()],
+        },
+        &[&["--test", "it", "--", "--exact", "exact"]],
+    );
+    check(
+        Scope::Test {
+            file: lib,
+            names: vec!["Greeting (line 7)".into()],
+        },
+        &[&["--doc", "--", "--exact", "src/lib.rs - Greeting (line 7)"]],
+    );
+    check(
+        Scope::Failed(vec![
+            (only_lib.clone(), vec!["inner".into(), "fast".into()]),
+            (only_lib, vec!["inner".into(), "slower".into()]),
+            (integration, vec!["exact".into()]),
+        ]),
+        &[
+            &[
+                "--lib",
+                "--",
+                "--exact",
+                "only_lib::inner::fast",
+                "only_lib::inner::slower",
+            ],
+            &["--test", "it", "--", "--exact", "exact"],
+        ],
+    );
+}
+
+#[test]
+fn cargo_run_reloads_trust_between_failed_targets() {
+    let fixture = cargo_fixture();
+    let lib = cargo_file(&fixture.project, "src/lib.rs", "#[test] fn test_lib() {}");
+    let it = cargo_file(&fixture.project, "tests/it.rs", "#[test] fn test_it() {}");
+    fixture.write("cargo-body", "/bin/rm \"$scratch/support/trust.json\"\n");
+    let request = cargo_request(
+        &fixture,
+        Scope::Failed(vec![
+            (lib, vec!["test_lib".into()]),
+            (it, vec!["test_it".into()]),
+        ]),
+    );
+    let events = until_completed(&run(&request, &fixture.trust).unwrap());
+    assert!(events.iter().any(
+        |event| matches!(event, TestEvent::Output { stderr: true, bytes }
+        if bytes == b"Project is not trusted\n")
+    ));
+    assert_eq!(fixture.read("cargo-args").matches("cwd=").count(), 1);
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::Untrusted)
+    ));
+    assert_eq!(fixture.read("cargo-args").matches("cwd=").count(), 1);
+}
+
+#[test]
+fn cargo_run_streams_before_exit_and_stop_reaps_the_process_group() {
+    let fixture = cargo_fixture();
+    cargo_file(&fixture.project, "src/lib.rs", "#[test] fn finished() {}");
+    fixture.write(
+        "cargo-body",
+        r#"
+/bin/sleep 60 &
+child=$!
+trap 'wait "$child" || :; trap - TERM; kill -TERM "$$"' TERM
+printf '%s %s\n' "$$" "$child" > "$scratch/cargo-pids"
+printf 'Running unittests src/lib.rs (opaque/test)\n' >&2
+printf '\nrunning 1 test\ntest finished ... ok\n'
+wait "$child"
+"#,
+    );
+    let request = cargo_request(&fixture, Scope::All);
+    let run = run(&request, &fixture.trust).unwrap();
+    let finished = loop {
+        match run.events().recv_timeout(TIMEOUT).unwrap() {
+            TestEvent::Finished { test, .. } => break test,
+            TestEvent::Completed { .. } => panic!("Cargo exited before streaming a test result"),
+            _ => {}
+        }
+    };
+    assert_eq!(finished.names, ["finished"]);
+    let pids = fixture
+        .read("cargo-pids")
+        .split_whitespace()
+        .map(|pid| pid.parse::<i32>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(pids.len(), 2);
+    assert_eq!(unsafe { libc::getpgid(pids[1]) }, pids[0]);
+    assert!(run.killer().kill());
+    assert!(matches!(
+        until_completed(&run).last(),
+        Some(TestEvent::Completed {
+            report: None,
+            code: None,
+            signal: Some(libc::SIGTERM),
+        })
+    ));
+    for pid in pids {
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "Cargo descendant {pid} survived"
+        );
+    }
 }

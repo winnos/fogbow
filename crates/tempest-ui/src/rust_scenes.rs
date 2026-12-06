@@ -78,6 +78,14 @@ impl Foundation {
             RustScene::Settings if self.settings_dialog.is_none() => {
                 self.arrange_rust_settings(window, cx);
             }
+            RustScene::ServerLive
+                if self.server_trust() == Some(true)
+                    && self.tests.state.last.is_none()
+                    && self.scene_holds_cargo_test() =>
+            {
+                self.run_tests(tempest_test::Scope::All, cx)
+                    .expect("start scene Cargo tests");
+            }
             _ => {}
         }
     }
@@ -89,7 +97,10 @@ impl Foundation {
             && self.hover_request.is_none()
             && match scene {
                 RustScene::Highlight => true,
-                RustScene::ServerLive => self.web_lsp_settled(),
+                RustScene::ServerLive => {
+                    self.web_lsp_settled()
+                        && (!self.scene_holds_cargo_test() || self.tests.state.last.is_some())
+                }
                 RustScene::StatusNotInstalled => self.web_language_server_menu_visible(),
                 RustScene::Completion => METHODS
                     .iter()
@@ -117,6 +128,12 @@ impl Foundation {
                     self.cargo_gutter_scene_ready() && self.lsp_shutdown_started
                 }
             }
+    }
+
+    fn scene_holds_cargo_test(&self) -> bool {
+        self.project_root
+            .as_ref()
+            .is_some_and(|root| root.join("hold-cargo-test-for-shutdown").is_file())
     }
 
     fn arrange_rust_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
