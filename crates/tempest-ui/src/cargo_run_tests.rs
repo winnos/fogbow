@@ -388,6 +388,136 @@ fn cargo_run_refreshes_added_and_removed_implicit_targets(cx: &mut TestAppContex
     cx.quit();
 }
 
+fn emit_implicit_target_change(
+    work: &mut Workbench,
+    path: &Path,
+    kind: tempest_project::ChangeKind,
+) {
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |_, cx| {
+            cx.emit(crate::tree::ProjectFilesChanged(
+                vec![tempest_project::ProjectChange {
+                    path: path.into(),
+                    kind,
+                }]
+                .into(),
+            ));
+        });
+    });
+}
+
+fn metadata_with_tool(root: &Path, original: &[u8], path: &Path, kind: &str) {
+    let mut metadata: serde_json::Value = serde_json::from_slice(original).unwrap();
+    metadata["packages"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "kind": [kind], "name": "tool", "src_path": root.join(path),
+        }));
+    fs::write(
+        root.join("metadata.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+}
+
+fn has_tool(work: &Workbench) -> bool {
+    titles(work)
+        .iter()
+        .any(|title| title.starts_with("cargo run: tool"))
+}
+
+#[gpui::test]
+fn cargo_run_implicit_targets_follow_directory_form_examples(cx: &mut TestAppContext) {
+    use tempest_project::ChangeKind;
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let original = fs::read(fixture.root.join("metadata.json")).unwrap();
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    wait_for_metadata(&mut work, 1);
+    selector(&mut work);
+
+    let relative = Path::new("examples/tool/main.rs");
+    let target = fixture.root.join(relative);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "fn main() {}\n").unwrap();
+    metadata_with_tool(&fixture.root, &original, relative, "example");
+    emit_implicit_target_change(&mut work, relative, ChangeKind::Changed);
+    work.until("the directory-form example did not appear", has_tool);
+    wait_for_metadata(&mut work, 2);
+
+    fs::remove_file(target).unwrap();
+    fs::write(fixture.root.join("metadata.json"), original).unwrap();
+    emit_implicit_target_change(&mut work, relative, ChangeKind::Removed);
+    work.until("the deleted directory-form example remained", |work| {
+        !has_tool(work)
+    });
+    wait_for_metadata(&mut work, 3);
+    cx.quit();
+}
+
+fn assert_implicit_target_removed(
+    cx: &mut TestAppContext,
+    source: &str,
+    removal: &str,
+    kind: &str,
+    symlinked: bool,
+) {
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let metadata = fixture.root.join("metadata.json");
+    let original = fs::read(&metadata).unwrap();
+    let source = Path::new(source);
+    let target = fixture.root.join(source);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    if symlinked {
+        let implementation = fixture.root.join("src/tool_impl.rs");
+        fs::write(&implementation, "fn main() {}\n").unwrap();
+        symlink(&implementation, &target).unwrap();
+    } else {
+        fs::write(&target, "fn main() {}\n").unwrap();
+    }
+    metadata_with_tool(&fixture.root, &original, source, kind);
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    wait_for_metadata(&mut work, 1);
+    selector(&mut work);
+    assert!(has_tool(&work));
+
+    let removed = fixture.root.join(removal);
+    if removed.is_dir() {
+        fs::remove_dir_all(removed).unwrap();
+    } else {
+        fs::remove_file(removed).unwrap();
+    }
+    fs::write(metadata, original).unwrap();
+    emit_implicit_target_change(
+        &mut work,
+        Path::new(removal),
+        tempest_project::ChangeKind::Removed,
+    );
+    work.until("the deleted implicit target remained", |work| {
+        !has_tool(work)
+    });
+    wait_for_metadata(&mut work, 2);
+    cx.quit();
+}
+
+#[gpui::test]
+fn cargo_run_implicit_targets_follow_symlink_removal(cx: &mut TestAppContext) {
+    assert_implicit_target_removed(cx, "src/bin/tool.rs", "src/bin/tool.rs", "bin", true);
+}
+
+#[gpui::test]
+fn cargo_run_implicit_targets_follow_bin_directory_removal(cx: &mut TestAppContext) {
+    assert_implicit_target_removed(cx, "src/bin/tool/main.rs", "src/bin", "bin", false);
+}
+
+#[gpui::test]
+fn cargo_run_implicit_targets_follow_examples_directory_removal(cx: &mut TestAppContext) {
+    assert_implicit_target_removed(cx, "examples/tool.rs", "examples", "example", false);
+}
+
 #[gpui::test]
 fn cargo_run_retries_failed_metadata_when_the_selector_opens(cx: &mut TestAppContext) {
     let fixture = Fixture::new();

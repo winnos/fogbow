@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -35,10 +35,12 @@ use crate::{
 const MANIFEST: &str = "Cargo.toml";
 
 type Discovery = Shared<BoxFuture<'static, Option<DiscoveryResult>>>;
+type ImplicitTargets = HashMap<PathBuf, HashSet<PathBuf>>;
 
 #[derive(Clone)]
 struct DiscoveryResult {
     workspaces: Arc<[CargoWorkspace]>,
+    implicit_targets: Arc<ImplicitTargets>,
     error: Option<String>,
 }
 
@@ -59,6 +61,7 @@ impl Probe {
 #[derive(Default)]
 pub(crate) struct CargoRun {
     pub(crate) workspaces: Arc<[CargoWorkspace]>,
+    implicit_targets: Arc<ImplicitTargets>,
     manifests: Vec<PathBuf>,
     package_dirs: HashMap<PathBuf, PathBuf>,
     main_rows: RefCell<HashMap<DocumentId, (u64, Option<usize>)>>,
@@ -94,31 +97,34 @@ impl Foundation {
     }
 
     fn cargo_implicit_target_changed(&self, change: &ProjectChange) -> bool {
-        if change.path.extension().is_none_or(|ext| ext != "rs") {
-            return false;
-        }
         let Some(root) = &self.canonical_file_operation_root else {
             return false;
         };
         let path = root.join(&change.path);
-        self.cargo_run
-            .workspaces
-            .iter()
-            .flat_map(|workspace| &workspace.packages)
-            .any(|package| {
-                let relative = package
-                    .manifest_path
-                    .parent()
-                    .and_then(|dir| path.strip_prefix(dir).ok());
-                if relative.and_then(conventional_main_name).is_none() {
-                    return false;
-                }
-                let known = package.targets.iter().any(|target| target.src_path == path);
-                match change.kind {
-                    ChangeKind::Changed => !known,
-                    ChangeKind::Removed => known,
-                }
-            })
+        if change.kind == ChangeKind::Removed {
+            // The watcher can represent removal of a subtree with one path.
+            return self
+                .cargo_run
+                .implicit_targets
+                .values()
+                .flatten()
+                .any(|target| target.starts_with(&path));
+        }
+        if change.path.extension().is_none_or(|ext| ext != "rs") {
+            return false;
+        }
+        self.cargo_run.workspaces.iter().any(|workspace| {
+            let known = self
+                .cargo_run
+                .implicit_targets
+                .get(&workspace.workspace_root)
+                .is_some_and(|targets| targets.contains(&path));
+            !known
+                && workspace
+                    .packages
+                    .iter()
+                    .any(|package| implicit_target_path(&package.manifest_path, &path))
+        })
     }
 
     fn cargo_manifests(&mut self) -> Vec<PathBuf> {
@@ -220,6 +226,7 @@ impl Foundation {
         if manifests.is_empty() {
             if !self.cargo_run.workspaces.is_empty() {
                 self.cargo_run.workspaces = Arc::default();
+                self.cargo_run.implicit_targets = Arc::default();
                 if !explicit {
                     self.refresh_open_cargo_run_menu(cx);
                 }
@@ -245,12 +252,14 @@ impl Foundation {
         });
         let worker_cancelled = cancelled.clone();
         let previous = self.cargo_run.workspaces.clone();
+        let previous_targets = self.cargo_run.implicit_targets.clone();
         thread::spawn(move || {
             if let Either::Right((resolution, _)) =
                 futures::executor::block_on(select(cancellation, path))
             {
                 let trusted = TrustStore::load(trust_dir).is_trusted(&root);
                 let mut workspaces: Vec<CargoWorkspace> = Vec::new();
+                let mut implicit_targets = ImplicitTargets::new();
                 let mut failed_manifests = Vec::new();
                 let mut error = None;
                 for manifest in manifests {
@@ -268,14 +277,36 @@ impl Foundation {
                                 .iter()
                                 .any(|known| known.workspace_root == workspace.workspace_root) =>
                         {
+                            let targets = implicit_targets
+                                .entry(workspace.workspace_root.clone())
+                                .or_default();
                             for package in &mut workspace.packages {
-                                if let Ok(path) = package.manifest_path.canonicalize() {
-                                    package.manifest_path = path;
-                                }
+                                // Keep the metadata spelling for file events, even
+                                // when the document is opened through a symlink.
+                                let canonical_manifest = package.manifest_path.canonicalize().ok();
                                 for target in &mut package.targets {
+                                    if implicit_target_path(
+                                        &package.manifest_path,
+                                        &target.src_path,
+                                    ) {
+                                        targets.insert(target.src_path.clone());
+                                    }
                                     if let Ok(path) = target.src_path.canonicalize() {
+                                        if !targets.contains(&path)
+                                            && implicit_target_path(
+                                                canonical_manifest
+                                                    .as_deref()
+                                                    .unwrap_or(&package.manifest_path),
+                                                &path,
+                                            )
+                                        {
+                                            targets.insert(path.clone());
+                                        }
                                         target.src_path = path;
                                     }
+                                }
+                                if let Some(path) = canonical_manifest {
+                                    package.manifest_path = path;
                                 }
                             }
                             workspaces.push(workspace);
@@ -295,11 +326,16 @@ impl Foundation {
                             .iter()
                             .any(|known| known.workspace_root == workspace.workspace_root)
                     {
+                        if let Some(targets) = previous_targets.get(&workspace.workspace_root) {
+                            implicit_targets
+                                .insert(workspace.workspace_root.clone(), targets.clone());
+                        }
                         workspaces.push(workspace.clone());
                     }
                 }
                 let _ = send.send(DiscoveryResult {
                     workspaces: Arc::from(workspaces),
+                    implicit_targets: Arc::new(implicit_targets),
                     error,
                 });
             }
@@ -317,6 +353,7 @@ impl Foundation {
                     let workspaces_changed = this.cargo_run.workspaces != result.workspaces;
                     let error_changed = this.cargo_run.failed != result.error;
                     this.cargo_run.workspaces = result.workspaces;
+                    this.cargo_run.implicit_targets = result.implicit_targets;
                     this.cargo_run.failed = result.error;
                     if workspaces_changed {
                         this.refresh_open_cargo_run_menu(cx);
@@ -541,6 +578,14 @@ fn is_manifest(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == MANIFEST)
 }
 
+fn implicit_target_path(manifest: &Path, path: &Path) -> bool {
+    manifest
+        .parent()
+        .and_then(|dir| path.strip_prefix(dir).ok())
+        .and_then(conventional_main_name)
+        .is_some()
+}
+
 fn conventional_main_name(relative: &Path) -> Option<&str> {
     if relative.extension()? != "rs" {
         return None;
@@ -553,7 +598,11 @@ fn conventional_main_name(relative: &Path) -> Option<&str> {
     {
         return Some(stem);
     }
-    if stem == "main" && parent.parent() == Some(Path::new("src/bin")) {
+    if stem == "main"
+        && parent
+            .parent()
+            .is_some_and(|dir| dir == Path::new("src/bin") || dir == Path::new("examples"))
+    {
         return parent.file_name()?.to_str();
     }
     None
