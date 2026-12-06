@@ -98,7 +98,7 @@ fn row(node: Node<'_>, source: &str) -> Option<(String, Kind, Range<usize>)> {
         "enum_item" => Kind::Enum,
         "trait_item" => Kind::Trait,
         "impl_item" => return impl_row(node, source),
-        "mod_item" if node.child_by_field_name("body").is_some() => Kind::Module,
+        "mod_item" => Kind::Module,
         "const_item" => Kind::Constant,
         _ => return None,
     };
@@ -261,6 +261,7 @@ fn main() {}";
                 ("new", Kind::Method, 2, "new"),
                 ("LIMIT", Kind::Constant, 1, "LIMIT"),
                 ("standalone", Kind::Function, 1, "standalone"),
+                ("external", Kind::Module, 0, "external"),
                 ("main", Kind::Function, 0, "main"),
             ]
         );
