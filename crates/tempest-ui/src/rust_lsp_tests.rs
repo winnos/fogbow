@@ -1620,6 +1620,12 @@ fn rust_lsp_linked_projects_preserve_discovery_and_skip_workspace_members(cx: &m
     write_rust_crate(&root, "backend/crates/y", "y");
     write_rust_crate(&root, "frontend", "frontend");
     write_rust_crate(&root, "tools/crates/member", "member");
+    write_rust_crate(&root, "services/backend/crates/a", "a");
+    fs::write(
+        root.join("services/backend/Cargo.toml"),
+        "[workspace]\nmembers = ['crates/a']\n",
+    )
+    .unwrap();
     fs::write(
         root.join("tools/Cargo.toml"),
         "[workspace]\nmembers = ['crates/member']\n",
@@ -1686,9 +1692,21 @@ fn rust_lsp_linked_projects_preserve_discovery_and_skip_workspace_members(cx: &m
         ]
     );
 
+    let deep_member = work.open("services/backend/crates/a/src/lib.rs", cx);
+    work.ready(cx);
+    let with_deep_workspace = json!([
+        root.join("Cargo.toml"),
+        root.join("backend/crates/x/Cargo.toml"),
+        root.join("backend/crates/y/Cargo.toml"),
+        root.join("frontend/Cargo.toml"),
+        root.join("services/backend/Cargo.toml"),
+        root.join("tools/Cargo.toml"),
+    ]);
+    assert_eq!(linked().last(), Some(&with_deep_workspace));
+
     work.open("src/lib.rs", cx);
     work.owner.update(cx, |view, cx| {
-        for id in [first, same_crate, second, member] {
+        for id in [first, same_crate, second, member, deep_member] {
             view.close_document(id, cx);
         }
         view.restart_web_language_servers(cx);
@@ -1702,6 +1720,7 @@ fn rust_lsp_linked_projects_preserve_discovery_and_skip_workspace_members(cx: &m
             initial,
             both_crates.clone(),
             both_crates,
+            with_deep_workspace,
             Value::Null
         ]
     );

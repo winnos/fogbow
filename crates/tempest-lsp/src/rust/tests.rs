@@ -300,6 +300,20 @@ fn rust_linked_manifest_skips_crates_below_an_ancestor_workspace() {
 }
 
 #[test]
+fn rust_linked_manifest_links_a_deep_ancestor_workspace() {
+    let fixture = Fixture::new();
+    let workspace = fixture.root.join("services/backend/Cargo.toml");
+    let member = fixture.root.join("services/backend/crates/a");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(&workspace, "[workspace]\nmembers = ['crates/a']\n").unwrap();
+    fs::write(member.join("Cargo.toml"), "[package]\nname = 'a'\n").unwrap();
+    let file = member.join("src/lib.rs");
+    fs::write(&file, "").unwrap();
+
+    assert_eq!(linked_manifest(&fixture.root, &file), Some(workspace));
+}
+
+#[test]
 fn rust_linked_projects_keep_root_and_shallow_manifests() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

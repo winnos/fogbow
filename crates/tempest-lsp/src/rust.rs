@@ -216,13 +216,20 @@ pub fn linked_manifest(root: &Path, file: &Path) -> Option<PathBuf> {
         let path = dir.join("Cargo.toml");
         path.is_file().then_some(path)
     })?;
-    let deep = manifest
-        .strip_prefix(&root)
-        .ok()?
-        .components()
-        .nth(2)
-        .is_some();
-    (deep && !ancestors.any(|dir| declares_workspace(&dir.join("Cargo.toml")))).then_some(manifest)
+    let deep = |path: &Path| {
+        path.strip_prefix(&root)
+            .is_ok_and(|relative| relative.components().nth(2).is_some())
+    };
+    if !deep(&manifest) {
+        return None;
+    }
+    let workspace = ancestors
+        .map(|dir| dir.join("Cargo.toml"))
+        .find(|path| declares_workspace(path));
+    match workspace {
+        Some(workspace) => deep(&workspace).then_some(workspace),
+        None => Some(manifest),
+    }
 }
 
 /// Manifests that rust-analyzer discovers before explicit links are supplied.
