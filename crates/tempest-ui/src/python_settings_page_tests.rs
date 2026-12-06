@@ -297,3 +297,25 @@ fn missing_basedpyright_without_an_interpreter_has_a_settings_copy(cx: &mut Test
         );
     });
 }
+
+#[gpui::test]
+fn a_uv_project_without_an_interpreter_copies_the_uv_command_in_settings(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("uv.lock"), "").unwrap();
+    let mut work = fixture(root.path(), support.path(), true, cx);
+    open(&mut work);
+    work.until("the Python tools did not settle", |work| {
+        work.read(|view, _| view.python.tools.is_some())
+    });
+    work.read(|view, _| assert!(view.python.model.current().is_none()));
+    work.click("settings-python-copy-basedpyright");
+    cx.update(|app| {
+        assert_eq!(
+            app.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("uv add --dev basedpyright")
+        );
+    });
+}

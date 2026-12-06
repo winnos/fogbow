@@ -290,4 +290,26 @@ mod tests {
             }));
         });
     }
+
+    #[gpui::test]
+    fn a_uv_project_without_an_interpreter_copies_the_uv_command_in_status(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = crate::run_tests::Fixture::new(cx, true);
+        std::fs::write(fixture.project.join("uv.lock"), "").unwrap();
+        fixture.view(cx).update(cx, |view, _| {
+            view.python.model = Default::default();
+            view.web_lsp.scene_status = Some((
+                tempest_lsp::web::ServerKind::Python,
+                tempest_lsp::lifecycle::State::NotFound(tempest_lsp::python::MISSING.into()),
+            ));
+            let (rows, commands) = view.python_menu_rows();
+            assert!(rows.iter().any(|row| row.title() == "Copy"));
+            let copy = commands.iter().find_map(|command| match command {
+                Command::Copy(text) if text.ends_with(" basedpyright") => Some(text.as_str()),
+                _ => None,
+            });
+            assert_eq!(copy, Some("uv add --dev basedpyright"));
+        });
+    }
 }
