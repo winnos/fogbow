@@ -17,7 +17,6 @@ use crate::{
     python_test_support::{python_environment, write_python_tool},
     refactor_test_support::Workbench,
     state::{
-        actions::ActionId,
         dock::ToolWindowId,
         lsp::{Command, tests::process_group_alive},
         problems_window::ProblemNode,
@@ -350,7 +349,7 @@ fn nothing_installed_shows_the_hint_with_copy(cx: &mut TestAppContext) {
             menu.state.levels[0]
                 .rows
                 .iter()
-                .any(|row| row.action == Some(ActionId::RestartWebLanguageServers))
+                .any(|row| row.title() == "Restart Python Language Servers" && !row.enabled)
         );
         assert!(
             menu.state.levels[0]
@@ -710,6 +709,10 @@ fn a_missing_ruff_leaves_the_python_server_running_and_adds_the_hint(cx: &mut Te
             rows.iter()
                 .any(|row| row.title() == "Ruff is not installed in .venv")
         );
+        assert!(
+            rows.iter()
+                .any(|row| row.title() == "Restart Python Language Servers" && row.enabled)
+        );
         let copy = rows.iter().find(|row| row.title() == "Copy").unwrap();
         copy.choice.unwrap()
     });
@@ -732,9 +735,17 @@ fn power_save_hides_ruff_diagnostics_and_stops_sync_on_type(cx: &mut TestAppCont
     fixture.work.write("main.py", RUFF_MAIN);
     fixture.open_main();
     fixture.ruff_ready();
-    fixture
-        .work
-        .update(|view, _, cx| view.set_power_save(true, cx));
+    fixture.work.update(|view, _, cx| {
+        assert!(view.web_ready_session(ServerKind::Python).is_none());
+        view.toggle_python_interpreter_menu(Rect::default(), cx);
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(
+            rows.iter()
+                .any(|row| row.title() == "Restart Python Language Servers" && row.enabled)
+        );
+        view.clear_menu(cx);
+        view.set_power_save(true, cx);
+    });
     fixture.work.keys("end space");
     assert!(
         fixture
@@ -878,4 +889,69 @@ fn assert_ruff_executable(record: &Value, executable: &Path) {
             .unwrap(),
         executable.canonicalize().unwrap()
     );
+}
+
+#[gpui::test]
+fn the_python_menu_restarts_python_and_ruff_without_restarting_css(cx: &mut TestAppContext) {
+    let mut fixture = PythonWorkbench::new(cx, Some("env"), true, false);
+    fixture.install_ruff();
+    write_python_tool(&fixture.path, "node", b"#!/bin/sh\nexit 0\n");
+    write_python_tool(
+        &fixture.path,
+        "vscode-css-language-server",
+        include_bytes!("web_lsp/fake-web-server.py"),
+    );
+    fixture.work.write("style.css", "a { color: red }\n");
+    fixture.open("style.css");
+    fixture.ready();
+    fixture.work.update(|view, _, cx| {
+        assert!(view.web_ready_session(ServerKind::Css).is_some());
+        view.toggle_python_interpreter_menu(Rect::default(), cx);
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(
+            rows.iter()
+                .any(|row| row.title() == "Restart Python Language Servers" && !row.enabled)
+        );
+        view.clear_menu(cx);
+    });
+    fixture.work.write("main.py", RUFF_MAIN);
+    fixture.open_main();
+    fixture.ready();
+    fixture.ruff_ready();
+
+    let connections = |work: &Workbench| {
+        work.read(|view, _| {
+            [ServerKind::Python, ServerKind::Ruff, ServerKind::Css].map(|kind| {
+                view.web_ready_session(kind)
+                    .map(|(_, connection, _)| connection.process_id)
+            })
+        })
+    };
+    let [python, ruff, css] = connections(&fixture.work).map(Option::unwrap);
+    fixture.work.update(|view, window, cx| {
+        view.toggle_python_interpreter_menu(Rect::default(), cx);
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.title() == "Restart Web Language Servers")
+        );
+        let restart = rows
+            .iter()
+            .position(|row| row.title() == "Restart Python Language Servers" && row.enabled)
+            .expect("the Python restart row is enabled");
+        let effect = view.menu.as_mut().unwrap().state.activate(0, restart);
+        view.menu_effect(effect, window, cx);
+    });
+
+    fixture
+        .work
+        .until("both Python sessions restarted", |work| {
+            let [new_python, new_ruff, current_css] = connections(work);
+            assert_eq!(current_css, Some(css));
+            new_python.is_some_and(|pid| pid != python) && new_ruff.is_some_and(|pid| pid != ruff)
+        });
+    assert!(!process_group_alive(python as i32));
+    assert!(!process_group_alive(ruff as i32));
+    cx.quit();
 }

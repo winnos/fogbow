@@ -168,7 +168,10 @@ fn the_menu_lists_every_entry_with_relative_paths(cx: &mut TestAppContext) {
     open_picker(&mut work);
     work.read(|view, _| {
         let rows = rows(view);
-        assert_eq!(rows.iter().filter(|row| row.choice.is_some()).count(), 5);
+        let choices: Vec<_> = rows.iter().filter(|row| row.choice.is_some()).collect();
+        assert_eq!(choices.len(), 6);
+        assert_eq!(choices[5].title(), "Restart Python Language Servers");
+        assert!(!choices[5].enabled);
         for (row, path) in rows.iter().zip([
             ".venv/bin/python",
             "venv/bin/python",

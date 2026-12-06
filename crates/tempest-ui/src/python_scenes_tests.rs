@@ -324,6 +324,15 @@ fn the_status_menu_scenes_reach_idle_in_both_squall_themes(cx: &mut gpui::TestAp
                     "{scene:?} in {theme:?} lacks {expected:?}: {:?}",
                     rows.iter().map(|row| row.title()).collect::<Vec<_>>()
                 );
+                assert!(
+                    rows.iter()
+                        .any(|row| row.title() == "Restart Python Language Servers" && !row.enabled),
+                    "{scene:?} in {theme:?} should show the disabled Python restart row"
+                );
+                assert!(
+                    rows.iter()
+                        .all(|row| row.title() != "Restart Web Language Servers")
+                );
             });
         }
     }

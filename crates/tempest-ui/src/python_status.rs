@@ -5,6 +5,7 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
+use tempest_lsp::web::ServerKind;
 use tempest_python::detect::project_relative;
 
 use crate::{
@@ -19,6 +20,8 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 
+const PYTHON_SERVERS: [ServerKind; 2] = [ServerKind::Python, ServerKind::Ruff];
+
 #[derive(Default)]
 pub(crate) struct Widget {
     pub(crate) bounds: Rc<Cell<Rect>>,
@@ -30,6 +33,7 @@ pub(crate) struct Widget {
 enum Command {
     Select(PathBuf),
     Copy(String),
+    RestartServers,
 }
 
 pub(crate) fn is_python(path: &std::path::Path) -> bool {
@@ -224,15 +228,14 @@ impl Foundation {
             ]);
             commands.push(Command::Copy(hint.command));
         }
+        let mut restart = Row::choice("Restart Python Language Servers".into(), commands.len());
+        restart.enabled = self.python_servers_restartable();
         rows.extend([
             Row::separator(),
-            Row::action(
-                ActionId::RestartWebLanguageServers,
-                &self.action_context(),
-                true,
-            ),
+            restart,
             Row::action(ActionId::PythonSettings, &self.action_context(), true),
         ]);
+        commands.push(Command::RestartServers);
         (rows, commands)
     }
 
@@ -250,7 +253,22 @@ impl Foundation {
             Command::Copy(command) => {
                 crate::clipboard_history::write(ClipboardItem::new_string(command), cx);
             }
+            Command::RestartServers => {
+                if self.python_servers_restartable() {
+                    self.commit_composition();
+                    for kind in PYTHON_SERVERS {
+                        self.retire_web_language_server(kind, cx);
+                    }
+                }
+            }
         }
+    }
+
+    fn python_servers_restartable(&self) -> bool {
+        self.web_servers_restartable()
+            && PYTHON_SERVERS
+                .iter()
+                .any(|&kind| self.web_ready_session(kind).is_some())
     }
 
     pub(crate) fn can_select_python_interpreter(&self, path: &Path) -> bool {
