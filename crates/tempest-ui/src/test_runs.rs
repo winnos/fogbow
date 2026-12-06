@@ -1546,18 +1546,15 @@ impl Foundation {
     }
 
     pub(crate) fn sync_test_debug_availability(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self
-            .project_root
-            .as_deref()
-            .filter(|_| self.server_trust() == Some(true))
-        else {
+        if self.project_root.is_none() || self.server_trust() != Some(true) {
             self.tests.debug_availability.clear();
             return;
-        };
+        }
         let gutter = self
-            .documents
-            .active()
-            .and_then(|doc| test_path(doc, root, self.canonical_file_operation_root.as_deref()))
+            .canonical_file_operation_root
+            .as_deref()
+            .zip(self.documents.active())
+            .and_then(|(root, doc)| test_path(doc, root, Some(root)))
             .filter(|file| !python_tests::is_test_path(file))
             .and_then(|file| self.test_debug_key(file, None));
         let selected = (self.dock.showing(crate::state::dock::ToolWindowId::Tests))

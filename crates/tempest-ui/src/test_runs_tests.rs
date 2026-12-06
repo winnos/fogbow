@@ -3080,3 +3080,41 @@ fn rust_test_rows_stay_project_relative_for_a_member_under_a_symlinked_root(
 ) {
     cargo_member_rows(true, cx);
 }
+
+#[gpui::test]
+fn jest_gutter_debug_is_available_under_a_symlinked_root(cx: &mut TestAppContext) {
+    use crate::state::dock::ToolWindowId;
+
+    let fixture = Fixture::new(cx, true);
+    crate::test_scenes::prepare_test_debug_menu_fixture(&fixture.project).unwrap();
+    let file = example(&fixture).with_extension("ts");
+    fs::rename(file.with_extension("js"), &file).unwrap();
+    let alias = fixture.project.with_file_name("linked project");
+    symlink(&fixture.project, &alias).unwrap();
+
+    let view = fixture.view(cx);
+    view.update(cx, |view, cx| {
+        view.open_project(alias.clone(), cx);
+        view.begin_folder_trust(fixture.project.with_file_name("support"), cx);
+        view.open_document(alias.join(file.file_name().unwrap()), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.project_root.as_ref(), Some(&alias));
+        assert_eq!(view.server_trust(), Some(true));
+        assert!(!view.dock.showing(ToolWindowId::Tests));
+        assert_eq!(
+            view.tests.state.gutter_tests(&file)[1].chain,
+            ["math", "adds"]
+        );
+    });
+
+    let visual = debug_gutter_menu(&fixture, &view, 1, cx);
+    view.read_with(&visual, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert!(rows[0].enabled);
+        assert_eq!(rows[1].title(), "Debug 'adds'");
+        assert_eq!(rows[1].disabled_reason, None);
+        assert!(rows[1].enabled);
+    });
+}
