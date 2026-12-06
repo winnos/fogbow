@@ -32,6 +32,15 @@ if [ "$1" = metadata ]; then
         printf 'error: fake Cargo metadata failure\n' >&2
         exit 1
     fi
+    for stage in added removed; do
+        if [ -p "metadata-$stage.fifo" ]; then
+            /bin/cp metadata.json "metadata-$stage.tmp"
+            /bin/mv "metadata-$stage.tmp" "metadata-$stage.captured"
+            /bin/cat "metadata-$stage.fifo" >/dev/null
+            /bin/rm "metadata-$stage.fifo"
+            exec /bin/cat "metadata-$stage.captured"
+        fi
+    done
     exec /bin/cat metadata.json
 fi
 printf '%s\n' "$PWD" "$@" > invocation
@@ -516,6 +525,65 @@ fn cargo_run_implicit_targets_follow_bin_directory_removal(cx: &mut TestAppConte
 #[gpui::test]
 fn cargo_run_implicit_targets_follow_examples_directory_removal(cx: &mut TestAppContext) {
     assert_implicit_target_removed(cx, "examples/tool.rs", "examples", "example", false);
+}
+
+#[gpui::test]
+fn cargo_run_discards_in_flight_metadata_for_a_deleted_target(cx: &mut TestAppContext) {
+    use tempest_project::ChangeKind;
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let metadata = fixture.root.join("metadata.json");
+    let original = fs::read(&metadata).unwrap();
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    wait_for_metadata(&mut work, 1);
+    selector(&mut work);
+    assert!(!has_tool(&work));
+
+    let hold_reply = |stage| {
+        let gate = fixture.root.join(format!("metadata-{stage}.fifo"));
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&gate)
+                .status()
+                .unwrap()
+                .success()
+        );
+        gate
+    };
+    let relative = Path::new("src/bin/tool.rs");
+    let target = fixture.root.join(relative);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "fn main() {}\n").unwrap();
+    metadata_with_tool(&fixture.root, &original, relative, "bin");
+    let added_gate = hold_reply("added");
+    emit_implicit_target_change(&mut work, relative, ChangeKind::Changed);
+    work.until("the add probe did not capture its metadata", |_| {
+        fixture.root.join("metadata-added.captured").exists()
+    });
+
+    fs::remove_file(target).unwrap();
+    fs::write(metadata, original).unwrap();
+    let removed_gate = hold_reply("removed");
+    let removed_snapshot = fixture.root.join("metadata-removed.captured");
+    emit_implicit_target_change(&mut work, relative, ChangeKind::Removed);
+    fs::write(added_gate, "release").unwrap();
+    work.until("the stale probe did not finish", |work| {
+        removed_snapshot.exists() || work.read(|view, _| !view.cargo_metadata_pending())
+    });
+    // The fresh result is still held, so it cannot hide a stale row publication.
+    assert!(
+        !has_tool(&work),
+        "in-flight metadata published a deleted target"
+    );
+    assert!(
+        removed_snapshot.exists(),
+        "the deletion did not cause a new probe"
+    );
+    fs::write(removed_gate, "release").unwrap();
+    wait_for_metadata(&mut work, 3);
+    assert!(!has_tool(&work));
+    cx.quit();
 }
 
 #[gpui::test]

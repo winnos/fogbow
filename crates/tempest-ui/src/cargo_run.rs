@@ -103,12 +103,16 @@ impl Foundation {
         let path = root.join(&change.path);
         if change.kind == ChangeKind::Removed {
             // The watcher can represent removal of a subtree with one path.
-            return self
+            let known = self
                 .cargo_run
                 .implicit_targets
                 .values()
                 .flatten()
                 .any(|target| target.starts_with(&path));
+            if known || self.cargo_run.probe.is_none() {
+                return known;
+            }
+            // An in-flight probe may already include a target missing from the cache.
         }
         if change.path.extension().is_none_or(|ext| ext != "rs") {
             return false;
