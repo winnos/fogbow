@@ -107,6 +107,11 @@ impl RemoteKiller {
         }
         true
     }
+
+    /// Return the PID of the local process group leader.
+    pub fn local_pid(&self) -> u32 {
+        self.local.pid()
+    }
 }
 
 impl From<Killer> for RemoteKiller {

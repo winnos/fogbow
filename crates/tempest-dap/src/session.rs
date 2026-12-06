@@ -373,6 +373,11 @@ pub(crate) fn finish_debugpy(killer: &Killer) {
             killer.kill_now_and_wait(Duration::from_millis(400));
         }
     }
+
+    /// Return the PID of the adapter process if this session owns one.
+    pub fn adapter_pid(&self) -> Option<u32> {
+        self.killer.as_ref().map(Killer::pid)
+    }
 }
 
 impl Session {
@@ -3076,7 +3081,9 @@ mod tests {
         let project = Project::trusted();
         let (fake, connect) = FakeAdapter::new();
         let (session, events) = project.start(connect, "attach", Vec::new(), None);
-        session.shutdown_handle().disconnect(false, WAIT);
+        let shutdown = session.shutdown_handle();
+        assert_eq!(shutdown.adapter_pid(), None);
+        shutdown.disconnect(false, WAIT);
         assert_eq!(
             fake.connection(0).received("disconnect"),
             [json!({"terminateDebuggee": false})]
@@ -3172,6 +3179,7 @@ mod tests {
         hold.fill_socket_while_reader_is_held(&client);
 
         let shutdown = session.shutdown_handle();
+        assert_eq!(shutdown.adapter_pid(), Some(killer.pid()));
         let (finished, completion) = mpsc::channel();
         let worker = thread::spawn(move || {
             shutdown.disconnect(false, Duration::from_millis(50));

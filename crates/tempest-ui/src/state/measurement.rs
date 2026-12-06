@@ -4798,6 +4798,11 @@ pub struct PowerSaveReadings {
     key: Option<(u64, f64)>,
     #[serde(skip)]
     paint: Option<(u64, f64)>,
+    pub ports_scan_ms: Option<f64>,
+    pub off_port_scans: u64,
+    pub on_port_scans: u64,
+    #[serde(skip)]
+    port_scans_at_phase_start: u64,
 }
 
 pub const POSTFIX_SAMPLES: usize = 20;
@@ -4817,7 +4822,7 @@ pub struct PostfixReadings {
 impl PowerSaveReadings {
     pub const KEY_SAMPLES: usize = 100;
 
-    pub(crate) fn new(document: u64, at: f64) -> Self {
+    pub(crate) fn new(document: u64, at: f64, scans_started: u64) -> Self {
         Self {
             off_keystrokes: Vec::with_capacity(Self::KEY_SAMPLES),
             on_keystrokes: Vec::with_capacity(Self::KEY_SAMPLES),
@@ -4828,6 +4833,10 @@ impl PowerSaveReadings {
             ready: false,
             key: None,
             paint: None,
+            ports_scan_ms: None,
+            off_port_scans: 0,
+            on_port_scans: 0,
+            port_scans_at_phase_start: scans_started,
         }
     }
 
@@ -4843,11 +4852,13 @@ impl PowerSaveReadings {
         }
     }
 
-    pub(crate) fn start_on(&mut self, at: f64) -> Option<()> {
+    pub(crate) fn start_on(&mut self, at: f64, scans_started: u64) -> Option<()> {
         if self.on || self.off_keystrokes.len() != Self::KEY_SAMPLES || self.key.is_some() {
             return None;
         }
         self.on = true;
+        self.off_port_scans = scans_started - self.port_scans_at_phase_start;
+        self.port_scans_at_phase_start = scans_started;
         self.phase_started = at;
         self.ready = false;
         self.paint = None;
@@ -4894,12 +4905,13 @@ impl PowerSaveReadings {
         }
     }
 
-    pub(crate) fn finish(&mut self) -> Option<()> {
+    pub(crate) fn finish(&mut self, scans_started: u64) -> Option<()> {
         if self.off_keystrokes.len() != Self::KEY_SAMPLES
             || self.on_keystrokes.len() != Self::KEY_SAMPLES
         {
             return None;
         }
+        self.on_port_scans = scans_started - self.port_scans_at_phase_start;
         self.complete = true;
         Some(())
     }
@@ -4907,7 +4919,7 @@ impl PowerSaveReadings {
 
 #[test]
 fn power_save_samples_require_the_edited_revision_in_a_submitted_frame() {
-    let mut run = PowerSaveReadings::new(1, 0.);
+    let mut run = PowerSaveReadings::new(1, 0., 0);
     run.painted(Target::Document(1, 0, 0), 1.);
     run.submitted(0., 2.);
     assert!(run.ready());
@@ -4922,8 +4934,19 @@ fn power_save_samples_require_the_edited_revision_in_a_submitted_frame() {
     assert_eq!(run.sample_count(), 0);
     run.submitted(7., 8.);
     assert_eq!(run.off_keystrokes, [6.]);
-    assert_eq!(run.start_on(8.), None);
-    assert_eq!(run.finish(), None);
+    assert_eq!(run.start_on(8., 0), None);
+    assert_eq!(run.finish(0), None);
+}
+
+#[test]
+fn power_save_counts_starts_in_each_phase_relative_to_its_baseline() {
+    let mut run = PowerSaveReadings::new(1, 0., 4);
+    run.off_keystrokes
+        .resize(PowerSaveReadings::KEY_SAMPLES, 1.);
+    run.start_on(10., 7).unwrap();
+    run.on_keystrokes.resize(PowerSaveReadings::KEY_SAMPLES, 1.);
+    run.finish(8).unwrap();
+    assert_eq!((run.off_port_scans, run.on_port_scans), (3, 1));
 }
 
 #[derive(Debug, Default, Serialize)]

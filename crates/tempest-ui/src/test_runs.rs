@@ -145,6 +145,16 @@ enum RunUpdate {
     Coverage(CoverageResult),
 }
 
+impl Host {
+    pub(crate) fn run_pid(&self) -> Option<u32> {
+        let control = self.worker.as_ref()?.control.lock().unwrap();
+        match &*control {
+            Control::Running(killer) => killer.pid(),
+            Control::Starting | Control::Cancelled => None,
+        }
+    }
+}
+
 impl Worker {
     fn stop(self) -> Exit {
         let mut control = self.control.lock().unwrap();
@@ -613,6 +623,7 @@ impl Foundation {
             self.tests.state.projects.clear();
         }
         let epoch = self.tests.state.begin(request.clone());
+        self.sync_status_items(cx);
         let coverage_started_at = self.tests.state.coverage_started_at;
         self.tests.last_runner = Some(kind);
         self.tests_panel.open_on_render = true;
@@ -988,6 +999,7 @@ impl Foundation {
         }
         if self.tests.state.running {
             self.tests.state.stop();
+            self.sync_status_items(cx);
             cx.notify();
         }
     }
@@ -1027,6 +1039,7 @@ impl Foundation {
         }
         if !self.tests.state.running {
             self.tests.worker.take();
+            self.sync_status_items(cx);
         }
         if coverage_epoch != self.tests.state.coverage.epoch {
             self.sync_coverage_documents(cx);

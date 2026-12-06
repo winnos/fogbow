@@ -224,11 +224,29 @@ fn the_popup_marks_the_current_level_and_sets_another(cx: &mut TestAppContext) {
 fn the_shortcut_opens_the_popup_on_the_widget(cx: &mut TestAppContext) {
     let mut shell = Shell::new(cx);
     shell.open("main.ts");
+    shell.view.update(&mut shell.visual, |view, cx| {
+        view.settings.status_bar_items_background_tasks = false;
+        cx.notify();
+    });
+    shell.visual.run_until_parked();
     shell.visual.simulate_keystrokes("alt-shift-cmd-h");
     shell.visual.run_until_parked();
     let widget = shell.visual.debug_bounds("highlighting-level").unwrap();
     let panel = shell.visual.debug_bounds("menu-panel-0").unwrap();
     assert_eq!(panel.right(), widget.right());
+    assert!(panel.bottom() <= widget.top());
+
+    shell.view.update(&mut shell.visual, |view, cx| {
+        view.clear_menu(cx);
+        view.settings.status_bar_items_background_tasks = true;
+        cx.notify();
+    });
+    shell.visual.run_until_parked();
+    shell.visual.simulate_keystrokes("alt-shift-cmd-h");
+    shell.visual.run_until_parked();
+    let widget = shell.visual.debug_bounds("highlighting-level").unwrap();
+    let panel = shell.visual.debug_bounds("menu-panel-0").unwrap();
+    assert_eq!(panel.left(), widget.left());
     assert!(panel.bottom() <= widget.top());
 
     shell.visual.simulate_keystrokes("down down enter");

@@ -115,6 +115,11 @@ impl Killer {
         }
         true
     }
+
+    /// Return the process group leader's PID.
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
 }
 
 /// Start a child in its own process group with no stdin.
@@ -219,5 +224,31 @@ fn drain(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn killer_pid_identifies_the_spawned_process_group_leader() {
+        let running = spawn(&Spec {
+            program: "/bin/sleep".into(),
+            args: vec!["5".into()],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        })
+        .unwrap();
+        let killer = running.killer();
+        let pid = killer.pid() as libc::pid_t;
+        assert!(pid > 0);
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+        assert!(killer.kill());
+        assert!(matches!(
+            running.events().recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Exited(ExitStatus::Signal(libc::SIGTERM)))
+        ));
     }
 }

@@ -2270,6 +2270,37 @@ File Watchers follow them as the last rows.
 | `fw-npm-safe-candidate-fix` | Squall Dark | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
 | `fw-npm-safe-candidate-fix` | Squall Light | The caret popup offers latest 19.1.0 and candidate 18.3.1 with the check date. | pending-manager |
 
+## Status-bar items
+
+Run the ten scenes together with the release binary. The capture script renders each scene in Squall Dark and Squall Light.
+
+```sh
+scripts/shots.sh status-bar-items status-items status-items-idle status-items-narrow status-items-keep-awake-menu status-items-terminals-menu status-items-ports-popover status-items-ports-empty status-items-tasks-popover status-items-context-menu status-items-overflow-menu
+```
+
+| Scene | Theme | Expected | State |
+| --- | --- | --- | --- |
+| `status-items` | Squall Dark | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
+| `status-items` | Squall Light | Keep Awake is lit. Terminals shows 2, Ports shows 1, and Background Tasks shows 1. The Project tree and Sass editor are visible. | pending-manager |
+| `status-items-idle` | Squall Dark | All four status items are muted and display no numerals. | pending-manager |
+| `status-items-idle` | Squall Light | All four status items are muted and display no numerals. | pending-manager |
+| `status-items-narrow` | Squall Dark | The ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. | pending-manager |
+| `status-items-narrow` | Squall Light | The ellipsis chip shows the hidden item count beside the fixture's validation notice. The caret position and file status remain visible. | pending-manager |
+| `status-items-keep-awake-menu` | Squall Dark | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
+| `status-items-keep-awake-menu` | Squall Light | The Keep Awake menu shows Off checked, While Running, and On. | pending-manager |
+| `status-items-terminals-menu` | Squall Dark | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
+| `status-items-terminals-menu` | Squall Light | The menu shows “Terminal — 1 live” and “Run — 1 running” for the live shell and Run. | pending-manager |
+| `status-items-ports-popover` | Squall Dark | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
+| `status-items-ports-popover` | Squall Light | The single Run row shows port 47831, nc, its PID and source, with Open in Browser, Copy URL, and Stop. | pending-manager |
+| `status-items-ports-empty` | Squall Dark | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Tempest started”. | pending-manager |
+| `status-items-ports-empty` | Squall Light | Power Save is on, the Ports icon is muted, and the open panel says “No listening ports from processes Tempest started”. | pending-manager |
+| `status-items-tasks-popover` | Squall Dark | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
+| `status-items-tasks-popover` | Squall Light | The panel shows the Compile SCSS watcher with the project-relative styles/app.scss path. | pending-manager |
+| `status-items-context-menu` | Squall Dark | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |
+| `status-items-context-menu` | Squall Light | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |
+| `status-items-overflow-menu` | Squall Dark | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
+| `status-items-overflow-menu` | Squall Light | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
+
 ## Python and data formats
 
 The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
