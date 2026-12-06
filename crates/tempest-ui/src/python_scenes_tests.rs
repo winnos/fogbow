@@ -268,3 +268,63 @@ fn the_data_format_scenes_reach_idle_in_both_squall_themes(cx: &mut gpui::TestAp
         }
     }
 }
+
+#[gpui::test]
+fn the_status_menu_scenes_reach_idle_in_both_squall_themes(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        state::{python_scenes::PythonScene, theme::Appearance, trust::FolderTrust},
+        theme_adapter::ThemeAdapter,
+        tree::TreeScene,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    for (scene, expected) in [
+        (PythonScene::InterpreterPicker, "System"),
+        (PythonScene::UvNotSynced, "uv sync"),
+        (PythonScene::ServerMissing, "basedpyright"),
+    ] {
+        let path = root.path().join(scene.file());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            include_str!("../../../fixtures/python-sample/src/app/main.py"),
+        )
+        .unwrap();
+        for theme in [Appearance::Dark, Appearance::Light] {
+            let mut work = Workbench::new(root.path(), cx);
+            work.update(|view, window, cx| {
+                cx.set_global(ThemeAdapter::new(theme));
+                view.folder_trust = Some(
+                    FolderTrust::load(root.path().into(), support.path().into())
+                        .persist()
+                        .0,
+                );
+                view.prepare_python_scene_driver();
+                view.arrange_tree(TreeScene::Python(scene.file()), cx);
+                view.arrange_python_scene(scene, window, cx);
+            });
+            work.until("the Python status scene file did not open", |work| {
+                work.read(|view, _| view.web_document_ready(scene.file()))
+            });
+            let mut ready = false;
+            for _ in 0..100 {
+                work.update(|view, window, cx| view.arrange_python_scene(scene, window, cx));
+                work.settle();
+                ready = work.read(|view, _| view.python_scene_ready(scene));
+                if ready {
+                    break;
+                }
+            }
+            assert!(ready, "{scene:?} did not settle in {theme:?}");
+            work.read(|view, _| {
+                let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+                assert!(
+                    rows.iter().any(|row| row.title().contains(expected)),
+                    "{scene:?} in {theme:?} lacks {expected:?}: {:?}",
+                    rows.iter().map(|row| row.title()).collect::<Vec<_>>()
+                );
+            });
+        }
+    }
+}

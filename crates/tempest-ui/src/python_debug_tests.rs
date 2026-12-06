@@ -329,3 +329,21 @@ fn the_debug_hint_scene_disables_the_toolbar_in_both_themes(cx: &mut TestAppCont
         });
     }
 }
+
+#[gpui::test]
+fn project_switch_reaps_a_running_python_debug_session(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    install(&f, ".venv", "python", true, "normal");
+    configure(&f, ("script", "app.py"), "interpreter", None, cx);
+    let (_, pids) = start_python_session(&f, cx);
+    cx.update(|app| {
+        app.dispatch_action(&OpenRecentProject {
+            path: f.next.clone(),
+        })
+    });
+    wait(cx, |cx| {
+        f.view(cx)
+            .read_with(cx, |view, _| view.project_root.as_ref() == Some(&f.next))
+    });
+    assert_reaped(&[pids[0], pids[1], pids[2], -pids[2]]);
+}

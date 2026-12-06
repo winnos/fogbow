@@ -550,3 +550,98 @@ fn pid_from_file(path: &Path) -> i32 {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+#[ignore = "Run fixtures/python-live/prepare.sh first"]
+fn real_pytest_reruns_each_special_character_parameter_id_exactly() {
+    let python =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/python-live/.venv/bin/python");
+    assert!(
+        python.is_file(),
+        "Run fixtures/python-live/prepare.sh first"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let stage = root.join("staged");
+    fs::create_dir(&stage).unwrap();
+    fs::write(root.join("pytest.ini"), "[pytest]\n").unwrap();
+    fs::write(stage.join("tempest_pytest_reporter.py"), REPORTER).unwrap();
+    let file = root.join("test_ids.py");
+    fs::write(
+        &file,
+        r#"import pytest
+
+IDS = ["tiếng việt", "a[0]", "x/y::z", "dash-1", "tab\there", "back\\slash", "q'uote\"d"]
+
+@pytest.mark.parametrize("value", range(len(IDS)), ids=IDS)
+def test_module_level(value):
+    assert value != 1
+
+class TestNested:
+    @pytest.mark.parametrize("value", range(len(IDS)), ids=IDS)
+    def test_in_class(self, value):
+        assert value != 2
+"#,
+    )
+    .unwrap();
+    let report_path = stage.join("report.json");
+    let run = |selection: &[std::ffi::OsString]| {
+        let result = Command::new(&python)
+            .args(selection)
+            .current_dir(&root)
+            .env("PYTHONPATH", &stage)
+            .env("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+            .env_remove("PYTEST_ADDOPTS")
+            .env_remove("PYTEST_PLUGINS")
+            .env(MARKER_ENV, MARKER)
+            .env(REPORT_ENV, &report_path)
+            .output()
+            .unwrap();
+        let report = parse_report(&fs::read(&report_path).unwrap()).unwrap();
+        fs::remove_file(&report_path).unwrap();
+        (result, report)
+    };
+    let all = arguments(
+        RunnerKind::Pytest,
+        &Scope::All,
+        Path::new("reporter"),
+        Path::new("output"),
+        None,
+    )
+    .remove(0);
+    let (result, report) = run(&all);
+    assert_eq!(result.status.code(), Some(1));
+    let cases: Vec<_> = report.files[0]
+        .tests
+        .iter()
+        .map(|test| (test.names.clone(), test.status))
+        .collect();
+    assert_eq!(cases.len(), 14, "{cases:?}");
+    for (names, status) in cases {
+        assert!(names.last().unwrap().starts_with('['), "{names:?}");
+        let selection = arguments(
+            RunnerKind::Pytest,
+            &Scope::Test {
+                file: file.clone(),
+                names: names.clone(),
+            },
+            Path::new("reporter"),
+            Path::new("output"),
+            None,
+        )
+        .remove(0);
+        let (result, report) = run(&selection);
+        let rerun: Vec<_> = report
+            .files
+            .iter()
+            .flat_map(|file| &file.tests)
+            .map(|test| (test.names.clone(), test.status))
+            .collect();
+        assert_eq!(
+            rerun,
+            [(names.clone(), status)],
+            "rerunning {names:?} with {selection:?}\n{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+}

@@ -185,3 +185,41 @@ fn toml_yaml_and_markdown_have_an_outline_and_breadcrumbs(cx: &mut TestAppContex
         });
     }
 }
+
+#[gpui::test]
+fn toml_yaml_and_markdown_without_symbols_show_the_empty_state(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(root.path(), cx);
+    work.update(|view, _, _| view.prepare_python_scene_driver());
+    for (file, source) in [
+        ("empty.toml", "# no tables or keys\n"),
+        ("empty.yaml", "# no keys\n"),
+        (
+            "prose.md",
+            "Plain prose without any heading.\n\nA second paragraph.\n",
+        ),
+        ("blank.md", ""),
+    ] {
+        let path = work.write(file, source);
+        work.open(&path);
+        work.update(|view, window, cx| view.show_tool_window(ToolWindowId::Structure, window, cx));
+        work.until("the empty data format Structure", |work| {
+            work.read(|view, _| view.structure_presentation_ready())
+        });
+        work.read(|view, _| {
+            assert!(
+                view.active_outline().1.unwrap().data.nodes.is_empty(),
+                "{file} produced symbols"
+            );
+        });
+        assert!(
+            work.bounds("structure-status-No structure for this file")
+                .is_some(),
+            "{file} has no empty-state message"
+        );
+        assert!(
+            work.bounds("structure-list").is_none(),
+            "{file} painted an empty list"
+        );
+    }
+}
