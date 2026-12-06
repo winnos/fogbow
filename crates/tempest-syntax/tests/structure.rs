@@ -220,3 +220,61 @@ fn reindent_leaves_python_rows_alone() {
         );
     }
 }
+
+fn format_folds(path: &str, source: &str) -> Vec<(usize, usize)> {
+    let buffer = Buffer::new(source);
+    let language = language_for_path(path).unwrap();
+    let tree = SyntaxState::new(language, &buffer).unwrap().snapshot();
+    tempest_syntax::fold_candidates_all(&tree, &buffer, language.id)
+        .iter()
+        .map(|candidate| candidate.hidden_rows(&buffer).unwrap())
+        .collect()
+}
+
+#[test]
+fn toml_tables_fold() {
+    assert_eq!(
+        format_folds(
+            "a.toml",
+            "[project]\nname = 'test'\n[[models]]\nactive = true\n"
+        ),
+        [(0, 1), (2, 3)]
+    );
+}
+
+#[test]
+fn yaml_mappings_and_sequences_fold() {
+    assert_eq!(
+        format_folds(
+            "a.yaml",
+            "options:\n  - name: first\n    active: true\n  - name: second\n"
+        ),
+        [(0, 3), (1, 2)]
+    );
+}
+
+#[test]
+fn markdown_sections_and_fences_fold() {
+    assert_eq!(
+        format_folds("a.md", "# Models\n\n```py\nrun()\n```\n\n## Other\ntext\n"),
+        [(0, 7), (2, 4), (6, 7)]
+    );
+}
+
+#[test]
+fn reindent_leaves_yaml_toml_and_markdown_rows_alone() {
+    for (path, source) in [
+        ("a.yaml", "models:\n  name: test\n"),
+        ("a.toml", "models = [\n  1,\n]\n"),
+        ("a.md", "- models\n  - test\n"),
+    ] {
+        let buffer = Buffer::new(source);
+        let language = language_for_path(path).unwrap();
+        let tree = SyntaxState::new(language, &buffer).unwrap().snapshot();
+        assert_eq!(
+            tempest_syntax::structure::indentation_level(&tree, &buffer, 1, language.id),
+            None,
+            "{path}"
+        );
+    }
+}

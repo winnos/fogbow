@@ -1066,6 +1066,8 @@ impl super::documents::Document {
                             },
                         )
                         .ok()
+                    } else if tokens.line.is_empty() {
+                        None
                     } else {
                         tempest_text::lines::toggle_line_comments(
                             buffer,

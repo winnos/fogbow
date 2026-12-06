@@ -61,6 +61,9 @@ enum FoldKinds {
     Script,
     Json,
     Python,
+    Toml,
+    Yaml,
+    Markdown,
 }
 
 impl FoldKinds {
@@ -69,6 +72,9 @@ impl FoldKinds {
             "typescript" | "tsx" | "javascript" => Some(Self::Script),
             id if is_json_family(id) => Some(Self::Json),
             "python" => Some(Self::Python),
+            "toml" => Some(Self::Toml),
+            "yaml" => Some(Self::Yaml),
+            "markdown" => Some(Self::Markdown),
             _ => None,
         }
     }
@@ -92,8 +98,8 @@ impl FoldKinds {
 }
 
 fn node_candidate(kinds: &FoldKinds, node: Node<'_>, buffer: &Buffer) -> Option<FoldCandidate> {
-    if matches!(kinds, FoldKinds::Python) {
-        let folds = matches!(
+    let closerless = match kinds {
+        FoldKinds::Python => matches!(
             node.kind(),
             "function_definition"
                 | "class_definition"
@@ -117,16 +123,27 @@ fn node_candidate(kinds: &FoldKinds, node: Node<'_>, buffer: &Buffer) -> Option<
                 | "dictionary_comprehension"
                 | "generator_expression"
                 | "string"
-        );
-        return (folds && node.start_position().row < node.end_position().row).then(|| {
-            FoldCandidate {
-                start: node.start_byte(),
-                end: node.end_byte(),
-                closer: None,
-                group: true,
-            }
-        });
-    }
+        ),
+        FoldKinds::Toml => matches!(node.kind(), "table" | "table_array_element"),
+        FoldKinds::Yaml => matches!(node.kind(), "block_mapping_pair" | "block_sequence_item"),
+        FoldKinds::Markdown => matches!(node.kind(), "section" | "fenced_code_block"),
+        FoldKinds::Script | FoldKinds::Json => {
+            return delimited_candidate(kinds, node, buffer);
+        }
+    };
+    (closerless && node.start_position().row < node.end_position().row).then(|| FoldCandidate {
+        start: node.start_byte(),
+        end: node.end_byte(),
+        closer: None,
+        group: true,
+    })
+}
+
+fn delimited_candidate(
+    kinds: &FoldKinds,
+    node: Node<'_>,
+    buffer: &Buffer,
+) -> Option<FoldCandidate> {
     let token = kinds.closer(node.kind())?;
     if node.start_position().row == node.end_position().row {
         return None;
@@ -603,7 +620,7 @@ pub fn indentation_level(
     row: usize,
     language: &str,
 ) -> Option<usize> {
-    if language == "python" {
+    if matches!(language, "python" | "toml" | "yaml" | "markdown") {
         return None;
     }
     let line = buffer.line(row)?.to_string();

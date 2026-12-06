@@ -143,3 +143,12 @@ fn new_grammars_load_and_their_queries_compile() {
     }
     assert!(failures.is_empty(), "grammar probe failures: {failures:?}");
 }
+
+#[test]
+fn registered_data_formats_use_the_verified_grammar_abis() {
+    for (path, abi) in [("a.toml", 14), ("a.yaml", 14), ("a.md", 15)] {
+        let config = tempest_syntax::language_for_path(path).unwrap();
+        assert_eq!(config.grammar.abi_version(), abi, "{path}");
+        Query::new(&config.grammar, &config.highlight_query).expect(path);
+    }
+}

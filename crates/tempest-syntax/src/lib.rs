@@ -80,7 +80,13 @@ fn javascript_config(lsp_language_id: &'static str) -> LanguageConfig {
 
 static JSX: LazyLock<LanguageConfig> = LazyLock::new(|| javascript_config("javascriptreact"));
 
-static LANGUAGES: LazyLock<[LanguageConfig; 13]> = LazyLock::new(|| {
+const HASH_COMMENTS: CommentTokens = CommentTokens {
+    line: "#",
+    block_open: "",
+    block_close: "",
+};
+
+static LANGUAGES: LazyLock<[LanguageConfig; 16]> = LazyLock::new(|| {
     let javascript = tree_sitter_javascript::HIGHLIGHT_QUERY;
     let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
     let typescript = tree_sitter_typescript::HIGHLIGHTS_QUERY;
@@ -212,6 +218,45 @@ static LANGUAGES: LazyLock<[LanguageConfig; 13]> = LazyLock::new(|| {
             lsp_language_id: "python",
             grammar: tree_sitter_python::LANGUAGE.into(),
             highlight_query: tree_sitter_python::HIGHLIGHTS_QUERY.to_owned(),
+            servers: &[],
+        },
+        LanguageConfig {
+            id: "toml",
+            comment_tokens: Some(HASH_COMMENTS),
+            extensions: &["toml"],
+            lsp_language_id: "toml",
+            grammar: tree_sitter_toml_ng::LANGUAGE.into(),
+            highlight_query: [
+                tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
+                "(boolean) @constant.builtin",
+            ]
+            .join("\n"),
+            servers: &[],
+        },
+        LanguageConfig {
+            id: "yaml",
+            comment_tokens: Some(HASH_COMMENTS),
+            extensions: &["yaml", "yml"],
+            lsp_language_id: "yaml",
+            grammar: tree_sitter_yaml::LANGUAGE.into(),
+            highlight_query: [
+                tree_sitter_yaml::HIGHLIGHTS_QUERY,
+                "(boolean_scalar) @constant.builtin",
+            ]
+            .join("\n"),
+            servers: &[],
+        },
+        LanguageConfig {
+            id: "markdown",
+            comment_tokens: Some(CommentTokens {
+                line: "",
+                block_open: "<!--",
+                block_close: "-->",
+            }),
+            extensions: &["md", "markdown"],
+            lsp_language_id: "markdown",
+            grammar: tree_sitter_md::LANGUAGE.into(),
+            highlight_query: include_str!("markdown.scm").to_owned(),
             servers: &[],
         },
     ]

@@ -99,3 +99,9 @@ folding menu or fold-on-open setting.
 Python's folding grammar covers classes, functions, compound statements,
 multiline collections and multiline strings. A decorated definition keeps
 the `def` or `class` header visible. The body folds through its last line.
+
+## TOML, YAML and Markdown
+
+TOML folds tables and array tables. YAML folds multiline mapping pairs and
+sequence items. Markdown folds sections and fenced code blocks. The header
+or opening marker stays visible and the fold hides through the last row.

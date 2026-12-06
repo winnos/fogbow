@@ -2941,3 +2941,32 @@ fn block_comment_falls_back_to_line_comments_in_python(cx: &mut TestAppContext) 
     visual.simulate_keystrokes("alt-shift-a");
     assert_eq!(state(&owner, &visual).0, original);
 }
+
+#[gpui::test]
+fn both_comment_commands_use_hash_in_toml_and_yaml(cx: &mut TestAppContext) {
+    for (path, source) in [
+        ("sample.toml", "enabled = true\n"),
+        ("sample.yaml", "enabled: true\n"),
+    ] {
+        let (temp, owner, mut visual) = setup(cx, source.as_bytes());
+        file_type(&temp, &owner, &mut visual, path);
+        visual.simulate_keystrokes("cmd-/");
+        assert_eq!(state(&owner, &visual).0, format!("# {source}"));
+        visual.simulate_keystrokes("alt-shift-a");
+        assert_eq!(state(&owner, &visual).0, source);
+    }
+}
+
+#[gpui::test]
+fn markdown_line_comment_is_a_noop_and_block_comment_uses_html(cx: &mut TestAppContext) {
+    let source = "  # Heading\n";
+    let (temp, owner, mut visual) = setup(cx, source.as_bytes());
+    file_type(&temp, &owner, &mut visual, "sample.md");
+    visual.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&owner, &visual).0, source);
+    select(&owner, &mut visual, &[(2, source.len() - 1)]);
+    visual.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&owner, &visual).0, "  <!-- # Heading -->\n");
+    visual.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&owner, &visual).0, source);
+}

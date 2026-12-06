@@ -1073,3 +1073,12 @@ Both use local syntax and work in an untrusted folder. Power Save pauses
 outline refreshes while you edit.
 
 ## TOML, YAML and Markdown
+
+Tree-sitter highlights TOML (`.toml`), YAML (`.yaml`, `.yml`) and Markdown
+(`.md`, `.markdown`). Markdown highlighting uses the block grammar for
+headings, markers, fenced code and reference-link destinations.
+
+In TOML and YAML, both comment commands toggle `#` line comments.
+In Markdown, **Toggle Block Comment** uses HTML comments. **Toggle Line
+Comment** leaves the text alone. [Folding](code-folding.md#toml-yaml-and-markdown)
+covers tables, nested YAML blocks, Markdown sections and fences.
