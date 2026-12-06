@@ -1955,6 +1955,56 @@ fn rust_lsp_reformat_selection_uses_advertised_range_capability(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn rust_lsp_reformat_distinguishes_inactive_server_states(cx: &mut TestAppContext) {
+    let work = Workbench::new(cx, true, false);
+    let fake = work.fixture.temp.path().join("rust-bin/rust-analyzer");
+    fs::write(
+        fake,
+        "#!/bin/sh\n: > rust-reformat-starting\nexec /bin/sleep 60\n",
+    )
+    .unwrap();
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(true, cx));
+    work.open("src/lib.rs", cx);
+    wait(cx, |cx| {
+        work.owner.read_with(cx, |view, _| view.documents_ready())
+    });
+    work.owner.read_with(cx, |view, _| {
+        assert_eq!(
+            view.rust_reformat_disabled_reason(),
+            Some("rust-analyzer is not running")
+        );
+    });
+
+    work.owner
+        .update(cx, |view, cx| view.set_power_save(false, cx));
+    wait(cx, |_| {
+        work.fixture.root.join("rust-reformat-starting").exists()
+    });
+    work.owner.read_with(cx, |view, _| {
+        assert_eq!(
+            view.web_server_state(ServerKind::Rust),
+            Some(&State::Starting)
+        );
+        assert_eq!(
+            view.rust_reformat_disabled_reason(),
+            Some("rust-analyzer is starting")
+        );
+    });
+    work.owner.update(cx, |view, _| {
+        view.web_lsp.scene_status = Some((
+            ServerKind::Rust,
+            State::Stopped("rust-analyzer exited".into()),
+        ));
+        assert_eq!(
+            view.rust_reformat_disabled_reason(),
+            Some("rust-analyzer exited")
+        );
+    });
+    cx.quit();
+}
+
+#[gpui::test]
 fn rust_lsp_reformat_missing_server_shows_the_install_hint(cx: &mut TestAppContext) {
     let work = Workbench::with_settings(cx, true, false, |root, _| {
         let bin = root.parent().unwrap().join("rust-bin");

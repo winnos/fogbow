@@ -9,9 +9,10 @@ impl Foundation {
     pub(crate) fn web_formatter_unavailable(&self, kind: ServerKind) -> &str {
         if kind == ServerKind::Rust {
             match self.web_server_state(kind) {
-                Some(State::NotFound(reason)) => return reason,
+                Some(State::NotFound(reason) | State::Stopped(reason)) => return reason,
+                Some(State::Starting) => return "rust-analyzer is starting",
                 Some(State::Ready { .. }) => (),
-                _ => return kind.missing_reason(),
+                None => return "rust-analyzer is not running",
             }
         }
         UNAVAILABLE
