@@ -9,11 +9,13 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 MAX_HEADER = 16 * 1024
 MAX_BODY = 256 * 1024 * 1024
 STARTUP_LOG_LIMIT = 16 * 1024
 DISCONNECT_SEQ = 2**31 - 1
+ADAPTER_EXIT_WINDOW = 0.4
 terminating = False
 
 
@@ -43,6 +45,35 @@ def frames(stream):
         yield header, body
 
 
+def stop_adapter_session(session):
+    # The adapter owns a private session. Its launcher and debuggee may
+    # outlive it in separate process groups, including before DAP reports
+    # a debuggee PID. Stop the leader first to prevent another launch.
+    with contextlib.suppress(ProcessLookupError):
+        if os.getsid(session) == session:
+            os.kill(session, signal.SIGKILL)
+    deadline = time.monotonic() + ADAPTER_EXIT_WINDOW
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            snapshot = subprocess.run(
+                ["/bin/ps", "-axo", "pid="], stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=remaining, check=True,
+            )
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            return
+        found = False
+        for pid in map(int, snapshot.stdout.split()):
+            if pid == session:
+                continue
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                if os.getsid(pid) == session:
+                    os.kill(pid, signal.SIGKILL)
+                    found = True
+        if not found:
+            return
+        time.sleep(min(0.01, max(0, deadline - time.monotonic())))
+
+
 def guard_debuggee():
     reader, writer = os.pipe()
     pid = os.fork()
@@ -53,20 +84,26 @@ def guard_debuggee():
         return pid, writer
 
     # A forced kill of the bridge closes the only writer. Keep this reader in a
-    # separate group so it can still kill the observed debuggee's group.
+    # separate group so it can still clean up the adapter's session.
     os.close(writer)
     for fd in (0, 1, 2):
         os.close(fd)
     try:
         with os.fdopen(reader, "rb") as reports:
+            session = next(reports, None)
             debuggee = None
+            graceful = False
             for report in reports:
-                debuggee = int(report)
+                pid = int(report)
+                if pid:
+                    debuggee = pid
+                else:
+                    graceful = True
         if debuggee:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.killpg(debuggee, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        if session is not None and (debuggee is None or not graceful):
+            stop_adapter_session(int(session))
     finally:
         os._exit(0)
 
@@ -83,7 +120,7 @@ def pump_client(client, stdin, write_lock, stopped):
         stopped.set()
 
 
-def pump_adapter(stdout, client, report, stopped, disconnected):
+def pump_adapter(stdout, client, adapter_session, report, stopped, disconnected):
     try:
         for header, body in frames(stdout):
             message = json.loads(body)
@@ -91,7 +128,7 @@ def pump_adapter(stdout, client, report, stopped, disconnected):
                 pid = message.get("body", {}).get("systemProcessId")
                 if type(pid) is int and pid > 1:
                     try:
-                        if pid == os.getpgid(pid) and os.getsid(pid) == os.getsid(0):
+                        if pid == os.getpgid(pid) and os.getsid(pid) == adapter_session:
                             report(pid)
                     except ProcessLookupError:
                         pass
@@ -122,12 +159,6 @@ def request_disconnect(stdin, write_lock):
     with write_lock, contextlib.suppress(OSError, ValueError):
         stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
         stdin.flush()
-
-
-def defer_adapter_sigterm():
-    # Spawned before the bridge starts any threads. The adapter and launcher
-    # must survive the initial group SIGTERM to handle the disconnect request.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 def log_stderr(stderr, log):
@@ -174,12 +205,15 @@ def serve(listener, interpreter, stopped):
         adapter = subprocess.Popen(
             [interpreter, "-I", "-m", "debugpy.adapter"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            preexec_fn=defer_adapter_sigterm,
+            start_new_session=True,
         )
+        report(adapter.pid)
         with open("adapter-startup.log", "wb", buffering=0) as log:
             stderr = start_thread(log_stderr, adapter.stderr, log)
             start_thread(pump_client, client, adapter.stdin, write_lock, stopped)
-            start_thread(pump_adapter, adapter.stdout, client, report, stopped, disconnected)
+            start_thread(
+                pump_adapter, adapter.stdout, client, adapter.pid, report, stopped, disconnected,
+            )
             while not terminating and not stopped.wait(timeout=0.05):
                 pass
             stopped.set()
@@ -190,13 +224,17 @@ def serve(listener, interpreter, stopped):
             if not disconnected.is_set():
                 start_thread(request_disconnect, adapter.stdin, write_lock)
                 disconnected.wait(timeout=0.6)
+            adapter_deadline = time.monotonic() + ADAPTER_EXIT_WINDOW
             with lock:
+                os.write(guard_fd, b"0\n")
                 os.close(guard_fd)
                 guard_fd = None
+            # Keep the adapter PID reserved during the sweep. Reap it using
+            # the remainder of the existing exit window.
             os.waitpid(guard_pid, 0)
             guard_pid = None
             try:
-                adapter.wait(timeout=0.4)
+                adapter.wait(timeout=max(0, adapter_deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 adapter.kill()
                 adapter.wait()

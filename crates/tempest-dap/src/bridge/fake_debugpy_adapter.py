@@ -62,7 +62,7 @@ try:
             assert launch is None
             launch = message
             (root / "launch.json").write_text(json.dumps(message["arguments"]))
-            if mode == "early":
+            if mode in ("early", "withhold-process"):
                 debuggee = start_debuggee()
             send(type="event", event="initialized")
             if mode == "early":
@@ -75,8 +75,9 @@ try:
             response(message)
         elif command == "configurationDone":
             assert launch is not None and mode != "early"
-            debuggee = start_debuggee()
-            send(type="event", event="process", body=dict(systemProcessId=debuggee.pid))
+            if mode != "withhold-process":
+                debuggee = start_debuggee()
+                send(type="event", event="process", body=dict(systemProcessId=debuggee.pid))
             response(message)
             response(launch)
             send(type="event", event="output",

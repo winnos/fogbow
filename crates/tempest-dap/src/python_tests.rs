@@ -303,7 +303,8 @@ fn shutdown_kills_the_bridge_and_adapter_group() {
     let pid = debuggee(&events);
     let bridge = project.pid("bridge");
     let adapter = project.pid("adapter");
-    assert_eq!(unsafe { libc::getpgid(adapter) }, bridge);
+    assert_eq!(unsafe { libc::getsid(adapter) }, adapter);
+    assert_eq!(unsafe { libc::getsid(pid) }, adapter);
     assert_eq!(unsafe { libc::getpgid(pid) }, pid);
     let shutdown = session.shutdown_handle();
     shutdown.disconnect(true, WAIT);
@@ -435,7 +436,6 @@ fn stop_after_start_reaps_the_bridge_adapter_and_debuggee_before_ended() {
     debuggee(&events);
     let shutdown = session.shutdown_handle();
     shutdown.request();
-    shutdown.wait_for_adapter(REAP);
     loop {
         if matches!(
             events.recv_timeout(WAIT).unwrap(),
@@ -445,33 +445,39 @@ fn stop_after_start_reaps_the_bridge_adapter_and_debuggee_before_ended() {
         }
     }
     assert_python_processes_already_gone(&project);
+    shutdown.wait_for_adapter(REAP);
     assert!(project.root.path().join("disconnect").is_file());
 }
 
-fn assert_python_processes_already_gone(project: &Project) {
-    let targets = [
-        -project.pid("debuggee"),
-        -project.pid("bridge"),
-        project.pid("adapter"),
-    ];
-    let remaining = targets.map(|target| {
-        let result = unsafe { libc::kill(target, 0) };
-        if result == 0 {
-            None
-        } else {
-            std::io::Error::last_os_error().raw_os_error()
+#[test]
+fn a_stalled_adapter_reaps_the_unreported_debuggee_before_ended() {
+    let project = Project::new("withhold-process");
+    let (session, events) = project.launch();
+    assert_eq!(
+        unsafe { libc::kill(project.pid("adapter"), libc::SIGSTOP) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    session.shutdown_handle().request();
+    loop {
+        if matches!(
+            events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the stalled session did not end within the quit limit"),
+            SessionEvent::Ended { .. }
+        ) {
+            break;
         }
-    });
+    }
+    assert_python_processes_already_gone(&project);
+}
+
+fn assert_python_processes_already_gone(project: &Project) {
     for (target, group) in [
         (project.pid("debuggee"), true),
         (project.pid("bridge"), true),
         (project.pid("adapter"), false),
     ] {
-        assert_gone(target, group);
+        assert_gone_by(target, group, Duration::ZERO);
     }
-    assert_eq!(
-        remaining,
-        [Some(libc::ESRCH); 3],
-        "debuggee group, bridge group, adapter"
-    );
 }
