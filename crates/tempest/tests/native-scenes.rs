@@ -49,6 +49,9 @@ impl Scene {
         let fixture = temp.path().join(sample.file_name().unwrap());
         let projectless = matches!(name, "welcome" | "welcome-search" | "welcome-empty");
         let mut command = Command::new(env!("CARGO_BIN_EXE_tempest"));
+        if name == "perf-power-save" {
+            command.env("TEMPEST_MEASURE", "1");
+        }
         if !projectless {
             assert!(
                 Command::new("/bin/cp")
@@ -1133,5 +1136,134 @@ fn sigterm_reaps_a_running_file_watcher_program() {
     assert!(
         !group_exists(pid),
         "file watcher group {pid} survived SIGTERM"
+    );
+}
+
+#[test]
+fn status_items_live_fixture_and_children_survive_ready_until_sigterm() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none()
+        || fs::metadata("/dev/console").unwrap().uid() != unsafe { libc::geteuid() }
+    {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/status-items-sample");
+    let mut scene = Scene::start_fixture("status-items", &fixture);
+    scene.wait_ready();
+    let root = scene._temp.path().join("status-items-sample");
+    thread::sleep(Duration::from_secs(1));
+    for file in [
+        ".tempest/run.json",
+        ".tempest/watchers.json",
+        "styles/app.scss",
+    ] {
+        assert_eq!(
+            fs::read(root.join(file)).unwrap(),
+            fs::read(fixture.join(file)).unwrap()
+        );
+    }
+    assert!(scene.child.try_wait().unwrap().is_none());
+    let app = scene.child.id() as i32;
+    let assertions = Command::new("/usr/bin/pmset")
+        .args(["-g", "assertions"])
+        .output()
+        .unwrap();
+    assert!(assertions.status.success());
+    assert!(
+        String::from_utf8_lossy(&assertions.stdout)
+            .lines()
+            .any(|line| {
+                line.contains(&format!("pid {app}("))
+                    && line.contains("PreventUserIdleSystemSleep")
+                    && line.contains("Tempest is keeping this Mac awake")
+            })
+    );
+    scene.record_groups();
+    let commands: BTreeMap<_, _> = scene
+        .groups
+        .iter()
+        .map(|&group| {
+            let output = Command::new("/bin/ps")
+                .args(["-ww", "-o", "command=", "-p", &group.to_string()])
+                .output()
+                .unwrap();
+            (group, String::from_utf8(output.stdout).unwrap())
+        })
+        .collect();
+    for expected in [
+        "/usr/bin/nc -lk 127.0.0.1 47831",
+        "/usr/bin/tail -f /dev/null",
+    ] {
+        assert!(
+            commands.values().any(|command| command.trim() == expected),
+            "missing {expected}: {commands:?}"
+        );
+    }
+    assert_eq!(unsafe { libc::kill(app, libc::SIGTERM) }, 0);
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    for group in commands.keys() {
+        assert!(
+            !group_exists(*group),
+            "status items group {group} survived SIGTERM"
+        );
+    }
+}
+
+#[test]
+fn sigterm_reaps_the_power_save_port_fixture() {
+    if std::env::var_os("TEMPEST_NATIVE_SCENES").is_none()
+        || fs::metadata("/dev/console").unwrap().uid() != unsafe { libc::geteuid() }
+    {
+        eprintln!("skipped: set TEMPEST_NATIVE_SCENES=1 in a macOS GUI session");
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/status-items-sample");
+    let mut scene = Scene::start_fixture("perf-power-save", &fixture);
+    let app = scene.child.id() as i32;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let group = loop {
+        let output = Command::new("/bin/ps")
+            .args(["-axww", "-o", "ppid=,pgid=,command="])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let mut counts = BTreeMap::new();
+        for line in listing.lines() {
+            let mut fields = line.split_whitespace();
+            let parent = fields.next().and_then(|pid| pid.parse::<i32>().ok());
+            let group = fields.next().and_then(|pid| pid.parse::<i32>().ok());
+            if let Some(group) = group
+                && parent == Some(group)
+                && fields.eq(["/usr/bin/nc", "-l", "127.0.0.1", "0"])
+            {
+                *counts.entry(group).or_insert(0) += 1;
+            }
+        }
+        if let Some(group) = counts.into_iter().find_map(|(group, listeners)| {
+            (listeners == 8
+                && listing.lines().any(|line| {
+                    let mut fields = line.split_whitespace();
+                    fields.next().and_then(|pid| pid.parse().ok()) == Some(app)
+                        && fields.next().and_then(|pid| pid.parse().ok()) == Some(group)
+                }))
+            .then_some(group)
+        }) {
+            break group;
+        }
+        assert!(
+            scene.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "Power Save listener group did not start\n{}",
+            scene.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    scene.record_groups();
+    assert!(scene.groups.contains(&group));
+    assert_eq!(unsafe { libc::kill(app, libc::SIGTERM) }, 0);
+    assert!(scene.wait_for_exit().success(), "{}", scene.log());
+    assert!(
+        !group_exists(group),
+        "Power Save listener group {group} survived SIGTERM"
     );
 }

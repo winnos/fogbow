@@ -404,6 +404,27 @@ mod tests {
         assert!(!settings.debugger_inline_values);
         assert!(settings.git_annotate_inline_author);
     }
+
+    #[test]
+    fn editing_a_status_bar_item_preserves_comments_and_other_keys() {
+        let source =
+            "{\n  // Hide Ports\n  \"statusBar.items.ports\": true,\n  \"theme\": \"dark\"\n}\n";
+        let (edited, settings) = edit_status_item(source, "statusBar.items.ports", false).unwrap();
+        assert_eq!(edited, source.replace("true", "false"));
+        assert!(!settings.status_bar_items_ports);
+        assert_eq!(settings.theme, super::super::settings::Theme::Dark);
+    }
+
+    #[test]
+    fn editing_keep_awake_mode_preserves_comments_and_other_keys() {
+        use super::super::keep_awake::Mode;
+
+        let source = "{\n  // Sleep policy\n  \"keepAwake.mode\": \"off\",\n  \"statusBar.items.keepAwake\": false\n}\n";
+        let (edited, settings) = edit_keep_awake_mode(source, Mode::On).unwrap();
+        assert_eq!(edited, source.replace("\"off\"", "\"on\""));
+        assert_eq!(settings.keep_awake_mode, Mode::On);
+        assert!(!settings.status_bar_items_keep_awake);
+    }
 }
 
 pub(crate) fn edit_code_vision(
@@ -441,6 +462,28 @@ pub(crate) fn toggle_look(
         look.key(),
         Some((!look.enabled(&before)).to_string()),
     )?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn edit_status_item(
+    source: &str,
+    key: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, key, Some(enabled.to_string()))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn edit_keep_awake_mode(
+    source: &str,
+    mode: super::keep_awake::Mode,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let value = serde_json::to_string(&mode).expect("fixed keep-awake setting");
+    let edited = edit_key(source, "keepAwake.mode", Some(value))?;
     let after = load(&before, Some(&edited))?;
     Ok((edited, after))
 }

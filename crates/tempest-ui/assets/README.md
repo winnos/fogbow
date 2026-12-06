@@ -84,6 +84,9 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/highlighting-none.svg | Original drawing for Tempest | 1 | 33e3a7bb4687211c4a9516bf58f3db74f9ae9fe01ed6cf0bc2f573ce3dd704da | MIT OR Apache-2.0, 24-unit outline |
 | icons/power-save.svg | Original drawing for Tempest | 1 | e47f586ced773961f9ddb8945887b5d610904e075a5bca5db8660248a853e249 | MIT OR Apache-2.0, 24-unit outline |
 | icons/list-todo.svg | Original drawing for Tempest | 1 | 7d5575557c1fc643915d269298662f2e2ff04e391f44d2f1ff13b80122ed95de | MIT OR Apache-2.0, 24-unit outline |
+| icons/coffee.svg | https://unpkg.com/lucide-static@1.74.0/icons/coffee.svg | lucide-static 1.74.0 | 0c883e2f86b87fc1ef9cb546740bd81b70a71eda51b166f27f41bd5bff94c822 | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/plug.svg | https://unpkg.com/lucide-static@1.74.0/icons/plug.svg | lucide-static 1.74.0 | 9a41f9c30365601b0c686249f58abb273bc116e588378aec3f51d72a58e4a627 | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/activity.svg | https://unpkg.com/lucide-static@1.74.0/icons/activity.svg | lucide-static 1.74.0 | 6b124485839168329d4cec47aebccfaa6b7268c1f932cc99cc4dacc81e970cdf | ISC + MIT; stroke-width 2 → 1.5 only |
 
 ## Tempest brand
 

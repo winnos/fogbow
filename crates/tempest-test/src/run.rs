@@ -193,6 +193,14 @@ impl TestKiller {
         *state = RunState::Cancelled;
         true
     }
+
+    /// Return the local PID of the current invocation while the run is active.
+    pub fn pid(&self) -> Option<u32> {
+        match &*self.state.lock().unwrap() {
+            RunState::Running(killer) => Some(killer.local_pid()),
+            RunState::Cancelled | RunState::Finished => None,
+        }
+    }
 }
 
 pub struct TestRun {

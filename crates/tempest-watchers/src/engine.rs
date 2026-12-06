@@ -69,6 +69,7 @@ pub enum WatcherEvent {
 }
 
 type Disabled = Arc<Mutex<BTreeSet<String>>>;
+type JobPids = Arc<Mutex<BTreeMap<String, u32>>>;
 type Notify = Box<dyn Fn() + Send>;
 
 struct Events {
@@ -92,6 +93,7 @@ pub struct Watchers {
     paused: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     disabled: Disabled,
+    job_pids: JobPids,
     events: Receiver<WatcherEvent>,
 }
 
@@ -167,12 +169,14 @@ impl Watchers {
         let paused = Arc::new(AtomicBool::new(false));
         let pause = Arc::clone(&paused);
         let disabled = Disabled::default();
+        let job_pids = JobPids::default();
         let mut engine = Engine {
             root,
             trust_dir: std::path::absolute(trust.directory()).map_err(WatchersError::Io)?,
             path_env: path_env.to_owned(),
             rules: rules.into_iter().map(RuleState::new).collect(),
             disabled: Arc::clone(&disabled),
+            job_pids: Arc::clone(&job_pids),
             events: Events { sender, notify },
         };
         let worker = thread::Builder::new()
@@ -185,6 +189,7 @@ impl Watchers {
             paused,
             worker: Some(worker),
             disabled,
+            job_pids,
             events,
         })
     }
@@ -199,6 +204,11 @@ impl Watchers {
 
     pub fn disabled(&self) -> Vec<String> {
         self.disabled.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Snapshot the process group leaders of jobs tracked by the engine.
+    pub fn job_pids(&self) -> BTreeMap<String, u32> {
+        self.job_pids.lock().unwrap().clone()
     }
 
     /// Hold new launches while continuing to collect changes and poll running tools.
@@ -227,6 +237,7 @@ struct Engine {
     path_env: OsString,
     rules: Vec<RuleState>,
     disabled: Disabled,
+    job_pids: JobPids,
     events: Events,
 }
 
@@ -244,7 +255,7 @@ impl Engine {
                 if stopped.load(Ordering::Relaxed) {
                     break 'running;
                 }
-                rule.poll(&self.root, &self.events);
+                rule.poll(&self.root, &self.events, &self.job_pids);
                 if paused.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -262,6 +273,10 @@ impl Engine {
                 }) {
                     Ok((process, cwd)) => {
                         let file = job.file.as_ref().map(|path| self.root.join(path));
+                        self.job_pids
+                            .lock()
+                            .unwrap()
+                            .insert(name(), process.killer().pid());
                         self.events.send(WatcherEvent::Started {
                             rule: name(),
                             file,
@@ -385,6 +400,7 @@ impl Engine {
                     break;
                 }
             }
+            self.job_pids.lock().unwrap().remove(&rule);
             self.events.send(WatcherEvent::Stopped { rule });
         }
     }
@@ -543,13 +559,14 @@ impl RuleState {
         })
     }
 
-    fn poll(&mut self, root: &Path, events: &Events) {
+    fn poll(&mut self, root: &Path, events: &Events, job_pids: &JobPids) {
         let Some(run) = &mut self.running else { return };
         let name = &self.config.rule.name;
         let Some(status) = run.poll(name, events) else {
             return;
         };
         let mut run = self.running.take().unwrap();
+        job_pids.lock().unwrap().remove(name);
         if let Some(filter) = &run.filter {
             run.lines.finish(|line| {
                 collect_problem(&mut run.problems, filter, &run.cwd, line);
@@ -712,6 +729,41 @@ mod tests {
                 .status();
         }
         assert!(!alive, "tool group leader {pid} survived");
+    }
+
+    #[test]
+    fn job_pids_tracks_the_running_tool_until_it_finishes() {
+        let (temp, watchers, send) =
+            watcher("printf '%s\\n' \"$$\"\nwhile [ ! -f finish ]; do /bin/sleep 0.01; done");
+        assert!(watchers.job_pids().is_empty());
+        changed(&send, "file.ts");
+        receive(&watchers);
+        let WatcherEvent::Output { bytes, .. } = receive(&watchers) else {
+            panic!("expected the running tool to publish its PID");
+        };
+        let pid = std::str::from_utf8(&bytes).unwrap().trim().parse().unwrap();
+        assert_eq!(watchers.job_pids(), BTreeMap::from([("check".into(), pid)]));
+
+        fs::write(temp.path().join("project/finish"), "").unwrap();
+        receive(&watchers);
+        assert!(watchers.job_pids().is_empty());
+    }
+
+    #[test]
+    fn job_pids_drops_a_retired_rule() {
+        let (temp, watchers, send) = watcher("exec /bin/sleep 60");
+        changed(&send, "file.ts");
+        receive(&watchers);
+        assert!(watchers.job_pids().contains_key("check"));
+
+        fs::write(
+            temp.path().join("project").join(CONFIG_PATH),
+            r#"{"watchers":[]}"#,
+        )
+        .unwrap();
+        changed(&send, CONFIG_PATH);
+        while !matches!(receive(&watchers), WatcherEvent::RulesReloaded(Ok(0))) {}
+        assert!(watchers.job_pids().is_empty());
     }
 
     #[test]

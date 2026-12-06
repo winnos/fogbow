@@ -96,12 +96,27 @@ pub enum Step {
     NavWorkbench(NavWorkbenchScene),
     Frameworks(super::frameworks_scenes::FrameworksScene),
     Scopes(ScopesScene),
+    StatusItems(StatusItemsScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {
     Settings,
     SettingsInvalid,
     FindPicker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusItemsScene {
+    Live,
+    Idle,
+    Narrow,
+    KeepAwakeMenu,
+    TerminalsMenu,
+    PortsPopover,
+    PortsEmpty,
+    TasksPopover,
+    ContextMenu,
+    OverflowMenu,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -4838,6 +4853,106 @@ pub const SCENES: &[Scene] = &[
             Step::Scopes(ScopesScene::FindPicker),
         ],
     },
+    Scene {
+        name: "status-items",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::Live),
+        ],
+    },
+    Scene {
+        name: "status-items-idle",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::Idle),
+        ],
+    },
+    Scene {
+        name: "status-items-narrow",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::Narrow),
+        ],
+    },
+    Scene {
+        name: "status-items-keep-awake-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::KeepAwakeMenu),
+        ],
+    },
+    Scene {
+        name: "status-items-terminals-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::TerminalsMenu),
+        ],
+    },
+    Scene {
+        name: "status-items-ports-popover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::PortsPopover),
+        ],
+    },
+    Scene {
+        name: "status-items-ports-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::PortsEmpty),
+        ],
+    },
+    Scene {
+        name: "status-items-tasks-popover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::TasksPopover),
+        ],
+    },
+    Scene {
+        name: "status-items-context-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::ContextMenu),
+        ],
+    },
+    Scene {
+        name: "status-items-overflow-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::StatusItems(StatusItemsScene::OverflowMenu),
+        ],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -4853,6 +4968,37 @@ pub fn find(name: &str) -> Result<&'static Scene, String> {
 }
 pub fn names() -> Vec<&'static str> {
     SCENES.iter().map(|scene| scene.name).collect()
+}
+
+#[test]
+fn status_items_scenes_are_registered_at_the_end_with_the_tree() {
+    let expected = [
+        ("status-items", StatusItemsScene::Live),
+        ("status-items-idle", StatusItemsScene::Idle),
+        ("status-items-narrow", StatusItemsScene::Narrow),
+        (
+            "status-items-keep-awake-menu",
+            StatusItemsScene::KeepAwakeMenu,
+        ),
+        (
+            "status-items-terminals-menu",
+            StatusItemsScene::TerminalsMenu,
+        ),
+        ("status-items-ports-popover", StatusItemsScene::PortsPopover),
+        ("status-items-ports-empty", StatusItemsScene::PortsEmpty),
+        ("status-items-tasks-popover", StatusItemsScene::TasksPopover),
+        ("status-items-context-menu", StatusItemsScene::ContextMenu),
+        ("status-items-overflow-menu", StatusItemsScene::OverflowMenu),
+    ];
+    let tail = &SCENES[SCENES.len() - expected.len()..];
+    for (scene, (name, kind)) in tail.iter().zip(expected) {
+        assert_eq!(scene.name, name);
+        assert!(scene.tree_required, "{name}");
+        assert!(matches!(
+            scene.steps,
+            [Step::ShowShell, Step::MainTree, Step::StatusItems(actual)] if *actual == kind
+        ));
+    }
 }
 
 #[cfg(test)]

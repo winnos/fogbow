@@ -102,6 +102,11 @@ use their defaults. For example:
 | `frameworks.angular.languageServer` | `true` | Start the Angular language server automatically in trusted folders. |
 | `frameworks.svelte.languageServer` | `true` | Start the Svelte language server automatically in trusted folders. |
 | `npm.checkRegistry` | `false` | Check the npm registry for newer dependency versions. |
+| `statusBar.items.keepAwake` | `true` | Show Keep Awake in the status bar. |
+| `statusBar.items.terminals` | `true` | Show Terminals in the status bar. |
+| `statusBar.items.ports` | `true` | Show Ports in the status bar. |
+| `statusBar.items.backgroundTasks` | `true` | Show Background Tasks in the status bar. |
+| `keepAwake.mode` | `"off"` | Use `off` to allow idle sleep, `whileRunning` to prevent it during a run, test or debug session, or `on` to prevent it while Tempest is open. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in

@@ -1422,13 +1422,21 @@ fn a_symlinked_project_root_yields_one_file_node() {
 fn killing_the_run_completes_with_a_signal() {
     let mut fixture = Fixture::new();
     fixture.approve();
-    fixture.write("body", "echo ready\nexec /bin/sleep 30\n");
+    fixture.write(
+        "body",
+        "echo \"$$\" > \"$scratch/pid\"\necho ready\nexec /bin/sleep 30\n",
+    );
     let running = fixture.start(Scope::All);
     assert!(matches!(
         running.events().recv_timeout(TIMEOUT),
         Ok(TestEvent::Output { .. })
     ));
-    assert!(running.killer().kill());
+    let killer = running.killer();
+    assert_eq!(
+        killer.pid(),
+        Some(fixture.read("pid").trim().parse().unwrap())
+    );
+    assert!(killer.kill());
     assert!(matches!(
         until_completed(&running).last(),
         Some(TestEvent::Completed {
@@ -1437,6 +1445,7 @@ fn killing_the_run_completes_with_a_signal() {
             ..
         })
     ));
+    assert_eq!(killer.pid(), None);
 }
 
 fn pid_exists(pid: u32) -> bool {

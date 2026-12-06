@@ -1,5 +1,5 @@
 //! Detect the first complete loopback URL in one pipe's output.
-use std::{borrow::Cow, str};
+use std::{borrow::Cow, net::IpAddr, str};
 
 const MAX_URL_BYTES: usize = 2048;
 
@@ -70,7 +70,7 @@ impl Scanner {
             str::from_utf8(&self.token).ok().and_then(|token| {
                 // webpack-dev-server separates addresses with a comma.
                 let token = token.strip_suffix(',').unwrap_or(token);
-                authority(token)?;
+                run_authority(token)?;
                 Some(token.to_owned())
             })
         };
@@ -81,14 +81,42 @@ impl Scanner {
     }
 }
 
-// Validate the entire authority before handing the URL to the OS. In particular,
-// browsers can treat backslash as a slash and "localhost@host" as userinfo.
-fn authority(url: &str) -> Option<(usize, &str)> {
-    let host_start = if url.starts_with("https://") {
-        "https://".len()
+struct Authority<'a> {
+    host_start: usize,
+    host: &'a str,
+    port: u16,
+}
+
+impl Authority<'_> {
+    fn ip(&self) -> Option<IpAddr> {
+        if let Some(ipv6) = self.host.strip_prefix('[') {
+            ipv6.strip_suffix(']')?.parse().ok().map(IpAddr::V6)
+        } else {
+            self.host.parse().ok().map(IpAddr::V4)
+        }
+    }
+
+    fn normalize_wildcard<'a>(&self, url: &'a str) -> Cow<'a, str> {
+        if self.ip().is_some_and(|ip| ip.is_unspecified()) {
+            Cow::Owned(format!(
+                "{}localhost{}",
+                &url[..self.host_start],
+                &url[self.host_start + self.host.len()..],
+            ))
+        } else {
+            Cow::Borrowed(url)
+        }
+    }
+}
+
+// Split out the full host before applying a caller's host policy. Browsers can
+// treat backslash as a slash and "localhost@host" as userinfo.
+fn authority(url: &str) -> Option<Authority<'_>> {
+    let (host_start, default_port) = if url.starts_with("https://") {
+        ("https://".len(), 443)
     } else {
         url.strip_prefix("http://")?;
-        "http://".len()
+        ("http://".len(), 80)
     };
     if url.len() > MAX_URL_BYTES
         || url.contains('\\')
@@ -100,31 +128,63 @@ fn authority(url: &str) -> Option<(usize, &str)> {
     {
         return None;
     }
+
     let authority = url[host_start..].split(['/', '?', '#']).next()?;
-    for host in ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"] {
-        if let Some(rest) = authority.strip_prefix(host)
-            && (rest.is_empty()
-                || rest.strip_prefix(':').is_some_and(|port| {
-                    port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
-                }))
-        {
-            return Some((host_start, host));
+    let host_end = if authority.starts_with('[') {
+        authority.find(']')? + 1
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
+    let (host, suffix) = authority.split_at(host_end);
+    let port = if suffix.is_empty() {
+        default_port
+    } else {
+        let port = suffix.strip_prefix(':')?;
+        if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
         }
-    }
-    None
+        port.parse().ok()?
+    };
+    Some(Authority {
+        host_start,
+        host,
+        port,
+    })
+}
+
+fn run_authority(url: &str) -> Option<Authority<'_>> {
+    let authority = authority(url)?;
+    matches!(
+        authority.host,
+        "localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0"
+    )
+    .then_some(authority)
 }
 
 pub(crate) fn browser_url(url: &str) -> Option<Cow<'_, str>> {
-    let (host_start, host) = authority(url)?;
-    if host == "0.0.0.0" {
-        Some(Cow::Owned(format!(
-            "{}localhost{}",
-            &url[..host_start],
-            &url[host_start + host.len()..],
-        )))
-    } else {
-        Some(Cow::Borrowed(url))
+    Some(run_authority(url)?.normalize_wildcard(url))
+}
+
+pub(crate) fn listener_url(url: &str, address: IpAddr, port: u16) -> Option<&str> {
+    let authority = authority(url)?;
+    if authority.port != port {
+        return None;
     }
+    let accepts_loopback = address.is_loopback() || address.is_unspecified();
+    if authority.host.eq_ignore_ascii_case("localhost") {
+        return accepts_loopback.then_some(url);
+    }
+    let host = authority.ip()?;
+    (host == address
+        || (host.is_loopback() && accepts_loopback)
+        || (host.is_unspecified() && address.is_unspecified()))
+    .then_some(url)
+}
+
+pub(crate) fn listener_browser_url(url: &str) -> Option<Cow<'_, str>> {
+    let authority = authority(url)?;
+    (authority.host.eq_ignore_ascii_case("localhost") || authority.ip().is_some())
+        .then(|| authority.normalize_wildcard(url))
 }
 
 #[cfg(test)]

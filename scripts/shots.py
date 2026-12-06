@@ -70,6 +70,9 @@ def scene_project(scene, directory):
     if scene.startswith('scopes-'):
         fixture = 'scopes-sample'
         return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture, symlinks=True)
+    if scene.startswith('status-items'):
+        fixture = 'status-items-sample'
+        return shutil.copytree(ROOT / 'fixtures' / fixture, directory / fixture, symlinks=True)
     name = 'eslint-flat' if scene == 'quality-worker-live' else 'ts-sample'
     return shutil.copytree(ROOT / 'fixtures' / name, directory / name, symlinks=True)
 
@@ -77,7 +80,8 @@ def scene_project(scene, directory):
 def scene_capture_size(scene):
     if scene == 'settings-debugger-small':
         return (640, 320)
-    if scene in ('header-narrow', 'header-overflow-menu'):
+    if scene in ('header-narrow', 'header-overflow-menu',
+                 'status-items-narrow', 'status-items-overflow-menu'):
         return (640, 900)
     return (1440, 900)
 

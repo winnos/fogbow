@@ -47,12 +47,17 @@ pub(crate) struct FileWatchers {
     pump: Option<Task<()>>,
     autosave_timer: Option<(Instant, Task<()>)>,
     pending_focus: Option<RunId>,
-    jobs: HashMap<String, RunId>,
+    jobs: HashMap<String, Job>,
     pub(crate) live_save_sent: bool,
     pub(crate) allow_seeded_perf: bool,
     pub(crate) status_widget: Widget,
     problem_publishes: HashMap<DocumentId, u64>,
     refused_notice: Option<String>,
+}
+
+struct Job {
+    console: RunId,
+    file: Option<PathBuf>,
 }
 
 struct Session {
@@ -395,6 +400,27 @@ impl Host {
 }
 
 impl FileWatchers {
+    pub(crate) fn job_pids(&self) -> Vec<(u32, Option<RunId>)> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let controls = session.controls.lock().unwrap();
+        let Some(watchers) = &controls.watchers else {
+            return Vec::new();
+        };
+        watchers
+            .job_pids()
+            .into_iter()
+            .map(|(rule, pid)| (pid, self.jobs.get(&rule).map(|job| job.console)))
+            .collect()
+    }
+
+    pub(crate) fn running_jobs(&self) -> impl Iterator<Item = (&str, RunId, Option<&Path>)> {
+        self.jobs
+            .iter()
+            .map(|(rule, job)| (rule.as_str(), job.console, job.file.as_deref()))
+    }
+
     pub(crate) fn set_paused(&self, paused: bool) {
         if let Some(session) = &self.session {
             session.pause(paused);
@@ -644,7 +670,10 @@ impl Foundation {
                 else {
                     return;
                 };
-                self.file_watchers.jobs.insert(rule.clone(), id);
+                let file = file.or_else(|| (paths.len() == 1).then(|| paths[0].clone()));
+                self.file_watchers
+                    .jobs
+                    .insert(rule.clone(), Job { console: id, file });
                 let mut suffix = paths
                     .first()
                     .map(|path| format!(" · {}", single_line(&path.to_string_lossy())))
@@ -663,7 +692,7 @@ impl Foundation {
                 stream,
                 bytes,
             }) => {
-                let Some(id) = self.file_watchers.jobs.get(&rule).copied() else {
+                let Some(id) = self.file_watchers.jobs.get(&rule).map(|job| job.console) else {
                     return;
                 };
                 let stream = match stream {
@@ -697,7 +726,7 @@ impl Foundation {
                         .failed
                         .insert(rule.clone(), summary.clone());
                 }
-                let Some(id) = self.file_watchers.jobs.remove(&rule) else {
+                let Some(Job { console: id, .. }) = self.file_watchers.jobs.remove(&rule) else {
                     cx.notify();
                     return;
                 };
@@ -713,7 +742,7 @@ impl Foundation {
             }
             Update::Event(WatcherEvent::Stopped { rule }) => {
                 self.file_watchers.state.replace_problems(&rule, Vec::new());
-                if let Some(id) = self.file_watchers.jobs.remove(&rule) {
+                if let Some(Job { console: id, .. }) = self.file_watchers.jobs.remove(&rule) {
                     self.write_watcher_console(id, ConsoleStream::Stdout, b"\r\nStopped\r\n");
                     self.runs.model.set_state(id, RunState::Stopped);
                     if self.file_watchers.pending_focus == Some(id) {
@@ -740,10 +769,11 @@ impl Foundation {
                     session.stop();
                 }
                 self.file_watchers.pending_focus = None;
-                for (_, id) in self.file_watchers.jobs.drain() {
-                    self.runs
-                        .model
-                        .set_state(id, RunState::Failed("Folder trust was revoked".into()));
+                for (_, job) in self.file_watchers.jobs.drain() {
+                    self.runs.model.set_state(
+                        job.console,
+                        RunState::Failed("Folder trust was revoked".into()),
+                    );
                 }
                 self.file_watchers.refused_notice = Some(rule);
             }

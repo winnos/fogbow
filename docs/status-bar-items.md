@@ -1,0 +1,43 @@
+# Status-bar items
+
+Four items sit at the bottom right of the Tempest window. When space is tight, Tempest moves Terminals, Background Tasks, Ports, and Keep Awake into the ellipsis menu in that order. The number on the ellipsis is the number of moved items. Choose an entry to open the item's controls. If there is less room than one icon slot, Tempest hides the entire cluster, including the ellipsis.
+
+## Keep Awake
+
+Click the coffee cup to choose a mode.
+
+| Mode | When Tempest prevents idle system sleep |
+| --- | --- |
+| Off | Never. This is the default. |
+| While Running | While a Run, Test, or Debug session is active. |
+| On | While Tempest is open. |
+
+The macOS assertion prevents idle system sleep. The display can still sleep, and closing the lid or choosing Sleep still works. Tempest releases its assertion when the selected mode no longer needs it or the app quits.
+
+## Terminals
+
+The count combines live terminal shells and Runs that are starting or running. The tooltip and menu show the two counts separately. Use the menu to focus the Terminal or Run dock, or invoke the existing **Terminal** (⌥F12) and **Run** (⌘4) actions. [Terminal and dock bindings](settings.md#terminal-and-dock-bindings)
+
+## Ports
+
+Click Ports to list listening TCP ports under Tempest's Run, Test, Debug, Terminal and File Watcher processes. The scan inspects at most 1,024 processes and shows up to 200 ports. Each row shows the port, process name, PID and source. Click a row to focus its source dock. **Open in Browser** and **Copy URL** use the Run's matching printed URL when available, or the local port URL. **Stop** is available on live Run rows.
+
+Power Save pauses automatic scans and leaves the last count muted. Opening the Ports popover requests one scan. Automatic scans resume when Power Save ends.
+
+## Background Tasks
+
+The count includes index walks, language-server startup, reported language-server progress, and active file watcher jobs. Click to see what is running. A watcher row can show the project-relative file path and opens its Run console.
+
+## Visibility and settings
+
+Right-click anywhere on the status bar to show or hide each item. Tempest saves the choice across restarts. Press ⌘, to open `settings.json` and edit the same settings with the keyboard. The Ports and Background Tasks popovers open from their status items or the overflow menu.
+
+| Setting | Default |
+| --- | --- |
+| `statusBar.items.keepAwake` | `true` |
+| `statusBar.items.terminals` | `true` |
+| `statusBar.items.ports` | `true` |
+| `statusBar.items.backgroundTasks` | `true` |
+| `keepAwake.mode` | `"off"` |
+
+[Settings reference](settings.md)
