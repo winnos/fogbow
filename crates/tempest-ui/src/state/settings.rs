@@ -205,6 +205,10 @@ settings_schema! {
     status_bar_items_ports: bool, "statusBar.items.ports", Boolean, true, None, "Show Ports in the status bar.";
     status_bar_items_background_tasks: bool, "statusBar.items.backgroundTasks", Boolean, true, None, "Show Background Tasks in the status bar.";
     keep_awake_mode: super::keep_awake::Mode, "keepAwake.mode", KeepAwakeMode, super::keep_awake::Mode::Off, None, "Prevent idle system sleep while Tempest is open or while a run, test or debug session is active.";
+    python_conda_environment_path: String, "python.condaEnvironmentPath", String, String::new(), None, "Path to a conda environment for Python interpreter discovery.";
+    python_language_server_enabled: bool, "python.languageServer.enabled", Boolean, true, None, "Start basedpyright in trusted Python projects.";
+    ruff_enabled: bool, "ruff.enabled", Boolean, true, None, "Use Ruff for Python lint diagnostics.";
+    actions_on_save_reformat_python: bool, "actionsOnSave.reformatPython", Boolean, false, None, "Reformat Python with Ruff when saving with ⌘S.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -515,6 +519,10 @@ mod tests {
             "statusBar.items.ports",
             "statusBar.items.backgroundTasks",
             "keepAwake.mode",
+            "python.condaEnvironmentPath",
+            "python.languageServer.enabled",
+            "ruff.enabled",
+            "actionsOnSave.reformatPython",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

@@ -692,3 +692,35 @@ mod npm_hints_tests;
 mod dependency_audit;
 #[cfg(test)]
 mod dependency_audit_tests;
+
+mod python;
+mod python_definition;
+#[cfg(test)]
+mod python_definition_tests;
+#[cfg(test)]
+#[path = "python_lsp/fake_server_tests.rs"]
+mod python_fake_server_tests;
+mod python_lsp;
+#[cfg(test)]
+mod python_lsp_tests;
+mod python_reformat;
+pub mod python_scenes;
+#[cfg(test)]
+mod python_scenes_tests;
+mod python_status;
+#[cfg(test)]
+mod python_status_tests;
+#[cfg(test)]
+mod python_test_support;
+
+mod python_run;
+
+mod python_tests;
+
+mod python_debug;
+mod python_outline;
+#[cfg(test)]
+mod python_outline_tests;
+
+pub mod python_perf;
+mod python_settings_page;

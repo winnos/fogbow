@@ -181,6 +181,22 @@ fn titles(work: &Workbench) -> Vec<String> {
     })
 }
 
+#[gpui::test]
+fn a_typescript_document_still_gets_its_own_intentions(cx: &mut TestAppContext) {
+    fixture(cx, |work, server, _| {
+        let path = work.write("a.ts", TEXT);
+        source(work, &path);
+        data(
+            server,
+            "actions",
+            json!([inline(&path, "TypeScript fix", "quickfix", "let")]),
+        );
+        open_popup(work);
+        assert!(titles(work).iter().any(|title| title == "TypeScript fix"));
+        assert_eq!(wire(server, "textDocument/codeAction").len(), 1);
+    });
+}
+
 fn selection(work: &Workbench) -> Option<String> {
     work.read(|view, _| popup(view).list.selected().map(|entry| entry.title.clone()))
 }

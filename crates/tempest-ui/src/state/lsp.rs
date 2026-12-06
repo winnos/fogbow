@@ -685,12 +685,16 @@ pub struct Environment {
     pub memory_mb: u32,
     pub request_timeout: std::time::Duration,
     pub vue_typescript_plugin: bool,
+    pub python: Option<tempest_lsp::python::Configuration>,
+    pub ruff_bin: Option<PathBuf>,
 }
 impl Default for Environment {
     fn default() -> Self {
         Self {
             request_timeout: std::time::Duration::from_secs(10),
             vue_typescript_plugin: false,
+            python: None,
+            ruff_bin: None,
             path: std::env::var_os("PATH").unwrap_or_default(),
             log: std::env::var_os("TEMPEST_LSP_LOG").map(PathBuf::from),
             memory_mb: tempest_lsp::lifecycle::memory_override()
@@ -709,6 +713,7 @@ enum Launch {
     TypeScript(Option<PathBuf>),
     Web(tempest_lsp::web::ServerKind),
     Vue(Arc<std::sync::OnceLock<String>>),
+    Python,
 }
 
 impl Session {
@@ -784,6 +789,9 @@ impl Session {
         if kind == tempest_lsp::web::ServerKind::Vue {
             return Self::spawn(root, trusted, environment, Launch::Vue(Arc::default()));
         }
+        if kind == tempest_lsp::web::ServerKind::Python {
+            return Self::spawn(root, trusted, environment, Launch::Python);
+        }
         Self::spawn(root, trusted, environment, Launch::Web(kind))
     }
 
@@ -831,7 +839,21 @@ async fn run(
         }
     };
     let typescript = matches!(&launch, Launch::TypeScript(_));
+    let python = matches!(&launch, Launch::Python);
     let (discovery, mut options, warning) = match launch {
+        Launch::Web(kind @ tempest_lsp::web::ServerKind::Ruff) => {
+            let discovery = tempest_lsp::python::discover_ruff(
+                &root,
+                environment.ruff_bin.as_deref(),
+                trusted,
+                &environment.path,
+            );
+            (
+                discovery,
+                tempest_lsp::web::options(kind, root, uri, trusted),
+                None,
+            )
+        }
         Launch::TypeScript(tsdk) => {
             let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
                 &root,
@@ -859,6 +881,24 @@ async fn run(
             let options = tempest_lsp::web::options(kind, root, uri, trusted);
             let options =
                 tempest_lsp::framework::with_discovered_launch_options(kind, &discovery, options);
+            (discovery, options, None)
+        }
+        Launch::Python => {
+            let configuration = environment.python.as_ref().cloned().unwrap_or_default();
+            let bin = configuration
+                .interpreter
+                .as_deref()
+                .and_then(std::path::Path::parent);
+            let discovery = tempest_lsp::python::discover(&root, bin, trusted, &environment.path);
+            let project_has_config =
+                trusted && tempest_python::tools::has_language_server_config(&root);
+            let options = tempest_lsp::python::options(
+                root,
+                uri,
+                trusted,
+                &configuration,
+                project_has_config,
+            );
             (discovery, options, None)
         }
     };
@@ -902,6 +942,11 @@ async fn run(
     if let Some(warning) = warning {
         let _ = events.send(Event::TsdkWarning(warning));
     }
+    let python_settings = if python {
+        options.settings.clone()
+    } else {
+        None
+    };
     let (mut server, incoming) = Server::start(discovery, options);
     let session = Box::pin(sync_documents(
         &server,
@@ -911,6 +956,7 @@ async fn run(
         &environment,
         apply_commands,
         command_trace,
+        python_settings,
     ));
     if let Either::Right((_, session)) = select(session, quit).await {
         // Give queued save notifications time to reach the server. Keep most
@@ -942,11 +988,15 @@ async fn sync_documents(
     environment: &Environment,
     apply_commands: Arc<ApplyCommands>,
     command_trace: Option<TraceSink>,
+    python_settings: Option<Value>,
 ) {
     let request_timeout = environment.request_timeout;
     let mut style_sync = super::style_sync::StyleSync::default();
     let mut last_memory = None;
     let mut web_settings = None;
+    if let Some(settings) = &python_settings {
+        web_settings = Some(settings.clone());
+    }
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
     let mut diagnostics = HashMap::<DocumentKey, Vec<Diagnostic>>::new();
@@ -1248,6 +1298,8 @@ async fn sync_documents(
                         let connection = current_connection(&documents, server);
                         style_sync.configure(connection.as_ref(), preferences).await
                     }
+                    // Generic web validation toggles must retain the selected Python settings.
+                    Command::ConfigureWeb(_) if python_settings.is_some() => Ok(()),
                     Command::ConfigureWeb(settings) => {
                         let settings = web_settings.insert(settings);
                         if let Some(connection) = current_connection(&documents, server) {

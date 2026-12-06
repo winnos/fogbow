@@ -430,6 +430,9 @@ fn wait_until_listening(
     Err(SessionError::AdapterTimeout)
 }
 
+#[path = "python.rs"]
+pub(super) mod python;
+
 #[cfg(test)]
 mod tests {
     use super::*;

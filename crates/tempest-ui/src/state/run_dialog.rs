@@ -4,8 +4,8 @@ use std::{
 };
 
 use tempest_run::{
-    Browser, BrowserDebug, DEFAULT_DEBUG_PORT, DebugRequest, Package, RunConfiguration, Script,
-    Target,
+    Browser, BrowserDebug, DEFAULT_DEBUG_PORT, DebugRequest, Package, PythonEntry, PythonLauncher,
+    PythonRun, RunConfiguration, Script, Target, configuration_relative_path,
 };
 
 use super::run_configs::{Invalid, unused_name, validity};
@@ -17,6 +17,8 @@ pub enum Field {
     WorkingDirectory,
     Url,
     Port,
+    PythonEntry,
+    PythonArguments,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,6 +29,8 @@ pub enum Choice {
     Browser,
     Request,
     BeforeLaunch,
+    PythonEntryKind,
+    PythonLauncher,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +52,7 @@ pub enum Kind {
     Script,
     Command,
     JavaScriptDebug,
+    Python,
 }
 
 #[derive(Clone)]
@@ -55,6 +60,7 @@ enum DraftTarget {
     Script { package: PathBuf, script: String },
     Command { line: String, directory: String },
     JavaScriptDebug(BrowserDraft),
+    Python(PythonDraft),
 }
 
 #[derive(Clone)]
@@ -115,6 +121,60 @@ pub struct Draft {
     target: DraftTarget,
 }
 
+#[derive(Clone)]
+pub struct PythonDraft {
+    pub module: bool,
+    entry: String,
+    arguments: String,
+    directory: String,
+    pub launcher: PythonLauncher,
+}
+
+impl PythonDraft {
+    fn new(run: &PythonRun, root: &Path) -> Self {
+        let relative = |path: &Path| {
+            let path = tempest_python::detect::project_relative(root, path);
+            if path.as_os_str().is_empty() {
+                ".".into()
+            } else {
+                path.to_string_lossy().into_owned()
+            }
+        };
+        let (module, entry) = match &run.entry {
+            PythonEntry::Script(path) => (false, relative(path)),
+            PythonEntry::Module(module) => (true, module.clone()),
+        };
+        Self {
+            module,
+            entry,
+            arguments: shlex::try_join(run.args.iter().map(String::as_str))
+                .expect("saved arguments are NUL-free"),
+            directory: relative(&run.cwd),
+            launcher: run.launcher,
+        }
+    }
+
+    fn configuration(&self, root: &Path) -> Result<PythonRun, Invalid> {
+        let entry = if self.module {
+            PythonEntry::Module(self.entry.clone())
+        } else {
+            PythonEntry::Script(
+                root.join(configuration_relative_path(&self.entry).ok_or(Invalid::PythonScript)?),
+            )
+        };
+        let cwd = root
+            .join(configuration_relative_path(&self.directory).ok_or(Invalid::WorkingDirectory)?);
+        let args = shlex::split(&self.arguments).ok_or(Invalid::PythonArguments)?;
+        Ok(PythonRun {
+            entry,
+            args,
+            cwd,
+            launcher: self.launcher,
+            interpreter: None,
+        })
+    }
+}
+
 impl Draft {
     fn new(id: usize, entry: &RunConfiguration, root: &Path) -> Self {
         let target = match &entry.target {
@@ -139,6 +199,7 @@ impl Draft {
             Target::JavaScriptDebug(debug) => {
                 DraftTarget::JavaScriptDebug(BrowserDraft::new(debug))
             }
+            Target::Python(run) => DraftTarget::Python(PythonDraft::new(run, root)),
         };
         Self {
             id,
@@ -152,6 +213,7 @@ impl Draft {
             DraftTarget::Script { .. } => Kind::Script,
             DraftTarget::Command { .. } => Kind::Command,
             DraftTarget::JavaScriptDebug(_) => Kind::JavaScriptDebug,
+            DraftTarget::Python(_) => Kind::Python,
         }
     }
 
@@ -162,6 +224,9 @@ impl Draft {
             (DraftTarget::Command { directory, .. }, Field::WorkingDirectory) => directory,
             (DraftTarget::JavaScriptDebug(debug), Field::Url) => &debug.url,
             (DraftTarget::JavaScriptDebug(debug), Field::Port) => &debug.port,
+            (DraftTarget::Python(run), Field::PythonEntry) => &run.entry,
+            (DraftTarget::Python(run), Field::PythonArguments) => &run.arguments,
+            (DraftTarget::Python(run), Field::WorkingDirectory) => &run.directory,
             _ => "",
         }
     }
@@ -183,6 +248,13 @@ impl Draft {
     pub fn browser_debug(&self) -> Option<&BrowserDraft> {
         match &self.target {
             DraftTarget::JavaScriptDebug(debug) => Some(debug),
+            _ => None,
+        }
+    }
+
+    pub fn python_run(&self) -> Option<&PythonDraft> {
+        match &self.target {
+            DraftTarget::Python(run) => Some(run),
             _ => None,
         }
     }
@@ -212,6 +284,7 @@ impl Draft {
             DraftTarget::JavaScriptDebug(debug) => {
                 Target::JavaScriptDebug(Box::new(debug.configuration()?))
             }
+            DraftTarget::Python(run) => Target::Python(Box::new(run.configuration(root)?)),
         };
         Ok(RunConfiguration {
             name: self.name.clone(),
@@ -327,6 +400,9 @@ impl Dialog {
             (DraftTarget::Command { directory, .. }, Field::WorkingDirectory) => directory,
             (DraftTarget::JavaScriptDebug(debug), Field::Url) => &mut debug.url,
             (DraftTarget::JavaScriptDebug(debug), Field::Port) => &mut debug.port,
+            (DraftTarget::Python(run), Field::PythonEntry) => &mut run.entry,
+            (DraftTarget::Python(run), Field::PythonArguments) => &mut run.arguments,
+            (DraftTarget::Python(run), Field::WorkingDirectory) => &mut run.directory,
             _ => return,
         };
         if *target != text {
@@ -364,6 +440,13 @@ impl Dialog {
                     before_launch: None,
                 }))
             }
+            Kind::Python => DraftTarget::Python(PythonDraft {
+                module: false,
+                entry: String::new(),
+                arguments: String::new(),
+                directory: ".".into(),
+                launcher: PythonLauncher::Interpreter,
+            }),
         };
         self.dirty = true;
     }
@@ -373,6 +456,21 @@ impl Dialog {
             .iter()
             .filter(|entry| entry.kind() != Kind::JavaScriptDebug)
             .map(|entry| entry.name.as_str())
+    }
+
+    pub fn set_python_choice(&mut self, choice: Choice, index: usize) {
+        let Some(DraftTarget::Python(run)) = self.current_mut().map(|draft| &mut draft.target)
+        else {
+            return;
+        };
+        match (choice, index) {
+            (Choice::PythonEntryKind, 0) => run.module = false,
+            (Choice::PythonEntryKind, 1) => run.module = true,
+            (Choice::PythonLauncher, 0) => run.launcher = PythonLauncher::Interpreter,
+            (Choice::PythonLauncher, 1) => run.launcher = PythonLauncher::Uv,
+            _ => return,
+        }
+        self.dirty = true;
     }
 
     pub fn set_browser_choice(&mut self, choice: Choice, index: usize) {
@@ -465,6 +563,13 @@ impl Dialog {
                     }
                     order.push(Focus::Choice(Choice::BeforeLaunch));
                 }
+                Kind::Python => order.extend([
+                    Focus::Choice(Choice::PythonEntryKind),
+                    Focus::Choice(Choice::PythonLauncher),
+                    Focus::Text(Field::PythonEntry),
+                    Focus::Text(Field::PythonArguments),
+                    Focus::Text(Field::WorkingDirectory),
+                ]),
             }
         }
         order.extend([

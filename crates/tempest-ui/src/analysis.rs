@@ -209,6 +209,7 @@ impl Foundation {
                 self.sync_language_server(cx);
             }
             self.sync_npm_policy();
+            self.sync_python_interpreters(false, cx);
             cx.notify();
         }
     }

@@ -2300,3 +2300,36 @@ scripts/shots.sh status-bar-items status-items status-items-idle status-items-na
 | `status-items-context-menu` | Squall Light | The four visibility choices show Ports unchecked and the other three checked. | pending-manager |
 | `status-items-overflow-menu` | Squall Dark | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
 | `status-items-overflow-menu` | Squall Light | The ellipsis menu lists the collapsed items with the current counts. The validation notice and file status remain visible. | pending-manager |
+
+## Python and data formats
+
+The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
+
+| Scene | Appearance | Check | Result |
+| --- | --- | --- | --- |
+| `py-editor` | Squall Dark | Keywords, strings, decorators and functions are highlighted in `models.py` and the `baseline` method is folded. | pending-manager |
+| `py-editor` | Squall Light | Keywords, strings, decorators and functions are highlighted in `models.py` and the `baseline` method is folded. | pending-manager |
+| `py-interpreter-picker` | Squall Dark | The interpreter menu lists .venv, venv, Poetry, conda and System. | pending-manager |
+| `py-interpreter-picker` | Squall Light | The interpreter menu lists .venv, venv, Poetry, conda and System. | pending-manager |
+| `py-uv-not-synced` | Squall Dark | The interpreter menu includes the uv environment repair command and Copy. | pending-manager |
+| `py-uv-not-synced` | Squall Light | The interpreter menu includes the uv environment repair command and Copy. | pending-manager |
+| `py-server-missing` | Squall Dark | The interpreter status and menu show the basedpyright install command and Copy. | pending-manager |
+| `py-server-missing` | Squall Light | The interpreter status and menu show the basedpyright install command and Copy. | pending-manager |
+| `py-ruff-diagnostics` | Squall Dark | The editor underlines the unused import and the context actions popup offers Remove unused import. | pending-manager |
+| `py-ruff-diagnostics` | Squall Light | The editor underlines the unused import and the context actions popup offers Remove unused import. | pending-manager |
+| `py-tests` | Squall Dark | The Tests window shows the three `test_scale` cases under the function, with `[3-7]` failed. | pending-manager |
+| `py-tests` | Squall Light | The Tests window shows the three `test_scale` cases under the function, with `[3-7]` failed. | pending-manager |
+| `py-structure` | Squall Dark | Structure lists module constants, classes and their methods in `models.py`. | pending-manager |
+| `py-structure` | Squall Light | Structure lists module constants, classes and their methods in `models.py`. | pending-manager |
+| `py-debug-hint` | Squall Dark | Debug is disabled for the selected Python configuration and the interpreter menu shows the debugpy reason, command and Copy. | pending-manager |
+| `py-debug-hint` | Squall Light | Debug is disabled for the selected Python configuration and the interpreter menu shows the debugpy reason, command and Copy. | pending-manager |
+| `py-run-dialog` | Squall Dark | Run Configurations shows a Python module named app, with arguments, working directory and launcher. | pending-manager |
+| `py-run-dialog` | Squall Light | Run Configurations shows a Python module named app, with arguments, working directory and launcher. | pending-manager |
+| `py-settings` | Squall Dark | The Python page shows the selected environment, conda path, tool status and Copy, and the Ruff settings. | pending-manager |
+| `py-settings` | Squall Light | The Python page shows the selected environment, conda path, tool status and Copy, and the Ruff settings. | pending-manager |
+| `toml-structure` | Squall Dark | The highlighted `pyproject.toml` shows table roots and their keys in Structure. | pending-manager |
+| `toml-structure` | Squall Light | The highlighted `pyproject.toml` shows table roots and their keys in Structure. | pending-manager |
+| `yaml-structure` | Squall Dark | The highlighted `config/train.yaml` shows document roots, nested keys and named sequence items. | pending-manager |
+| `yaml-structure` | Squall Light | The highlighted `config/train.yaml` shows document roots, nested keys and named sequence items. | pending-manager |
+| `md-structure` | Squall Dark | The highlighted `README.md` shows nested headings in Structure and breadcrumbs. | pending-manager |
+| `md-structure` | Squall Light | The highlighted `README.md` shows nested headings in Structure and breadcrumbs. | pending-manager |

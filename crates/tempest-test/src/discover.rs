@@ -12,6 +12,9 @@ pub fn list_tests(path: &Path, source: &str) -> Vec<TestNode> {
 
 /// List JavaScript or TypeScript declarations for the selected runner.
 pub fn list_tests_for(runner: RunnerKind, path: &Path, source: &str) -> Vec<TestNode> {
+    if runner == RunnerKind::Pytest {
+        return crate::pytest::list_tests(path, source);
+    }
     let Some(language) = discovery_language(path) else {
         return Vec::new();
     };

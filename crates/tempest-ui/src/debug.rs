@@ -217,6 +217,9 @@ impl Foundation {
             if matches!(entry.target, Target::JavaScriptDebug(_)) {
                 return self.run_config_error.map(Invalid::message);
             }
+            if matches!(entry.target, Target::Python(_)) {
+                return self.python_debug_disabled_reason(&entry.target);
+            }
             let reason = self
                 .debug
                 .configuration
@@ -241,6 +244,7 @@ impl Foundation {
             .selected()
             .map(|entry| &entry.target)
             .filter(|target| !matches!(target, Target::JavaScriptDebug(_)));
+        let target = target.filter(|target| !matches!(target, Target::Python(_)));
         let (Some(root), Some(target)) = (&self.project_root, target) else {
             self.debug.configuration = None;
             return;
@@ -259,7 +263,7 @@ impl Foundation {
             let (key, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = debug_configuration(&lookup.1, &lookup.0).map(|_| ());
+                    let result = debug_configuration(&lookup.1, &lookup.0, false).map(|_| ());
                     (lookup, result)
                 })
                 .await;
@@ -315,9 +319,14 @@ impl Foundation {
         };
         let lookup_root = root.clone();
         let lookup_target = entry.target.clone();
+        let python = self.python_debug_interpreter(&lookup_target);
+        let lookup_target = crate::python_debug::resolve(lookup_target, python.as_ref());
+        let probe = python
+            .as_ref()
+            .is_some_and(|entry| entry.source == tempest_python::detect::Source::System);
         let ticket = self.debug.next_lookup_ticket();
         let lookup = cx.background_executor().spawn(async move {
-            debug_configuration(&lookup_target, &lookup_root)
+            debug_configuration(&lookup_target, &lookup_root, probe)
                 .map(|(target, args, cwd)| (target, args, cwd.to_owned()))
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -326,6 +335,7 @@ impl Foundation {
                     if this.debug.is_current_lookup(ticket)
                         && this.project_root.as_ref() == Some(&root)
                         && this.run_configs.selected() == Some(&entry)
+                        && this.python_debug_interpreter(&entry.target) == python
                         && this.debug_start_disabled_reason().is_none()
                     {
                         if let Target::JavaScriptDebug(config) = &entry.target
@@ -612,6 +622,12 @@ impl Foundation {
                 self.debug.controller.event(&event)
             }
             Payload::Reply(reply) => {
+                if matches!(&reply, DebugReply::StartFailed(message) if message == crate::python_debug::MISSING)
+                    && let Some(interpreter) = self.debug.controller.python_interpreter()
+                {
+                    self.python.debugpy.insert(interpreter.to_owned(), false);
+                    self.refresh_python_interpreter_menu(cx);
+                }
                 if matches!(reply, DebugReply::StartFailed(_)) {
                     self.debug.worker = None;
                 }
@@ -1093,6 +1109,7 @@ impl Host {
 fn debug_configuration<'a>(
     target: &'a Target,
     root: &Path,
+    python_probe: bool,
 ) -> Result<(LaunchKind, Vec<String>, &'a Path), &'static str> {
     match target {
         Target::Script {
@@ -1144,6 +1161,18 @@ fn debug_configuration<'a>(
                 &debug.web_root,
             ))
         }
+        Target::Python(run) => Ok((
+            LaunchKind::Python {
+                interpreter: run
+                    .interpreter
+                    .clone()
+                    .ok_or(Invalid::PythonInterpreter.message())?,
+                entry: run.entry.clone(),
+                probe: python_probe,
+            },
+            run.args.clone(),
+            &run.cwd,
+        )),
     }
 }
 
@@ -1218,6 +1247,9 @@ fn launch_session(
                 cancelled,
             )
             .map_err(|error| error.to_string());
+        }
+        LaunchKind::Python { .. } => {
+            return crate::python_debug::launch(request, &path_env, &trust, cancelled);
         }
     };
     Session::launch_cancellable(

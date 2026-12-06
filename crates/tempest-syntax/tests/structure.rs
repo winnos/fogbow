@@ -167,3 +167,114 @@ fn bracket_search_from_inside_literals_and_comments_finds_the_real_pair() {
         );
     }
 }
+
+fn python_tree(buffer: &Buffer) -> TreeSnapshot {
+    SyntaxState::new(language_for_path("model.py").unwrap(), buffer)
+        .unwrap()
+        .snapshot()
+}
+
+#[test]
+fn python_definitions_and_blocks_fold_through_their_last_row() {
+    let buffer = Buffer::new(
+        "def train():\n    if enabled:\n        steps = [\n            1,\n            2,\n        ]\n        return steps\n    return []\n\nnext_batch = []\n",
+    );
+    let candidates = tempest_syntax::fold_candidates_all(&python_tree(&buffer), &buffer, "python");
+    let rows: Vec<_> = candidates
+        .iter()
+        .map(|candidate| candidate.hidden_rows(&buffer).unwrap())
+        .collect();
+    assert_eq!(rows, [(0, 7), (1, 6), (2, 5)]);
+}
+
+#[test]
+fn a_decorated_definition_folds_from_its_def_line() {
+    let buffer = Buffer::new("@trace\ndef train():\n    return 1\n");
+    let tree = python_tree(&buffer);
+    let candidates = tempest_syntax::fold_candidates_all(&tree, &buffer, "python");
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].start, buffer.line_to_byte(1));
+    assert_eq!(candidates[0].hidden_rows(&buffer), Some((1, 2)));
+    assert_eq!(
+        tempest_syntax::structure::fold_at(&tree, &buffer, "python", buffer.line_to_byte(1)),
+        Some(candidates[0].clone())
+    );
+}
+
+#[test]
+fn a_one_line_body_does_not_fold() {
+    let buffer = Buffer::new("def train(): return 1\n# region Later\nvalue = 1\n# endregion\n");
+    assert!(
+        tempest_syntax::fold_candidates_all(&python_tree(&buffer), &buffer, "python").is_empty()
+    );
+}
+
+#[test]
+fn reindent_leaves_python_rows_alone() {
+    let buffer = Buffer::new("def train():\n    if enabled:\n        return 1\n");
+    let tree = python_tree(&buffer);
+    for row in 0..3 {
+        assert_eq!(
+            tempest_syntax::structure::indentation_level(&tree, &buffer, row, "python"),
+            None
+        );
+    }
+}
+
+fn format_folds(path: &str, source: &str) -> Vec<(usize, usize)> {
+    let buffer = Buffer::new(source);
+    let language = language_for_path(path).unwrap();
+    let tree = SyntaxState::new(language, &buffer).unwrap().snapshot();
+    tempest_syntax::fold_candidates_all(&tree, &buffer, language.id)
+        .iter()
+        .map(|candidate| candidate.hidden_rows(&buffer).unwrap())
+        .collect()
+}
+
+#[test]
+fn toml_tables_fold() {
+    assert_eq!(
+        format_folds(
+            "a.toml",
+            "[project]\nname = 'test'\n[[models]]\nactive = true\n"
+        ),
+        [(0, 1), (2, 3)]
+    );
+}
+
+#[test]
+fn yaml_mappings_and_sequences_fold() {
+    assert_eq!(
+        format_folds(
+            "a.yaml",
+            "options:\n  - name: first\n    active: true\n  - name: second\n"
+        ),
+        [(0, 3), (1, 2)]
+    );
+}
+
+#[test]
+fn markdown_sections_and_fences_fold() {
+    assert_eq!(
+        format_folds("a.md", "# Models\n\n```py\nrun()\n```\n\n## Other\ntext\n"),
+        [(0, 7), (2, 4), (6, 7)]
+    );
+}
+
+#[test]
+fn reindent_leaves_yaml_toml_and_markdown_rows_alone() {
+    for (path, source) in [
+        ("a.yaml", "models:\n  name: test\n"),
+        ("a.toml", "models = [\n  1,\n]\n"),
+        ("a.md", "- models\n  - test\n"),
+    ] {
+        let buffer = Buffer::new(source);
+        let language = language_for_path(path).unwrap();
+        let tree = SyntaxState::new(language, &buffer).unwrap().snapshot();
+        assert_eq!(
+            tempest_syntax::structure::indentation_level(&tree, &buffer, 1, language.id),
+            None,
+            "{path}"
+        );
+    }
+}

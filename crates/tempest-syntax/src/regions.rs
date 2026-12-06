@@ -10,6 +10,9 @@ pub(crate) fn candidates(
     buffer: &Buffer,
     language: &str,
 ) -> Arc<Vec<FoldCandidate>> {
+    if language == "python" {
+        return Arc::default();
+    }
     let Some(tokens) = languages()
         .iter()
         .find(|config| config.id == language)

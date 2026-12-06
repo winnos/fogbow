@@ -14,6 +14,7 @@ pub struct SyntaxState {
     parser: Parser,
     tree: Tree,
     implicit_comment_invalidation: bool,
+    reuse_after_error: bool,
     regions: RegionCache,
     html_tag_context: Option<Arc<OnceLock<bool>>>,
 }
@@ -56,6 +57,7 @@ impl TreeSnapshot {
             parser,
             tree: self.0,
             implicit_comment_invalidation: language.id == "javascript",
+            reuse_after_error: language.id == "python",
             regions: Arc::default(),
             html_tag_context: None,
         };
@@ -84,6 +86,7 @@ impl SyntaxState {
             // The JavaScript grammar's external ASI scanner can change the
             // ownership of a trailing comment after reusing an initializer.
             implicit_comment_invalidation: language.id == "javascript",
+            reuse_after_error: language.id == "python",
             regions: Arc::default(),
             html_tag_context: (language.id == "html").then(Arc::default),
         })
@@ -113,7 +116,9 @@ impl SyntaxState {
         self.html_tag_context = self.html_tag_context.as_ref().map(|_| Arc::default());
         // Error recovery can choose a different structure when reusing subtrees.
         // Keep the canonical fresh-parse result while code is syntactically broken.
-        if !self.tree.root_node().has_error() {
+        // Python can reuse unaffected subtrees when an edit repairs a broken
+        // clause. A result that still has errors uses the fresh parse below.
+        if self.reuse_after_error || !self.tree.root_node().has_error() {
             let tree = self.parse_incrementally(buffer);
             if !tree.root_node().has_error() {
                 self.tree = tree;

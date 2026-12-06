@@ -81,6 +81,7 @@ struct WebSession {
     published: HashMap<DocumentKey, u64>,
     resync: HashSet<DocumentId>,
     events: Task<()>,
+    start_waiters: Vec<oneshot::Sender<()>>,
 }
 
 impl WebSession {
@@ -114,6 +115,7 @@ impl WebSession {
             published: HashMap::new(),
             resync: HashSet::new(),
             events,
+            start_waiters: Vec::new(),
         }
     }
 }
@@ -136,6 +138,11 @@ fn web_language(
     trusted: bool,
     canonical_root: Option<&Path>,
 ) -> Option<&'static str> {
+    if kind == ServerKind::Ruff {
+        return primary(&doc.path)
+            .filter(|(kind, _)| *kind == ServerKind::Python)
+            .map(|(_, language)| language);
+    }
     if kind == ServerKind::Angular {
         return crate::angular::language(&doc.path);
     }
@@ -230,8 +237,19 @@ impl Foundation {
                 .into_iter()
                 .chain(tailwind.then_some(ServerKind::Tailwind))
                 .chain(angular.then_some(ServerKind::Angular));
+            let python = primary(&doc.path).is_some_and(|(kind, _)| kind == ServerKind::Python);
+            let kinds = kinds.chain(python.then_some(ServerKind::Ruff));
             let mut attached = false;
             for kind in kinds {
+                if kind == ServerKind::Ruff
+                    && (self.python.server_trust != Some(trusted)
+                        || (trusted && !self.python.trusted_detection_ready()))
+                {
+                    continue;
+                }
+                if kind == ServerKind::Python && trusted && self.lsp_environment.python.is_none() {
+                    continue;
+                }
                 if !crate::framework_lsp::setting(settings, kind) {
                     continue;
                 }
@@ -408,6 +426,10 @@ impl Foundation {
             }
             self.stop_hover_documentation();
         }
+        let python_status_changed =
+            kind == ServerKind::Python && matches!(&event, Event::State { .. });
+        let python_status_changed = python_status_changed
+            || (kind == ServerKind::Ruff && matches!(&event, Event::State { .. }));
         let power_save = self.power_save();
         let Some(web) = self.web_lsp.sessions.get_mut(&kind) else {
             return;
@@ -415,6 +437,11 @@ impl Foundation {
         web.status.update(&event);
         match event {
             Event::State { server, state, .. } => {
+                if !matches!(state, State::Starting) {
+                    for waiter in web.start_waiters.drain(..) {
+                        let _ = waiter.send(());
+                    }
+                }
                 if !matches!(state, State::Ready { .. }) {
                     web.versions.clear();
                     web.published.clear();
@@ -484,6 +511,9 @@ impl Foundation {
                 self.invalidate_tailwind_unknown_classes();
             }
             self.sync_tailwind_unknown_classes(cx);
+        }
+        if python_status_changed {
+            self.refresh_python_interpreter_menu(cx);
         }
         cx.notify();
     }
@@ -625,6 +655,14 @@ impl Foundation {
         self.web_document_server_for(id, kind)
     }
 
+    pub(crate) fn web_document_version_for(
+        &self,
+        kind: ServerKind,
+        key: &DocumentKey,
+    ) -> Option<(u64, i32)> {
+        self.web_lsp.sessions.get(&kind)?.versions.get(key).copied()
+    }
+
     pub(crate) fn web_document_server_for(
         &self,
         id: DocumentId,
@@ -635,8 +673,16 @@ impl Foundation {
         &DocumentKey,
         ServerId,
     )> {
+        if kind == ServerKind::Ruff
+            && (!self.settings.ruff_enabled || self.python_trust().is_none())
+        {
+            return None;
+        }
         if self.lsp_shutdown_started
             || (kind == ServerKind::Tailwind && self.server_trust() != Some(true))
+            || (kind == ServerKind::Python
+                && (self.python_trust() != Some(true)
+                    || !self.settings.python_language_server_enabled))
         {
             return None;
         }
@@ -723,5 +769,48 @@ impl Foundation {
             .web_document_server(id)
             .or_else(|| self.tailwind_document_server(id))?;
         Some((server.0, connection.generation))
+    }
+}
+
+impl Foundation {
+    fn ruff_format_launch_trust(&self) -> Option<bool> {
+        let trusted = self.python_trust()?;
+        (self.settings.ruff_enabled
+            && !self.web_lsp.seeded_features
+            && !self.lsp_shutdown_started
+            && !self.quit_started
+            && !self.project_switch_waiting
+            && !self.web_language_restart_running()
+            && self.python.server_trust == Some(trusted)
+            && (!trusted || self.python.trusted_detection_ready()))
+        .then_some(trusted)
+    }
+
+    pub(crate) fn ruff_can_start_for_formatting(&self) -> bool {
+        self.power_save()
+            && self.web_server_state(ServerKind::Ruff).is_none()
+            && self.ruff_format_launch_trust().is_some()
+    }
+
+    pub(crate) fn await_ruff_start_for_formatting(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<()>> {
+        let trusted = self.ruff_format_launch_trust()?;
+        let kind = ServerKind::Ruff;
+        if !self.web_lsp.sessions.contains_key(&kind) {
+            let root = self.project_root.clone()?;
+            self.web_lsp.sessions.insert(
+                kind,
+                WebSession::start(kind, root, trusted, self.lsp_environment.clone(), cx),
+            );
+        }
+        let web = self.web_lsp.sessions.get_mut(&kind)?;
+        if !matches!(web.status.state, Some(State::Starting)) {
+            return None;
+        }
+        let (ready, incoming) = oneshot::channel();
+        web.start_waiters.push(ready);
+        Some(incoming)
     }
 }

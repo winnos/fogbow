@@ -487,3 +487,25 @@ pub(crate) fn edit_keep_awake_mode(
     let after = load(&before, Some(&edited))?;
     Ok((edited, after))
 }
+
+pub(crate) fn edit_python_conda_path(
+    source: &str,
+    path: &str,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let value = serde_json::to_string(path).expect("JSON string");
+    let edited = edit_key(source, "python.condaEnvironmentPath", Some(value))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}
+
+pub(crate) fn edit_python_flag(
+    source: &str,
+    key: &str,
+    enabled: bool,
+) -> Result<(String, Settings), ConfigError> {
+    let before = load(&Settings::default(), Some(source))?;
+    let edited = edit_key(source, key, Some(enabled.to_string()))?;
+    let after = load(&before, Some(&edited))?;
+    Ok((edited, after))
+}

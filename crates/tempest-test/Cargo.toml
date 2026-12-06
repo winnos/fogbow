@@ -14,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 globset = "=0.4.21"
+toml = { version = "=0.8.23", default-features = false, features = ["parse"] }
 
 [target.'cfg(unix)'.dependencies]
 tempest-interpreter = { path = "../tempest-interpreter" }

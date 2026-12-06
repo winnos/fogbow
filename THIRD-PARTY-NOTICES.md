@@ -54,6 +54,10 @@ No dependency licence is replaced by Tempest's own licence.
 | tree-sitter-html | 0.23.2 | MIT | [source](https://crates.io/crates/tree-sitter-html/0.23.2) |
 | tree-sitter-scss | 1.0.0 | MIT | [source](https://crates.io/crates/tree-sitter-scss/1.0.0) |
 | tree-sitter-less | 1.0.0 | MIT | [source](https://crates.io/crates/tree-sitter-less/1.0.0) |
+| tree-sitter-python | 0.25.0 | MIT | [source](https://crates.io/crates/tree-sitter-python/0.25.0) |
+| tree-sitter-toml-ng | 0.7.0 | MIT | [source](https://crates.io/crates/tree-sitter-toml-ng/0.7.0) |
+| tree-sitter-yaml | 0.7.2 | MIT | [source](https://crates.io/crates/tree-sitter-yaml/0.7.2) |
+| tree-sitter-md | 0.5.4 | MIT | [source](https://crates.io/crates/tree-sitter-md/0.5.4) |
 | Tokio | 1.54.1 | MIT | [source](https://crates.io/crates/tokio/1.54.1) |
 | ureq | 3.5.1 | MIT OR Apache-2.0 | [source](https://crates.io/api/v1/crates/ureq/3.5.1/download) |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | [source](https://crates.io/api/v1/crates/rustls/0.23.46/download) |

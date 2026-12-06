@@ -281,3 +281,8 @@ pub(crate) mod background_tasks;
 pub mod keep_awake;
 pub(crate) mod ports;
 pub(crate) mod status_items;
+
+pub(crate) mod python;
+pub mod python_scenes;
+
+pub(crate) mod python_indent;

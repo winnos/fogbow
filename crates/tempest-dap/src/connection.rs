@@ -149,6 +149,7 @@ pub(crate) enum Incoming {
 }
 
 pub(crate) struct Connection {
+    initialized: Mutex<Option<Pending<()>>>,
     stream: UnixStream,
     next_seq: Mutex<i64>,
     waiters: Waiters,
@@ -164,8 +165,15 @@ impl Connection {
         let reader = stream.try_clone()?;
         let waiters = Arc::new(Mutex::new(Some(HashMap::new())));
         let shared = Arc::clone(&waiters);
-        thread::Builder::new().spawn(move || read_messages(id, reader, &incoming, &shared))?;
+        let (initialized, initialization) = mpsc::channel();
+        thread::Builder::new()
+            .spawn(move || read_messages(id, reader, &incoming, &shared, initialized))?;
         Ok(Arc::new(Self {
+            initialized: Mutex::new(Some(Pending {
+                result: initialization,
+                registration: None,
+                decode: |_| Ok(()),
+            })),
             stream,
             next_seq: Mutex::new(1),
             waiters,
@@ -174,6 +182,14 @@ impl Connection {
 
     pub(crate) fn set_write_timeout(&self, timeout: Duration) -> io::Result<()> {
         self.stream.set_write_timeout(Some(timeout))
+    }
+
+    pub(crate) fn initialized(&self) -> Pending<()> {
+        self.initialized
+            .lock()
+            .unwrap()
+            .take()
+            .expect("startup waits for initialized once")
     }
 
     pub(crate) fn request<T>(
@@ -289,6 +305,7 @@ fn read_messages(
     stream: UnixStream,
     incoming: &mpsc::Sender<Incoming>,
     waiters: &Waiters,
+    initialized: mpsc::Sender<WaitResult>,
 ) {
     let mut reader = FrameReader::new(stream);
     while let Ok(Some(frame)) = reader.read_frame() {
@@ -297,6 +314,12 @@ fn read_messages(
         };
         let notification = match message {
             Message::Response(response) => {
+                if response.command == "launch" && !response.success {
+                    let _ = initialized.send(Err(RequestError::Failed {
+                        message: response.error_text(),
+                        command: response.command.clone(),
+                    }));
+                }
                 let waiter = waiters
                     .lock()
                     .unwrap()
@@ -343,11 +366,16 @@ fn read_messages(
                     None => continue,
                 }
             }
-            Message::Event(event) => Incoming::Event {
-                session: id,
-                event: event.event,
-                body: event.body,
-            },
+            Message::Event(event) => {
+                if event.event == "initialized" {
+                    let _ = initialized.send(Ok(Value::Null));
+                }
+                Incoming::Event {
+                    session: id,
+                    event: event.event,
+                    body: event.body,
+                }
+            }
             Message::Request(request) => Incoming::Reverse {
                 session: id,
                 seq: request.seq,

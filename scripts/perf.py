@@ -636,6 +636,8 @@ def process_limit(scenario, snippet=False):
         return 180
     if scenario == 'perf-frameworks':
         return 180
+    if scenario == 'perf-python-typing':
+        return 180
     return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
@@ -695,6 +697,9 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             fixture = Path(runtime, 'frameworks-project')
             fixture.mkdir()
             prepare_npm_perf_fixture(fixture)
+        if scenario == 'perf-python-typing':
+            fixture = Path(runtime, 'python-typing-project')
+            fixture.mkdir()
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                     'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
@@ -797,6 +802,14 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                     raise RuntimeError('perf-frameworks requires exactly one workload record')
                 value['frameworks'] = json.loads(workload[0])
                 frameworks_readings(value)
+            if scenario == 'perf-python-typing':
+                prefix = 'tempest-perf-python-typing-json '
+                workload = [line.removeprefix(prefix) for line in stderr.splitlines()
+                            if line.startswith(prefix)]
+                if len(workload) != 1:
+                    raise RuntimeError('perf-python-typing requires exactly one workload record')
+                value['python_typing'] = json.loads(workload[0])
+                python_typing_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -967,6 +980,21 @@ FRAMEWORKS_INFORMATIONAL_ROWS = dict.fromkeys((
     'npm_hints_cacache_cold_ms', 'npm_hints_warm_recompute_ms',
     'npm_hints_keystroke_p95', 'npm_hints_ready_p95',
 ))
+
+
+def python_typing_readings(record):
+    if record is None:
+        return {'python_keystroke_p95': None}
+    workload = record.get('python_typing')
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-python-typing requires a completed workload record')
+    if workload.get('line_count') != 10_000 or workload.get('discovery') != 'scene-seeded':
+        raise RuntimeError('perf-python-typing requires 10,000 lines with discovery disabled')
+    samples = workload.get('keystrokes')
+    if (not isinstance(samples, list) or len(samples) < 100
+            or not all(map(search_timing, samples))):
+        raise RuntimeError('python_keystroke_p95 requires at least 100 valid submissions')
+    return {'python_keystroke_p95': sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]}
 
 
 def frameworks_readings(record):
@@ -2043,7 +2071,7 @@ def compare(limits, values, snippet=None):
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            if name.startswith('large_untracked_'):
+            if name.startswith('large_untracked_') or name == 'python_keystroke_p95':
                 rows.append(f'{name} | {limit:g} {unit} | n/a | NOT MEASURED')
                 continue
             status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95', 'completion_keystroke_p95', 'completion_filter_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
@@ -2189,6 +2217,7 @@ def arguments():
                                       'perf-large-untracked', 'perf-power-save', 'perf-git-log',
                                       'perf-postfix', 'perf-safe-delete', 'perf-web', *TEST_DEBUG_SCENARIOS,
                                       'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
+                                      'perf-python-typing',
                                       'perf-frameworks'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
@@ -2328,6 +2357,7 @@ def run_set(destination, scenarios, identity, window, options):
     needs_typescript = options.snippet_only or any(
         scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', *TEST_DEBUG_SCENARIOS,
                          'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
+                         'perf-python-typing',
                          'perf-frameworks'}
         for scenario in scenarios)
     if needs_typescript:
@@ -2353,6 +2383,7 @@ def run_set(destination, scenarios, identity, window, options):
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     frameworks = None
+    python_typing = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
     todo_tree = code_vision = navigation_dropdown = None
@@ -2427,6 +2458,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('in-memory', test_debug_fixture)]
             if scenario == 'perf-frameworks':
                 projects = [('sfc', None)]
+            if scenario == 'perf-python-typing':
+                projects = [('python', None)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2472,6 +2505,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-web': web = result
                 elif scenario in TEST_DEBUG_SCENARIOS: test_debug_records[scenario] = result
                 elif scenario == 'perf-frameworks': frameworks = result
+                elif scenario == 'perf-python-typing': python_typing = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2511,6 +2545,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(code_vision_readings(code_vision))
     values.update(navigation_dropdown_readings(navigation_dropdown))
     values.update(frameworks_readings(frameworks))
+    values.update(python_typing_readings(python_typing))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

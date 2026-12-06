@@ -97,6 +97,7 @@ pub enum Step {
     Frameworks(super::frameworks_scenes::FrameworksScene),
     Scopes(ScopesScene),
     StatusItems(StatusItemsScene),
+    Python(super::python_scenes::PythonScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {
@@ -4953,9 +4954,160 @@ pub const SCENES: &[Scene] = &[
             Step::StatusItems(StatusItemsScene::OverflowMenu),
         ],
     },
+    Scene {
+        name: "py-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::Editor),
+        ],
+    },
+    Scene {
+        name: "py-interpreter-picker",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::InterpreterPicker),
+        ],
+    },
+    Scene {
+        name: "py-uv-not-synced",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::UvNotSynced),
+        ],
+    },
+    Scene {
+        name: "py-server-missing",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::ServerMissing),
+        ],
+    },
+    Scene {
+        name: "py-ruff-diagnostics",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::RuffDiagnostics),
+        ],
+    },
+    Scene {
+        name: "py-tests",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::Tests),
+        ],
+    },
+    Scene {
+        name: "py-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::Structure),
+        ],
+    },
+    Scene {
+        name: "py-debug-hint",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::DebugHint),
+        ],
+    },
+    Scene {
+        name: "py-run-dialog",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::RunDialog),
+        ],
+    },
+    Scene {
+        name: "py-settings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::Settings),
+        ],
+    },
+    Scene {
+        name: "toml-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::TomlStructure),
+        ],
+    },
+    Scene {
+        name: "yaml-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::YamlStructure),
+        ],
+    },
+    Scene {
+        name: "md-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::Python(super::python_scenes::PythonScene::MarkdownStructure),
+        ],
+    },
+    Scene {
+        name: "perf-python-typing",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
+// The native shutdown test uses a live session. This route is outside the capture inventory.
+static PYTHON_DEBUG_LIVE: Scene = Scene {
+    name: "python-debug-live",
+    tree_required: true,
+    tooltip_required: false,
+    steps: &[
+        Step::ShowShell,
+        Step::MainTree,
+        Step::Python(super::python_scenes::PythonScene::DebugLive),
+    ],
+};
+
 pub fn find(name: &str) -> Result<&'static Scene, String> {
+    if cfg!(debug_assertions) && name == PYTHON_DEBUG_LIVE.name {
+        return Ok(&PYTHON_DEBUG_LIVE);
+    }
     SCENES
         .iter()
         .find(|scene| scene.name == name)
@@ -4990,7 +5142,12 @@ fn status_items_scenes_are_registered_at_the_end_with_the_tree() {
         ("status-items-context-menu", StatusItemsScene::ContextMenu),
         ("status-items-overflow-menu", StatusItemsScene::OverflowMenu),
     ];
-    let tail = &SCENES[SCENES.len() - expected.len()..];
+    // The Python scenes were appended after the status item scenes.
+    let end = SCENES
+        .iter()
+        .position(|scene| scene.name == "py-editor")
+        .unwrap();
+    let tail = &SCENES[end - expected.len()..end];
     for (scene, (name, kind)) in tail.iter().zip(expected) {
         assert_eq!(scene.name, name);
         assert!(scene.tree_required, "{name}");

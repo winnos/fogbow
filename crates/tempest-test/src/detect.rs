@@ -36,6 +36,7 @@ pub enum RunnerKind {
     Mocha,
     Playwright,
     Cypress,
+    Pytest,
 }
 
 impl RunnerKind {
@@ -47,12 +48,14 @@ impl RunnerKind {
             Self::Mocha => "mocha",
             Self::Playwright => "playwright",
             Self::Cypress => "cypress",
+            Self::Pytest => "pytest",
         }
     }
 
     pub fn package(self) -> &'static str {
         match self {
             Self::Playwright => "@playwright/test",
+            Self::Pytest => "pytest",
             _ => self.name(),
         }
     }

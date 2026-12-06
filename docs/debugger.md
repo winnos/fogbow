@@ -447,3 +447,25 @@ An offer disappears when its terminal session exits or an attach to its
 address fails. A foreground job's offer also clears when new output
 arrives after the job gives up the foreground. Background inspector
 offers stay visible while other commands run.
+
+## Python adapter
+
+Python debugging uses the selected interpreter and requires a trusted project.
+The local adapter comes from that interpreter’s installed debugpy package.
+Tempest starts it with `-I -m debugpy.adapter` in a private temporary directory.
+A staged helper relays DAP over a Unix socket in that directory.
+
+The launch request supplies the script or module, argument list and project
+working directory. It uses the Debug Console, enables Just My Code, and
+disables automatic subprocess debugging. A separate-group debuggee is stopped
+when the socket closes or the bridge is terminated, including forced shutdown.
+
+The interpreter’s site-packages can be checked without starting Python. For
+interpreters that need a runtime check, Tempest can run an isolated, bounded
+`find_spec` probe outside the project. The adapter’s own import error is
+reported if it still fails to start.
+
+Choose a saved Python configuration in the Run selector, then use **Debug**.
+For **uv** configurations, Debug uses the project's `.venv/bin/python`.
+When debugpy is missing, the interpreter menu shows the command and **Copy**.
+Run remains available and uses the configuration's original launcher.

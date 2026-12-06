@@ -30,3 +30,7 @@ mod run;
 mod support;
 #[path = "test/tree.rs"]
 mod tree;
+
+#[cfg(unix)]
+#[path = "test/pytest.rs"]
+mod pytest;

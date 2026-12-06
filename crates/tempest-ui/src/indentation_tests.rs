@@ -260,3 +260,83 @@ fn oversized_untrusted_editorconfig_falls_back_before_tab_allocation(cx: &mut Te
     v.simulate_keystrokes("tab");
     assert_eq!(state(&owner, &v).0, "   ");
 }
+
+fn indentation_workbench(
+    cx: &mut TestAppContext,
+    name: &str,
+    source: &str,
+) -> (
+    tempfile::TempDir,
+    crate::refactor_test_support::Workbench,
+    crate::state::documents::DocumentId,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let mut work = crate::refactor_test_support::Workbench::new(root.path(), cx);
+    work.update(|view, _, _| view.prepare_python_scene_driver());
+    let path = work.write(name, source);
+    let id = work.open(&path);
+    work.update(|view, window, cx| {
+        view.focus_editor(window, cx);
+        view.select_at(source.len(), false, false, cx);
+    });
+    (root, work, id)
+}
+
+#[gpui::test]
+fn a_typescript_document_is_unchanged_by_the_python_rule(cx: &mut TestAppContext) {
+    let source = "function f():";
+    let (_root, mut editor, id) = indentation_workbench(cx, "example.ts", source);
+    editor.keys("enter");
+    assert_eq!(editor.text(id), "function f():\n");
+}
+
+#[gpui::test]
+fn python_enter_and_typed_colon_use_the_editor_setting(cx: &mut TestAppContext) {
+    let source = "if ready:\n    else";
+    let (_root, mut editor, id) = indentation_workbench(cx, "example.py", source);
+    editor.update(|view, _, cx| {
+        view.apply_settings(
+            Ok(Settings {
+                tab_size: 4,
+                insert_spaces: true,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    editor.visual.simulate_input(":");
+    assert_eq!(editor.text(id), "if ready:\nelse:");
+    editor.keys("enter");
+    assert_eq!(editor.text(id), "if ready:\nelse:\n    ");
+}
+
+#[gpui::test]
+fn the_python_rule_is_off_while_text_is_marked(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (_root, mut editor, id) = indentation_workbench(cx, "example.py", "if ready:\n    else");
+    editor.update(|view, window, cx| {
+        view.replace_and_mark_text_in_range(None, ":", None, window, cx);
+        view.replace_text_in_range(None, ":", window, cx);
+    });
+    assert_eq!(editor.text(id), "if ready:\n    else:");
+    editor.update(|view, window, cx| {
+        view.replace_and_mark_text_in_range(None, " # tiếng Việt", None, window, cx);
+        view.editor_command(crate::state::actions::ActionId::InsertNewline, window, cx);
+        assert!(view.composition().is_some());
+    });
+    assert_eq!(editor.text(id), "if ready:\n    else:");
+    editor.update(|view, window, cx| view.unmark_text(window, cx));
+    assert_eq!(editor.text(id), "if ready:\n    else: # tiếng Việt");
+    editor.read(|view, _| assert!(view.composition().is_none()));
+}
+
+#[gpui::test]
+fn python_reindent_preserves_existing_levels(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+    let source = "if ready:\n    if check:\n        run()\n";
+    let (_root, mut editor, id) = indentation_workbench(cx, "example.py", source);
+    editor.keys("cmd-a");
+    editor.update(|view, window, cx| view.editor_command(ActionId::ReindentLines, window, cx));
+    editor.settle();
+    assert_eq!(editor.text(id), source);
+}

@@ -35,3 +35,8 @@ pub use tree::{
     Failure, FileNode, Location, Modifier, NodeKind, StackLine, Status, TestEvent, TestNode,
     TestTree, TreeNode,
 };
+
+pub mod pytest;
+
+#[cfg(unix)]
+pub use run::run_pytest_with_interpreter;

@@ -33,6 +33,7 @@ pub enum ExecuteError {
     HistoryRootMismatch,
     Script(RunError),
     Process(ProcessError),
+    PythonConfiguration,
 }
 
 impl fmt::Display for ExecuteError {
@@ -46,6 +47,9 @@ impl fmt::Display for ExecuteError {
             Self::HistoryRootMismatch => f.write_str("History belongs to another project"),
             Self::Script(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
+            Self::PythonConfiguration => {
+                f.write_str("Start Python configurations from the project Run selector")
+            }
         }
     }
 }
@@ -118,6 +122,7 @@ pub fn execute_with_env(
             None,
         ),
         Target::JavaScriptDebug(_) => return Err(ExecuteError::NotRunnable),
+        Target::Python(_) => return Err(ExecuteError::PythonConfiguration),
     };
     let history = request
         .history

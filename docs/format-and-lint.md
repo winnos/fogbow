@@ -241,3 +241,27 @@ Set `actionsOnSave.stylelintFix` to `true` to apply Stylelint fixes on ⌘S. The
 setting defaults to `false`. The save pipeline runs Stylelint before web
 reformatting. With Stylelint enabled, explicit fixes and fixes on save remain
 available in Power Save Mode.
+
+## Ruff
+
+Ruff reports Python diagnostics in the editor and in Problems alongside the
+Python type checker. In a trusted project Tempest looks for Ruff in the
+selected Python environment, then on PATH. An untrusted project can use Ruff
+from an absolute PATH directory outside the project. The interpreter menu
+shows Ruff's status and offers a Copy button for the install command when
+Ruff is missing.
+
+Use Ruff 0.5.3 or newer. Set `ruff.enabled` to `false` to disable the server.
+Power Save Mode pauses linting as you type and hides Ruff diagnostics until
+it ends.
+
+### Reformat Python
+
+Choose **Reformat Code** to format the active Python file with Ruff. With
+a selection, Ruff formats the requested range and can expand it to the
+surrounding expression. This action requires Ruff.
+
+Set `actionsOnSave.reformatPython` to `true` to format before writing on
+⌘S. Tempest runs EditorConfig cleanup after Ruff. Both manual formatting
+and formatting on save are available in Power Save Mode. If formatting
+fails during a save, Tempest reports the failure and writes the file.

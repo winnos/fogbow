@@ -37,6 +37,10 @@ pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
             "cypress-reporter.cjs",
             include_str!("reporter/cypress-reporter.cjs"),
         ),
+        RunnerKind::Pytest => (
+            "tempest_pytest_reporter.py",
+            include_str!("reporter/tempest_pytest_reporter.py"),
+        ),
     }
 }
 

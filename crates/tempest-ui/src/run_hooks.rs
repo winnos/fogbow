@@ -24,6 +24,7 @@ pub(crate) fn temporary_identity(entry: &RunConfiguration) -> Identity {
     match entry.target {
         Target::Command { .. } | Target::JavaScriptDebug(_) => Identity::Saved(entry.name.clone()),
         Target::Script { .. } => Identity::from(&entry.target),
+        Target::Python(_) => Identity::Saved(entry.name.clone()),
     }
 }
 

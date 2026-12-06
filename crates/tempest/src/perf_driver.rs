@@ -33,6 +33,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
         if scene == "perf-frameworks" {
             view.prepare_frameworks_perf();
         }
+        if scene == "perf-python-typing" {
+            view.prepare_python_typing_driver();
+        }
         if scene == "perf-large-untracked" {
             view.open_perf_large_untracked(cx);
         }
@@ -3680,6 +3683,7 @@ fn in_memory_workload(scene: &str) -> Option<InMemoryWorkload> {
         "perf-code-vision" => Some(run_code_vision),
         "perf-navigation-dropdown" => Some(run_navigation_dropdown),
         "perf-frameworks" => Some(run_frameworks),
+        "perf-python-typing" => Some(run_python_typing),
         _ => None,
     }
 }
@@ -6188,4 +6192,82 @@ async fn measure_file_watchers(
         }
     }
     (started.duration_since(save).as_secs_f64() * 1_000., samples)
+}
+
+fn run_python_typing<'a>(
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| view.open_python_typing(window, cx))
+                .unwrap_or_else(|error| fail(&error));
+        })
+        .expect("Python typing window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            Foundation::python_typing_ready,
+            "the generated Python document and its syntax",
+        )
+        .await;
+        let mut samples = Vec::with_capacity(100);
+        for _ in 0..50 {
+            cx.update(|_, cx| view.update(cx, |view, cx| view.reset_python_typing_clause(cx)))
+                .expect("prepare the Python clause");
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(5),
+                Foundation::python_typing_ready,
+                "syntax at the Python typing position",
+            )
+            .await;
+            for (stroke, entered) in [(":", false), ("enter", true)] {
+                let prior = cx
+                    .update(|window, _| {
+                        let prior = measurement::record(|record| record.keystroke_samples.len())
+                            .expect("Python typing measurement");
+                        window.on_next_frame(move |window, cx| {
+                            require_foreground(window);
+                            let key = gpui::Keystroke::parse(stroke).unwrap();
+                            if !window.dispatch_keystroke(key, cx) {
+                                fail("the Python typing key was handled");
+                            }
+                        });
+                        prior
+                    })
+                    .expect("Python typing window");
+                language_wait(
+                    view,
+                    cx,
+                    Instant::now() + Duration::from_secs(3),
+                    |view| {
+                        view.python_typing_input_ready(entered)
+                            && measurement::record(|record| {
+                                record.keystroke_samples.len() == prior + 1
+                            })
+                            .unwrap_or(false)
+                    },
+                    "a submitted and highlighted Python keystroke",
+                )
+                .await;
+                samples
+                    .push(measurement::record(|record| record.keystroke_samples[prior]).unwrap());
+            }
+            language_wait(
+                view,
+                cx,
+                Instant::now() + Duration::from_secs(5),
+                Foundation::python_typing_outline_ready,
+                "the updated Python breadcrumb path",
+            )
+            .await;
+        }
+        tempest_ui::python_perf::finish_python_typing(&samples);
+        cx.update(|_, cx| cx.quit())
+            .expect("Python typing shutdown");
+    })
 }

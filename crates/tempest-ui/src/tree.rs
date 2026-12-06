@@ -42,6 +42,7 @@ pub enum TreeScene {
     Web(&'static str),
     Frameworks(&'static str),
     SvelteKitRoutes,
+    Python(&'static str),
 }
 #[derive(Default)]
 struct RowText {
@@ -1010,6 +1011,19 @@ impl ProjectTree {
                     && row.route.is_some()
                 {
                     self.state.select(row.key);
+                    self.scene_ready = true;
+                }
+            }
+            Some(TreeScene::Python(file)) => {
+                let relative = Path::new(file);
+                let ancestors: Vec<_> = relative.ancestors().skip(1).collect();
+                for ancestor in ancestors.into_iter().rev().filter_map(Path::to_str) {
+                    if !ancestor.is_empty() && !self.expand_path(ancestor, cx) {
+                        return;
+                    }
+                }
+                if let Some(key) = self.state.key_for_path(&self.root.join(relative)) {
+                    self.state.select(key);
                     self.scene_ready = true;
                 }
             }

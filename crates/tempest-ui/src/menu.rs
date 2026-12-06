@@ -735,6 +735,11 @@ impl Foundation {
                     self.pick_status_item_menu(index, window, cx);
                 }
             }
+            Effect::Pick(index) if self.python_interpreter_menu_visible() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_python_interpreter_menu(index, cx);
+                }
+            }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
             Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),
             Effect::Stripe(command) => {

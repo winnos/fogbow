@@ -421,6 +421,21 @@ impl EntityInputHandler for Foundation {
             } else {
                 transaction
             };
+            let transaction = if text == ":"
+                && self.settings.auto_indent
+                && !had_composition
+                && !explicit_range
+                && crate::state::python_indent::supports(&doc.path)
+            {
+                crate::state::python_indent::colon(
+                    doc.buffer.as_ref().expect("input buffer"),
+                    &doc.selections,
+                    &doc.indentation(&self.settings),
+                )
+                .unwrap_or(transaction)
+            } else {
+                transaction
+            };
             let applied = if had_composition {
                 doc.apply_composition_commit(&transaction, kind, now)
             } else {

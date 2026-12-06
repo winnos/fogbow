@@ -62,6 +62,21 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let python_perf = b"perf-python-typing\n";
+    assert!(output.stdout.ends_with(python_perf));
+    output
+        .stdout
+        .truncate(output.stdout.len() - python_perf.len());
+    let format_scenes = b"toml-structure\nyaml-structure\nmd-structure\n";
+    assert!(output.stdout.ends_with(format_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - format_scenes.len());
+    let python_scenes = b"py-editor\npy-interpreter-picker\npy-uv-not-synced\npy-server-missing\npy-ruff-diagnostics\npy-tests\npy-structure\npy-debug-hint\npy-run-dialog\npy-settings\n";
+    assert!(output.stdout.ends_with(python_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - python_scenes.len());
     let status_items_scenes = concat!(
         "status-items\n",
         "status-items-idle\n",
