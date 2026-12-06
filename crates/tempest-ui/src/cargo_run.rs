@@ -15,7 +15,7 @@ use futures::{
     future::{BoxFuture, Either, Shared, select},
 };
 use gpui::{Context, Entity, Window};
-use tempest_project::TrustStore;
+use tempest_project::{ChangeKind, ProjectChange, TrustStore};
 use tempest_run::{CargoPackage, CargoTarget, CargoWorkspace, RunConfiguration, discover_cargo};
 
 use crate::{
@@ -79,12 +79,42 @@ impl Foundation {
         self.cargo_run = CargoRun::default();
         cx.subscribe(project, |this, project, event: &ProjectFilesChanged, cx| {
             if this.project.as_ref() == Some(&project)
-                && event.0.iter().any(|change| is_manifest(&change.path))
+                && event.0.iter().any(|change| {
+                    is_manifest(&change.path) || this.cargo_implicit_target_changed(change)
+                })
             {
                 this.refresh_cargo_run(cx);
             }
         })
         .detach();
+    }
+
+    fn cargo_implicit_target_changed(&self, change: &ProjectChange) -> bool {
+        if change.path.extension().is_none_or(|ext| ext != "rs") {
+            return false;
+        }
+        let Some(root) = &self.canonical_file_operation_root else {
+            return false;
+        };
+        let path = root.join(&change.path);
+        self.cargo_run
+            .workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.packages)
+            .any(|package| {
+                let relative = package
+                    .manifest_path
+                    .parent()
+                    .and_then(|dir| path.strip_prefix(dir).ok());
+                if relative.and_then(conventional_main_name).is_none() {
+                    return false;
+                }
+                let known = package.targets.iter().any(|target| target.src_path == path);
+                match change.kind {
+                    ChangeKind::Changed => !known,
+                    ChangeKind::Removed => known,
+                }
+            })
     }
 
     fn cargo_manifests(&self) -> Vec<PathBuf> {

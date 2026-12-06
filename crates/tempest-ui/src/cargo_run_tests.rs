@@ -332,6 +332,63 @@ fn wait_for_metadata(work: &mut Workbench, calls: usize) {
 }
 
 #[gpui::test]
+fn cargo_run_refreshes_added_and_removed_implicit_targets(cx: &mut TestAppContext) {
+    use tempest_project::{ChangeKind, ProjectChange};
+
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    wait_for_metadata(&mut work, 1);
+    selector(&mut work);
+
+    let metadata_path = fixture.root.join("metadata.json");
+    let original = fs::read(&metadata_path).unwrap();
+    let mut metadata: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let relative = Path::new("src/bin/tool.rs");
+    let target = fixture.root.join(relative);
+    let emit = |work: &mut Workbench, kind| {
+        work.update(|view, _, cx| {
+            view.project.as_ref().unwrap().update(cx, |_, cx| {
+                cx.emit(crate::tree::ProjectFilesChanged(
+                    vec![ProjectChange {
+                        path: relative.into(),
+                        kind,
+                    }]
+                    .into(),
+                ));
+            });
+        });
+    };
+    fs::create_dir(target.parent().unwrap()).unwrap();
+    fs::write(&target, "fn main() {}\n").unwrap();
+    metadata["packages"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "kind": ["bin"], "name": "tool", "src_path": target,
+        }));
+    fs::write(&metadata_path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    emit(&mut work, ChangeKind::Changed);
+    let has_tool = |work: &Workbench| {
+        titles(work)
+            .iter()
+            .any(|title| title.starts_with("cargo run: tool"))
+    };
+    work.until("added Cargo target did not appear", has_tool);
+    wait_for_metadata(&mut work, 2);
+
+    emit(&mut work, ChangeKind::Changed);
+    assert!(work.read(|view, _| !view.cargo_metadata_pending()));
+
+    fs::remove_file(&target).unwrap();
+    fs::write(&metadata_path, original).unwrap();
+    emit(&mut work, ChangeKind::Removed);
+    work.until("removed Cargo target remained", |work| !has_tool(work));
+    wait_for_metadata(&mut work, 3);
+    cx.quit();
+}
+
+#[gpui::test]
 fn cargo_run_retries_failed_metadata_when_the_selector_opens(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     crate_at(&fixture.root);
