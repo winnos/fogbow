@@ -14,6 +14,7 @@ use crate::{
         run_configs::Selection,
         run_dialog::{Dialog, Field},
         runs::State,
+        tooltip::Rect,
     },
 };
 
@@ -26,6 +27,11 @@ if [ "$1" = metadata ]; then
     printf '%s\n' "$$" > metadata.pid
     if [ -f hold-metadata ]; then exec /bin/sleep 60; fi
     printf '.\n' >> metadata.calls
+    if [ -f fail-metadata ] || [ -f fail-next-metadata ]; then
+        /bin/rm -f fail-next-metadata
+        printf 'error: fake Cargo metadata failure\n' >&2
+        exit 1
+    fi
     exec /bin/cat metadata.json
 fi
 printf '%s\n' "$PWD" "$@" > invocation
@@ -313,6 +319,97 @@ fn cargo_run_defers_in_power_save_and_refreshes_a_saved_or_external_manifest(
         "external manifest edit did not invalidate Cargo discovery",
         |work| work.read(|view, _| view.cargo_run.workspaces[0].packages[0].name == "external"),
     );
+    cx.quit();
+}
+
+fn wait_for_metadata(work: &mut Workbench, calls: usize) {
+    let call_log = work.root.join("metadata.calls");
+    work.until("Cargo metadata probe did not settle", |work| {
+        fs::read_to_string(&call_log).is_ok_and(|log| log.lines().count() >= calls)
+            && work.read(|view, _| !view.cargo_metadata_pending())
+    });
+    assert_eq!(fs::read_to_string(call_log).unwrap().lines().count(), calls);
+}
+
+#[gpui::test]
+fn cargo_run_retries_failed_metadata_when_the_selector_opens(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    fs::write(fixture.root.join("fail-next-metadata"), "").unwrap();
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    wait_for_metadata(&mut work, 1);
+    assert!(work.read(|view, _| view.cargo_run.workspaces.is_empty()));
+
+    selector(&mut work);
+    work.until(
+        "opening the selector did not retry Cargo metadata",
+        |work| {
+            titles(work)
+                .iter()
+                .any(|title| title == "cargo run: app (bin app)")
+        },
+    );
+    wait_for_metadata(&mut work, 2);
+    cx.quit();
+}
+
+#[gpui::test]
+fn cargo_run_keeps_known_rows_when_a_later_metadata_probe_fails(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    wait_for_metadata(&mut work, 1);
+    selector(&mut work);
+    let before = titles(&work);
+    assert!(
+        before
+            .iter()
+            .any(|title| title == "cargo run: app (bin app)")
+    );
+
+    fs::write(fixture.root.join("fail-metadata"), "").unwrap();
+    work.update(|view, _, cx| view.refresh_cargo_run(cx));
+    wait_for_metadata(&mut work, 2);
+    assert_eq!(titles(&work), before);
+    cx.quit();
+}
+
+#[gpui::test]
+fn cargo_run_gutter_reports_the_metadata_error(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    crate_at(&fixture.root);
+    fs::write(fixture.root.join("fail-metadata"), "").unwrap();
+    let mut work = fixture.open(&fixture.root, true, false, cx);
+    work.open(&fixture.root.join("src/main.rs"));
+    wait_for_metadata(&mut work, 1);
+    work.until("Cargo gutter action did not appear", |work| {
+        work.read(|view, _| {
+            view.documents
+                .active()
+                .and_then(|doc| view.cargo_main_row(doc))
+                == Some(0)
+        })
+    });
+    work.update(|view, _, cx| {
+        let anchor = Rect {
+            x: 40.,
+            y: 80.,
+            width: 16.,
+            height: 16.,
+        };
+        assert!(view.open_cargo_gutter_menu(0, anchor, cx));
+    });
+    work.visual
+        .update(|window, cx| window.simulate_next_frame(cx));
+    work.read(|view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+        assert!(!row.enabled);
+        assert_eq!(
+            view.tooltips.content_for("menu-0-0").unwrap().lines(),
+            ["error: fake Cargo metadata failure"]
+        );
+    });
+    wait_for_metadata(&mut work, 2);
     cx.quit();
 }
 

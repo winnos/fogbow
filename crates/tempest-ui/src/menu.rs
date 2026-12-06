@@ -690,7 +690,7 @@ impl Foundation {
             .documents
             .active()
             .is_some_and(|doc| doc.id == id && doc.version == version);
-        if !current || !self.open_cargo_gutter_menu(row, anchor, cx) {
+        if !current || !self.show_cargo_gutter_menu(row, anchor, cx) {
             self.clear_menu(cx);
         }
     }
@@ -1259,7 +1259,9 @@ impl Foundation {
             }));
         }
         if let Some(reason) = row
-            .disabled_reason
+            .disabled_reason_detail
+            .as_deref()
+            .or(row.disabled_reason)
             .filter(|_| !row.enabled || (self.run_menu_target && row.configuration.is_some()))
         {
             let id = format!("menu-{depth}-{index}");

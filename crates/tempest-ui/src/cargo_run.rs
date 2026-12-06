@@ -32,7 +32,13 @@ use crate::{
 
 const MANIFEST: &str = "Cargo.toml";
 
-type Discovery = Shared<BoxFuture<'static, Option<Arc<[CargoWorkspace]>>>>;
+type Discovery = Shared<BoxFuture<'static, Option<DiscoveryResult>>>;
+
+#[derive(Clone)]
+struct DiscoveryResult {
+    workspaces: Arc<[CargoWorkspace]>,
+    error: Option<String>,
+}
 
 struct Probe {
     cancelled: Arc<AtomicBool>,
@@ -55,6 +61,7 @@ pub(crate) struct CargoRun {
     probe: Option<Probe>,
     dirty: bool,
     requested: bool,
+    failed: Option<String>,
     pub(crate) menu_scroll: Option<gpui::UniformListScrollHandle>,
     pub(crate) gutter_menu: Option<(DocumentId, u64, usize)>,
 }
@@ -139,7 +146,10 @@ impl Foundation {
         if self.server_trust() != Some(true) || self.project_switch_waiting || self.quit_started {
             return;
         }
-        if explicit && self.cargo_manifests() != self.cargo_run.manifests {
+        if explicit
+            && (self.cargo_manifests() != self.cargo_run.manifests
+                || (self.cargo_run.probe.is_none() && self.cargo_run.failed.is_some()))
+        {
             self.cargo_run.dirty = true;
         }
         self.cargo_run.requested |= explicit && self.cargo_run.dirty;
@@ -167,6 +177,9 @@ impl Foundation {
                     self.refresh_open_cargo_run_menu(cx);
                 }
             }
+            if self.cargo_run.failed.take().is_some() {
+                self.refresh_open_cargo_gutter_menu(cx);
+            }
             return;
         }
         let path = crate::run_environment::path(
@@ -184,41 +197,61 @@ impl Foundation {
             result: result.clone(),
         });
         let worker_cancelled = cancelled.clone();
+        let previous = self.cargo_run.workspaces.clone();
         thread::spawn(move || {
             if let Either::Right((resolution, _)) =
                 futures::executor::block_on(select(cancellation, path))
             {
                 let trusted = TrustStore::load(trust_dir).is_trusted(&root);
                 let mut workspaces: Vec<CargoWorkspace> = Vec::new();
+                let mut failed_manifests = Vec::new();
+                let mut error = None;
                 for manifest in manifests {
-                    if workspaces.iter().any(|workspace| {
-                        workspace.workspace_root.join(MANIFEST) == manifest
-                            || workspace
-                                .packages
-                                .iter()
-                                .any(|pkg| pkg.manifest_path == manifest)
-                    }) {
+                    if workspaces
+                        .iter()
+                        .any(|workspace| contains_manifest(workspace, &manifest))
+                    {
                         continue;
                     }
-                    if let Ok(mut workspace) =
-                        discover_cargo(&root, &manifest, &resolution.path, trusted, &|| {
-                            worker_cancelled.load(Ordering::Acquire)
-                        })
+                    match discover_cargo(&root, &manifest, &resolution.path, trusted, &|| {
+                        worker_cancelled.load(Ordering::Acquire)
+                    }) {
+                        Ok(mut workspace)
+                            if !workspaces
+                                .iter()
+                                .any(|known| known.workspace_root == workspace.workspace_root) =>
+                        {
+                            for package in &mut workspace.packages {
+                                for target in &mut package.targets {
+                                    if let Ok(path) = target.src_path.canonicalize() {
+                                        target.src_path = path;
+                                    }
+                                }
+                            }
+                            workspaces.push(workspace);
+                        }
+                        Ok(_) => {}
+                        Err(reason) => {
+                            error.get_or_insert(reason);
+                            failed_manifests.push(manifest);
+                        }
+                    }
+                }
+                for workspace in previous.iter() {
+                    if failed_manifests
+                        .iter()
+                        .any(|manifest| contains_manifest(workspace, manifest))
                         && !workspaces
                             .iter()
                             .any(|known| known.workspace_root == workspace.workspace_root)
                     {
-                        for package in &mut workspace.packages {
-                            for target in &mut package.targets {
-                                if let Ok(path) = target.src_path.canonicalize() {
-                                    target.src_path = path;
-                                }
-                            }
-                        }
-                        workspaces.push(workspace);
+                        workspaces.push(workspace.clone());
                     }
                 }
-                let _ = send.send(Arc::from(workspaces));
+                let _ = send.send(DiscoveryResult {
+                    workspaces: Arc::from(workspaces),
+                    error,
+                });
             }
         });
         cx.spawn(async move |this, cx| {
@@ -229,12 +262,18 @@ impl Foundation {
                 }
                 this.cargo_run.probe = None;
                 if !this.cargo_run.dirty
-                    && let Some(workspaces) = result
-                    && this.cargo_run.workspaces != workspaces
+                    && let Some(result) = result
                 {
-                    this.cargo_run.workspaces = workspaces;
-                    this.refresh_open_cargo_run_menu(cx);
-                    this.refresh_open_cargo_gutter_menu(cx);
+                    let workspaces_changed = this.cargo_run.workspaces != result.workspaces;
+                    let error_changed = this.cargo_run.failed != result.error;
+                    this.cargo_run.workspaces = result.workspaces;
+                    this.cargo_run.failed = result.error;
+                    if workspaces_changed {
+                        this.refresh_open_cargo_run_menu(cx);
+                    }
+                    if workspaces_changed || error_changed {
+                        this.refresh_open_cargo_gutter_menu(cx);
+                    }
                 }
                 this.refresh_pending_cargo_run(false, cx);
             });
@@ -244,6 +283,11 @@ impl Foundation {
 
     pub(crate) fn shutdown_cargo_run(&mut self) -> Option<BoxFuture<'static, ()>> {
         self.cargo_run.probe.take().map(Probe::stop)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cargo_metadata_pending(&self) -> bool {
+        self.cargo_run.probe.is_some()
     }
 
     fn cargo_run_choices(&self) -> impl Iterator<Item = RunConfiguration> + '_ {
@@ -379,6 +423,19 @@ impl Foundation {
         anchor: Rect,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.show_cargo_gutter_menu(row, anchor, cx) {
+            return false;
+        }
+        self.refresh_pending_cargo_run(true, cx);
+        true
+    }
+
+    pub(crate) fn show_cargo_gutter_menu(
+        &mut self,
+        row: usize,
+        anchor: Rect,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(doc) = self.documents.active() else {
             return false;
         };
@@ -389,6 +446,7 @@ impl Foundation {
             return false;
         }
         let name = single_line(name);
+        let mut choice = Row::choice(format!("Run '{name}'"), 0);
         let disabled = if self.server_trust() != Some(true) {
             Some(crate::npm_scripts::TRUST_NOTICE)
         } else if doc
@@ -396,18 +454,17 @@ impl Foundation {
             .and_then(|key| self.cargo_target(key.path()))
             .is_none()
         {
+            choice.disabled_reason_detail = self.cargo_run.failed.as_deref().map(single_line);
             Some("Cargo target metadata is unavailable")
         } else {
             None
         };
         let target = (doc.id, doc.version, row);
-        let mut choice = Row::choice(format!("Run '{name}'"), 0);
         choice.enabled = disabled.is_none();
         choice.disabled_reason = disabled;
         self.diagnostic_hover.hide();
         self.open_choice_menu(vec![choice], anchor, cx);
         self.cargo_run.gutter_menu = Some(target);
-        self.refresh_pending_cargo_run(true, cx);
         true
     }
 
@@ -429,6 +486,14 @@ impl Foundation {
             self.run_selected(window, cx);
         }
     }
+}
+
+fn contains_manifest(workspace: &CargoWorkspace, manifest: &Path) -> bool {
+    workspace.workspace_root.join(MANIFEST) == manifest
+        || workspace
+            .packages
+            .iter()
+            .any(|package| package.manifest_path == manifest)
 }
 
 fn is_manifest(path: &Path) -> bool {
