@@ -6900,6 +6900,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-agent"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempest-lsp",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "tempest-audit"
 version = "0.1.0"
 dependencies = [

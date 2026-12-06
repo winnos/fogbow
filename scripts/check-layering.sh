@@ -20,6 +20,7 @@ for package in [
     'tempest-interpreter', 'tempest-preview', 'tempest-runany', 'tempest-db',
     'tempest-plugins', 'tempest-json',
     'tempest-python',
+    'tempest-agent',
 ]:
     tree = subprocess.check_output(['cargo', 'tree', '--locked', '--target', 'all', '--prefix', 'none', '--edges', 'normal,build,dev', '-p', package], text=True)
     names = {line.split()[0] for line in tree.splitlines() if line.strip()}
