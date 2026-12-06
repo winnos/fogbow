@@ -1217,13 +1217,48 @@ impl Drop for CargoGroup {
 }
 
 #[gpui::test]
-#[ignore = "lang-rust: Cargo children of a crashed rust-analyzer outlive it (separate groups are only collected at quit or kill)"]
 fn rust_lsp_crash_reaps_the_servers_cargo_group(cx: &mut TestAppContext) {
     let work = Workbench::new(cx, true, false);
     work.open("src/lib.rs", cx);
     work.ready(cx);
-    let (server, cargo, descendant) = work.process_ids(cx);
-    let _guard = CargoGroup(cargo);
+    let pids = work.process_ids(cx);
+    let _guard = CargoGroup(pids.1);
+    assert_reaped_after_rust_crash(&work, pids, cx);
+    cx.quit();
+}
+
+#[gpui::test]
+fn rust_lsp_crash_reaps_the_servers_cargo_group_started_on_save(cx: &mut TestAppContext) {
+    let work = Workbench::with_settings(cx, true, false, |root, _| {
+        fs::write(root.join("rust-cargo-on-save"), "").unwrap();
+    });
+    let id = work.open("src/lib.rs", cx);
+    work.ready(cx);
+    assert!(!work.fixture.root.join("rust-cargo-pids").exists());
+    work.owner.update(cx, |view, cx| {
+        view.select_at(0, false, false, cx);
+        view.edit(
+            tempest_text::EditCommand::Insert("// saved\n"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+        view.save_document(id, cx);
+    });
+    let pids = work.process_ids(cx);
+    let _guard = CargoGroup(pids.1);
+    // The fake starts Cargo after its begin notification. Leave time for the
+    // periodic snapshot to observe a group that did not exist at Ready.
+    let next_snapshot = Instant::now() + Duration::from_millis(600);
+    wait(cx, |_| Instant::now() >= next_snapshot);
+    assert_reaped_after_rust_crash(&work, pids, cx);
+    cx.quit();
+}
+
+fn assert_reaped_after_rust_crash(
+    work: &Workbench,
+    (server, cargo, descendant): (i32, i32, i32),
+    cx: &mut TestAppContext,
+) {
     let started = work.fixture.root.join("rust-analyzer-started");
     // An abrupt crash: the server gets no chance to stop its own tools.
     assert_eq!(unsafe { libc::kill(server, libc::SIGKILL) }, 0);
@@ -1241,7 +1276,6 @@ fn rust_lsp_crash_reaps_the_servers_cargo_group(cx: &mut TestAppContext) {
         "Cargo group {cargo} of crashed server {server} survived"
     );
     assert_eq!(unsafe { libc::kill(descendant, 0) }, -1);
-    cx.quit();
 }
 
 impl Workbench {

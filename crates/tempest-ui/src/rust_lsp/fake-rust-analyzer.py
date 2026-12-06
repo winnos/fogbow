@@ -46,18 +46,23 @@ def action_edit(doc, stale=False):
     }]}
 
 
+def start_cargo():
+    return subprocess.Popen(
+        ["/bin/sh", "-c", '/bin/sleep 30 & child=$!; echo "$$ $child" > rust-cargo-pids; wait'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 if Path(sys.argv[0]).name == "rust-analyzer":
     assert not sys.argv[1:], sys.argv
 Path("rust-analyzer-argv.json").write_text(json.dumps(sys.argv))
 with open("rust-analyzer-started", "w") as marker:
     marker.write(str(os.getpid()))
-cargo = subprocess.Popen(
-    ["/bin/sh", "-c", '/bin/sleep 30 & child=$!; echo "$$ $child" > rust-cargo-pids; wait'],
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    start_new_session=True,
-)
+cargo_on_save = Path("rust-cargo-on-save").exists()
+cargo = None if cargo_on_save else start_cargo()
 documents = {}
 position = {"line": 0, "character": 0}
 configuration_requests = 0
@@ -91,6 +96,9 @@ while header := sys.stdin.buffer.readline():
         experimental = message["params"]["capabilities"].get("experimental", {})
         client_commands = experimental.get("commands", {}).get("commands", [])
     elif method in ("initialized", "workspace/didChangeConfiguration"):
+        if method == "initialized" and cargo_on_save:
+            send(id="cargo-progress-create", method="window/workDoneProgress/create",
+                 params={"token": "cargo-on-save"})
         configuration_requests += 1
         send(id=f"rust-config-{configuration_requests}", method="workspace/configuration",
              params={"items": [{"section": "rust-analyzer"}]})
@@ -136,14 +144,21 @@ while header := sys.stdin.buffer.readline():
         if not Path("stall-rust-shutdown").exists():
             send(id=message["id"], result=None)
     elif method in ("exit", "tempest-test/crash"):
-        os.killpg(cargo.pid, signal.SIGKILL)
-        cargo.wait()
+        if cargo is not None:
+            os.killpg(cargo.pid, signal.SIGKILL)
+            cargo.wait()
         if method == "tempest-test/crash":
             sys.exit(1)
         break
     elif method == "textDocument/didChange":
         doc = message["params"]["textDocument"]
         documents[doc["uri"]]["version"] = doc["version"]
+    elif method == "textDocument/didSave" and cargo_on_save and cargo is None:
+        send(method="$/progress", params={
+            "token": "cargo-on-save",
+            "value": {"kind": "begin", "title": "Checking Cargo workspace"},
+        })
+        cargo = start_cargo()
     elif method in ("textDocument/prepareRename", "textDocument/documentHighlight", "textDocument/rename"):
         params = message["params"]
         doc = documents[params["textDocument"]["uri"]]

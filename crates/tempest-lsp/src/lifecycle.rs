@@ -284,7 +284,7 @@ struct ServerChild {
     pid: Option<ChildPid>,
     exited: Signal,
     #[cfg(target_os = "macos")]
-    separate_groups: Option<process_tree::Groups>,
+    separate_groups: Option<Arc<Mutex<process_tree::Groups>>>,
 }
 #[cfg(unix)]
 impl ServerChild {
@@ -293,11 +293,11 @@ impl ServerChild {
     }
 
     #[cfg(target_os = "macos")]
-    fn remember_descendants(&mut self) {
+    fn remember_descendants(&self) {
         if let Some(pid) = self.id()
-            && let Some(groups) = &mut self.separate_groups
+            && let Some(groups) = &self.separate_groups
         {
-            groups.extend_from(pid);
+            groups.lock().unwrap().extend_from(pid);
         }
     }
 
@@ -310,7 +310,8 @@ impl ServerChild {
         }
         #[cfg(target_os = "macos")]
         if let Some(groups) = self.separate_groups.take() {
-            return groups.kill();
+            let recorded = std::mem::take(&mut *groups.lock().unwrap());
+            return recorded.kill();
         }
         Vec::new()
     }
@@ -340,11 +341,29 @@ impl ServerChild {
 
     async fn observe_exit(&mut self) -> io::Result<()> {
         let pid = self.id().expect("running language server");
+        #[cfg(target_os = "macos")]
+        let mut sampling = self.separate_groups.as_ref().map(|groups| {
+            let mut interval = tokio::time::interval(Duration::from_millis(250));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            (groups, interval)
+        });
         while !Self::has_exited(pid)? {
-            self.exited
-                .recv()
-                .await
-                .ok_or_else(|| io::Error::other("language-server exit listener closed"))?;
+            let exited = self.exited.recv();
+            #[cfg(target_os = "macos")]
+            let exited = if let Some((groups, sampling)) = &mut sampling {
+                match select(Box::pin(exited), Box::pin(sampling.tick())).await {
+                    Either::Left((signal, _)) => signal,
+                    Either::Right(_) => {
+                        groups.lock().unwrap().extend_from(pid);
+                        continue;
+                    }
+                }
+            } else {
+                exited.await
+            };
+            #[cfg(not(target_os = "macos"))]
+            let exited = exited.await;
+            exited.ok_or_else(|| io::Error::other("language-server exit listener closed"))?;
         }
         Ok(())
     }
@@ -502,9 +521,17 @@ async fn supervise(
             };
         let process_id = child.id().unwrap();
         #[cfg(target_os = "macos")]
-        if options.separate_child_groups {
-            child.separate_groups = Some(process_tree::Groups::default());
-        }
+        let remember_descendants = {
+            let groups = options
+                .separate_child_groups
+                .then(Arc::<Mutex<process_tree::Groups>>::default);
+            child.separate_groups.clone_from(&groups);
+            move || {
+                if let Some(groups) = &groups {
+                    groups.lock().unwrap().extend_from(process_id);
+                }
+            }
+        };
         let (router, mut incoming) = Router::start(stdout, stdin, options.trace.clone());
         let progress = crate::progress::Tracker::new(id);
         progress.register(&router);
@@ -576,6 +603,8 @@ async fn supervise(
                 .await
                 .map_err(|_| rpc::Error::Protocol("TypeScript verification timed out".into()))??;
             }
+            #[cfg(target_os = "macos")]
+            remember_descendants();
             *connection.lock().unwrap() = Some(Connection {
                 router: router.clone(),
                 encoding,
@@ -593,6 +622,10 @@ async fn supervise(
                     rpc::Event::Notification { method, params } => {
                         crate::crash::Observer::notification(&observer, &method, &params);
                         if method == "$/progress" {
+                            #[cfg(target_os = "macos")]
+                            if params["value"]["kind"] == "begin" {
+                                remember_descendants();
+                            }
                             if let Some(update) = progress.update(params) {
                                 let _ = events.send(Event::Progress(update));
                             }
