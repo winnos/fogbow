@@ -636,6 +636,8 @@ def process_limit(scenario, snippet=False):
         return 180
     if scenario == 'perf-frameworks':
         return 180
+    if scenario == 'perf-rust':
+        return 180
     return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
@@ -695,6 +697,9 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             fixture = Path(runtime, 'frameworks-project')
             fixture.mkdir()
             prepare_npm_perf_fixture(fixture)
+        if scenario == 'perf-rust':
+            fixture = shutil.copytree(fixture, Path(runtime, 'rust-sample'),
+                                      symlinks=True, ignore=shutil.ignore_patterns('target'))
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                     'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
@@ -797,6 +802,14 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                     raise RuntimeError('perf-frameworks requires exactly one workload record')
                 value['frameworks'] = json.loads(workload[0])
                 frameworks_readings(value)
+            if scenario == 'perf-rust':
+                prefix = 'tempest-perf-rust-json '
+                workload = [line.removeprefix(prefix) for line in stderr.splitlines()
+                            if line.startswith(prefix)]
+                if len(workload) != 1:
+                    raise RuntimeError('perf-rust requires exactly one workload record')
+                value['rust'] = json.loads(workload[0])
+                rust_readings(value)
             if pauses:
                 measured = pair_pause_samples(pauses.pauses, value, process.pid)
                 if {pause['point'] for pause in measured} != set(diagnostic.pause):
@@ -1009,6 +1022,46 @@ def frameworks_readings(record):
         if not search_timing(value):
             raise RuntimeError(f'{name} requires a timed workload')
         readings[name] = value
+    return readings
+
+
+RUST_INFORMATIONAL_ROWS = {
+    'rust_keystroke_p95': 10,
+    'rust_outline_build_ms': None,
+    'rust_structure_adopt_ms': None,
+    'rust_structure_filter_p95': 150,
+}
+
+
+def rust_readings(record):
+    if record is None:
+        return dict.fromkeys(RUST_INFORMATIONAL_ROWS)
+    workload = record.get('rust')
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-rust requires a completed workload record')
+    lines = workload.get('line_count')
+    if type(lines) is not int or lines < 50_000:
+        raise RuntimeError('perf-rust requires at least 50,000 Rust source lines')
+    typing = workload.get('typing')
+    structure = workload.get('structure')
+    readings = {}
+    for name, phase, field in (
+        ('rust_keystroke_p95', typing, 'submitted_ms'),
+        ('rust_structure_filter_p95', structure, 'filter_ms'),
+    ):
+        samples = phase.get(field) if isinstance(phase, dict) else None
+        if (not isinstance(samples, list) or len(samples) < 100
+                or not all(map(search_timing, samples))):
+            raise RuntimeError(f'{name} requires at least 100 valid samples')
+        readings[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    for name, field in (
+        ('rust_outline_build_ms', 'outline_build_ms'),
+        ('rust_structure_adopt_ms', 'adopt_ms'),
+    ):
+        duration = structure.get(field)
+        if not search_timing(duration):
+            raise RuntimeError(f'{name} requires a valid timing')
+        readings[name] = duration
     return readings
 
 
@@ -2112,6 +2165,20 @@ def compare(limits, values, snippet=None):
                 rows.append(f'{name} | informational | n/a | NOT MEASURED')
             else:
                 rows.append(f'{name} | informational | {values[name]:.3f} ms | informational')
+    for name, threshold in RUST_INFORMATIONAL_ROWS.items():
+        if name not in values:
+            continue
+        limit = 'informational' if threshold is None else f'{threshold:g} ms (report only)'
+        value = values[name]
+        if value is None:
+            rows.append(f'{name} | {limit} | n/a | NOT MEASURED')
+            continue
+        verdict = 'informational'
+        if threshold is not None:
+            verdict = 'above report threshold' if value > threshold else 'within report threshold'
+        rows.append(f'{name} | {limit} | {value:.3f} ms | {verdict}')
+    if 'rust_keystroke_p95' in values:
+        rows.append('rust_physical_key_p95 | 10 ms (report only) | n/a | pending user run')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
@@ -2174,7 +2241,8 @@ def arguments():
                                       'perf-large-untracked', 'perf-power-save', 'perf-git-log',
                                       'perf-postfix', 'perf-safe-delete', 'perf-web', *TEST_DEBUG_SCENARIOS,
                                       'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
-                                      'perf-frameworks'}:
+                                      'perf-frameworks',
+                                      'perf-rust'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -2283,6 +2351,8 @@ def run_diagnostic(destination, fixture, identity, window, options, display):
         path = LARGE_LOG
     if scenario in {'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown'}:
         path = None  # run() creates an empty project per attempt.
+    if scenario == 'perf-rust':
+        path = ROOT / 'fixtures/rust-sample'
     record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
                                              display=display, window=window, fresh_since=fresh, diagnostic=options),
                       destination, scenario, window)
@@ -2313,7 +2383,8 @@ def run_set(destination, scenarios, identity, window, options):
     needs_typescript = options.snippet_only or any(
         scenario not in {'perf-large-untracked', 'perf-git-log', 'perf-web', *TEST_DEBUG_SCENARIOS,
                          'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
-                         'perf-frameworks'}
+                         'perf-frameworks',
+                         'perf-rust'}
         for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
@@ -2331,6 +2402,9 @@ def run_set(destination, scenarios, identity, window, options):
     web_source = ROOT / 'fixtures' / 'web-sample'
     if 'perf-web' in scenarios and not (web_source / 'perf/large.css').is_file():
         raise NotRun('fixture', 'Run fixtures/web-sample/prepare.sh first')
+    rust_source = ROOT / 'fixtures' / 'rust-sample'
+    if 'perf-rust' in scenarios and not (rust_source / 'perf/large.rs').is_file():
+        raise NotRun('fixture', 'Run fixtures/rust-sample/prepare.sh first')
     if options.snippet_only:
         result = run_snippet_invocation(destination, identity, window, display)
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -2338,6 +2412,7 @@ def run_set(destination, scenarios, identity, window, options):
         return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = search = None
     frameworks = None
+    rust = None
     replace_preview = usages = everywhere = None
     debug_vars = test_tree = problems_tree = None
     todo_tree = code_vision = navigation_dropdown = None
@@ -2412,6 +2487,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('in-memory', test_debug_fixture)]
             if scenario == 'perf-frameworks':
                 projects = [('sfc', None)]
+            if scenario == 'perf-rust':
+                projects = [('typing-structure', rust_source)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2457,6 +2534,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-web': web = result
                 elif scenario in TEST_DEBUG_SCENARIOS: test_debug_records[scenario] = result
                 elif scenario == 'perf-frameworks': frameworks = result
+                elif scenario == 'perf-rust': rust = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2496,6 +2574,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(code_vision_readings(code_vision))
     values.update(navigation_dropdown_readings(navigation_dropdown))
     values.update(frameworks_readings(frameworks))
+    values.update(rust_readings(rust))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
