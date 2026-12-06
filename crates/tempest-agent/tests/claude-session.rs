@@ -710,3 +710,185 @@ fn a_successful_edit_without_a_permission_request_emits_a_read_only_diff() {
         successful_tail(session, &mut events).await;
     });
 }
+
+#[test]
+fn accepting_a_changed_file_requires_the_refreshed_diff_to_be_accepted() {
+    run(async {
+        let mut steps = turn_start();
+        let input = json!({"file_path":"{ROOT}/file.txt","content":"proposal"});
+        steps.extend([
+            request("changed-write", "Write", input.clone()),
+            json!({"wait_for_file":"{ROOT}/check-late-decision"}),
+            request(
+                "unrelated-read",
+                "Read",
+                json!({"file_path":"{ROOT}/file.txt"}),
+            ),
+            expect_decision("unrelated-read", json!({"behavior":"allow"})),
+            expect_decision(
+                "changed-write",
+                json!({"behavior":"allow","updatedInput":input}),
+            ),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        let target = fake.canonical.join("file.txt");
+        fs::write(&target, "base").unwrap();
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        let AgentEvent::PermissionRequest {
+            request_id,
+            edit: Some(edit),
+            ..
+        } = next(&mut events).await
+        else {
+            panic!("expected the original Write diff")
+        };
+        assert_eq!(
+            edit,
+            ProposedEdit {
+                path: "file.txt".into(),
+                old_text: Some("base".into()),
+                new_text: "proposal".into(),
+            }
+        );
+        fs::write(&target, "disk!").unwrap();
+        assert!(session.decide(&request_id, Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::PermissionCancelled {
+                request_id: request_id.clone()
+            }
+        );
+        let AgentEvent::PermissionRequest {
+            request_id: refreshed,
+            edit: Some(edit),
+            ..
+        } = next(&mut events).await
+        else {
+            panic!("expected the refreshed Write diff")
+        };
+        assert_ne!(refreshed, request_id);
+        assert_eq!(
+            edit,
+            ProposedEdit {
+                path: "file.txt".into(),
+                old_text: Some("disk!".into()),
+                new_text: "proposal".into(),
+            }
+        );
+        assert!(session.decide(request_id, Decision::Allow));
+        fs::write(fake.canonical.join("check-late-decision"), "").unwrap();
+        assert!(
+            matches!(next(&mut events).await, AgentEvent::PermissionRequest { request_id, .. }
+            if request_id == "unrelated-read")
+        );
+        assert!(session.decide("unrelated-read", Decision::Allow));
+        assert!(session.decide(refreshed, Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+        assert_eq!(fake.log().len(), 5);
+    });
+}
+
+#[test]
+fn an_edit_that_no_longer_matches_the_file_is_denied() {
+    run(async {
+        let mut steps = turn_start();
+        steps.extend([
+            request(
+                "changed-edit",
+                "Edit",
+                json!({
+                    "file_path":"{ROOT}/file.txt","old_string":"from","new_string":"proposal",
+                }),
+            ),
+            expect_decision("changed-edit", json!({"behavior":"deny"})),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        let target = fake.canonical.join("file.txt");
+        fs::write(&target, "from\n").unwrap();
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::PermissionRequest { request_id, edit: Some(edit), .. }
+            if request_id == "changed-edit" && edit.new_text == "proposal\n"));
+        fs::write(&target, "new!\n").unwrap();
+        assert!(session.decide("changed-edit", Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::PermissionCancelled {
+                request_id: "changed-edit".into()
+            }
+        );
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+    });
+}
+
+#[test]
+fn agent_cancellation_clears_the_current_revision_of_a_write_request() {
+    run(async {
+        let mut steps = turn_start();
+        steps.extend([
+            request(
+                "revoked-write",
+                "Write",
+                json!({"file_path":"{ROOT}/file.txt","content":"proposal"}),
+            ),
+            json!({"wait_for_file":"{ROOT}/observed"}),
+            json!({"send":{"type":"control_cancel_request","request_id":"revoked-write"}}),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        let (session, mut events) = session::start(fake.config()).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::PermissionRequest { request_id, edit: Some(edit), .. }
+            if request_id == "revoked-write" && edit.old_text.is_none()));
+        fs::write(fake.canonical.join("file.txt"), "").unwrap();
+        assert!(session.decide("revoked-write", Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::PermissionCancelled {
+                request_id: "revoked-write".into()
+            }
+        );
+        let AgentEvent::PermissionRequest {
+            request_id,
+            edit: Some(edit),
+            ..
+        } = next(&mut events).await
+        else {
+            panic!("expected a refreshed diff")
+        };
+        assert_eq!(edit.old_text.as_deref(), Some(""));
+        fs::write(fake.canonical.join("observed"), "").unwrap();
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::PermissionCancelled {
+                request_id: request_id.clone()
+            }
+        );
+        assert!(session.decide(request_id, Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn)
+        );
+        successful_tail(session, &mut events).await;
+        assert_eq!(fake.log().len(), 3);
+    });
+}

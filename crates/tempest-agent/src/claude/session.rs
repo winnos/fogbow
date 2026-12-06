@@ -11,7 +11,6 @@ use std::{
 
 use futures::future::{Either, select};
 use serde_json::Value;
-use tempest_project::{read_bounded, resolve_path};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::unix::pipe::{Receiver, Sender},
@@ -26,12 +25,13 @@ use crate::{
         AgentEvent, Decision, PermissionMode, PromptPart, ProposedEdit, ToolKind, ToolStatus,
         TurnEnd,
     },
-    ndjson::{LineSplitter, MAX_LINE_BYTES, Record},
+    ndjson::{LineSplitter, Record},
     process::{AgentProcess, SpawnError},
     session::{Command, Config},
 };
 
 use super::{
+    edit::{self, Base, file_text, project_path, relative_path, tool_path},
     launch_args,
     wire::{self, Decoder, Message, Permission, ToolCall},
 };
@@ -40,6 +40,8 @@ type Events = mpsc::UnboundedSender<AgentEvent>;
 const INITIALIZE_ID: &str = "tempest-initialize";
 const INTERRUPT_ID: &str = "tempest-interrupt";
 const OUTSIDE: &str = "outside this project";
+const STALE_EDIT: &str =
+    "Edit preview is stale or unavailable. Read the file again before proposing an edit.";
 const APPLIED_WITHOUT_ASKING: &str = "Applied without asking (allowed by the agent's own settings)";
 
 pub(crate) fn start(
@@ -56,6 +58,7 @@ pub(crate) fn start(
         commands,
         closing,
         events,
+        permission_revision: 0,
     };
     Ok(tokio::spawn(worker.run(connection)))
 }
@@ -65,6 +68,7 @@ struct Worker {
     commands: mpsc::UnboundedReceiver<Command>,
     closing: oneshot::Receiver<bool>,
     events: Events,
+    permission_revision: u64,
 }
 
 enum End {
@@ -169,11 +173,7 @@ impl Worker {
                     }
                 }
                 Activity::Command(Some(Command::Decide(id, decision))) => {
-                    if let Some(request) = turn.pending.remove(&id) {
-                        connection.answer(request, decision, false).await
-                    } else {
-                        Ok(())
-                    }
+                    turn.decide(connection, id, decision, self).await
                 }
                 Activity::Command(_) => Ok(()),
                 Activity::Message(Ok(Some(message))) => match message {
@@ -209,9 +209,7 @@ impl Worker {
                         Ok(())
                     }
                     Message::Event(AgentEvent::PermissionCancelled { request_id }) => {
-                        if turn.pending.remove(&request_id).is_some() {
-                            self.emit(AgentEvent::PermissionCancelled { request_id });
-                        }
+                        turn.cancel_permission(&request_id, &self.events);
                         Ok(())
                     }
                     Message::Event(event) => {
@@ -364,9 +362,81 @@ fn report_start_failure(events: &Events, resuming: bool, reason: String) {
 struct Turn {
     active: bool,
     stopping: Option<Instant>,
-    pending: BTreeMap<String, Permission>,
+    pending: BTreeMap<String, PendingPermission>,
     edits: HashMap<String, Option<DiskEdit>>,
     asked: HashSet<String>,
+}
+
+struct PendingPermission {
+    request: Permission,
+    base: Option<Base>,
+}
+
+impl PendingPermission {
+    fn current(request: &Permission, root: &Path) -> Option<(Base, Option<String>)> {
+        edit::supports(&request.name).then(|| {
+            match tool_path(&request.name, &request.input).filter(|path| path.is_absolute()) {
+                Some(path) => Base::current(root, path),
+                None => (Base::Unavailable, None),
+            }
+        })
+    }
+
+    fn offer(
+        request: Permission,
+        host_id: &str,
+        root: &Path,
+        current: Option<(Base, Option<String>)>,
+    ) -> (Self, AgentEvent) {
+        let mut event = request.event();
+        let AgentEvent::PermissionRequest {
+            request_id,
+            detail,
+            edit,
+            ..
+        } = &mut event
+        else {
+            unreachable!("Claude permission event")
+        };
+        *request_id = host_id.into();
+        let base = current.map(|(base, text)| match &base {
+            Base::File { canonical, .. } => {
+                let relative = relative_path(root, canonical);
+                *detail = Some(relative.display().to_string());
+                match edit::propose(&request.name, &request.input, text.as_deref()) {
+                    Ok(Some(mut preview)) => {
+                        preview.path = relative;
+                        *edit = Some(preview);
+                        base
+                    }
+                    _ => {
+                        *detail = Some(format!("{} — {STALE_EDIT}", relative.display()));
+                        Base::Unavailable
+                    }
+                }
+            }
+            Base::Outside => base,
+            Base::Unavailable => {
+                *detail = Some(STALE_EDIT.into());
+                base
+            }
+        });
+        if let Some(path) = tool_path(&request.name, &request.input) {
+            match base {
+                Some(Base::Outside) => {
+                    *detail = Some(format!("{} ({OUTSIDE})", path.display()));
+                }
+                None => {
+                    *detail = Some(match project_path(root, path) {
+                        Some(canonical) => relative_path(root, &canonical).display().to_string(),
+                        None => format!("{} ({OUTSIDE})", root.join(path).display()),
+                    });
+                }
+                _ => {}
+            }
+        }
+        (Self { request, base }, event)
+    }
 }
 
 struct DiskEdit {
@@ -386,40 +456,66 @@ impl Turn {
         if let Some(id) = &request.tool_use_id {
             self.asked.insert(id.clone());
         }
-        let outside = edit_path(&request.name, &request.input)
-            .is_some_and(|path| project_path(&config.root, path).is_none());
         let decision = if self.stopping.is_some() {
             stop_decision()
         } else if request.name == "AskUserQuestion" {
             deny("Ask in the chat instead.")
         } else if config.permission_mode == PermissionMode::FullAccess {
-            if outside
-                || (staged_edit(&request.name)
-                    && edit_path(&request.name, &request.input).is_none())
-            {
+            let path = tool_path(&request.name, &request.input);
+            let outside = path.is_some_and(|path| project_path(&config.root, path).is_none());
+            if outside || (edit::supports(&request.name) && path.is_none()) {
                 deny("File is outside this project or has no usable path.")
             } else {
                 Decision::Allow
             }
         } else {
-            let mut event = request.event();
-            if let AgentEvent::PermissionRequest { detail, .. } = &mut event
-                && let Some(path) = edit_path(&request.name, &request.input)
-            {
-                *detail = Some(match project_path(&config.root, path) {
-                    Some(canonical) => relative_path(&config.root, &canonical)
-                        .display()
-                        .to_string(),
-                    None => format!("{} ({OUTSIDE})", config.root.join(path).display()),
-                });
-            }
+            let id = request.request_id.clone();
+            let current = PendingPermission::current(&request, &config.root);
+            let (pending, event) = PendingPermission::offer(request, &id, &config.root, current);
+            self.pending.insert(id, pending);
             let _ = events.send(event);
-            self.pending.insert(request.request_id.clone(), request);
             return Ok(());
         };
         connection
             .answer(request, decision, self.stopping.is_some())
             .await
+    }
+
+    async fn decide(
+        &mut self,
+        connection: &mut Connection,
+        id: String,
+        decision: Decision,
+        worker: &mut Worker,
+    ) -> io::Result<()> {
+        let Some(pending) = self.pending.remove(&id) else {
+            return Ok(());
+        };
+        if decision == Decision::Allow && pending.base.is_some() {
+            let root = &worker.config.root;
+            let current = PendingPermission::current(&pending.request, root);
+            let current_base = current.as_ref().map(|(base, _)| base);
+            if current_base != pending.base.as_ref() || pending.base == Some(Base::Unavailable) {
+                worker.emit(AgentEvent::PermissionCancelled { request_id: id });
+                worker.permission_revision += 1;
+                let new_id = format!(
+                    "{}:refresh:{}",
+                    pending.request.request_id, worker.permission_revision
+                );
+                let (pending, event) =
+                    PendingPermission::offer(pending.request, &new_id, root, current);
+                if pending.base == Some(Base::Unavailable) {
+                    return connection
+                        .answer(pending.request, deny(STALE_EDIT), false)
+                        .await;
+                }
+                // The old card's queued decisions cannot approve the revised diff.
+                self.pending.insert(new_id, pending);
+                worker.emit(event);
+                return Ok(());
+            }
+        }
+        connection.answer(pending.request, decision, false).await
     }
 
     async fn interrupt(&mut self, connection: &mut Connection, events: &Events) -> io::Result<()> {
@@ -429,14 +525,26 @@ impl Turn {
                 request_id: id.clone(),
             });
         }
-        for request in pending.into_values() {
-            connection.answer(request, stop_decision(), true).await?;
+        for pending in pending.into_values() {
+            connection
+                .answer(pending.request, stop_decision(), true)
+                .await?;
         }
         connection.send(wire::interrupt(INTERRUPT_ID)).await
     }
 
     fn cancel_permissions(&mut self, events: &Events) {
         for (request_id, _) in std::mem::take(&mut self.pending) {
+            let _ = events.send(AgentEvent::PermissionCancelled { request_id });
+        }
+    }
+
+    fn cancel_permission(&mut self, wire_id: &str, events: &Events) {
+        let host_id = self.pending.iter().find_map(|(host_id, pending)| {
+            (pending.request.request_id == wire_id).then(|| host_id.clone())
+        });
+        if let Some(request_id) = host_id {
+            self.pending.remove(&request_id);
             let _ = events.send(AgentEvent::PermissionCancelled { request_id });
         }
     }
@@ -449,7 +557,7 @@ impl Turn {
             ..
         } = &mut event
         {
-            let snapshot = edit_path(&tool.name, &tool.input).and_then(|path| {
+            let snapshot = tool_path(&tool.name, &tool.input).and_then(|path| {
                 let canonical_path = project_path(root, path)?;
                 *detail = Some(relative_path(root, &canonical_path).display().to_string());
                 let before = file_text(&canonical_path).ok()?;
@@ -482,6 +590,9 @@ impl Turn {
                 return None;
             }
             let after = file_text(&snapshot.canonical_path).ok()??;
+            if snapshot.before.as_deref() == Some(after.as_str()) {
+                return None;
+            }
             Some(ProposedEdit {
                 path: relative_path(&config.root, &snapshot.canonical_path),
                 old_text: snapshot.before,
@@ -498,45 +609,6 @@ impl Turn {
             title: title.into(),
             edit,
         })
-    }
-}
-
-fn staged_edit(name: &str) -> bool {
-    matches!(name, "Edit" | "Write" | "MultiEdit")
-}
-
-fn edit_path<'a>(name: &str, input: &'a Value) -> Option<&'a Path> {
-    let key = if staged_edit(name) {
-        "file_path"
-    } else if name == "NotebookEdit" {
-        "notebook_path"
-    } else {
-        return None;
-    };
-    input[key].as_str().map(Path::new)
-}
-
-fn project_path(root: &Path, path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    resolve_path(path)
-        .ok()
-        .filter(|canonical| canonical.starts_with(root) && canonical != root)
-}
-
-fn relative_path(root: &Path, canonical: &Path) -> PathBuf {
-    canonical
-        .strip_prefix(root)
-        .expect("confined Claude path")
-        .to_owned()
-}
-
-fn file_text(path: &Path) -> io::Result<Option<String>> {
-    match read_bounded(path, MAX_LINE_BYTES as u64) {
-        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
     }
 }
 

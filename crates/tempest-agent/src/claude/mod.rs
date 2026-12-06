@@ -1,5 +1,6 @@
 //! Claude Code stream-json adapter.
 
+pub mod edit;
 #[cfg(unix)]
 pub(crate) mod session;
 pub mod wire;
