@@ -391,3 +391,50 @@ exec '{}' "$@"
     run_file(&view, &file, cx);
     assert!(!argv(&f).is_empty());
 }
+
+#[gpui::test]
+fn pytest_probe_uses_the_same_working_directory_as_the_run(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let (file, fake) = configure(&f, false);
+    let bin = f.project.join("system/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let probed = f.project.join("pytest-probe-cwd");
+    let ran = f.project.join("pytest-run-cwd");
+    let shim = format!(
+        r#"#!/bin/sh
+cwd=$(pwd -P)
+if [ "$1" = -I ] && [ "$2" = -c ]; then
+    case "$3" in
+        *find_spec*pytest*)
+            if [ "$cwd" = '{}' ]; then printf '1\n'; else printf '0\n'; fi
+            printf '%s\n' "$cwd" > '{}'
+            ;;
+        *) exit 1 ;;
+    esac
+    exit
+fi
+printf '%s\n' "$cwd" > '{}'
+exec '{}' "$@"
+"#,
+        f.project.canonicalize().unwrap().display(),
+        probed.display(),
+        ran.display(),
+        fake.display(),
+    );
+    let interpreter = write_python_tool(&bin, "python3", shim.as_bytes());
+    f.view(cx).update(cx, |view, _| {
+        view.lsp_environment.path = bin.into_os_string();
+    });
+    let view = open(&f, &file, Some(&interpreter), cx);
+    wait_ready(&view, cx);
+    wait(cx, |_| probed.is_file());
+    run_file(&view, &file, cx);
+    assert_eq!(
+        fs::read_to_string(probed).unwrap().trim(),
+        fs::read_to_string(ran).unwrap().trim(),
+        "pytest availability must be checked from the package that runs it"
+    );
+    wait(cx, |cx| {
+        view.read_with(cx, |view, _| view.pytest_confirmed(&interpreter))
+    });
+}

@@ -244,7 +244,12 @@ pub(crate) fn is_venv(interpreter: &Path) -> bool {
 }
 
 fn probe_pytest(root: &Path, directory: &Path, interpreter: &Path, cancelled: &AtomicBool) -> bool {
-    if !TrustStore::load(directory).is_trusted(root) {
+    // The pytest runner uses the canonical package directory, which is the
+    // project root for Python runs started by the IDE.
+    let Ok(package) = root.canonicalize() else {
+        return false;
+    };
+    if !TrustStore::load(directory).is_trusted(&package) {
         return false;
     }
     collect_cancellable(
@@ -257,7 +262,7 @@ fn probe_pytest(root: &Path, directory: &Path, interpreter: &Path, cancelled: &A
             ]
             .map(Into::into)
             .to_vec(),
-            cwd: directory.to_owned(),
+            cwd: package,
             env: Vec::new(),
             env_remove: Vec::new(),
         },
