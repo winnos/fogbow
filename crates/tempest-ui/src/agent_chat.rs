@@ -196,6 +196,7 @@ impl Foundation {
         &self,
         id: &str,
         row: usize,
+        edit_index: usize,
         a: &ThemeAdapter,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -214,7 +215,7 @@ impl Foundation {
                 if chat.session.is_some() && !chat.stopping =>
             {
                 return self
-                    .agent_chat_request_controls(id.to_owned(), row, item, true, a, cx)
+                    .agent_chat_request_controls(id.to_owned(), row, item, Some(edit_index), a, cx)
                     .into_any_element();
             }
             Some((_, _, CardStatus::Request(outcome))) if outcome != RequestStatus::Pending => {

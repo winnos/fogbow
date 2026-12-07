@@ -71,7 +71,7 @@ fn badge(status: CardStatus, a: &ThemeAdapter) -> (&'static str, &'static str, H
 
 pub(crate) fn decision_button(
     action: &'static str,
-    label: &'static str,
+    label: impl IntoElement,
     row: usize,
     a: &ThemeAdapter,
 ) -> Stateful<Div> {
@@ -315,7 +315,7 @@ impl Foundation {
             .when(
                 !active.stopping && *status == CardStatus::Request(RequestStatus::Pending),
                 |card| {
-                    card.child(self.agent_chat_request_controls(chat_id, row, item, false, a, cx))
+                    card.child(self.agent_chat_request_controls(chat_id, row, item, None, a, cx))
                 },
             )
             .when(
@@ -337,7 +337,7 @@ impl Foundation {
         chat_id: String,
         row: usize,
         item: &Item,
-        in_diff: bool,
+        diff_index: Option<usize>,
         a: &ThemeAdapter,
         cx: &Context<Self>,
     ) -> Div {
@@ -358,15 +358,21 @@ impl Foundation {
                 Some(Preview::Ready(diffs)) if !diffs.is_empty() && diffs.iter().all(Result::is_ok)
             )
         });
-        let allow =
-            !is_edit || (!dirty && ((in_diff && item.additional_edits.is_empty()) || ready));
+        let in_diff = diff_index.is_some();
+        let edit_count = item.edits().count();
+        let batch_diff = diff_index.filter(|_| edit_count > 1);
+        let allow = !is_edit || (!dirty && ((in_diff && edit_count <= 1) || ready));
         let reject_chat = chat_id.clone();
-        let (action, label, message) = if in_diff {
-            ("diff-accept", "Accept", "User rejected this edit.")
+        let (action, label, message): (_, SharedString, _) = if in_diff {
+            let label = batch_diff.map_or_else(
+                || "Accept".into(),
+                |_| format!("Accept All ({edit_count} Files)").into(),
+            );
+            ("diff-accept", label, "User rejected this edit.")
         } else if is_edit {
-            ("accept", "Accept", "User rejected this edit.")
+            ("accept", "Accept".into(), "User rejected this edit.")
         } else {
-            ("allow", "Allow", "User rejected this request.")
+            ("allow", "Allow".into(), "User rejected this request.")
         };
         let reject = if in_diff { "diff-reject" } else { "reject" };
         let notice = if in_diff { "diff-dirty" } else { "dirty" };
@@ -380,10 +386,14 @@ impl Foundation {
                         .px(length(a.scales.space.step_2))
                         .py(length(a.scales.space.step_1))
                         .text_color(color(a.theme.color.text_disabled))
-                        .child("Accept"),
+                        .child(label.clone()),
                 )
             })
             .when(allow, |el| {
+                let label_selector = label.clone();
+                let label = div()
+                    .debug_selector(move || format!("agent-chat-{action}-label:{label_selector}"))
+                    .child(label);
                 el.child(decision_button(action, label, row, a).on_click(cx.listener(
                     move |view, _, _, cx| {
                         view.decide_agent_chat_request(&chat_id, row, Decision::Allow, cx);
@@ -412,6 +422,27 @@ impl Foundation {
             .px(length(a.scales.space.step_2))
             .py(length(a.scales.space.step_1))
             .child(buttons)
+            .when_some(batch_diff, |el, shown| {
+                el.child(
+                    div()
+                        .text_color(color(a.theme.color.text_secondary))
+                        .child("Other files in this request")
+                        .children(
+                            item.edits()
+                                .enumerate()
+                                .filter(|(index, _)| *index != shown)
+                                .map(|(_, edit)| {
+                                    let path = edit.path.display().to_string();
+                                    let selector = path.clone();
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("agent-chat-diff-other-file:{selector}")
+                                        })
+                                        .child(path)
+                                }),
+                        ),
+                )
+            })
             .when(dirty, |el| {
                 el.child(
                     div()

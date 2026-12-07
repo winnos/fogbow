@@ -1844,6 +1844,11 @@ fn open_edit_diff(
     wait_for_agent_control(cx, visual, "agent-chat-open-diff-1");
     click(visual, "agent-chat-open-diff-1");
     wait_for_agent_control(cx, visual, "agent-chat-diff-accept-1");
+    assert!(
+        visual
+            .debug_bounds("agent-chat-diff-accept-label:Accept")
+            .is_some()
+    );
     owner.read_with(visual, |view, _| {
         let doc = view.documents.active().unwrap();
         assert_eq!(doc.name(), "src/note.txt (Diff)");
@@ -2310,6 +2315,27 @@ fn an_acp_multi_edit_permission_shows_each_file_and_diff(cx: &mut TestAppContext
     assert!(visual.debug_bounds("agent-chat-edit-path-1-1").is_some());
     assert!(visual.debug_bounds("agent-chat-card-diff-1").is_some());
     assert!(visual.debug_bounds("agent-chat-card-diff-1-1").is_some());
+    click(&mut visual, "agent-chat-open-diff-1-0");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-diff-reject-1");
+    assert!(
+        visual
+            .debug_bounds("agent-chat-diff-accept-label:Accept All (2 Files)")
+            .is_some(),
+        "the accept control must show the scope of the request"
+    );
+    assert!(
+        visual
+            .debug_bounds("agent-chat-diff-other-file:other.txt")
+            .is_some(),
+        "the first file's diff must name the other file"
+    );
+    owner.read_with(&visual, |view, _| {
+        let diff = view.documents.active().unwrap().diff().unwrap();
+        assert_eq!(diff.path, std::path::Path::new("note.txt"));
+        let diff = diff.content.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(diff.left.line(0), "original");
+        assert_eq!(diff.right.line(0), "A");
+    });
     click(&mut visual, "agent-chat-open-diff-1-1");
     wait_for_agent_control(cx, &mut visual, "agent-chat-diff-reject-1");
     owner.read_with(&visual, |view, _| {

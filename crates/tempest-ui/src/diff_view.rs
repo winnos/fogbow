@@ -557,8 +557,14 @@ impl Foundation {
         }
         let tab = doc.diff()?;
         let ui = self.diff.tabs.get(&doc.id)?;
-        if let (DiffBase::AgentProposal { row, .. }, Some(id)) = (tab.base, &ui.agent_chat_id) {
-            let controls = self.agent_proposal_controls(id, row, a, cx);
+        if let (
+            DiffBase::AgentProposal {
+                row, edit_index, ..
+            },
+            Some(id),
+        ) = (tab.base, &ui.agent_chat_id)
+        {
+            let controls = self.agent_proposal_controls(id, row, edit_index, a, cx);
             return Some(self.diff_pane(
                 tab,
                 ui,
