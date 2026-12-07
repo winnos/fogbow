@@ -15,6 +15,9 @@ and individual contribution lists are empty. Omit `main` for a declarative
 plugin. If `main` is present, supply both `command` and `args`, even when the
 argument list is empty.
 
+For compatibility with the former name Tempest, ship both `fogbow-plugin.json` with `engines.fogbow` and `tempest-plugin.json` with `engines.tempest`.
+Fogbow prefers the current filename and rejects a manifest with both engine keys.
+
 ```json
 {
   "id": "example.greeting",

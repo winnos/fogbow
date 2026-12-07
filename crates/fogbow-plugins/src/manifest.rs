@@ -15,6 +15,8 @@ use serde::{
 use crate::{PluginId, Version};
 
 pub const MANIFEST_FILE: &str = "fogbow-plugin.json";
+const LEGACY_MANIFEST_FILE: &str = "tempest-plugin.json";
+const LEGACY_PUBLISHER: &str = "tempest";
 const MAX_JSON_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +154,10 @@ impl fmt::Display for ManifestError {
             }
             Self::BadId => f.write_str("Invalid plugin id"),
             Self::IdMismatch => f.write_str("Plugin id must match the directory name"),
-            Self::ReservedId => f.write_str("The fogbow publisher is reserved for bundled plugins"),
+            Self::ReservedId => write!(
+                f,
+                "The fogbow and {LEGACY_PUBLISHER} publishers are reserved for bundled plugins",
+            ),
             Self::DuplicateId => f.write_str("Duplicate plugin id"),
             Self::BadVersion => f.write_str("Invalid plugin version"),
             Self::BadEngineRange => f.write_str("Invalid Fogbow engine range"),
@@ -182,11 +187,19 @@ impl fmt::Display for ManifestError {
 impl std::error::Error for ManifestError {}
 
 impl Manifest {
-    /// Reads `<root>/fogbow-plugin.json`. Does not compare the directory name with the id.
+    /// Reads the current manifest, falling back to the legacy filename when absent.
     pub fn load(root: &Path, source: Source, engine: &Version) -> Result<Self, Vec<ManifestError>> {
         let unreadable = |error: io::Error| vec![ManifestError::Unreadable(error.kind())];
         let root = root.canonicalize().map_err(unreadable)?;
-        let bytes = read_json(&root.join(MANIFEST_FILE)).map_err(unreadable)?;
+        let current = root.join(MANIFEST_FILE);
+        let path = match current.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                root.join(LEGACY_MANIFEST_FILE)
+            }
+            Err(error) => return Err(unreadable(error)),
+            Ok(_) => current,
+        };
+        let bytes = read_json(&path).map_err(unreadable)?;
         let JsonObject(raw): JsonObject<RawManifest> =
             serde_json::from_slice(&bytes).map_err(|error| {
                 vec![ManifestError::Parse {
@@ -200,7 +213,11 @@ impl Manifest {
             PluginId::parse(&raw.id).ok_or(ManifestError::BadId),
             &mut errors,
         );
-        if source == Source::User && id.as_ref().is_some_and(|id| id.publisher() == "fogbow") {
+        if source == Source::User
+            && id
+                .as_ref()
+                .is_some_and(|id| matches!(id.publisher(), "fogbow" | LEGACY_PUBLISHER))
+        {
             errors.push(ManifestError::ReservedId);
         }
         let version = record_error(
@@ -289,6 +306,7 @@ struct RawManifest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct RawEngines {
+    #[serde(alias = "tempest")]
     fogbow: String,
 }
 

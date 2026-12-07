@@ -14,7 +14,7 @@ use tempfile::NamedTempFile;
 use crate::support::{PluginDirs, plugin_manifest, write_manifest};
 
 #[path = "../support/archive.rs"]
-mod fixtures;
+pub(super) mod fixtures;
 use fixtures::{compress, finish, gzip_member, raw_entry, raw_header, regular};
 
 const USER: &str = "acme.archive";

@@ -29,3 +29,5 @@ mod teardown;
 
 #[path = "plugins/legacy_config.rs"]
 mod legacy_config;
+#[path = "plugins/legacy_names.rs"]
+mod legacy_names;
