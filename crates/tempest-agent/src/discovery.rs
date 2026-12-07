@@ -31,6 +31,28 @@ pub fn locate(
     path: &OsStr,
     trust_directory: &Path,
 ) -> Located {
+    locate_with_path(preset, configured, root, path, trust_directory, true)
+}
+
+/// Check configured paths as usual, but search only absolute PATH entries.
+pub fn locate_on_absolute_path(
+    preset: &Preset,
+    configured: Option<&Path>,
+    root: &Path,
+    path: &OsStr,
+    trust_directory: &Path,
+) -> Located {
+    locate_with_path(preset, configured, root, path, trust_directory, false)
+}
+
+fn locate_with_path(
+    preset: &Preset,
+    configured: Option<&Path>,
+    root: &Path,
+    path: &OsStr,
+    trust_directory: &Path,
+    include_relative_path: bool,
+) -> Located {
     let root = trusted_root(root, trust_directory);
     let configured = configured.filter(|path| !path.as_os_str().is_empty());
     let mut skipped_relative = false;
@@ -52,14 +74,14 @@ pub fn locate(
             .filter(|name| *name == command.as_os_str())
     });
     if let Some(program) = program {
-        let executable = if let Some(root) = root {
-            find_executable_in(program, path, &root)
+        let executable = if let Some(root) = root.as_deref().filter(|_| include_relative_path) {
+            find_executable_in(program, path, root)
         } else {
             env::split_paths(path).find_map(|entry| {
                 if entry.is_absolute() {
                     explicit_executable(&entry.join(program))
                 } else {
-                    skipped_relative = true;
+                    skipped_relative |= root.is_none();
                     None
                 }
             })

@@ -754,4 +754,7 @@ mod agent_chat_fs;
 mod agent_chat_list;
 mod agent_chat_mention;
 mod agent_chat_sessions;
+mod agent_settings_page;
+#[cfg(test)]
+mod agent_settings_page_tests;
 mod markdown_view;

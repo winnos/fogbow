@@ -348,6 +348,7 @@ macro_rules! action_table {
             AgentChat, "AgentChat", "Agent Chat", None, None, 6, Some(always), true;
             CopyAgentInstallCommand, "CopyAgentInstallCommand", "Copy Agent Install Command", Some("Copy"), None, 6, Some(|context| context.agent_install_available), false;
             AskAgentAboutSelection, "AskAgentAboutSelection", "Ask Agent About Selection", None, key("a", CTRL | CMD), 6, Some(ask_agent_about_selection), true;
+            AgentsSettings, "AgentsSettings", "Agents Settings…", None, None, 6, Some(always), true;
         }
     };
 }

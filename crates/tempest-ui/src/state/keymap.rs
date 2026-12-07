@@ -964,7 +964,8 @@ pub const CHORD_DEFAULTS: &[(ActionId, &[Shortcut<&str>])] = &[(
     }; 2],
 )];
 
-const AGENT_CHAT_ACTIONS: &[ActionId] = &[ActionId::AskAgentAboutSelection];
+const AGENT_CHAT_ACTIONS: &[ActionId] =
+    &[ActionId::AskAgentAboutSelection, ActionId::AgentsSettings];
 
 #[cfg(test)]
 #[test]

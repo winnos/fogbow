@@ -440,6 +440,7 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
         QuickSwitch,
         RustSettings,
         AgentChat,
+        AgentsSettings,
     ]
     .into_iter()
     .collect();
@@ -496,6 +497,7 @@ fn enabled_rule_cases() -> (HashSet<ActionId>, Vec<(ActionContext, HashSet<Actio
         QuickSwitch,
         RustSettings,
         AgentChat,
+        AgentsSettings,
     ]
     .into_iter()
     .collect();
@@ -1978,6 +1980,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         AgentChat,
         CopyAgentInstallCommand,
         AskAgentAboutSelection,
+        AgentsSettings,
     ];
     assert_eq!(
         ACTIONS

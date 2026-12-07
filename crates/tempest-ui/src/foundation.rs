@@ -262,6 +262,8 @@ pub struct Foundation {
     pub(crate) server_memory: crate::server_memory::Host,
     pub(crate) code_style: crate::code_style::Host,
     pub(crate) settings_dialog: Option<crate::state::settings_dialog::SettingsDialog>,
+    pub(crate) agent_settings_discovery: Option<crate::agent_settings_page::AgentSettingsDiscovery>,
+    pub(crate) agent_settings_scroll: gpui::ScrollHandle,
     pub(crate) refactor_gen: crate::refactor_gen::State,
     pub(crate) color_picker: Option<crate::color_picker::ColorPicker>,
     pub(crate) web_lsp: crate::web_lsp::Host,
@@ -556,6 +558,8 @@ impl Foundation {
             server_memory: crate::server_memory::Host::new(),
             code_style: Default::default(),
             settings_dialog: None,
+            agent_settings_discovery: None,
+            agent_settings_scroll: gpui::ScrollHandle::new(),
             refactor_gen: crate::refactor_gen::State::default(),
             color_picker: None,
             web_lsp: Default::default(),
@@ -1525,6 +1529,9 @@ impl Foundation {
                 let draft = dialog.rust.as_ref()?;
                 return draft.input(draft.focus?);
             }
+            if dialog.page == crate::state::settings_dialog::Page::Agents {
+                return dialog.agents.as_ref()?.focused_input();
+            }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
                 .then_some(&dialog.memory);
@@ -1616,6 +1623,9 @@ impl Foundation {
             }
             if dialog.page == crate::state::settings_dialog::Page::Rust {
                 return dialog.rust.as_mut()?.input_mut();
+            }
+            if dialog.page == crate::state::settings_dialog::Page::Agents {
+                return dialog.agents.as_mut()?.focused_input_mut();
             }
             return (dialog.page == crate::state::settings_dialog::Page::TypeScriptServer
                 && !dialog.auto)
@@ -2223,6 +2233,7 @@ impl Render for Foundation {
         self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
         self.sync_agent_discovery(cx);
+        self.sync_agent_settings_discovery(cx);
         self.sync_agent_mention(cx);
         self.sync_agent_session_index(cx);
         let adapter = cx.global::<ThemeAdapter>();
@@ -3047,6 +3058,20 @@ impl Render for Foundation {
                             this.ask_agent_about_selection(window, cx);
                         },
                     ))
+                },
+            )
+            .when(
+                ActionId::AgentsSettings.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::AgentsSettings, window, cx| {
+                            this.open_settings_dialog(
+                                crate::state::settings_dialog::Page::Agents,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
                 },
             )
             .when(

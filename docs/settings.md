@@ -623,6 +623,7 @@ expanded when recent projects are available.
 | `AgentChat` | Agent Chat | Unbound | Built |
 | `CopyAgentInstallCommand` | Copy Agent Install Command | Unbound | Built |
 | `AskAgentAboutSelection` | Ask Agent About Selection | `ctrl-cmd-a` | Built |
+| `AgentsSettings` | Agents Settings… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1277,3 +1278,20 @@ status and offers **Copy** when an install command is available.
 Select **Apply** or press Enter to save. Tab and Shift-Tab move through the
 controls. While Gõ Nhanh has marked text, Enter and Tab commit the text, and
 Escape cancels the marked span.
+
+## Agents
+
+Open **Settings → Tools → Agents** or search for **Agents Settings…** in the
+Command Palette. In a trusted project, the page shows which executables Tempest
+found. Use **Copy** beside a missing agent's installation command.
+
+| Control | What it changes |
+| --- | --- |
+| Default agent | Choose Claude Code, Gemini CLI, Codex, or a custom ACP agent for new chats. |
+| Executable path | Set a path for Claude Code, Gemini CLI, or the Codex ACP adapter. Leave it empty for automatic discovery. |
+| Custom ACP command and arguments | Set the executable and pass arguments with shell-style quoting. |
+| Permissions | Choose **Ask** or **Full access** per agent. Changes apply to new sessions. Ask mode cannot override the agent's own allow rules. |
+
+Select **Apply** to write the changed controls to `settings.json`. The Claude
+stream-json and ACP integrations were built from their protocol sources and
+tested with offline fixtures. Live CLI verification is pending.
