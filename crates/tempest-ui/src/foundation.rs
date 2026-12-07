@@ -2221,6 +2221,7 @@ impl Render for Foundation {
         self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
         self.sync_agent_discovery(cx);
+        self.sync_agent_mention(cx);
         self.sync_agent_session_index(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let adapter = adapter.for_view_mode(self.view_mode.mode());

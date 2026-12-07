@@ -752,5 +752,6 @@ mod agent_chat_cards;
 mod agent_chat_composer;
 mod agent_chat_fs;
 mod agent_chat_list;
+mod agent_chat_mention;
 mod agent_chat_sessions;
 mod markdown_view;

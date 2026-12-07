@@ -2277,3 +2277,134 @@ fn no_editor_tab_means_no_current_file_chip(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("agent-chat-chip-0-0").is_none());
     reap_composer_agent(&owner, &mut visual);
 }
+
+fn mention_fixture(root: &std::path::Path) {
+    std::fs::create_dir(root.join("src")).unwrap();
+    for file in ["src/lib.rs", "src/tiếng.txt", "README.md"] {
+        std::fs::write(root.join(file), "").unwrap();
+    }
+}
+
+#[gpui::test]
+fn mentioning_a_project_file_filters_and_attaches_it_with_enter_or_tab(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::Content;
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    mention_fixture(project.path());
+    let mut scenario = claude_prompt_start("Review \n\n@example.txt\n\n@src/lib.rs");
+    scenario.extend([
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("mail@example");
+    assert!(visual.debug_bounds("agent-chat-mentions").is_none());
+    visual.simulate_keystrokes("home shift-end backspace");
+    visual.simulate_input("Review @");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-mention-README.md");
+    visual.simulate_input("lib");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-mention-src/lib.rs");
+    assert!(
+        visual
+            .debug_bounds("agent-chat-mention-README.md")
+            .is_none()
+    );
+    visual.simulate_keystrokes("enter");
+    assert!(visual.debug_bounds("agent-chat-mentions").is_none());
+    assert!(
+        visual
+            .debug_bounds("agent-chat-mentioned-file-src/lib.rs")
+            .is_some()
+    );
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.agent_chat.composer.input.text(), "Review ")
+    });
+
+    visual.simulate_input("@lib");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-mention-src/lib.rs");
+    visual.simulate_keystrokes("tab");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.agent_chat.composer.input.text(), "Review ");
+        assert_eq!(view.agent_chat.composer.mentioned_files.len(), 1);
+    });
+    visual.simulate_keystrokes("enter");
+    wait_for_agent_idle(cx, &owner);
+    owner.read_with(&visual, |view, _| {
+        assert!(matches!(
+            &view.agent_chat.active.conversation.session.items()[0].content,
+            Content::User { chips, .. } if chips == &["example.txt", "src/lib.rs"]
+        ));
+    });
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn mention_keys_give_the_ime_priority_and_escape_leaves_the_turn_running(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::Status;
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    mention_fixture(project.path());
+    let mut scenario = composer_start("hello");
+    scenario.extend([
+        json!({"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"text","text":"Working."}]}}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("hello");
+    visual.simulate_keystrokes("enter");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-row-1");
+
+    for key in ["escape", "enter", "tab"] {
+        visual.simulate_keystrokes("home shift-end backspace");
+        visual.simulate_input("@");
+        wait_for_agent_control(cx, &mut visual, "agent-chat-mention-README.md");
+        mark_composer(&owner, &mut visual);
+        assert!(
+            visual
+                .debug_bounds("agent-chat-mention-README.md")
+                .is_some()
+        );
+        visual.simulate_keystrokes(key);
+        owner.read_with(&visual, |view, _| {
+            let composer = &view.agent_chat.composer;
+            assert!(composer.input.composition().is_none());
+            assert_eq!(
+                composer.input.text(),
+                if key == "escape" { "@" } else { "@tiếng" }
+            );
+            assert!(composer.mentioned_files.is_empty());
+            assert_eq!(
+                view.agent_chat.active.conversation.session.status,
+                Status::Working
+            );
+        });
+        if key == "escape" {
+            assert!(
+                visual
+                    .debug_bounds("agent-chat-mention-README.md")
+                    .is_some()
+            );
+        } else {
+            wait_for_agent_control(cx, &mut visual, "agent-chat-mention-src/tiếng.txt");
+            assert!(
+                visual
+                    .debug_bounds("agent-chat-mention-README.md")
+                    .is_none()
+            );
+        }
+    }
+    visual.simulate_keystrokes("escape");
+    assert!(visual.debug_bounds("agent-chat-mentions").is_none());
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.agent_chat.active.conversation.session.status,
+            Status::Working
+        );
+        assert!(!view.agent_chat.active.stopping);
+    });
+    reap_composer_agent(&owner, &mut visual);
+}

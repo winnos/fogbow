@@ -1,9 +1,12 @@
 //! The native multiline prompt field for Agent Chat.
 
+use std::path::PathBuf;
+
 use gpui::{prelude::*, *};
 use tempest_text::{Buffer, EditCommand, EditKind, Selection};
 
 use crate::{
+    agent_chat_mention::Mention,
     foundation::Foundation,
     state::{agent_chat::transcript::Status, dock::ToolWindowId, line_input::LineInput},
     theme_adapter::{ThemeAdapter, color, length},
@@ -15,6 +18,9 @@ pub(crate) struct Composer {
     pub(crate) omit_current_file: bool,
     pub(crate) attachment_task: Option<Task<()>>,
     pub(crate) attachment_error: Option<&'static str>,
+    pub(crate) mentioned_files: Vec<PathBuf>,
+    pub(crate) mention: Option<Mention>,
+    pub(crate) dismissed_mention: Option<usize>,
     focused: bool,
     scroll: Point<Pixels>,
     bounds: Option<Bounds<Pixels>>,
@@ -28,6 +34,9 @@ impl Composer {
             omit_current_file: false,
             attachment_task: None,
             attachment_error: None,
+            mentioned_files: Vec::new(),
+            mention: None,
+            dismissed_mention: None,
             focused: false,
             scroll: Point::default(),
             bounds: None,
@@ -40,6 +49,9 @@ impl Composer {
         self.omit_current_file = false;
         self.attachment_task = None;
         self.attachment_error = None;
+        self.mentioned_files.clear();
+        self.mention = None;
+        self.dismissed_mention = None;
     }
 }
 
@@ -94,6 +106,7 @@ impl Foundation {
             "enter" | "tab" if marked => self.commit_composition(),
             "escape" if marked => self.clear_composition(),
             _ if key.modifiers.platform => return false,
+            _ if self.agent_mention_key(event, cx) => {}
             "enter" if key.modifiers.shift => self.edit(EditCommand::Newline, EditKind::Typing, cx),
             "enter" => self.send_agent_chat_prompt(window, cx),
             "escape" => {
@@ -164,9 +177,43 @@ impl Foundation {
                     .text_color(color(a.theme.color.text_muted))
                     .child(message)
             }))
-            .children(self.agent_chat_current_file_chip(a, cx))
+            .children(self.agent_mention_view(a, cx))
+            .child(self.agent_chat_composer_chips(a, cx))
             .child(self.agent_chat_composer_view(a, cx))
             .into_any_element()
+    }
+
+    fn agent_chat_composer_chips(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(length(a.scales.space.step_1))
+            .px(length(a.scales.space.step_2))
+            .children(self.agent_chat_current_file_chip(a, cx))
+            .children(self.agent_chat.composer.mentioned_files.iter().map(|path| {
+                let label = path.display().to_string();
+                let selector = format!("agent-chat-mentioned-file-{label}");
+                let remove = path.clone();
+                attachment_chip(label, a)
+                    .debug_selector(move || selector.clone())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "agent-chat-remove-file-{}",
+                                path.display()
+                            )))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let composer = &mut this.agent_chat.composer;
+                                composer.mentioned_files.retain(|path| *path != remove);
+                                composer.attachment_task = None;
+                                composer.attachment_error = None;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    )
+            }))
     }
 
     fn agent_chat_current_file_chip(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<Div> {
@@ -175,25 +222,23 @@ impl Foundation {
         }
         let (path, _) = self.agent_chat_current_file()?;
         Some(
-            div().flex().px(length(a.scales.space.step_2)).child(
-                attachment_chip(path.display().to_string(), a)
-                    .debug_selector(|| "agent-chat-current-file".into())
-                    .child(
-                        div()
-                            .id("agent-chat-remove-current-file")
-                            .debug_selector(|| "agent-chat-remove-current-file".into())
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let composer = &mut this.agent_chat.composer;
-                                composer.omit_current_file = true;
-                                composer.attachment_task = None;
-                                composer.attachment_error = None;
-                                cx.notify();
-                            }))
-                            .child("×"),
-                    ),
-            ),
+            attachment_chip(path.display().to_string(), a)
+                .debug_selector(|| "agent-chat-current-file".into())
+                .child(
+                    div()
+                        .id("agent-chat-remove-current-file")
+                        .debug_selector(|| "agent-chat-remove-current-file".into())
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let composer = &mut this.agent_chat.composer;
+                            composer.omit_current_file = true;
+                            composer.attachment_task = None;
+                            composer.attachment_error = None;
+                            cx.notify();
+                        }))
+                        .child("×"),
+                ),
         )
     }
 

@@ -226,21 +226,45 @@ impl Foundation {
         if text.trim().is_empty() {
             return;
         }
-        if let Some((path, buffer)) = self.agent_chat_current_file()
-            && !panel.composer.omit_current_file
+        let snapshot = |path: &Path, buffer: Option<&tempest_text::Buffer>| {
+            (path.to_owned(), buffer.map(tempest_text::Buffer::snapshot))
+        };
+        let current = (!panel.composer.omit_current_file)
+            .then(|| self.agent_chat_current_file())
+            .flatten()
+            .map(|(path, buffer)| snapshot(path, buffer));
+        let mentioned = panel.composer.mentioned_files.iter().map(|path| {
+            let buffer = self
+                .canonical_file_operation_root
+                .as_ref()
+                .and_then(|root| {
+                    let absolute = root.join(path);
+                    self.documents
+                        .tabs
+                        .iter()
+                        .find(|doc| {
+                            doc.dirty && doc.view.is_none() && doc.matches_file_path(&absolute)
+                        })
+                        .and_then(|doc| doc.buffer.as_ref())
+                });
+            snapshot(path, buffer)
+        });
+        let files: Vec<_> = current.into_iter().chain(mentioned).collect();
+        if !files.is_empty()
             && let Some(root) = self.project_root.clone()
         {
-            let path = path.to_owned();
-            let buffer = buffer.map(tempest_text::Buffer::snapshot);
             let scope = root.clone();
             let resolve = cx.background_spawn(async move {
-                let dirty = buffer.map(|buffer| buffer.serialize());
+                let files: Vec<_> = files
+                    .into_iter()
+                    .map(|(path, buffer)| (path, buffer.map(|buffer| buffer.serialize())))
+                    .collect();
                 attachments::resolve(
                     &root,
-                    [Chip {
-                        path: &path,
+                    files.iter().map(|(path, dirty)| Chip {
+                        path,
                         source: dirty.as_deref().map_or(Source::Reference, Source::Dirty),
-                    }],
+                    }),
                 )
             });
             self.agent_chat.composer.attachment_task =
@@ -262,7 +286,7 @@ impl Foundation {
                                 }
                                 Err(_) => {
                                     composer.attachment_error =
-                                        Some("Could not attach the current file.");
+                                        Some("Could not attach the selected files.");
                                     cx.notify();
                                 }
                             }
