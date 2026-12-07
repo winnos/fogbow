@@ -35,6 +35,11 @@ pub fn stage(directory: &Path, root: &Path, kind: AgentChatScene) -> io::Result<
         };
         fs::write(bin.join("scenario.ndjson"), scenario)?;
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+        if kind == AgentChatScene::Settings {
+            for name in ["codex-acp", "sample-acp"] {
+                fs::copy(&executable, bin.join(name))?;
+            }
+        }
     }
     seed_saved_agent_chat_scene(directory, root, kind)?;
     Ok(bin)

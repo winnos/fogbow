@@ -138,7 +138,7 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
         let mut view = Foundation::new(window, cx);
         view.config_directory = Some(support.clone());
         view.open_project(root.clone(), cx);
-        view.prepare_agent_chat_scene_driver(&bin, cx);
+        view.prepare_agent_chat_scene_driver(kind, &bin, cx);
         view.begin_folder_trust(support, cx);
         view.show_shell(cx);
         view.arrange_tree(TreeScene::Main, cx);
@@ -160,6 +160,26 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
     owner.read_with(&visual, |view, cx| {
         assert_eq!(view.server_trust(), Some(kind.requires_folder_trust()));
         assert!(view.scene_caret_held());
+        if kind == AgentChatScene::Settings {
+            use crate::state::{
+                agent_chat::settings::{AgentChoice, Mode},
+                settings_dialog::Page,
+            };
+            use tempest_agent::discovery::Located;
+            assert_eq!(view.settings_dialog.as_ref().unwrap().page, Page::Agents);
+            assert_eq!(view.settings.agents_default, AgentChoice::Claude);
+            assert_eq!(view.settings.agents_claude_mode, Mode::Ask);
+            for (index, executable) in [(0, "claude"), (2, "codex-acp"), (3, "sample-acp")] {
+                assert_eq!(
+                    view.agent_settings_location(index),
+                    Some(&Located::Executable(bin.join(executable)))
+                );
+            }
+            assert!(matches!(
+                view.agent_settings_location(1),
+                Some(Located::NotInstalled(Some(_)))
+            ));
+        }
         if kind == AgentChatScene::Untrusted {
             assert!(!view.agent_discovery_requested());
         } else if kind == AgentChatScene::Empty {
@@ -390,6 +410,28 @@ fn mention_scene_reaches_idle_with_project_files_above_the_composer() {
                 "agent-chat-mentions",
                 "agent-chat-mention-src/lib.rs",
                 "agent-chat-composer",
+            ],
+        );
+    }
+}
+
+#[test]
+fn agents_settings_scene_reaches_idle_with_the_staged_presets() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        scene(
+            "agent-settings",
+            AgentChatScene::Settings,
+            appearance,
+            &[
+                "settings-agents-page",
+                "settings-agents",
+                "settings-agents-default-claude",
+                "settings-agents-claude-status",
+                "settings-agents-gemini-copy",
+                "settings-agents-codex-status",
+                "settings-agents-custom-status",
+                "agents.claude.path",
+                "settings-agents-claude-ask",
             ],
         );
     }

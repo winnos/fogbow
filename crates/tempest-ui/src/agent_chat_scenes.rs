@@ -17,6 +17,7 @@ use crate::{
         dock::ToolWindowId,
         git_view::DiffBase,
         settings,
+        settings_dialog::Page,
     },
 };
 
@@ -118,12 +119,21 @@ fn saved_session(agent: AgentId, prompt: &str, reply: &str, chips: Vec<String>) 
 }
 
 impl Foundation {
-    pub fn prepare_agent_chat_scene_driver(&mut self, bin: &Path, cx: &mut Context<Self>) {
+    pub fn prepare_agent_chat_scene_driver(
+        &mut self,
+        kind: AgentChatScene,
+        bin: &Path,
+        cx: &mut Context<Self>,
+    ) {
         self.prepare_web_scene_driver();
         self.run_environment = Some(bin.as_os_str().to_owned());
-        let fixture_settings = serde_json::json!({
+        let mut fixture_settings = serde_json::json!({
             "agents.claude.path": bin.join("claude"),
         });
+        if kind == AgentChatScene::Settings {
+            fixture_settings["agents.codex.path"] = serde_json::json!(bin.join("codex-acp"));
+            fixture_settings["agents.custom.command"] = serde_json::json!("sample-acp");
+        }
         self.apply_settings(
             settings::load(&self.settings, Some(&fixture_settings.to_string())),
             cx,
@@ -143,7 +153,7 @@ impl Foundation {
         if self.server_trust() != Some(kind.requires_folder_trust()) || !self.tree_scene_ready(cx) {
             return false;
         }
-        if !self.dock.showing(ToolWindowId::AgentChat) {
+        if kind != AgentChatScene::Settings && !self.dock.showing(ToolWindowId::AgentChat) {
             self.show_tool_window(ToolWindowId::AgentChat, window, cx);
         }
         let ready = match kind {
@@ -165,12 +175,23 @@ impl Foundation {
                 self.arrange_agent_chat_permission(kind, ToolKind::Run, window, cx)
             }
             AgentChatScene::Mention => self.arrange_agent_chat_mention(window, cx),
-            _ => false,
+            AgentChatScene::Settings => self.arrange_agent_settings(window, cx),
+            AgentChatScene::Empty => false,
         };
         if ready {
             self.hold_scene_caret(cx);
         }
         ready
+    }
+
+    fn arrange_agent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.settings_dialog.is_none() {
+            self.open_settings_dialog(Page::Agents, window, cx);
+            return false;
+        }
+        self.settings_sidebar_revealed()
+            && (0..tempest_agent::preset::PRESETS.len())
+                .all(|index| self.agent_settings_location(index).is_some())
     }
 
     fn arrange_agent_chat_saved(

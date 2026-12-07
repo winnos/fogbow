@@ -5284,6 +5284,16 @@ pub const SCENES: &[Scene] = &[
             Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Mention),
         ],
     },
+    Scene {
+        name: "agent-settings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Settings),
+        ],
+    },
 ];
 
 // The native shutdown test uses a live session. This route is outside the capture inventory.

@@ -2381,3 +2381,5 @@ the passed icon on `greets_the_given_name`, and the failed icon on
 | `agent-chat-diff-tab` | Squall Light | The editor shows the proposed edit in a diff tab with Accept and Reject. | pending-manager |
 | `agent-chat-mention` | Squall Dark | The file picker opens above the composer after typing @. | pending-manager |
 | `agent-chat-mention` | Squall Light | The file picker opens above the composer after typing @. | pending-manager |
+| `agent-settings` | Squall Dark | Tools → Agents shows all presets, staged executable paths, a missing-agent hint, the default agent and permission modes. | pending-manager |
+| `agent-settings` | Squall Light | Tools → Agents shows all presets, staged executable paths, a missing-agent hint, the default agent and permission modes. | pending-manager |

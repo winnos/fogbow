@@ -69,7 +69,7 @@ pub fn start(
                 std::process::exit(1);
             });
         view.update(cx, |view, cx| {
-            view.prepare_agent_chat_scene_driver(&bin, cx)
+            view.prepare_agent_chat_scene_driver(kind, &bin, cx)
         });
     }
     if rust_scene.is_some() && !scene.name.ends_with("-live") {
