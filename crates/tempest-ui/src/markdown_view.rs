@@ -15,17 +15,20 @@ use gpui::{prelude::*, *};
 use crate::hover::{DOCUMENT_RUNS, PARAGRAPH_RUNS, SHAPED_BYTES};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Style {
-    pub(crate) link_prefix: &'static str,
+pub(crate) struct Style<'a> {
+    pub(crate) link_prefix: &'a str,
     pub(crate) code_prefix: &'static str,
     pub(crate) ellipsis_selector: &'static str,
+    pub(crate) code_control: Option<&'a CodeControl<'a>>,
 }
+
+type CodeControl<'a> = dyn Fn(usize, &str) -> Stateful<Div> + 'a;
 
 pub(crate) fn document(
     model: &Document,
     tooltips: &TooltipHost,
     a: &ThemeAdapter,
-    style: Style,
+    style: Style<'_>,
 ) -> Vec<AnyElement> {
     let mut index = 0;
     let mut elements: Vec<_> = model
@@ -58,7 +61,7 @@ fn markdown_block(
     block: &Block,
     a: &ThemeAdapter,
     tooltips: &TooltipHost,
-    style: Style,
+    style: Style<'_>,
     index: &mut usize,
     ink: Color,
 ) -> AnyElement {
@@ -109,6 +112,9 @@ fn markdown_block(
                 .max_w_full()
                 .text_size(length(s.typography.code_sm.size))
                 .line_height(length(s.typography.code_sm.line));
+            if let Some(control) = style.code_control {
+                code = code.child(div().flex().justify_end().child(control(id, text)));
+            }
             for (line, offset) in text.split('\n').scan(0, |at, line| {
                 let offset = *at;
                 *at += line.len() + 1;

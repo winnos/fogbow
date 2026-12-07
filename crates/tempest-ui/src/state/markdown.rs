@@ -504,7 +504,7 @@ enum Feature {
     Hover,
     Signature,
     Completion,
-    AgentTail,
+    AgentTail(u64),
     #[cfg(test)]
     Test,
 }
@@ -753,10 +753,11 @@ fn submit_documents<const N: usize>(
 }
 
 pub(crate) fn parse_agent_tail(
+    owner: u64,
     text: String,
 ) -> impl Future<Output = Option<Document>> + Send + 'static {
     let parsed = submit_bounded_documents(
-        (Caller::current(), Feature::AgentTail),
+        (Caller::current(), Feature::AgentTail(owner)),
         [vec![Markup {
             kind: MarkupKind::Markdown,
             text,
@@ -767,6 +768,11 @@ pub(crate) fn parse_agent_tail(
         let [document] = parsed.await?;
         Some(document)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AGENT_PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn submit_bounded_documents<const N: usize>(
@@ -781,6 +787,10 @@ fn submit_bounded_documents<const N: usize>(
         move || {
             #[cfg(test)]
             let _cpu = tests::JobCpuTimer::start();
+            #[cfg(test)]
+            if matches!(source.1, Feature::AgentTail(_)) {
+                AGENT_PARSE_CALLS.set(AGENT_PARSE_CALLS.get() + 1);
+            }
             let mut markers_left = MARKER_LIMIT;
             let mut documents = documents.map(|prepared| {
                 let mut document =
@@ -1496,8 +1506,8 @@ pub(crate) mod tests {
 
         let (release, wait) = mpsc::channel();
         let hold = on_parse_thread(move || wait.recv().unwrap());
-        let stale = parse_agent_tail("stale".into());
-        let latest = parse_agent_tail("latest".into());
+        let stale = parse_agent_tail(0, "stale".into());
+        let latest = parse_agent_tail(0, "latest".into());
         release.send(()).unwrap();
         assert_eq!(block_on(hold), Some(()));
         assert_eq!(block_on(stale), None);
@@ -1851,7 +1861,7 @@ pub(crate) mod tests {
                         let prep = cpu_time() - started;
                         (vec![block_on(response)], prep)
                     }
-                    Feature::AgentTail | Feature::Test => unreachable!(),
+                    Feature::AgentTail(_) | Feature::Test => unreachable!(),
                 };
                 let job = samples
                     .recv_timeout(WAIT)

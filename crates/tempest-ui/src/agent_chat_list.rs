@@ -1,0 +1,280 @@
+//! A variable-height transcript whose model can advance without a painted list.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use gpui::{prelude::*, *};
+use tempest_agent::{event::AgentEvent, preset::AgentId};
+
+use crate::{
+    foundation::Foundation,
+    markdown_view,
+    state::{
+        agent_chat::{
+            segments,
+            transcript::{Change, Content, Footer, Session},
+        },
+        markdown::Document,
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+
+pub(crate) struct Conversation {
+    pub(crate) session: Session,
+    pub(crate) rows: ListState,
+    documents: BTreeMap<usize, Document>,
+    pending: BTreeSet<usize>,
+    parse: Option<Task<()>>,
+}
+
+impl Conversation {
+    pub(crate) fn new(agent: AgentId) -> Self {
+        let rows = ListState::new(0, ListAlignment::Bottom, Pixels::ZERO);
+        rows.set_follow_mode(FollowMode::Tail);
+        Self {
+            session: Session::new(agent),
+            rows,
+            documents: BTreeMap::new(),
+            pending: BTreeSet::new(),
+            parse: None,
+        }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "The composer starts a turn before forwarding its prompt"
+    )]
+    pub(crate) fn begin_turn(&mut self, text: String, chips: Vec<String>) -> bool {
+        let Some(change) = self.session.begin_turn(text, chips) else {
+            return false;
+        };
+        self.sync_list(change);
+        true
+    }
+
+    pub(crate) fn apply(&mut self, events: impl IntoIterator<Item = AgentEvent>) {
+        let mut text = String::new();
+        for event in events {
+            match event {
+                AgentEvent::TextDelta(delta) => text.push_str(&delta),
+                other => {
+                    self.flush_text(&mut text);
+                    let change = self.session.apply(other);
+                    self.sync_list(change);
+                }
+            }
+        }
+        self.flush_text(&mut text);
+    }
+
+    fn flush_text(&mut self, text: &mut String) {
+        if !text.is_empty() {
+            let change = self
+                .session
+                .apply(AgentEvent::TextDelta(std::mem::take(text)));
+            self.sync_list(change);
+        }
+    }
+
+    fn sync_list(&mut self, change: Change) {
+        let dropped = self.session.dropped();
+        if change.dropped > 0 {
+            self.rows.splice(0..change.dropped, 0);
+            while self
+                .documents
+                .first_key_value()
+                .is_some_and(|(&row, _)| row < dropped)
+            {
+                self.documents.pop_first();
+            }
+            while self.pending.first().is_some_and(|&row| row < dropped) {
+                self.pending.pop_first();
+            }
+        }
+        if !change.appended.is_empty() {
+            self.rows.splice(
+                change.appended.start..change.appended.start,
+                change.appended.len(),
+            );
+        }
+        for index in change.updated {
+            self.queue_parse(index);
+            if !self.documents.contains_key(&(dropped + index)) {
+                self.rows.remeasure_items(index..index + 1);
+            }
+        }
+        for index in change.appended {
+            self.queue_parse(index);
+        }
+    }
+
+    fn queue_parse(&mut self, index: usize) {
+        let row = self.session.dropped() + index;
+        if matches!(
+            self.session.items()[index].content,
+            Content::Markdown { plain: false, .. }
+        ) {
+            self.pending.insert(row);
+        } else {
+            self.pending.remove(&row);
+            self.documents.remove(&row);
+        }
+    }
+
+    fn next_parse(&mut self) -> Option<(usize, String)> {
+        if self.parse.is_some() {
+            return None;
+        }
+        let row = self.pending.pop_first()?;
+        let index = row - self.session.dropped();
+        match &self.session.items()[index].content {
+            Content::Markdown { text, .. } => Some((row, text.clone())),
+            _ => unreachable!("only Markdown rows enter the parse queue"),
+        }
+    }
+
+    fn adopt(&mut self, row: usize, document: Document) -> bool {
+        let Some(index) = row.checked_sub(self.session.dropped()) else {
+            return false;
+        };
+        if !matches!(
+            self.session.items().get(index).map(|item| &item.content),
+            Some(Content::Markdown { plain: false, .. })
+        ) {
+            return false;
+        }
+        // A newer delta keeps this row queued. Showing a completed parse while
+        // it waits lets the tail keep streaming even when parsing spans frames.
+        self.documents.insert(row, document);
+        self.rows.remeasure_items(index..index + 1);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settled(&self) -> bool {
+        self.parse.is_none() && self.pending.is_empty()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Foundation {
+    pub(crate) fn start_next_agent_parse(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let conversation = &mut self.agent_chat.conversation;
+        let Some((row, text)) = conversation.next_parse() else {
+            return;
+        };
+        let owner = cx.entity_id().as_u64();
+        let parse = cx
+            .background_executor()
+            .spawn(async move { segments::parse_tail_for(owner, text).await });
+        conversation.parse = Some(cx.spawn_in(window, async move |view, cx| {
+            let document = parse.await;
+            let _ = cx.update(|window, app| {
+                let _ = view.update(app, |view, cx| {
+                    let conversation = &mut view.agent_chat.conversation;
+                    conversation.parse = None;
+                    if let Some(document) = document
+                        && conversation.adopt(row, document)
+                    {
+                        view.request_agent_chat_frame(window, cx);
+                    }
+                    view.start_next_agent_parse(window, cx);
+                });
+            });
+        }));
+    }
+
+    pub(crate) fn agent_chat_list(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let rows = self.agent_chat.conversation.rows.clone();
+        div()
+            .debug_selector(|| "agent-chat-list".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(length(a.scales.space.step_0))
+            .child(
+                list(
+                    rows,
+                    cx.processor(|view, row, _, cx| {
+                        view.agent_chat_row(row, cx.global::<ThemeAdapter>())
+                    }),
+                )
+                .flex_1()
+                .w_full()
+                .min_h(length(a.scales.space.step_0)),
+            )
+            .into_any_element()
+    }
+
+    fn agent_chat_row(&self, index: usize, a: &ThemeAdapter) -> AnyElement {
+        #[cfg(test)]
+        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+        let conversation = &self.agent_chat.conversation;
+        let row = conversation.session.dropped() + index;
+        let item = &conversation.session.items()[index];
+        let row_view = div()
+            .id(("agent-chat-row", row))
+            .debug_selector(move || format!("agent-chat-row-{row}"))
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(length(a.scales.space.step_1_5))
+            .px(length(a.scales.space.step_3))
+            .py(length(a.scales.space.step_2))
+            .text_color(color(a.theme.color.text_primary));
+        match &item.content {
+            Content::User { text, .. } => row_view
+                .bg(color(a.theme.color.surface_chrome))
+                .child(text.clone()),
+            Content::Markdown { text, .. } => {
+                if let Some(document) = conversation.documents.get(&row) {
+                    let link_prefix = format!("agent-chat-link-{row}");
+                    row_view.children(markdown_view::document(
+                        document,
+                        &self.tooltips,
+                        a,
+                        markdown_view::Style {
+                            link_prefix: &link_prefix,
+                            code_prefix: "agent-chat-code",
+                            ellipsis_selector: "agent-chat-ellipsis",
+                            code_control: Some(&|id, text| {
+                                let code = SharedString::from(text.to_owned());
+                                crate::agent_chat::copy_button("agent-chat-copy-code", a)
+                                    .debug_selector(move || {
+                                        format!("agent-chat-copy-code-{row}-{id}")
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        crate::clipboard_history::write(
+                                            ClipboardItem::new_string(code.to_string()),
+                                            cx,
+                                        );
+                                    })
+                            }),
+                        },
+                    ))
+                } else {
+                    row_view.child(text.clone())
+                }
+            }
+            Content::Card { title, .. } => row_view
+                .text_color(color(a.theme.color.text_muted))
+                .child(title.clone()),
+            Content::Footer { kind } => {
+                row_view
+                    .text_color(color(a.theme.color.text_muted))
+                    .child(match kind {
+                        Footer::Stopped => "Stopped",
+                        Footer::StoppedRestarted => "Stopped (agent restarted)",
+                        Footer::Error => "The agent reported an error.",
+                        Footer::Exited => "Agent exited.",
+                        Footer::ResumeFailed => "Could not resume the session.",
+                        Footer::AuthRequired => "Sign in with the agent’s own CLI.",
+                    })
+            }
+        }
+        .into_any_element()
+    }
+}

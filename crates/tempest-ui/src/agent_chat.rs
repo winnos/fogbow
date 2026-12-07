@@ -11,15 +11,16 @@ use tempest_agent::{
 };
 
 use crate::{
+    agent_chat_list::Conversation,
     foundation::Foundation,
-    state::{agent_chat::transcript::Session, dock::ToolWindowId},
+    state::dock::ToolWindowId,
     theme_adapter::{ThemeAdapter, color, length},
 };
 
 pub(crate) const DEFAULT_AGENT: Preset = PRESETS[0];
 
 pub(crate) struct Panel {
-    pub(crate) session: Session,
+    pub(crate) conversation: Conversation,
     pub(crate) events: Option<Task<()>>,
     discovery: Option<Discovery>,
     notify_pending: bool,
@@ -28,7 +29,7 @@ pub(crate) struct Panel {
 impl Default for Panel {
     fn default() -> Self {
         Self {
-            session: Session::new(DEFAULT_AGENT.id),
+            conversation: Conversation::new(DEFAULT_AGENT.id),
             events: None,
             discovery: None,
             notify_pending: false,
@@ -142,7 +143,7 @@ impl Foundation {
         self.agent_chat.discovery.is_some()
     }
 
-    pub(crate) fn agent_chat_view(&self, a: &ThemeAdapter) -> AnyElement {
+    pub(crate) fn agent_chat_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let text = a.theme.color.text_muted;
         let section = div()
             .flex()
@@ -157,6 +158,9 @@ impl Foundation {
                 .debug_selector(|| "agent-chat-untrusted".into())
                 .child("Agent Chat is disabled in untrusted folders.")
                 .into_any_element();
+        }
+        if !self.agent_chat.conversation.session.items().is_empty() {
+            return self.agent_chat_list(a, cx);
         }
         let located = self
             .agent_chat
@@ -220,13 +224,12 @@ impl Foundation {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        for event in events {
-            self.agent_chat.session.apply(event);
-        }
+        self.agent_chat.conversation.apply(events);
+        self.start_next_agent_parse(window, cx);
         self.request_agent_chat_frame(window, cx);
     }
 
-    fn request_agent_chat_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_agent_chat_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.agent_chat.notify_pending {
             return;
         }

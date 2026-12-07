@@ -810,6 +810,7 @@ impl Foundation {
             link_prefix: "hover-link",
             code_prefix: "hover-code",
             ellipsis_selector: "hover-ellipsis",
+            code_control: None,
         };
         Some(
             div()

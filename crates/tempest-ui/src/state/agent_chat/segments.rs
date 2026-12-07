@@ -67,7 +67,14 @@ impl Segmenter {
 /// Submit a colored tail to the shared parser. Keep the newest future for the
 /// current view. A new submission replaces a queued tail from the same caller.
 pub fn parse_tail(text: String) -> impl Future<Output = Option<Document>> + Send + 'static {
-    let parsed = (text.len() <= INPUT_LIMIT).then(|| markdown::parse_agent_tail(text));
+    parse_tail_for(0, text)
+}
+
+pub(crate) fn parse_tail_for(
+    owner: u64,
+    text: String,
+) -> impl Future<Output = Option<Document>> + Send + 'static {
+    let parsed = (text.len() <= INPUT_LIMIT).then(|| markdown::parse_agent_tail(owner, text));
     async move { parsed?.await }
 }
 
