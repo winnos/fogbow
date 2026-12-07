@@ -292,3 +292,7 @@ pub(crate) mod python_indent;
 
 pub mod rust_scenes;
 pub mod rust_settings;
+
+pub mod agent_chat;
+
+pub mod agent_chat_scenes;

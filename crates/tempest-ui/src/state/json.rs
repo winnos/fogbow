@@ -552,6 +552,12 @@ mod config_schemas {
                 SettingType::RustCheckCommand => {
                     json!({"type": "string", "enum": ["check", "clippy"]})
                 }
+                SettingType::AgentId => {
+                    json!({"type": "string", "enum": ["claude", "gemini", "codex", "custom"]})
+                }
+                SettingType::AgentPermissionMode => {
+                    json!({"type": "string", "enum": ["ask", "fullAccess"]})
+                }
             };
             property["default"] = (spec.default)();
             property["description"] = json!(spec.description);

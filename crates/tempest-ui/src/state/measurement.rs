@@ -2030,6 +2030,7 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug_breakpoints: Option<DebugBreakpointsReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_chat: Option<AgentChatReadings>,
     pub debug_console: Option<DebugConsoleReadings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debug_attach_picker: Option<DebugAttachPickerReadings>,
@@ -2594,6 +2595,9 @@ impl Measurement {
         }
         if let Some(debug_console) = &mut self.debug_console {
             debug_console.submitted(draw_start, submitted);
+        }
+        if let Some(agent_chat) = &mut self.agent_chat {
+            agent_chat.submitted(draw_start, submitted);
         }
         if let Some(debug_attach_picker) = &mut self.debug_attach_picker {
             debug_attach_picker.submitted(draw_start, submitted);
@@ -4098,6 +4102,124 @@ fn debug_console_samples_require_the_workload_paint_in_the_submitted_frame() {
     readings.painted(10_000, 0., 14.);
     measurement.submitted(13., 16., None, None);
     assert_eq!(measurement.debug_console.as_ref().unwrap().scroll_ms, [3.]);
+}
+
+/// Submitted Agent Chat frames while streaming and scrolling.
+#[derive(Debug, Default, Serialize)]
+pub struct AgentChatReadings {
+    pub complete: bool,
+    pub item_count: usize,
+    pub render_thread_parses: usize,
+    pub render_thread_highlights: usize,
+    pub tail_follow_held: bool,
+    pub coloured_tail_samples: usize,
+    pub stream_frames_over_budget: usize,
+    pub stream_ms: Vec<f64>,
+    pub scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    streaming: bool,
+    #[serde(skip)]
+    requested: Option<(f64, Option<bool>)>,
+    #[serde(skip)]
+    painted: Option<(f64, usize, bool, bool)>,
+}
+
+impl AgentChatReadings {
+    pub const STREAM_BATCHES: usize = 3_000;
+    pub const FENCE_GROWTH_BATCHES: usize = 300;
+    pub const SCROLL_SAMPLES: usize = 300;
+
+    pub(crate) fn request_stream(&mut self, at: f64) {
+        if !self.streaming {
+            self.streaming = true;
+            self.tail_follow_held = true;
+        }
+        self.requested = Some((at, None));
+    }
+
+    pub(crate) fn request_scroll(&mut self, at: f64, bottom: bool) {
+        self.streaming = false;
+        self.requested = Some((at, Some(bottom)));
+    }
+
+    pub(crate) fn painted(&mut self, at: f64, items: usize, bottom: bool, coloured_tail: bool) {
+        self.painted = Some((at, items, bottom, coloured_tail));
+    }
+
+    fn submitted(&mut self, started: f64, submitted: f64) {
+        let Some((painted, items, bottom, coloured_tail)) = self.painted else {
+            return;
+        };
+        if painted > submitted {
+            return;
+        }
+        self.painted = None;
+        if painted < started || items == 0 {
+            return;
+        }
+        let elapsed = submitted - started;
+        if self.streaming {
+            self.tail_follow_held &= bottom;
+            self.stream_frames_over_budget += usize::from(elapsed > 16.7);
+        }
+        let Some((requested, scroll_bottom)) = self.requested else {
+            return;
+        };
+        if painted < requested {
+            return;
+        }
+        match scroll_bottom {
+            None => {
+                self.item_count = items;
+                self.stream_ms.push(elapsed);
+                if self.stream_ms.len() > Self::STREAM_BATCHES - Self::FENCE_GROWTH_BATCHES {
+                    self.coloured_tail_samples += usize::from(coloured_tail);
+                }
+            }
+            Some(expected) if expected == bottom => self.scroll_ms.push(elapsed),
+            Some(_) => return,
+        }
+        self.requested = None;
+    }
+}
+
+#[test]
+fn agent_chat_samples_require_the_workload_paint_in_the_submitted_frame() {
+    let mut measurement = Measurement {
+        agent_chat: Some(AgentChatReadings::default()),
+        ..Default::default()
+    };
+    let readings = measurement.agent_chat.as_mut().unwrap();
+    readings.request_stream(1.);
+    readings.painted(2., 500, true, false);
+    measurement.submitted(3., 4., None, None);
+    assert!(
+        measurement
+            .agent_chat
+            .as_ref()
+            .unwrap()
+            .stream_ms
+            .is_empty()
+    );
+
+    measurement
+        .agent_chat
+        .as_mut()
+        .unwrap()
+        .painted(6., 501, true, false);
+    measurement.submitted(5., 22., None, None);
+    let readings = measurement.agent_chat.as_mut().unwrap();
+    assert_eq!(readings.stream_ms, [17.]);
+    assert_eq!(readings.stream_frames_over_budget, 1);
+    assert!(readings.tail_follow_held);
+    readings.request_scroll(23., false);
+    readings.painted(24., 501, true, false);
+    measurement.submitted(24., 25., None, None);
+    let readings = measurement.agent_chat.as_mut().unwrap();
+    assert!(readings.scroll_ms.is_empty());
+    readings.painted(26., 501, false, false);
+    measurement.submitted(26., 29., None, None);
+    assert_eq!(measurement.agent_chat.as_ref().unwrap().scroll_ms, [3.]);
 }
 
 /// Readings from the pinned row of the virtualized attach picker.

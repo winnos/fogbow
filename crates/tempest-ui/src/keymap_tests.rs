@@ -10,6 +10,44 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[test]
+fn ask_agent_about_selection_appends_its_shortcut() {
+    let keymap = Keymap::default();
+    let last = keymap.bindings.last().unwrap();
+    assert_eq!(last.action, ActionId::AskAgentAboutSelection);
+    assert_eq!(last.keystroke(), "ctrl-cmd-a");
+    assert_eq!(
+        keymap
+            .bindings
+            .iter()
+            .filter(|binding| binding.keystroke() == "ctrl-cmd-a")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn agents_settings_can_be_bound_by_the_user() {
+    let keymap = Keymap::default();
+    assert!(
+        keymap
+            .effective_shortcut(ActionId::AgentsSettings)
+            .is_none()
+    );
+    let custom = crate::state::keymap::load(
+        &keymap,
+        Some(r#"[{"key":"ctrl-cmd-a","action":"AgentsSettings"}]"#),
+    )
+    .unwrap();
+    assert_eq!(
+        custom
+            .effective_shortcut(ActionId::AgentsSettings)
+            .unwrap()
+            .keystroke(),
+        "ctrl-cmd-a"
+    );
+}
+
 fn setup(
     cx: &mut TestAppContext,
     source: Option<&str>,

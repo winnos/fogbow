@@ -217,6 +217,7 @@ impl Foundation {
                 ("Terminals", true),
                 ("Ports", false),
                 ("Background Tasks", true),
+                ("Agent Chat", true),
             ]),
             OverflowMenu => {
                 let hidden = [
@@ -409,6 +410,7 @@ mod tests {
         );
         assert!(work.bounds("power-save-indicator").is_some());
         finish(&mut work, ContextMenu, 1440., "menu-row-0-3");
+        assert!(work.bounds("menu-row-0-4").is_some());
         assert!(work.bounds("status-item-ports").is_none());
     }
 

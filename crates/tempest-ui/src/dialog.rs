@@ -5,6 +5,36 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::rc::Rc;
+pub(crate) fn action_button(
+    id: impl Into<ElementId>,
+    primary: bool,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let s = &a.scales;
+    let c = &a.theme.color;
+    div()
+        .id(id)
+        .relative()
+        .h(length(s.metric.button_height))
+        .min_w(length(s.metric.button_min_width))
+        .px(length(s.space.step_3))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(length(s.radius.md))
+        .bg(color(if primary {
+            c.accent_base
+        } else {
+            c.fill_active
+        }))
+        .text_color(color(if primary {
+            c.text_on_accent
+        } else {
+            c.text_primary
+        }))
+        .font_weight(weight(&s.typography.ui_md_strong))
+}
+
 pub fn render(
     dialog: &Dialog,
     a: &ThemeAdapter,
@@ -21,27 +51,7 @@ pub fn render(
         .map(|(index, button)| {
             let choice = button.choice;
             let choose = choose.clone();
-            div()
-                .id(("dialog-button", index))
-                .relative()
-                .h(length(s.metric.button_height))
-                .min_w(length(s.metric.button_min_width))
-                .px(length(s.space.step_3))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(length(s.radius.md))
-                .bg(color(if button.primary {
-                    c.accent_base
-                } else {
-                    c.fill_active
-                }))
-                .text_color(color(if button.primary {
-                    c.text_on_accent
-                } else {
-                    c.text_primary
-                }))
-                .font_weight(weight(&s.typography.ui_md_strong))
+            action_button(("dialog-button", index), button.primary, a)
                 .when(index == dialog.focused, |el| {
                     el.child(
                         div()

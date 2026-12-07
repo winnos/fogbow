@@ -2357,3 +2357,30 @@ The `py-editor` breadcrumb strip shows `Model › baseline` in both themes.
 In both `rust-run-gutter` captures, check the failed icon on the `tests` module,
 the passed icon on `greets_the_given_name`, and the failed icon on
 `greets_rust_by_default`.
+
+## Agent Chat
+
+| Scene | Theme | What to check | Result |
+|---|---|---|---|
+| `agent-chat-empty` | Squall Dark | The trusted, empty chat shows Claude Code and the focused composer. | pending-manager |
+| `agent-chat-empty` | Squall Light | The trusted, empty chat shows Claude Code and the focused composer. | pending-manager |
+| `agent-chat-not-installed` | Squall Dark | The install hint shows the Claude Code command and Copy. | pending-manager |
+| `agent-chat-not-installed` | Squall Light | The install hint shows the Claude Code command and Copy. | pending-manager |
+| `agent-chat-untrusted` | Squall Dark | The disabled chat explains that the project is untrusted. | pending-manager |
+| `agent-chat-untrusted` | Squall Light | The disabled chat explains that the project is untrusted. | pending-manager |
+| `agent-chat-conversation` | Squall Dark | A saved conversation shows context chips, formatted Markdown, colored Rust and TypeScript fences, and completed read, run and edit cards. | pending-manager |
+| `agent-chat-conversation` | Squall Light | A saved conversation shows context chips, formatted Markdown, colored Rust and TypeScript fences, and completed read, run and edit cards. | pending-manager |
+| `agent-chat-busy` | Squall Dark | Partial text, the static Working row, Stop and the busy status-bar tint are visible. | pending-manager |
+| `agent-chat-busy` | Squall Light | Partial text, the static Working row, Stop and the busy status-bar tint are visible. | pending-manager |
+| `agent-chat-sessions` | Squall Dark | The list shows a running session alongside saved sessions, with the read-only conversation selected. | pending-manager |
+| `agent-chat-sessions` | Squall Light | The list shows a running session alongside saved sessions, with the read-only conversation selected. | pending-manager |
+| `agent-chat-permission-edit` | Squall Dark | The held edit shows its inline diff and Accept, Reject and Open Diff. | pending-manager |
+| `agent-chat-permission-edit` | Squall Light | The held edit shows its inline diff and Accept, Reject and Open Diff. | pending-manager |
+| `agent-chat-permission-command` | Squall Dark | The command card shows the proposed command and Allow and Reject. | pending-manager |
+| `agent-chat-permission-command` | Squall Light | The command card shows the proposed command and Allow and Reject. | pending-manager |
+| `agent-chat-diff-tab` | Squall Dark | The editor shows the proposed edit in a diff tab with Accept and Reject. | pending-manager |
+| `agent-chat-diff-tab` | Squall Light | The editor shows the proposed edit in a diff tab with Accept and Reject. | pending-manager |
+| `agent-chat-mention` | Squall Dark | The file picker opens above the composer after typing @. | pending-manager |
+| `agent-chat-mention` | Squall Light | The file picker opens above the composer after typing @. | pending-manager |
+| `agent-settings` | Squall Dark | Tools → Agents shows all presets, staged executable paths, a missing-agent hint, the default agent and permission modes. | pending-manager |
+| `agent-settings` | Squall Light | Tools → Agents shows all presets, staged executable paths, a missing-agent hint, the default agent and permission modes. | pending-manager |

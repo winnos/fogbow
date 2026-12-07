@@ -640,6 +640,8 @@ def process_limit(scenario, snippet=False):
         return 180
     if scenario == 'perf-rust':
         return 180
+    if scenario == 'perf-agent-chat':
+        return 240
     return 180 if scenario in {'perf-completion', 'perf-postfix'} else 45
 
 
@@ -705,6 +707,10 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
         if scenario == 'perf-rust':
             fixture = shutil.copytree(fixture, Path(runtime, 'rust-sample'),
                                       symlinks=True, ignore=shutil.ignore_patterns('target'))
+        if scenario == 'perf-agent-chat':
+            fixture = Path(runtime, 'agent-chat-project')
+            fixture.mkdir()
+            (fixture / 'notes.txt').write_text('Agent Chat workload\n')
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                     'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
@@ -789,6 +795,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
             value = json.loads(lines[0])
             if value['submission_errors']:
                 raise RuntimeError(f'submission failed: {value["submission_errors"]}')
+            if scenario == 'perf-agent-chat':
+                agent_chat_readings(value)
             if scenario == 'perf-large-untracked':
                 large_untracked_readings(value)
             if scenario == 'perf-git-log':
@@ -921,6 +929,13 @@ JSON_VALIDATE_INFORMATIONAL_ROWS = {
 }
 DEBUG_CONSOLE_INFORMATIONAL_ROWS = {
     'debug_console_stream_frame_p95': 10, 'debug_console_scroll_frame_p95': 10,
+}
+AGENT_CHAT_INFORMATIONAL_ROWS = {
+    'agent_chat_scroll_frame_p95': 10,
+}
+AGENT_CHAT_LIMITS = {
+    'agent_chat_stream_frame_p95': (10, 'ms'),
+    'agent_chat_stream_frames_over_budget': (0, 'frames'),
 }
 DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS = {
     'debug_attach_picker_open_ms': 100, 'debug_attach_picker_filter_p95': 16,
@@ -1369,6 +1384,38 @@ def debug_console_readings(record):
         if not all(map(search_timing, samples)):
             raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def agent_chat_readings(record):
+    if record is None:
+        return dict.fromkeys(AGENT_CHAT_INFORMATIONAL_ROWS.keys() | AGENT_CHAT_LIMITS.keys())
+    workload = record.get('agent_chat') if isinstance(record, dict) else None
+    if not isinstance(workload, dict) or workload.get('complete') is not True:
+        raise RuntimeError('perf-agent-chat requires a completed workload record')
+    for field, minimum in [('item_count', 500), ('coloured_tail_samples', 1)]:
+        count = workload.get(field)
+        if type(count) is not int or count < minimum:
+            raise RuntimeError(f'perf-agent-chat requires at least {minimum} {field}')
+    for field in ('render_thread_parses', 'render_thread_highlights'):
+        count = workload.get(field)
+        if type(count) is not int or count != 0:
+            raise RuntimeError(f'perf-agent-chat requires zero {field}')
+    if workload.get('tail_follow_held') is not True:
+        raise RuntimeError('perf-agent-chat requires tail_follow_held throughout streaming')
+    values = {}
+    for name, field, minimum in [('agent_chat_stream_frame_p95', 'stream_ms', 200),
+                                 ('agent_chat_scroll_frame_p95', 'scroll_ms', 300)]:
+        samples = workload.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(map(search_timing, samples)):
+            raise RuntimeError(f'{name} has invalid timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    over_budget = workload.get('stream_frames_over_budget')
+    if type(over_budget) is not int or over_budget < sum(ms > 16.7 for ms in workload['stream_ms']):
+        raise RuntimeError('perf-agent-chat has an invalid stream_frames_over_budget count')
+    values['agent_chat_stream_frames_over_budget'] = over_budget
     return values
 
 
@@ -2120,10 +2167,11 @@ def load_targets(path):
 
 def compare(limits, values, snippet=None):
     rows, missed = [], False
+    limits = {**limits, **{name: limit for name, limit in AGENT_CHAT_LIMITS.items() if name in values}}
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            if name.startswith('large_untracked_') or name == 'python_keystroke_p95':
+            if name.startswith('large_untracked_') or name == 'python_keystroke_p95' or name in AGENT_CHAT_LIMITS:
                 rows.append(f'{name} | {limit:g} {unit} | n/a | NOT MEASURED')
                 continue
             status = 'NOT MEASURED' if name in {
@@ -2135,7 +2183,8 @@ def compare(limits, values, snippet=None):
             continue
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
-        rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+        precision = 0 if unit == 'frames' else 3
+        rows.append(f'{name} | {limit:g} {unit} | {value:.{precision}f} {unit} | {"met" if met else "missed"}')
     if 'closed_tabs_resident_over_idle' in values:
         rows.append(f'closed_tabs_resident_over_idle | informational | {values["closed_tabs_resident_over_idle"]:.3f} MB | '
                     'informational; Mach RSS, includes clean reusable malloc pages')
@@ -2163,7 +2212,8 @@ def compare(limits, values, snippet=None):
                             *WEB_INFORMATIONAL_ROWS.items(), *INLINE_VALUES_INFORMATIONAL_ROWS.items(),
                             *COVERAGE_INFORMATIONAL_ROWS.items(), *TODO_TREE_INFORMATIONAL_ROWS.items(),
                             *CODE_VISION_INFORMATIONAL_ROWS.items(),
-                            *NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS.items()]:
+                            *NAVIGATION_DROPDOWN_INFORMATIONAL_ROWS.items(),
+                            *AGENT_CHAT_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             unit = {'log_rss_delta_mb': 'MB', 'todo_tree_rss_delta_mb': 'MB',
@@ -2189,6 +2239,7 @@ def compare(limits, values, snippet=None):
               or name in JSON_VALIDATE_INFORMATIONAL_ROWS
               or name in DEBUG_BREAKPOINTS_INFORMATIONAL_ROWS
               or name in DEBUG_CONSOLE_INFORMATIONAL_ROWS
+              or name in AGENT_CHAT_INFORMATIONAL_ROWS
               or name in DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS
               or name in STRUCTURE_NAV_INFORMATIONAL_ROWS
               or name in INLAY_INFORMATIONAL_ROWS
@@ -2289,7 +2340,7 @@ def arguments():
                                       'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
                                       'perf-python-typing',
                                       'perf-frameworks',
-                                      'perf-rust'}:
+                                      'perf-rust', 'perf-agent-chat'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -2432,7 +2483,7 @@ def run_set(destination, scenarios, identity, window, options):
                          'perf-todo-tree', 'perf-code-vision', 'perf-navigation-dropdown',
                          'perf-python-typing',
                          'perf-frameworks',
-                         'perf-rust'}
+                         'perf-rust', 'perf-agent-chat'}
         for scenario in scenarios)
     if needs_typescript:
         if not LARGE.is_dir():
@@ -2468,6 +2519,7 @@ def run_set(destination, scenarios, identity, window, options):
     refactor = None
     json_validate = debug_breakpoints = None
     debug_console = debug_attach_picker = None
+    agent_chat = None
     structure_nav = None
     inlay = None
     editor_view = None
@@ -2540,6 +2592,8 @@ def run_set(destination, scenarios, identity, window, options):
                 projects = [('python', None)]
             if scenario == 'perf-rust':
                 projects = [('typing-structure', rust_source)]
+            if scenario == 'perf-agent-chat':
+                projects = [('in-memory', None)]
             for kind, path in projects:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
@@ -2587,6 +2641,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-frameworks': frameworks = result
                 elif scenario == 'perf-python-typing': python_typing = result
                 elif scenario == 'perf-rust': rust = result
+                elif scenario == 'perf-agent-chat': agent_chat = result
                 else: tree = result
     if needs_typescript and command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -2628,6 +2683,7 @@ def run_set(destination, scenarios, identity, window, options):
     values.update(frameworks_readings(frameworks))
     values.update(python_typing_readings(python_typing))
     values.update(rust_readings(rust))
+    values.update(agent_chat_readings(agent_chat))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

@@ -62,6 +62,29 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
+    let agent_chat_capture_scenes = concat!(
+        "agent-chat-empty\n",
+        "agent-chat-not-installed\n",
+        "agent-chat-untrusted\n",
+        "agent-chat-conversation\n",
+        "agent-chat-busy\n",
+        "agent-chat-sessions\n",
+        "agent-chat-permission-edit\n",
+        "agent-chat-permission-command\n",
+        "agent-chat-diff-tab\n",
+        "agent-chat-mention\n",
+        "agent-settings\n",
+    )
+    .as_bytes();
+    assert!(output.stdout.ends_with(agent_chat_capture_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - agent_chat_capture_scenes.len());
+    let agent_chat_scenes = b"perf-agent-chat\n";
+    assert!(output.stdout.ends_with(agent_chat_scenes));
+    output
+        .stdout
+        .truncate(output.stdout.len() - agent_chat_scenes.len());
     let rust_scenes =
         b"rust-highlight\nrust-server-live\nrust-status-not-installed\nrust-completion\nrust-diagnostics\nrust-settings\nrust-run-gutter\nperf-rust\nrust-tests-window\n";
     assert!(output.stdout.ends_with(rust_scenes));

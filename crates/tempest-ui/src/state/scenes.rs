@@ -99,6 +99,7 @@ pub enum Step {
     StatusItems(StatusItemsScene),
     Python(super::python_scenes::PythonScene),
     Rust(super::rust_scenes::RustScene),
+    AgentChat(super::agent_chat_scenes::AgentChatScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopesScene {
@@ -5177,6 +5178,122 @@ pub const SCENES: &[Scene] = &[
             Step::Rust(super::rust_scenes::RustScene::TestsWindow),
         ],
     },
+    Scene {
+        name: "perf-agent-chat",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree],
+    },
+    Scene {
+        name: "agent-chat-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Empty),
+        ],
+    },
+    Scene {
+        name: "agent-chat-not-installed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::NotInstalled),
+        ],
+    },
+    Scene {
+        name: "agent-chat-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Untrusted),
+        ],
+    },
+    Scene {
+        name: "agent-chat-conversation",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Conversation),
+        ],
+    },
+    Scene {
+        name: "agent-chat-busy",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Busy),
+        ],
+    },
+    Scene {
+        name: "agent-chat-sessions",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Sessions),
+        ],
+    },
+    Scene {
+        name: "agent-chat-permission-edit",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::PermissionEdit),
+        ],
+    },
+    Scene {
+        name: "agent-chat-permission-command",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::PermissionCommand),
+        ],
+    },
+    Scene {
+        name: "agent-chat-diff-tab",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::DiffTab),
+        ],
+    },
+    Scene {
+        name: "agent-chat-mention",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Mention),
+        ],
+    },
+    Scene {
+        name: "agent-settings",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::AgentChat(super::agent_chat_scenes::AgentChatScene::Settings),
+        ],
+    },
 ];
 
 // The native shutdown test uses a live session. This route is outside the capture inventory.
@@ -5751,6 +5868,13 @@ mod tests {
         let scene = find("terminal-debugger-offer").expect("terminal debugger offer scene");
         assert!(scene.tree_required && !scene.tooltip_required);
         assert!(matches!(scene.steps, [Step::ShowShell, Step::MainTree, _]));
+    }
+
+    #[test]
+    fn perf_agent_chat_is_registered() {
+        let scene = find("perf-agent-chat").expect("Agent Chat perf scene");
+        assert_eq!(scene.steps, &[Step::ShowShell, Step::MainTree]);
+        assert!(scene.tree_required && !scene.tooltip_required);
     }
 
     #[test]

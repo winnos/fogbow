@@ -1,0 +1,13 @@
+[
+  {"expect":{"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"tempest","title":"Tempest","version":"{VERSION}"}}}},
+  {"send":{"id":1,"result":{"protocolVersion":1}}},
+  {"expect":{"id":2,"method":"session/new","params":{"cwd":"{ROOT}","mcpServers":[]}}},
+  {"send":{"id":2,"result":{"sessionId":"sess-fixture-0001"}}},
+  {"expect":{"id":3,"method":"session/prompt","params":{"sessionId":"sess-fixture-0001","prompt":[{"type":"text","text":"Wait"}]}}},
+  {"send":{"id":"permit-stop","method":"session/request_permission","params":{"sessionId":"sess-fixture-0001","toolCall":{"toolCallId":"tool-fixture","kind":"execute","title":"Run fixture"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}},
+  {"send":{"method":"session/update","params":{"sessionId":"sess-fixture-0001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Permission pending"}}}}},
+  {"expect":{"method":"session/cancel","params":{"sessionId":"sess-fixture-0001"}}},
+  {"expect":{"id":"permit-stop","result":{"outcome":{"outcome":"cancelled"}}}},
+  {"send":{"id":3,"result":{"stopReason":"cancelled"}}},
+  {"hold":true}
+]

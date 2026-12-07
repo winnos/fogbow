@@ -164,6 +164,11 @@ impl Document {
         self.tab_label(&name)
     }
     pub(crate) fn tab_label(&self, label: &str) -> String {
+        if let Some(tab) = self.diff()
+            && matches!(tab.base, super::git_view::DiffBase::AgentProposal { .. })
+        {
+            return format!("{} (Diff)", tab.path.display());
+        }
         if let Some(revision) = self.diff().and_then(|tab| tab.revision_label.as_deref()) {
             return format!("{label} ({revision})");
         }

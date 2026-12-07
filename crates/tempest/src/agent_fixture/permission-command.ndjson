@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-0001"}
+{"type":"control_request","request_id":"command-fixture-01","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_fixture_02","input":{"command":"cargo test --lib","description":"Run the greeting library tests"}}}

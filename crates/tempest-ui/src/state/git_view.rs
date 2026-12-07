@@ -27,6 +27,11 @@ pub enum DiffBase {
     WorktreeVsIndex,
     LocalHistory,
     Revisions(RevisionKey),
+    AgentProposal {
+        session: u64,
+        row: usize,
+        edit_index: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +92,7 @@ impl DiffBase {
             Self::WorktreeVsIndex => "Index ↔ Working Tree",
             Self::LocalHistory => "Revision ↔ Current",
             Self::Revisions(_) => "Revision ↔ Revision",
+            Self::AgentProposal { .. } => "Agent edit",
         }
     }
 

@@ -115,6 +115,17 @@ use their defaults. For example:
 | `rust.analyzer.arguments` | `""` | Arguments to pass to rust-analyzer, with shell-style quoting. |
 | `rust.checkOnSave.command` | `"check"` | Use `"check"` or `"clippy"` for Rust diagnostics on save. |
 | `rust.cargo.features` | `""` | Cargo feature names separated by spaces or commas. Use `all` on its own to enable all features. |
+| `agents.default` | `"claude"` | Choose `claude`, `gemini`, `codex`, or `custom` for new chats. |
+| `agents.claude.path` | `""` | Claude Code executable path. Leave empty for automatic discovery. |
+| `agents.claude.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `agents.gemini.path` | `""` | Gemini CLI executable path. Leave empty for automatic discovery. |
+| `agents.gemini.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `agents.codex.path` | `""` | Codex ACP adapter executable path. Leave empty for automatic discovery. |
+| `agents.codex.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `agents.custom.command` | `""` | Executable path or command for the custom ACP agent. |
+| `agents.custom.arguments` | `""` | Arguments for the custom ACP agent, with shell-style quoting. |
+| `agents.custom.permissionMode` | `"ask"` | Choose `ask` or `fullAccess` for new sessions. Ask mode cannot override the agent's own allow rules. |
+| `statusBar.items.agentChat` | `true` | Show Agent Chat in the status bar after a session starts. |
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
@@ -609,6 +620,10 @@ expanded when recent projects are available.
 | `CopyRustAnalyzerInstallCommand` | Copy rust-analyzer Install Command | Unbound | Built |
 | `RustSettings` | Rust Settings… | Unbound | Built |
 | `RunAllTests` | Run All Tests | Unbound | Built |
+| `AgentChat` | Agent Chat | Unbound | Built |
+| `CopyAgentInstallCommand` | Copy Agent Install Command | Unbound | Built |
+| `AskAgentAboutSelection` | Ask Agent About Selection | `ctrl-cmd-a` | Built |
+| `AgentsSettings` | Agents Settings… | Unbound | Built |
 
 <!-- /actions -->
 
@@ -1263,3 +1278,20 @@ status and offers **Copy** when an install command is available.
 Select **Apply** or press Enter to save. Tab and Shift-Tab move through the
 controls. While Gõ Nhanh has marked text, Enter and Tab commit the text, and
 Escape cancels the marked span.
+
+## Agents
+
+Open **Settings → Tools → Agents** or search for **Agents Settings…** in the
+Command Palette. In a trusted project, the page shows which executables Tempest
+found. Use **Copy** beside a missing agent's installation command.
+
+| Control | What it changes |
+| --- | --- |
+| Default agent | Choose Claude Code, Gemini CLI, Codex, or a custom ACP agent for new chats. |
+| Executable path | Set a path for Claude Code, Gemini CLI, or the Codex ACP adapter. Leave it empty for automatic discovery. |
+| Custom ACP command and arguments | Set the executable and pass arguments with shell-style quoting. |
+| Permissions | Choose **Ask** or **Full access** per agent. Changes apply to new sessions. Ask mode cannot override the agent's own allow rules. |
+
+Select **Apply** to write the changed controls to `settings.json`. The Claude
+stream-json and ACP integrations were built from their protocol sources and
+tested with offline fixtures. Live CLI verification is pending.

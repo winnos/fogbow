@@ -346,6 +346,7 @@ impl Foundation {
             let Ok((dock_layout, pending_opened_folder, native_fullscreen)) =
                 outgoing.update(cx, |view, _| {
                     view.flush_dock_layout();
+                    view.flush_agent_chat();
                     view.flush_analysis();
                     (
                         (!view.is_projectless_workbench()).then(|| view.dock_layout()),

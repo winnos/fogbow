@@ -8,10 +8,10 @@ use crate::{
         hover::{Documentation, WordKey},
         json::JSON_GENERATION,
         lsp::{Answer, Command, HoverAnswer, Query},
-        markdown::{self, Block, Paragraph},
+        markdown::{self, Paragraph},
         requests::{Current, Ticket},
         theme::TypeStyle,
-        tooltip::{Content, Rect},
+        tooltip::Rect,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -798,7 +798,7 @@ impl Foundation {
     pub(crate) fn documentation_section(
         &self,
         a: &ThemeAdapter,
-        cx: &Context<Self>,
+        _cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let documentation = self.hover_documentation.documentation.as_ref()?;
         if !self.diagnostic_hover.shown()
@@ -806,173 +806,30 @@ impl Foundation {
         {
             return None;
         }
-        let mut index = 0;
-        let mut section = div()
-            .id("hover-documentation")
-            .debug_selector(|| "hover-documentation".into())
-            .flex()
-            .flex_col()
-            .gap(length(a.scales.space.step_1_5))
-            .min_w(length(0.));
-        for block in &documentation.model.blocks {
-            section = section.child(self.markdown_block(
-                block,
-                a,
-                cx,
-                &mut index,
-                a.theme.color.text_primary,
-            ));
-        }
-        if documentation.model.truncated {
-            section = section.child(
-                div()
-                    .debug_selector(|| "hover-ellipsis".into())
-                    .text_color(color(a.theme.color.text_muted))
-                    .child("…"),
-            );
-        }
-        Some(section.into_any_element())
-    }
-
-    fn markdown_block(
-        &self,
-        block: &Block,
-        a: &ThemeAdapter,
-        cx: &Context<Self>,
-        index: &mut usize,
-        ink: crate::state::theme::Color,
-    ) -> AnyElement {
-        let s = &a.scales;
-        let c = &a.theme.color;
-        match block {
-            Block::Paragraph(inlines) => self.paragraph_text(
-                Paragraph::new(inlines, false, index),
-                &s.typography.ui_md,
-                &s.typography.ui_md_strong,
-                ink,
-                "hover-link",
-                a,
-            ),
-            Block::Heading(level, inlines) => div()
-                .mt(length(if *index == 0 {
-                    s.space.step_0
-                } else {
-                    s.space.step_2
-                }))
-                .mb(length(s.space.step_1))
-                .child(self.paragraph_text(
-                    Paragraph::new(inlines, true, index),
-                    &s.typography.ui_md,
-                    &s.typography.ui_md_strong,
-                    if *level <= 2 {
-                        c.text_primary
-                    } else {
-                        c.text_secondary
-                    },
-                    "hover-link",
+        let style = crate::markdown_view::Style {
+            link_prefix: "hover-link",
+            code_prefix: "hover-code",
+            ellipsis_selector: "hover-ellipsis",
+            code_control: None,
+        };
+        Some(
+            div()
+                .id("hover-documentation")
+                .debug_selector(|| "hover-documentation".into())
+                .flex()
+                .flex_col()
+                .gap(length(a.scales.space.step_1_5))
+                .min_w(length(0.))
+                .children(crate::markdown_view::document(
+                    &documentation.model,
+                    &self.tooltips,
                     a,
+                    style,
                 ))
                 .into_any_element(),
-            Block::Code { text, spans, .. } => {
-                let id = *index;
-                *index += 1;
-                let mut code = div()
-                    .id(("hover-code", id))
-                    .debug_selector(move || format!("hover-code-{id}"))
-                    .bg(color(c.hover_code_background))
-                    .rounded(length(s.radius.sm))
-                    .py(length(s.space.step_1_5))
-                    .px(length(s.space.step_2))
-                    .min_w(length(0.))
-                    .max_w_full()
-                    .text_size(length(s.typography.code_sm.size))
-                    .line_height(length(s.typography.code_sm.line));
-                for (line, offset) in text.split('\n').scan(0, |at, line| {
-                    let offset = *at;
-                    *at += line.len() + 1;
-                    Some((line, offset))
-                }) {
-                    let mut runs = Vec::new();
-                    let font = a.font(true, &s.typography.code_sm, false);
-                    let mut push = |len, ink| {
-                        if len > 0 {
-                            runs.push(TextRun {
-                                len,
-                                font: font.clone(),
-                                color: color(ink),
-                                ..Default::default()
-                            });
-                        }
-                    };
-                    let end = offset + line.len();
-                    let mut at = offset;
-                    let first = spans.partition_point(|(range, _)| range.end <= offset);
-                    for (range, token) in &spans[first..] {
-                        if range.start >= end {
-                            break;
-                        }
-                        let start = range.start.max(at);
-                        let stop = range.end.min(end);
-                        push(start - at, c.text_primary);
-                        push(stop - start, a.theme.syntax.color_for(token.capture()));
-                        at = stop;
-                    }
-                    push(end - at, c.text_primary);
-                    shaped_runs(&runs);
-                    code = code.child(
-                        div()
-                            .min_h(length(s.typography.code_sm.line))
-                            .min_w(length(0.))
-                            .max_w_full()
-                            .child(StyledText::new(line.to_owned()).with_runs(runs)),
-                    );
-                }
-                code.into_any_element()
-            }
-            Block::List { ordered, items } => {
-                let mut list = div().flex().flex_col().gap(length(s.space.step_0_5));
-                for (i, blocks) in items.iter().enumerate() {
-                    let mut item = div().flex().flex_col().min_w(length(0.)).flex_1();
-                    for block in blocks {
-                        item = item.child(self.markdown_block(block, a, cx, index, ink));
-                    }
-                    list = list.child(
-                        div()
-                            .flex()
-                            .child(
-                                div()
-                                    .w(length(s.space.step_4))
-                                    .text_color(color(c.text_muted))
-                                    .child(if *ordered {
-                                        format!("{}.", i + 1)
-                                    } else {
-                                        "•".into()
-                                    }),
-                            )
-                            .child(item),
-                    );
-                }
-                list.into_any_element()
-            }
-            Block::Quote(blocks) => {
-                let mut quote = div()
-                    .border_l(length(s.border.indicator))
-                    .border_color(color(c.border_strong))
-                    .pl(length(s.space.step_2))
-                    .text_color(color(c.text_secondary))
-                    .flex()
-                    .flex_col();
-                for block in blocks {
-                    quote = quote.child(self.markdown_block(block, a, cx, index, c.text_secondary));
-                }
-                quote.into_any_element()
-            }
-            Block::Rule => separator(a).into_any_element(),
-        }
+        )
     }
 
-    /// One paragraph as one text element, so the platform text layout wraps every run.
-    /// Inline code keeps the code font at the paragraph's size and line height.
     pub(crate) fn paragraph_text(
         &self,
         paragraph: Paragraph,
@@ -982,90 +839,15 @@ impl Foundation {
         link_prefix: &str,
         a: &ThemeAdapter,
     ) -> AnyElement {
-        let Paragraph { text, spans, links } = paragraph;
-        let link_ink = color(a.theme.color.hover_link);
-        let runs: Vec<TextRun> = spans
-            .iter()
-            .map(|span| TextRun {
-                len: span.len,
-                font: if span.code {
-                    // Code inside bold keeps the bold weight.
-                    let style = if span.strong {
-                        strong
-                    } else {
-                        &a.scales.typography.code_sm
-                    };
-                    a.font(true, style, span.italic)
-                } else {
-                    a.font(
-                        false,
-                        if span.strong { strong } else { regular },
-                        span.italic,
-                    )
-                },
-                color: if span.link.is_some() {
-                    link_ink
-                } else {
-                    color(ink)
-                },
-                underline: span.link.map(|_| UnderlineStyle {
-                    thickness: length(a.scales.border.hairline),
-                    color: Some(link_ink),
-                    wavy: false,
-                }),
-                ..Default::default()
-            })
-            .collect();
-        shaped_runs(&runs);
-        #[cfg(test)]
-        let recorded = runs.clone();
-        let styled = StyledText::new(text).with_runs(runs);
-        let layout = styled.layout().clone();
-        #[cfg(test)]
-        PARAGRAPH_RUNS.with(|last| *last.borrow_mut() = Some((layout.clone(), recorded)));
-        let element = div()
-            .relative()
-            .min_w(length(0.))
-            .text_size(length(regular.size))
-            .line_height(length(regular.line));
-        let Some((first, _, _)) = links.first() else {
-            return element.child(styled).into_any_element();
-        };
-        let id = SharedString::from(format!("{link_prefix}-text-{first}"));
-        let ranges = links.iter().map(|(_, range, _)| range.clone()).collect();
-        let anchors = links
-            .iter()
-            .map(|(id, range, url)| {
-                (
-                    format!("{link_prefix}-{id}"),
-                    range.clone(),
-                    Content::Text(url.clone()),
-                )
-            })
-            .collect();
-        let urls: Vec<String> = links.into_iter().map(|(_, _, url)| url).collect();
-        // The text records a press for any button. Only let left presses reach it,
-        // and check the release before its same-link click handler runs.
-        let left = std::rc::Rc::new(std::cell::Cell::new(false));
-        element
-            .capture_any_mouse_down(|event, _, cx| {
-                if event.button != MouseButton::Left {
-                    cx.stop_propagation();
-                }
-            })
-            .capture_any_mouse_up({
-                let left = left.clone();
-                move |event, _, _| left.set(event.button == MouseButton::Left)
-            })
-            .child(
-                InteractiveText::new(id, styled).on_click(ranges, move |link, _, cx| {
-                    if left.get() {
-                        open_link(&urls[link], cx)
-                    }
-                }),
-            )
-            .child(self.tooltips.anchor_text(layout, anchors, a))
-            .into_any_element()
+        crate::markdown_view::paragraph_text(
+            &self.tooltips,
+            paragraph,
+            regular,
+            strong,
+            ink,
+            link_prefix,
+            a,
+        )
     }
 }
 
@@ -1075,16 +857,6 @@ pub(crate) fn separator(a: &ThemeAdapter) -> Div {
         .w_full()
         .h(length(a.scales.border.hairline))
         .bg(color(a.theme.color.border_default))
-}
-fn shaped_runs(runs: &[TextRun]) {
-    #[cfg(test)]
-    {
-        SHAPED_BYTES
-            .with(|count| count.set(count.get() + runs.iter().map(|run| run.len).sum::<usize>()));
-        DOCUMENT_RUNS.with(|recorded| recorded.borrow_mut().extend_from_slice(runs));
-    }
-    #[cfg(not(test))]
-    let _ = runs;
 }
 
 impl Foundation {
