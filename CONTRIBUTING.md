@@ -49,18 +49,14 @@ python3 scripts/test-perf.py
 
 ### Continuous integration
 
-Every pull request runs three jobs from [the CI workflow](.github/workflows/ci.yml):
+There is no hosted CI yet. Run the checks above locally before you open a pull request.
 
-- **static** (Linux): formatting, the license check and the token check. On pull requests from forks it also checks the sign-off.
-- **lint** (macOS): Clippy, the layering check and the performance script tests.
-- **test** (macOS): prepares the `ts-sample`, `web-sample` and `rust-sample` fixtures, then runs `cargo test --offline --workspace`, skipping the known flaky tests named in the workflow.
-
-These are not run in CI. Run them locally when your change touches them:
+Also run these locally when your change touches them:
 
 - `scripts/test-native-watch.sh`: FSEvents delivery has no latency bound on a shared runner.
 - `scripts/shots.sh`: needs an interactive display and Screen Recording permission.
 - `scripts/perf.sh`: needs a fixed release executable and a specific display.
-- `cargo build --release -p tempest`. CI builds debug only; the app-bundle tests run `scripts/bundle-app.sh` with the debug binary.
+- `cargo build --release -p tempest`. The app-bundle tests run `scripts/bundle-app.sh` with the debug binary.
 - Ignored tests that need live services or pinned installs: MySQL, PostgreSQL, SSH, Chrome, debugpy, Cypress, the framework and Python fixtures, and the large TypeScript fixture.
 
 ## Screenshots and input
@@ -109,8 +105,8 @@ then `git rebase --signoff upstream/main` (use the pull request's base branch
 in place of `main`). A commit authored by someone else needs that person's
 sign-off. Amend it with their `Signed-off-by` trailer only with their agreement,
 or ask them to sign off. After rewriting commits, update the pull request branch
-with `git push --force-with-lease`. CI checks the trailer on pull requests from
-forks only.
+with `git push --force-with-lease`. The maintainer checks the trailer when
+reviewing pull requests from forks.
 
 ## Review, conduct and security
 
