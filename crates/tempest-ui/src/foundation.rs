@@ -293,6 +293,12 @@ pub struct Foundation {
 impl Foundation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
+        let agent_composer_focus = cx.focus_handle();
+        cx.on_blur(&agent_composer_focus, window, |this, _, cx| {
+            this.blur_agent_chat_composer();
+            cx.notify();
+        })
+        .detach();
         window.focus(&focus_handle, cx);
         cx.on_blur(&focus_handle, window, |this, window, cx| {
             this.cancel_symbol_rename(cx);
@@ -302,6 +308,7 @@ impl Foundation {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.blur_agent_chat_composer();
                 this.cancel_symbol_rename(cx);
                 this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
@@ -508,7 +515,7 @@ impl Foundation {
             tests: Default::default(),
             tests_panel: crate::tests_panel::Panel::new(cx),
             coverage_window: Default::default(),
-            agent_chat: crate::agent_chat::Panel::default(),
+            agent_chat: crate::agent_chat::Panel::new(agent_composer_focus),
             test_subject_notice: None,
             welcome: None,
             workspace_history: Default::default(),
@@ -925,6 +932,7 @@ impl Foundation {
         self.blur_evaluate_panel();
         self.blur_watch_editor();
         self.blur_console_input();
+        self.blur_agent_chat_composer();
         if region != FocusRegion::Editor {
             self.cancel_symbol_rename(cx);
         }
@@ -1538,6 +1546,9 @@ impl Foundation {
         if self.debug_console_focused() {
             return Some(&self.debug.console_input.input);
         }
+        if self.agent_chat_composer_focused() {
+            return Some(&self.agent_chat.composer.input);
+        }
         if self.tests_search_focused() {
             return Some(&self.tests_panel.search);
         }
@@ -1630,6 +1641,9 @@ impl Foundation {
         }
         if self.debug_console_focused() {
             return Some(&mut self.debug.console_input.input);
+        }
+        if self.agent_chat_composer_focused() {
+            return Some(&mut self.agent_chat.composer.input);
         }
         if self.tests_search_focused() {
             return Some(&mut self.tests_panel.search);

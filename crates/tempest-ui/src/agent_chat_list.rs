@@ -287,16 +287,28 @@ impl Foundation {
                 .text_color(color(a.theme.color.text_muted))
                 .child(title.clone()),
             Content::Footer { kind } => {
+                use tempest_agent::{claude::wire::SIGN_IN_HINT, preset::AgentId};
+                let label = match kind {
+                    Footer::Stopped => "Stopped",
+                    Footer::StoppedRestarted => "Stopped (agent restarted)",
+                    Footer::Error => "The agent reported an error.",
+                    Footer::Exited => "Agent exited.",
+                    Footer::ResumeFailed => "Could not resume the session.",
+                    Footer::AuthRequired => "Sign in with the agent’s own CLI.",
+                };
+                let detail = item.detail.as_deref();
+                let show_hint = conversation.session.agent == AgentId::Claude
+                    && matches!(kind, Footer::Error | Footer::Exited | Footer::ResumeFailed)
+                    && detail.is_none_or(|detail| !detail.contains(SIGN_IN_HINT));
                 row_view
                     .text_color(color(a.theme.color.text_muted))
-                    .child(match kind {
-                        Footer::Stopped => "Stopped",
-                        Footer::StoppedRestarted => "Stopped (agent restarted)",
-                        Footer::Error => "The agent reported an error.",
-                        Footer::Exited => "Agent exited.",
-                        Footer::ResumeFailed => "Could not resume the session.",
-                        Footer::AuthRequired => "Sign in with the agent’s own CLI.",
-                    })
+                    .child(
+                        div()
+                            .debug_selector(move || format!("agent-chat-footer-{row}"))
+                            .child(label),
+                    )
+                    .children(detail.map(str::to_owned))
+                    .when(show_hint, |view| view.child(SIGN_IN_HINT))
             }
         }
         .into_any_element()

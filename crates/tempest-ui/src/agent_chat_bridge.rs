@@ -4,19 +4,99 @@ use std::{io, thread};
 
 use gpui::{Context, Task, Window};
 use tempest_agent::{
-    event::AgentEvent,
+    event::{AgentEvent, PromptPart, TurnEnd},
     process::SpawnError,
     session::{self, Config, Session},
 };
 use tokio::sync::{mpsc, oneshot};
 
-use crate::foundation::Foundation;
+use crate::{foundation::Foundation, state::agent_chat::transcript::Status};
 
 impl Foundation {
-    #[allow(
-        dead_code,
-        reason = "The composer launches the agent on its first prompt"
-    )]
+    pub(crate) fn send_agent_chat_prompt(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.agent_discovery_scope().is_none() {
+            return;
+        }
+        let config = if self.agent_chat.session.is_none() {
+            let Some(config) = self.agent_launch_config() else {
+                return;
+            };
+            Some(config)
+        } else {
+            None
+        };
+        let panel = &mut self.agent_chat;
+        let text = panel.composer.input.text();
+        if text.trim().is_empty() || !panel.conversation.begin_turn(text.clone(), Vec::new()) {
+            return;
+        }
+        panel.composer.clear();
+        let parts = vec![PromptPart::Text(text)];
+        if let Some(session) = &panel.session {
+            if !session.prompt(parts) {
+                self.agent_chat.session = None;
+                self.agent_chat_send_failed(window, cx);
+            }
+            return;
+        }
+
+        let startup = self.start_agent_chat_session(
+            config.expect("a new session requires a launch configuration"),
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |view, cx| {
+            let started = startup.await;
+            let _ = cx.update(|window, app| {
+                let _ = view.update(app, |view, cx| {
+                    let panel = &mut view.agent_chat;
+                    if panel.conversation.session.status != Status::Working {
+                        return;
+                    }
+                    match started {
+                        Ok(session) if session.prompt(parts) => {
+                            if panel.stopping {
+                                session.interrupt();
+                            }
+                            panel.session = Some(session);
+                        }
+                        Ok(_) => view.agent_chat_send_failed(window, cx),
+                        Err(error) => view.apply_agent_chat_events(
+                            [AgentEvent::TurnEnd(TurnEnd::Error(error.to_string()))],
+                            window,
+                            cx,
+                        ),
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn agent_chat_send_failed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.apply_agent_chat_events(
+            [AgentEvent::TurnEnd(TurnEnd::Error(
+                "Could not send the prompt to the agent.".into(),
+            ))],
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn stop_agent_chat_turn(&mut self) -> bool {
+        let panel = &mut self.agent_chat;
+        if panel.conversation.session.status != Status::Working {
+            return false;
+        }
+        if !panel.stopping {
+            panel.stopping = true;
+            if let Some(session) = &panel.session {
+                session.interrupt();
+            }
+        }
+        true
+    }
+
     pub(crate) fn start_agent_chat_session(
         &mut self,
         config: Config,

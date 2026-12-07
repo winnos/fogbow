@@ -225,6 +225,282 @@ fn paint(visual: &mut VisualTestContext) {
     });
 }
 
+fn staged_claude(project: &std::path::Path, scenario: &serde_json::Value) -> std::path::PathBuf {
+    use std::{fs, path::Path};
+
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tempest-agent/tests/fixtures/fake-claude.py");
+    let script = project.join("scenario.json");
+    let log = project.join("wire-log");
+    let quote = |path: &Path| {
+        shlex::try_quote(path.to_str().unwrap())
+            .unwrap()
+            .into_owned()
+    };
+    fs::write(&script, serde_json::to_vec(scenario).unwrap()).unwrap();
+    let program = project.join("bin/claude");
+    executable(
+        &program,
+        &format!(
+            "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+            quote(&fake),
+            quote(&script),
+            quote(&log)
+        ),
+    );
+    program
+}
+
+fn composer_start(prompt: &str) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    vec![
+        json!({"expect":{"type":"control_request","request_id":"tempest-initialize","request":{"subtype":"initialize"}}}),
+        json!({"send":{"type":"control_response","response":{"request_id":"tempest-initialize","subtype":"success","response":{}}}}),
+        json!({"send":{"type":"system","subtype":"init","session_id":"sess-fixture-0001"}}),
+        json!({"expect":{"type":"user","message":{"role":"user","content":prompt}}}),
+    ]
+}
+
+fn open_composer(cx: &mut TestAppContext, visual: &mut VisualTestContext) {
+    visual.dispatch_action(actions::AgentChat);
+    crate::run_tests::wait(cx, |_| visual.debug_bounds("agent-chat-composer").is_some());
+    click(visual, "agent-chat-composer");
+    paint(visual);
+}
+
+fn mark_composer(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                view, None, "tiếng", None, window, cx,
+            );
+        });
+    });
+    paint(visual);
+}
+
+fn reap_composer_agent(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    let session = owner.update(visual, |view, _| view.agent_chat.session.take().unwrap());
+    assert!(futures::executor::block_on(session.shutdown()).is_some());
+}
+
+#[gpui::test]
+fn a_multiline_prompt_streams_and_escape_stops_even_when_the_result_is_an_error(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::agent_chat::transcript::{Content, Footer, Status};
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("first\nsecond");
+    scenario.extend([
+        json!({"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"text","text":"A streamed reply."}]}}}),
+        json!({"expect":{"type":"control_request","request":{"subtype":"interrupt"}}}),
+        json!({"send":{"type":"result","is_error":true,"result":"Interrupted","session_id":"sess-fixture-0001"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_keystrokes("enter");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.agent_chat.conversation.session.items().is_empty())
+    });
+    assert!(!project.path().join("wire-log").exists());
+    visual.simulate_input("first");
+    visual.simulate_keystrokes("shift-enter");
+    visual.simulate_input("second");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.agent_chat.conversation.session.items().back().is_some_and(
+            |item| matches!(&item.content, Content::Markdown { text, .. } if text == "A streamed reply."),
+        ))
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-working").is_some());
+    assert!(visual.debug_bounds("agent-chat-stop").is_some());
+    owner.read_with(&visual, |view, _| {
+        assert!(matches!(
+            &view.agent_chat.conversation.session.items()[0].content,
+            Content::User { text, .. } if text == "first\nsecond"
+        ));
+    });
+    visual.simulate_input("next ");
+    mark_composer(&owner, &mut visual);
+    visual.simulate_keystrokes("escape");
+    visual.simulate_keystrokes("enter");
+    owner.read_with(&visual, |view, _| {
+        let input = view.text_target().unwrap();
+        assert!(input.composition().is_none());
+        assert_eq!(input.text(), "next ");
+        assert_eq!(view.agent_chat.conversation.session.status, Status::Working);
+        assert_eq!(view.agent_chat.conversation.session.items().len(), 2);
+        assert!(!view.agent_chat.stopping);
+    });
+    visual.simulate_keystrokes("escape");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.conversation.session;
+            model.status == Status::Idle
+                && matches!(
+                    model.items().back().unwrap().content,
+                    Content::Footer {
+                        kind: Footer::Stopped
+                    }
+                )
+        })
+    });
+    let log = std::fs::read_to_string(project.path().join("wire-log")).unwrap();
+    assert_eq!(log.matches("\"subtype\": \"interrupt\"").count(), 1);
+    assert_eq!(log.matches("\"type\": \"user\"").count(), 1);
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn an_ignored_stop_restarts_the_agent_and_resumes_on_the_next_prompt(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::{Content, Footer, Status};
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut start = composer_start("one");
+    start.extend([
+        json!({"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"text","text":"Working."}]}}}),
+        json!({"expect":{"type":"control_request","request":{"subtype":"interrupt"}}}),
+        json!({"hold":true}),
+    ]);
+    let mut resume = composer_start("two");
+    resume.extend([
+        json!({"send":{"type":"assistant","message":{"id":"msg_fixture_02","content":[{"type":"text","text":"Resumed."}]}}}),
+        json!({"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!({"start":start, "resume":resume}));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("one");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.agent_chat.conversation.session.items().len() == 2
+        })
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-stop");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.conversation.session;
+            model.status == Status::Idle
+                && matches!(
+                    model.items().back().unwrap().content,
+                    Content::Footer {
+                        kind: Footer::StoppedRestarted
+                    }
+                )
+        })
+    });
+    // Refocus the field after clicking Stop.
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-composer");
+    visual.simulate_input("two");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.conversation.session;
+            model.status == Status::Idle && matches!(&model.items().back().unwrap().content, Content::Markdown { text, .. } if text == "Resumed.")
+        })
+    });
+    let log = std::fs::read_to_string(project.path().join("wire-log")).unwrap();
+    assert!(log.contains("\"--resume\", \"sess-fixture-0001\""));
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn an_error_result_keeps_the_live_diagnostic_and_sign_in_hint(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::{Content, Footer};
+    use serde_json::json;
+    use tempest_agent::claude::wire::SIGN_IN_HINT;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("hello");
+    scenario.extend([
+        json!({"send":{"type":"result","is_error":true,"result":"Sign-in required","errors":["Could not authenticate"],"session_id":"sess-fixture-0001"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("hello");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.agent_chat
+                .conversation
+                .session
+                .items()
+                .back()
+                .is_some_and(|item| {
+                    matches!(
+                        item.content,
+                        Content::Footer {
+                            kind: Footer::Error
+                        }
+                    ) && item.detail.as_deref()
+                        == Some(
+                            format!("Sign-in required\nCould not authenticate\n{SIGN_IN_HINT}")
+                                .as_str(),
+                        )
+                })
+        })
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-footer-1").is_some());
+    reap_composer_agent(&owner, &mut visual);
+}
+
+fn assert_agent_mark_commits_only(cx: &mut TestAppContext, key: &str) {
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    staged_claude(project.path(), &serde_json::json!([]));
+    open_composer(cx, &mut visual);
+    mark_composer(&owner, &mut visual);
+    visual.simulate_keystrokes(key);
+    owner.read_with(&visual, |view, _| {
+        let input = view.text_target().unwrap();
+        assert!(input.composition().is_none());
+        assert_eq!(input.buffer.serialize(), "tiếng");
+        assert!(view.agent_chat.conversation.session.items().is_empty());
+    });
+    assert!(!project.path().join("wire-log").exists());
+}
+
+#[gpui::test]
+fn agent_enter_commits_the_mark_without_sending(cx: &mut TestAppContext) {
+    assert_agent_mark_commits_only(cx, "enter");
+}
+
+#[gpui::test]
+fn agent_shift_enter_commits_the_mark_without_inserting_a_newline(cx: &mut TestAppContext) {
+    assert_agent_mark_commits_only(cx, "shift-enter");
+}
+
+#[gpui::test]
+fn agent_tab_commits_the_mark_without_moving_focus(cx: &mut TestAppContext) {
+    assert_agent_mark_commits_only(cx, "tab");
+}
+
+#[gpui::test]
+fn blurring_the_agent_composer_commits_its_mark(cx: &mut TestAppContext) {
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    staged_claude(project.path(), &serde_json::json!([]));
+    open_composer(cx, &mut visual);
+    mark_composer(&owner, &mut visual);
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| view.focus_editor(window, cx));
+    });
+    owner.read_with(&visual, |view, _| {
+        let input = &view.agent_chat.composer.input;
+        assert!(!view.agent_chat_composer_focused());
+        assert!(input.composition().is_none());
+        assert_eq!(input.buffer.serialize(), "tiếng");
+    });
+}
+
 fn apply_events(
     visual: &mut VisualTestContext,
     owner: &Entity<Foundation>,

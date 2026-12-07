@@ -8,12 +8,14 @@ use tempest_agent::{
     discovery::{self, Located},
     event::AgentEvent,
     preset::{InstallHint, PRESETS, Preset},
+    session::{Config, Session},
 };
 
 use crate::{
+    agent_chat_composer::Composer,
     agent_chat_list::Conversation,
     foundation::Foundation,
-    state::dock::ToolWindowId,
+    state::{agent_chat::transcript::Status, dock::ToolWindowId},
     theme_adapter::{ThemeAdapter, color, length},
 };
 
@@ -22,15 +24,21 @@ pub(crate) const DEFAULT_AGENT: Preset = PRESETS[0];
 pub(crate) struct Panel {
     pub(crate) conversation: Conversation,
     pub(crate) events: Option<Task<()>>,
+    pub(crate) composer: Composer,
+    pub(crate) session: Option<Session>,
+    pub(crate) stopping: bool,
     discovery: Option<Discovery>,
     notify_pending: bool,
 }
 
-impl Default for Panel {
-    fn default() -> Self {
+impl Panel {
+    pub(crate) fn new(focus: FocusHandle) -> Self {
         Self {
             conversation: Conversation::new(DEFAULT_AGENT.id),
             events: None,
+            composer: Composer::new(focus),
+            session: None,
+            stopping: false,
             discovery: None,
             notify_pending: false,
         }
@@ -40,6 +48,7 @@ impl Default for Panel {
 struct Discovery {
     input: DiscoveryInput,
     located: Option<Located>,
+    path: Option<OsString>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -50,7 +59,7 @@ struct DiscoveryInput {
 }
 
 impl Foundation {
-    fn agent_discovery_scope(&self) -> Option<(&Path, &Path, Option<&OsStr>)> {
+    pub(crate) fn agent_discovery_scope(&self) -> Option<(&Path, &Path, Option<&OsStr>)> {
         let root = self.project_root.as_deref()?;
         if self.server_trust() != Some(true)
             || self.folder_trust.as_ref()?.answer_for(root) != Some(true)
@@ -91,20 +100,22 @@ impl Foundation {
         self.agent_chat.discovery = Some(Discovery {
             input: input.clone(),
             located: None,
+            path: None,
         });
         let worker_input = input.clone();
         let locate = cx.background_executor().spawn(async move {
             let path = lookup.await.path;
-            discovery::locate(
+            let located = discovery::locate(
                 &DEFAULT_AGENT,
                 None,
                 &worker_input.root,
                 &path,
                 &worker_input.directory,
-            )
+            );
+            (located, path)
         });
         cx.spawn(async move |view, cx| {
-            let located = locate.await;
+            let (located, path) = locate.await;
             let _ = view.update(cx, |view, cx| {
                 if view.agent_discovery_scope()
                     != Some((
@@ -119,6 +130,7 @@ impl Foundation {
                     && current.input == input
                 {
                     current.located = Some(located);
+                    current.path = Some(path);
                     cx.notify();
                 }
             });
@@ -136,6 +148,20 @@ impl Foundation {
 
     pub(crate) fn agent_install_command(&self) -> Option<&'static str> {
         Some(self.agent_install_hint()?.command)
+    }
+
+    pub(crate) fn agent_launch_config(&self) -> Option<Config> {
+        self.agent_discovery_scope()?;
+        let discovery = self.agent_chat.discovery.as_ref()?;
+        let Located::Executable(executable) = discovery.located.as_ref()? else {
+            return None;
+        };
+        Some(Config::new(
+            discovery.input.root.clone(),
+            discovery.input.directory.clone(),
+            executable.clone(),
+            discovery.path.clone()?,
+        ))
     }
 
     #[cfg(test)]
@@ -162,63 +188,79 @@ impl Foundation {
                 .child("Agent Chat is disabled in untrusted folders.")
                 .into_any_element();
         }
-        if !self.agent_chat.conversation.session.items().is_empty() {
-            return self.agent_chat_list(a, cx);
-        }
         let located = self
             .agent_chat
             .discovery
             .as_ref()
             .and_then(|discovery| discovery.located.as_ref());
-        match located {
-            Some(Located::Executable(_)) => section
-                .debug_selector(|| "agent-chat-empty".into())
-                .child(
-                    div()
-                        .debug_selector(|| "agent-chat-agent-name".into())
-                        .text_color(color(a.theme.color.text_primary))
-                        .child(DEFAULT_AGENT.name),
-                )
-                .child("No conversation yet")
-                .into_any_element(),
-            Some(Located::NotInstalled(_)) => section
-                .debug_selector(|| "agent-chat-not-installed".into())
-                .child(format!(
-                    "{} could not be found on the login-shell PATH.",
-                    DEFAULT_AGENT.name
-                ))
-                .children(self.agent_install_hint().map(|hint| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(length(a.scales.space.step_2))
-                        .child(
-                            div()
-                                .debug_selector(|| "agent-chat-install-command".into())
-                                .font(a.font(true, &a.scales.typography.code_sm, false))
-                                .child(hint.command),
-                        )
-                        .children(hint.note)
-                        .child(copy_button("agent-chat-copy-install", a).on_click(
-                            |_, window, cx| {
-                                window.dispatch_action(
-                                    Box::new(crate::actions::CopyAgentInstallCommand),
-                                    cx,
-                                );
-                            },
-                        ))
-                }))
-                .into_any_element(),
-            Some(Located::NeedsTrustedProject) => section
-                .debug_selector(|| "agent-chat-untrusted".into())
-                .child("Open a trusted project to check")
-                .into_any_element(),
-            None => section
-                .debug_selector(|| "agent-chat-checking".into())
-                .child(format!("Checking for {}…", DEFAULT_AGENT.name))
-                .into_any_element(),
-        }
+        let model = &self.agent_chat.conversation.session;
+        let content = if !model.items().is_empty() {
+            self.agent_chat_list(a, cx)
+        } else {
+            match located {
+                Some(Located::Executable(_)) => section
+                    .debug_selector(|| "agent-chat-empty".into())
+                    .child(
+                        div()
+                            .debug_selector(|| "agent-chat-agent-name".into())
+                            .text_color(color(a.theme.color.text_primary))
+                            .child(DEFAULT_AGENT.name),
+                    )
+                    .child("No conversation yet")
+                    .into_any_element(),
+                Some(Located::NotInstalled(_)) => section
+                    .debug_selector(|| "agent-chat-not-installed".into())
+                    .child(format!(
+                        "{} could not be found on the login-shell PATH.",
+                        DEFAULT_AGENT.name
+                    ))
+                    .children(self.agent_install_hint().map(|hint| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(length(a.scales.space.step_2))
+                            .child(
+                                div()
+                                    .debug_selector(|| "agent-chat-install-command".into())
+                                    .font(a.font(true, &a.scales.typography.code_sm, false))
+                                    .child(hint.command),
+                            )
+                            .children(hint.note)
+                            .child(copy_button("agent-chat-copy-install", a).on_click(
+                                |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::actions::CopyAgentInstallCommand),
+                                        cx,
+                                    );
+                                },
+                            ))
+                    }))
+                    .into_any_element(),
+                Some(Located::NeedsTrustedProject) => section
+                    .debug_selector(|| "agent-chat-untrusted".into())
+                    .child("Open a trusted project to check")
+                    .into_any_element(),
+                None => section
+                    .debug_selector(|| "agent-chat-checking".into())
+                    .child(format!("Checking for {}…", DEFAULT_AGENT.name))
+                    .into_any_element(),
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(length(a.scales.space.step_0))
+            .overflow_hidden()
+            .child(content)
+            .when(
+                model.status != Status::ReadOnly
+                    && (self.agent_chat.session.is_some()
+                        || matches!(located, Some(Located::Executable(_)))),
+                |el| el.child(self.agent_chat_turn_controls(a, cx)),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn apply_agent_chat_events(
@@ -228,6 +270,13 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.agent_chat.conversation.apply(events);
+        let status = self.agent_chat.conversation.session.status;
+        if status != Status::Working {
+            self.agent_chat.stopping = false;
+        }
+        if matches!(status, Status::Exited | Status::ReadOnly) {
+            self.agent_chat.session = None;
+        }
         self.start_next_agent_parse(window, cx);
         self.request_agent_chat_frame(window, cx);
     }
