@@ -931,8 +931,11 @@ DEBUG_CONSOLE_INFORMATIONAL_ROWS = {
     'debug_console_stream_frame_p95': 10, 'debug_console_scroll_frame_p95': 10,
 }
 AGENT_CHAT_INFORMATIONAL_ROWS = {
-    'agent_chat_stream_frame_p95': 10, 'agent_chat_scroll_frame_p95': 10,
-    'agent_chat_stream_frames_over_budget': 0,
+    'agent_chat_scroll_frame_p95': 10,
+}
+AGENT_CHAT_LIMITS = {
+    'agent_chat_stream_frame_p95': (10, 'ms'),
+    'agent_chat_stream_frames_over_budget': (0, 'frames'),
 }
 DEBUG_ATTACH_PICKER_INFORMATIONAL_ROWS = {
     'debug_attach_picker_open_ms': 100, 'debug_attach_picker_filter_p95': 16,
@@ -1386,7 +1389,7 @@ def debug_console_readings(record):
 
 def agent_chat_readings(record):
     if record is None:
-        return dict.fromkeys(AGENT_CHAT_INFORMATIONAL_ROWS)
+        return dict.fromkeys(AGENT_CHAT_INFORMATIONAL_ROWS.keys() | AGENT_CHAT_LIMITS.keys())
     workload = record.get('agent_chat') if isinstance(record, dict) else None
     if not isinstance(workload, dict) or workload.get('complete') is not True:
         raise RuntimeError('perf-agent-chat requires a completed workload record')
@@ -2164,10 +2167,11 @@ def load_targets(path):
 
 def compare(limits, values, snippet=None):
     rows, missed = [], False
+    limits = {**limits, **{name: limit for name, limit in AGENT_CHAT_LIMITS.items() if name in values}}
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            if name.startswith('large_untracked_') or name == 'python_keystroke_p95':
+            if name.startswith('large_untracked_') or name == 'python_keystroke_p95' or name in AGENT_CHAT_LIMITS:
                 rows.append(f'{name} | {limit:g} {unit} | n/a | NOT MEASURED')
                 continue
             status = 'NOT MEASURED' if name in {
@@ -2179,7 +2183,8 @@ def compare(limits, values, snippet=None):
             continue
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
-        rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+        precision = 0 if unit == 'frames' else 3
+        rows.append(f'{name} | {limit:g} {unit} | {value:.{precision}f} {unit} | {"met" if met else "missed"}')
     if 'closed_tabs_resident_over_idle' in values:
         rows.append(f'closed_tabs_resident_over_idle | informational | {values["closed_tabs_resident_over_idle"]:.3f} MB | '
                     'informational; Mach RSS, includes clean reusable malloc pages')
@@ -2214,9 +2219,8 @@ def compare(limits, values, snippet=None):
             unit = {'log_rss_delta_mb': 'MB', 'todo_tree_rss_delta_mb': 'MB',
                     'todo_tree_hit_count': 'hits', 'code_vision_lens_rows': 'rows',
                     'code_vision_requests_per_screen': 'requests/screen',
-                    'power_save_on_port_scans': 'scans',
-                    'agent_chat_stream_frames_over_budget': 'frames'}.get(name, 'ms')
-            precision = 0 if unit in {'hits', 'rows', 'requests/screen', 'scans', 'frames'} else 3
+                    'power_save_on_port_scans': 'scans'}.get(name, 'ms')
+            precision = 0 if unit in {'hits', 'rows', 'requests/screen', 'scans'} else 3
             if threshold is not None:
                 note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} {unit}'
             rows.append(f'{name} | informational | {values[name]:.{precision}f} {unit} | {note}')

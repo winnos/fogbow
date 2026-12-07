@@ -2616,12 +2616,25 @@ class AgentChatTests(unittest.TestCase):
 
     def test_frame_budget_miss_is_visible_even_when_streaming_p95_meets_its_limit(self):
         rows, missed = perf.compare({}, perf.agent_chat_readings(self.record()))
-        self.assertFalse(missed)
+        self.assertTrue(missed)
         self.assertEqual([row for row in rows if row.startswith('agent_chat_')], [
-            'agent_chat_stream_frame_p95 | informational | 8.000 ms | informational; report above 10 ms',
+            'agent_chat_stream_frame_p95 | 10 ms | 8.000 ms | met',
+            'agent_chat_stream_frames_over_budget | 0 frames | 1 frames | missed',
             'agent_chat_scroll_frame_p95 | informational | 12.000 ms | informational; above report threshold 10 ms',
-            'agent_chat_stream_frames_over_budget | informational | 1 frames | informational; above report threshold 0 frames',
         ])
+
+    def test_streaming_p95_miss_is_visible_even_when_no_frame_exceeds_budget(self):
+        record = self.record()
+        record['agent_chat'].update(stream_ms=[11] * 200, stream_frames_over_budget=0)
+        rows, missed = perf.compare({}, perf.agent_chat_readings(record))
+        self.assertTrue(missed)
+        self.assertIn('agent_chat_stream_frame_p95 | 10 ms | 11.000 ms | missed', rows)
+
+    def test_streaming_meets_both_limits_at_the_boundary(self):
+        record = self.record()
+        record['agent_chat'].update(stream_ms=[10] * 199 + [16.7], stream_frames_over_budget=0)
+        _, missed = perf.compare({}, perf.agent_chat_readings(record))
+        self.assertFalse(missed)
 
 
 class DebugAttachPickerTests(unittest.TestCase):
