@@ -54,6 +54,8 @@ glyph rendering. This is the matching snapshot at upstream revision
 
 The resulting graph is rejected before compilation:
 
+Recorded paths are shortened: `<repo>` is the checkout and `~` is the home directory.
+
 ```text
 error[rejected]: failed to satisfy license requirements
    ┌─ ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cbindgen-0.28.0/Cargo.toml:41:12
