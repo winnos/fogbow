@@ -77,6 +77,16 @@ fn main() {
         .as_ref()
         .map(|temp| temp.path().to_owned())
         .unwrap_or_else(migrated_support_directory);
+    let _session = temporary_trust
+        .is_none()
+        .then_some(&trust_directory)
+        .and_then(|support| match migration::hold_session(support) {
+            Ok(session) => Some(session),
+            Err(error) => {
+                eprintln!("fogbow-migration-session-lock-failed: {error}");
+                None
+            }
+        });
     use fogbow_ui::state::scenes::ChromeScene;
     if matches!(
         chrome,

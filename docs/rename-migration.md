@@ -46,8 +46,9 @@ after an interruption immediately following publication.
 
 Fogbow writes `.Fogbow.migration-pending.json` beside the destination before
 starting the copy. If the copy fails, Fogbow continues opening, reports the
-error to stderr, and retries on the next normal launch. Free disk space or
-restore access to the old directory, then quit and reopen Fogbow.
+error to stderr, and retries once other Fogbow sessions have quit. A legacy
+root linked to an unavailable volume remains eligible for retry. Free disk
+space or restore access to the old directory, then quit and reopen Fogbow.
 
 If a Fogbow root exists without a marker, Fogbow sets it aside as
 `Fogbow.before-migration-<unix-seconds>` when importing Tempest data. A numeric

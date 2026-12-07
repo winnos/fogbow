@@ -52,13 +52,79 @@ pub fn app_support(home: &Path) -> (PathBuf, [Outcome; 2]) {
     let support = support_root(home);
     let outcomes = [
         migrate_root(&legacy_support_root(home), &support),
-        migrate_root(&home.join(LEGACY_CACHES), &caches(home)),
+        Paths::new(&home.join(LEGACY_CACHES), &caches(home), &support)
+            .and_then(|paths| paths.run(&Filesystem))
+            .unwrap_or_else(Outcome::Failed),
     ];
     (support, outcomes)
 }
 
 pub fn migrate_root(old: &Path, new: &Path) -> Outcome {
     migrate_root_with(old, new, &Filesystem)
+}
+
+pub struct Session {
+    _exclusive: File,
+    _live: File,
+}
+
+/// Protect the data roots until this app session exits, even when the first
+/// running process owns the exclusive lock and we join it.
+pub fn hold_session(support: &Path) -> io::Result<Session> {
+    let old = support.with_file_name("Tempest");
+    let paths = Paths::new(&old, support, support)?;
+    paths.check_separate(old.canonicalize().ok().as_deref())?;
+    fs::create_dir_all(paths.parent)?;
+    let [exclusive, live] = open_session_locks(&paths.session)?;
+    live.lock_shared()?;
+    match exclusive.try_lock() {
+        Ok(()) | Err(fs::TryLockError::WouldBlock) => {}
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
+    Ok(Session {
+        _exclusive: exclusive,
+        _live: live,
+    })
+}
+
+fn session_paths(root: &Path) -> [PathBuf; 2] {
+    let name = root
+        .file_name()
+        .expect("validated migration root name")
+        .to_string_lossy();
+    [
+        root.with_file_name(format!(".{name}.session.lock")),
+        root.with_file_name(format!(".{name}.sessions.lock")),
+    ]
+}
+
+fn open_session_locks(paths: &[PathBuf; 2]) -> io::Result<[File; 2]> {
+    let open = |path: &Path| {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(io::Error::other("Invalid session lock"));
+        }
+        Ok(file)
+    };
+    Ok([open(&paths[0])?, open(&paths[1])?])
+}
+
+fn lock_for_migration(file: &File) -> io::Result<()> {
+    file.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => io::Error::new(
+            ErrorKind::WouldBlock,
+            "Another Fogbow session is using the data roots",
+        ),
+        fs::TryLockError::Error(error) => error,
+    })
 }
 
 trait Ops {
@@ -141,10 +207,11 @@ struct Paths<'a> {
     lock: PathBuf,
     staging: PathBuf,
     pending: PathBuf,
+    session: [PathBuf; 2],
 }
 
 impl<'a> Paths<'a> {
-    fn new(old: &'a Path, new: &'a Path) -> io::Result<Self> {
+    fn new(old: &'a Path, new: &'a Path, session_root: &Path) -> io::Result<Self> {
         let name = new
             .file_name()
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Migration root has no name"))?
@@ -160,6 +227,7 @@ impl<'a> Paths<'a> {
             lock: parent.join(format!(".{name}.migrating.lock")),
             staging: parent.join(format!(".{name}.migrating")),
             pending: parent.join(format!(".{name}.migration-pending.json")),
+            session: session_paths(session_root),
             name,
         })
     }
@@ -176,7 +244,7 @@ impl<'a> Paths<'a> {
         // sibling paths we may write can be inside that root before taking a lock.
         self.check_separate(old_directory(self.old)?.as_deref())?;
         fs::create_dir_all(self.parent)?;
-        let lock = lock_current(&self.lock, true)?.expect("blocking migration lock");
+        let lock = lock_current(&self.lock)?;
         let result = self.run_locked(ops);
         let cleanup = remove_file(&self.lock);
         drop(lock);
@@ -192,8 +260,17 @@ impl<'a> Paths<'a> {
     fn check_separate(&self, old: Option<&Path>) -> io::Result<()> {
         if let Some(old) = old {
             let parent = resolve_existing(self.parent);
-            let protected = [self.new, &self.staging, &self.lock, &self.pending];
+            let protected = [
+                self.new,
+                &self.staging,
+                &self.lock,
+                &self.pending,
+                &self.session[0],
+                &self.session[1],
+            ];
             if parent.starts_with(old)
+                || resolve_existing(self.session[0].parent().expect("session parent"))
+                    .starts_with(old)
                 || protected
                     .into_iter()
                     .any(|path| path.canonicalize().is_ok_and(|path| old.starts_with(path)))
@@ -211,18 +288,31 @@ impl<'a> Paths<'a> {
     fn run_locked(&self, ops: &dyn Ops) -> io::Result<Outcome> {
         let pending = present(&self.pending)?;
         let new_exists = present(self.new)?;
-        if let Some(mut marker) = self.marker()? {
+        let marker = self.marker()?;
+        if !pending
+            && marker
+                .as_ref()
+                .is_some_and(|marker| !self.has_skips(marker))
+        {
+            return Ok(Outcome::AlreadyPresent);
+        }
+        let old = old_directory(self.old)?;
+        self.check_separate(old.as_deref())?;
+        let [exclusive, live] = open_session_locks(&self.session)?;
+        lock_for_migration(&live)?;
+        lock_for_migration(&exclusive)?;
+        if let Some(mut marker) = marker {
             if self.has_skips(&marker)
-                && let Some(old) = old_directory(self.old)?
+                && let Some(old) = old.as_deref()
             {
-                self.top_up(&old, ops, &mut marker)?;
+                self.top_up(old, ops, &mut marker)?;
             }
             if pending {
                 remove_file(&self.pending)?;
             }
             return Ok(Outcome::AlreadyPresent);
         }
-        let Some(old) = old_directory(self.old)? else {
+        let Some(old) = old else {
             if !new_exists {
                 create_private_dir(self.new)?;
             }
@@ -237,8 +327,6 @@ impl<'a> Paths<'a> {
                 Outcome::Fresh
             });
         };
-        self.check_separate(Some(&old))?;
-
         let earlier_set_aside = if pending {
             fs::symlink_metadata(&self.pending)
                 .ok()
@@ -283,7 +371,6 @@ impl<'a> Paths<'a> {
     }
 
     fn top_up(&self, old: &Path, ops: &dyn Ops, marker: &mut Value) -> io::Result<()> {
-        self.check_separate(Some(old))?;
         let new = self.new.canonicalize()?;
         let skips = marker["skipped"]
             .as_array()
@@ -548,15 +635,18 @@ fn regular_parents(root: &Path, relative: &Path) -> io::Result<bool> {
 }
 
 fn migrate_root_with(old: &Path, new: &Path, ops: &dyn Ops) -> Outcome {
-    Paths::new(old, new)
+    Paths::new(old, new, new)
         .and_then(|paths| paths.run(ops))
         .unwrap_or_else(Outcome::Failed)
 }
 
 fn old_directory(path: &Path) -> io::Result<Option<PathBuf>> {
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_dir() => path.canonicalize().map(Some),
-        Ok(_) => Ok(None),
+    match fs::symlink_metadata(path) {
+        Ok(_) if fs::metadata(path)?.is_dir() => path.canonicalize().map(Some),
+        Ok(_) => Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "Migration source is not a directory",
+        )),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -632,16 +722,13 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-fn lock_current(path: &Path, wait: bool) -> io::Result<Option<File>> {
+fn lock_current(path: &Path) -> io::Result<File> {
     loop {
         let mut options = OpenOptions::new();
-        options.read(true).write(wait).create(wait).mode(0o600);
+        options.read(true).write(true).create(true).mode(0o600);
         #[cfg(target_os = "macos")]
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let lock = match options.open(path) {
-            Err(error) if !wait && error.kind() == ErrorKind::NotFound => return Ok(None),
-            result => result?,
-        };
+        let lock = options.open(path)?;
         let opened = lock.metadata()?;
         if opened.nlink() == 0 {
             continue;
@@ -652,24 +739,13 @@ fn lock_current(path: &Path, wait: bool) -> io::Result<Option<File>> {
                 "Invalid migration lock",
             ));
         }
-        if wait {
-            lock.lock()?;
-        } else {
-            match lock.try_lock() {
-                Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(fs::TryLockError::Error(error)) => return Err(error),
-            }
-        }
+        lock.lock()?;
         // An earlier owner can unlink while we wait. A waiter on that inode
         // must reopen the path before using staging or the pending record.
         if fs::symlink_metadata(path)
             .is_ok_and(|current| (current.dev(), current.ino()) == (opened.dev(), opened.ino()))
         {
-            return Ok(Some(lock));
-        }
-        if !wait {
-            return Ok(None);
+            return Ok(lock);
         }
     }
 }
@@ -1015,7 +1091,7 @@ mod tests {
         }
 
         fn paths(&self) -> Paths<'_> {
-            Paths::new(&self.old, &self.new).unwrap()
+            Paths::new(&self.old, &self.new, &self.new).unwrap()
         }
     }
 

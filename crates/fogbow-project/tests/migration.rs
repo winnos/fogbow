@@ -454,7 +454,6 @@ fn marker_with_pending_record_recovers_after_publication() {
     let before = snapshot(&roots.new);
     assert!(matches!(roots.migrate(), Outcome::AlreadyPresent));
     assert_eq!(snapshot(&roots.new), before);
-    assert_eq!(fs::read_dir(roots.temp.path()).unwrap().count(), 2);
     roots.no_work_files();
 }
 
@@ -471,6 +470,76 @@ fn orphaned_pending_record_is_cleared_with_or_without_new_root() {
     assert_eq!(marker(&roots.new)["source"], Value::Null);
     assert_eq!(fs::read(roots.new.join("settings.json")).unwrap(), b"new");
     roots.no_work_files();
+}
+
+#[test]
+fn a_dangling_legacy_root_preserves_pending_until_its_target_returns() {
+    let roots = Roots::new();
+    roots.seed_new();
+    symlink("unmounted/Tempest", &roots.old).unwrap();
+    let record = json!({"state": "failed", "error": "volume offline"});
+    roots.pending(record.clone());
+    let outcome = roots.migrate();
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    let pending = roots.sibling(".Fogbow.migration-pending.json");
+    assert_eq!(fs::read_to_string(pending).unwrap(), record.to_string());
+    let remounted = roots.sibling("unmounted/Tempest");
+    fs::create_dir_all(&remounted).unwrap();
+    fs::write(remounted.join("legacy"), b"reconnected").unwrap();
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    assert_eq!(fs::read(roots.new.join("legacy")).unwrap(), b"reconnected");
+    roots.no_work_files();
+}
+
+#[test]
+fn active_session_prevents_retry_from_replacing_live_data() {
+    let roots = Roots::new();
+    roots.seed_old();
+    roots.seed_new();
+    roots.pending(json!({"state": "failed"}));
+    let before = snapshot(&roots.new);
+    let session = File::create(roots.sibling(".Fogbow.session.lock")).unwrap();
+    session.lock().unwrap();
+    let outcome = roots.migrate();
+    assert_eq!(snapshot(&roots.new), before, "{outcome:?}");
+    assert!(roots.sibling(".Fogbow.migration-pending.json").is_file());
+    drop(session);
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    assert_eq!(fs::read(roots.new.join("settings.json")).unwrap(), b"old");
+}
+
+#[test]
+fn a_second_session_blocks_both_retries_after_the_first_session_exits() {
+    let home = tempfile::tempdir().unwrap();
+    let support = migration::support_root(home.path());
+    let caches = migration::caches(home.path());
+    for destination in [&support, &caches] {
+        fs::create_dir_all(destination).unwrap();
+        fs::write(destination.join("live"), b"keep").unwrap();
+        let legacy = destination.with_file_name("Tempest");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("legacy"), b"import").unwrap();
+    }
+    let first = migration::hold_session(&support).unwrap();
+    let second = migration::hold_session(&support).unwrap();
+    drop(first);
+    let (_, outcomes) = migration::app_support(home.path());
+    assert!(
+        outcomes.iter().all(|outcome| matches!(outcome, Outcome::Failed(error) if error.kind() == std::io::ErrorKind::WouldBlock)),
+        "{outcomes:?}"
+    );
+    for destination in [&support, &caches] {
+        assert_eq!(fs::read(destination.join("live")).unwrap(), b"keep");
+        assert!(!destination.join("legacy").exists());
+    }
+    drop(second);
+    let (_, outcomes) = migration::app_support(home.path());
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Outcome::Migrated(_))),
+        "{outcomes:?}"
+    );
 }
 
 #[test]
