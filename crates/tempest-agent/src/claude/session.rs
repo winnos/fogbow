@@ -474,13 +474,15 @@ impl Turn {
         if let Some(id) = &request.tool_use_id {
             self.asked.insert(id.clone());
         }
+        let path = tool_path(&request.name, &request.input);
+        let outside = path.is_some_and(|path| project_path(&config.root, path).is_none());
         let decision = if self.stopping.is_some() {
             stop_decision()
         } else if request.name == "AskUserQuestion" {
             deny("Ask in the chat instead.")
-        } else if config.permission_mode == PermissionMode::FullAccess {
-            let path = tool_path(&request.name, &request.input);
-            let outside = path.is_some_and(|path| project_path(&config.root, path).is_none());
+        } else if config.permission_mode == PermissionMode::FullAccess
+            && !(outside && edit::reads_path(&request.name))
+        {
             if outside || (edit::supports(&request.name) && path.is_none()) {
                 deny("File is outside this project or has no usable path.")
             } else {

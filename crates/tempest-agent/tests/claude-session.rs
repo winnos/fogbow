@@ -970,3 +970,90 @@ fn a_crash_inside_an_unterminated_line_ends_the_turn_with_an_error() {
         assert_eq!(session.shutdown().await.unwrap().code(), Some(9));
     });
 }
+
+#[test]
+fn full_access_denies_reads_outside_the_project() {
+    run(async {
+        let mut steps = turn_start();
+        let outside_reads = [
+            ("hosts", "Read", "file_path", "/etc/hosts"),
+            (
+                "parent",
+                "Read",
+                "file_path",
+                "{ROOT}/../outside/existing.txt",
+            ),
+            (
+                "link-dir",
+                "Read",
+                "file_path",
+                "{ROOT}/link-out/existing.txt",
+            ),
+            ("link-leaf", "Read", "file_path", "{ROOT}/leaf-out.txt"),
+            ("glob", "Glob", "path", "../outside"),
+            ("grep", "Grep", "path", "../outside"),
+            (
+                "notebook",
+                "NotebookRead",
+                "notebook_path",
+                "../outside/existing.txt",
+            ),
+            ("ls", "LS", "path", "../outside"),
+        ];
+        for (id, tool, key, path) in outside_reads {
+            steps.extend([
+                request(id, tool, json!({(key):path})),
+                expect_decision(id, json!({"behavior":"deny"})),
+            ]);
+        }
+        steps.extend([
+            request("inside", "Read", json!({"file_path":"{ROOT}/inside.txt"})),
+            expect_decision("inside", json!({"behavior":"allow"})),
+            result(),
+            json!({"hold":true}),
+        ]);
+        let fake = Fake::new(steps);
+        let outside = fake.canonical.parent().unwrap().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("existing.txt"), "outside").unwrap();
+        fs::write(fake.canonical.join("inside.txt"), "inside").unwrap();
+        symlink(&outside, fake.canonical.join("link-out")).unwrap();
+        symlink(
+            outside.join("existing.txt"),
+            fake.canonical.join("leaf-out.txt"),
+        )
+        .unwrap();
+        let mut config = fake.config();
+        config.permission_mode = PermissionMode::FullAccess;
+        let (session, mut events) = session::start(config).unwrap();
+        prompt(&session, "one");
+        assert_eq!(next(&mut events).await, session_ready());
+        for (id, _, _, path) in outside_reads {
+            let AgentEvent::PermissionRequest {
+                request_id, detail, ..
+            } = next(&mut events).await
+            else {
+                panic!("expected a permission card for {id}");
+            };
+            assert_eq!(request_id, id);
+            let path = path.replace("{ROOT}", fake.canonical.to_str().unwrap());
+            let absolute = fake.canonical.join(path);
+            let detail = detail.unwrap();
+            assert!(detail.starts_with(absolute.to_str().unwrap()), "{detail}");
+            assert!(detail.contains("outside this project"), "{detail}");
+            assert!(session.decide(
+                request_id,
+                Decision::Deny {
+                    message: "refused".into()
+                }
+            ));
+        }
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::TurnEnd(TurnEnd::EndTurn),
+            "the fake exits early when a decision does not match: {:#?}",
+            fake.log()
+        );
+        successful_tail(session, &mut events).await;
+    });
+}

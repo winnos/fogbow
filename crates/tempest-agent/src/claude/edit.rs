@@ -86,13 +86,16 @@ pub(super) fn supports(name: &str) -> bool {
     matches!(name, "Edit" | "Write" | "MultiEdit")
 }
 
+pub(super) fn reads_path(name: &str) -> bool {
+    matches!(name, "Read" | "Glob" | "Grep" | "NotebookRead" | "LS")
+}
+
 pub(super) fn tool_path<'a>(name: &str, input: &'a Value) -> Option<&'a Path> {
-    let key = if supports(name) {
-        "file_path"
-    } else if name == "NotebookEdit" {
-        "notebook_path"
-    } else {
-        return None;
+    let key = match name {
+        "Read" | "Edit" | "Write" | "MultiEdit" => "file_path",
+        "Glob" | "Grep" | "LS" => "path",
+        "NotebookRead" | "NotebookEdit" => "notebook_path",
+        _ => return None,
     };
     input[key]
         .as_str()
