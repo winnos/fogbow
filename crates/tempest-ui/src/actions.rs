@@ -15,6 +15,77 @@ macro_rules! define_actions {
     }
 }
 action_table!(define_actions);
+gpui::actions!(system, [Minimize, Zoom]);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WindowOperation {
+    TitlebarDoubleClick,
+    Minimize,
+    Zoom,
+}
+
+#[cfg(test)]
+pub(crate) struct ObserveWindowOperation(pub Box<dyn Fn(WindowOperation, gpui::AnyWindowHandle)>);
+
+#[cfg(test)]
+impl gpui::Global for ObserveWindowOperation {}
+
+impl WindowOperation {
+    pub(crate) fn defer(self, window: &gpui::Window, cx: &mut App) {
+        window.defer(cx, move |window, _cx| {
+            #[cfg(test)]
+            if let Some(observe) = _cx.try_global::<ObserveWindowOperation>() {
+                (observe.0)(self, window.window_handle());
+                return;
+            }
+
+            match self {
+                Self::TitlebarDoubleClick => {
+                    #[cfg(target_os = "macos")]
+                    handle_titlebar_double_click(window);
+                }
+                Self::Minimize => window.minimize_window(),
+                Self::Zoom => window.zoom_window(),
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn handle_titlebar_double_click(window: &gpui::Window) {
+    use crate::state::titlebar::DoubleClick;
+
+    match macos_titlebar_double_click() {
+        DoubleClick::Delegate => window.titlebar_double_click(),
+        DoubleClick::Minimize => window.minimize_window(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_titlebar_double_click() -> crate::state::titlebar::DoubleClick {
+    use crate::state::titlebar::{legacy_string_is_true, resolve};
+    use objc2_foundation::{NSNumber, NSString, NSUserDefaults};
+
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let Some(settings) = defaults.persistentDomainForName(&NSString::from_str("NSGlobalDomain"))
+    else {
+        return resolve(None, None);
+    };
+    let action = settings
+        .objectForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+        .and_then(|value| value.downcast::<NSString>().ok())
+        .map(|value| value.to_string());
+    let legacy_minimize = settings
+        .objectForKey(&NSString::from_str("AppleMiniaturizeOnDoubleClick"))
+        .and_then(|value| match value.downcast::<NSNumber>() {
+            Ok(number) => Some(number.doubleValue() != 0.0),
+            Err(value) => value
+                .downcast::<NSString>()
+                .ok()
+                .map(|string| legacy_string_is_true(&string.to_string())),
+        });
+    resolve(action.as_deref(), legacy_minimize)
+}
 
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     loaded_bindings(&Keymap::default(), cx).expect("fixed default keymap")

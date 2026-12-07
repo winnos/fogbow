@@ -162,6 +162,7 @@ preserved under
 `<plans>/reports/cook-b11-evidence/` (`218-shots.log`,
 `capture-retina.py`, `218-final-shots-retina.log`, `shots-audit.json`, `pr2/`,
 `settings-comparison.html`).
+`<plans>` is the maintainer's evidence archive, which is not part of this repository.
 
 | Scene | Dark original | Light original | User verdict |
 |---|---|---|---|

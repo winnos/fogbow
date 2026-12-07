@@ -2175,10 +2175,14 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
         .justify_center()
         .rounded(length(adapter.scales.radius.sm))
         .text_color(color(tint))
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            if enabled || event.click_count >= 2 {
+                cx.stop_propagation();
+            }
+        })
         .when(enabled, |el| {
             el.hover(|style| style.bg(color(adapter.theme.color.fill_hover)))
                 .active(|style| style.bg(color(adapter.theme.color.fill_active)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| window.dispatch_action(actions::action(id), cx))
         })
         .child(
@@ -2405,6 +2409,12 @@ impl Render for Foundation {
             .relative()
             .track_focus(&self.focus_handle)
             .key_context(key_context.as_ref())
+            .on_action(|_: &actions::Minimize, window, cx| {
+                actions::WindowOperation::Minimize.defer(window, cx);
+            })
+            .on_action(|_: &actions::Zoom, window, cx| {
+                actions::WindowOperation::Zoom.defer(window, cx);
+            })
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::git::register(el, &context, cx))

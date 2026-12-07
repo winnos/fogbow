@@ -34,6 +34,8 @@ not attempted: this is a license rejection, not a build failure.
 
 ## Exact rejected gate output
 
+Recorded paths are shortened: `<repo>` is the checkout and `~` is the home directory.
+
 ```text
 $ cargo deny check licenses
 error[rejected]: failed to satisfy license requirements
