@@ -91,7 +91,7 @@ impl Foundation {
         a: &ThemeAdapter,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let running = self.agent_chat.conversation.session.status == Status::Working;
+        let running = self.agent_chat.active.conversation.session.status == Status::Working;
         let s = &a.scales;
         div()
             .id("agent-chat-turn-controls")

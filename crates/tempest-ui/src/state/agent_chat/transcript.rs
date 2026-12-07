@@ -86,7 +86,7 @@ pub enum Content {
 }
 
 /// Live diagnostics, tool bodies and request IDs have no serialization path.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Item {
     pub content: Content,
     pub detail: Option<String>,
@@ -165,6 +165,7 @@ pub struct Change {
     pub updated: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub struct Session {
     pub agent: AgentId,
     pub agent_session_id: Option<String>,

@@ -2,13 +2,14 @@
 
 use crate::state::markdown::{self, Document, INPUT_LIMIT};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Segmenter {
     fence: Option<Fence>,
     line_start: usize,
     after_cr: bool,
 }
 
+#[derive(Clone)]
 struct Fence {
     marker: u8,
     length: usize,

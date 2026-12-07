@@ -9,12 +9,12 @@ use tempest_agent::{
     discovery::{self, GeminiProbe, GeminiProbeError, Located},
     event::AgentEvent,
     preset::{AgentId, InstallHint, PRESETS},
-    session::{Config, Session},
+    session::Config,
 };
 
 use crate::{
     agent_chat_composer::Composer,
-    agent_chat_list::Conversation,
+    agent_chat_sessions::{Chat, Sessions},
     foundation::Foundation,
     state::{
         agent_chat::{settings::LaunchSettings, transcript::Status},
@@ -24,11 +24,9 @@ use crate::{
 };
 
 pub(crate) struct Panel {
-    pub(crate) conversation: Conversation,
-    pub(crate) events: Option<Task<()>>,
+    pub(crate) active: Chat,
+    pub(crate) sessions: Sessions,
     pub(crate) composer: Composer,
-    pub(crate) session: Option<Session>,
-    pub(crate) stopping: bool,
     discovery: Option<Discovery>,
     gemini_probe: Arc<Mutex<GeminiProbe>>,
     notify_pending: bool,
@@ -37,11 +35,9 @@ pub(crate) struct Panel {
 impl Panel {
     pub(crate) fn new(focus: FocusHandle) -> Self {
         Self {
-            conversation: Conversation::new(PRESETS[0].id),
-            events: None,
+            active: Chat::new(PRESETS[0].id),
+            sessions: Sessions::default(),
             composer: Composer::new(focus),
-            session: None,
-            stopping: false,
             discovery: None,
             gemini_probe: Arc::default(),
             notify_pending: false,
@@ -91,7 +87,7 @@ impl Foundation {
         if !self.dock.showing(ToolWindowId::AgentChat) {
             return;
         }
-        let launch = LaunchSettings::selected(&self.settings);
+        let launch = self.agent_discovery_settings();
         if self.agent_chat.discovery.as_ref().is_some_and(|current| {
             current.input.root == root
                 && current.input.directory == directory
@@ -176,8 +172,18 @@ impl Foundation {
         (input.root == root
             && input.directory == directory
             && input.injected_path.as_deref() == path
-            && input.launch == LaunchSettings::selected(&self.settings))
+            && input.launch == self.agent_discovery_settings())
         .then_some(current)
+    }
+
+    fn agent_discovery_settings(&self) -> LaunchSettings {
+        match self.agent_chat.active.listed {
+            true => LaunchSettings::for_agent(
+                &self.settings,
+                self.agent_chat.active.conversation.session.agent,
+            ),
+            false => LaunchSettings::selected(&self.settings),
+        }
     }
 
     fn agent_install_hint(&self) -> Option<InstallHint> {
@@ -234,13 +240,15 @@ impl Foundation {
                 .child("Agent Chat is disabled in untrusted folders.")
                 .into_any_element();
         }
-        let selected = self.settings.agents_default.preset();
+        let selected = self.agent_discovery_settings().preset;
         let resolved = self
             .agent_discovery()
             .and_then(|discovery| discovery.resolved.as_ref());
         let located = resolved.map(|resolved| &resolved.located);
-        let model = &self.agent_chat.conversation.session;
-        let content = if !model.items().is_empty() {
+        let model = &self.agent_chat.active.conversation.session;
+        let content = if self.agent_chat.sessions.loading_selection() {
+            section.child("Loading conversation…").into_any_element()
+        } else if !model.items().is_empty() {
             self.agent_chat_list(a, cx)
         } else if selected.id == AgentId::Custom && self.settings.agents_custom_command.is_empty() {
             section
@@ -310,10 +318,14 @@ impl Foundation {
             .flex_1()
             .min_h(length(a.scales.space.step_0))
             .overflow_hidden()
+            .child(self.agent_chat_sessions_view(a, cx))
             .child(content)
             .when(
-                model.status != Status::ReadOnly
-                    && (self.agent_chat.session.is_some()
+                !self.agent_chat.sessions.loading_selection()
+                    && (!self.agent_chat.active.starting || model.status == Status::Working)
+                    && !self.agent_chat.active.needs_continue()
+                    && model.status != Status::ReadOnly
+                    && (self.agent_chat.active.session.is_some()
                         || resolved.is_some_and(|resolved| {
                             matches!(resolved.located, Located::Executable(_))
                                 && resolved.arguments.is_ok()
@@ -329,13 +341,46 @@ impl Foundation {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.agent_chat.conversation.apply(events);
-        let status = self.agent_chat.conversation.session.status;
+        let id = self.agent_chat.active.id.clone();
+        self.apply_agent_chat_events_for(&id, events, window, cx);
+    }
+
+    pub(crate) fn apply_agent_chat_events_for(
+        &mut self,
+        id: &str,
+        events: impl IntoIterator<Item = AgentEvent>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.agent_chat.chat_mut(id) else {
+            return;
+        };
+        let mut save = false;
+        chat.conversation.apply(events.into_iter().inspect(|event| {
+            save |= matches!(
+                event,
+                AgentEvent::SessionReady { .. }
+                    | AgentEvent::TurnEnd(_)
+                    | AgentEvent::Exited { .. }
+                    | AgentEvent::ProtocolError(_)
+                    | AgentEvent::ResumeFailed(_)
+                    | AgentEvent::AuthRequired
+            );
+        }));
+        let model = &mut chat.conversation.session;
+        if model.status == Status::Exited && model.agent_session_id.is_some() && !model.can_load {
+            model.status = Status::ReadOnly;
+        }
+        let status = model.status;
         if status != Status::Working {
-            self.agent_chat.stopping = false;
+            chat.stopping = false;
         }
         if matches!(status, Status::Exited | Status::ReadOnly) {
-            self.agent_chat.session = None;
+            chat.session = None;
+        }
+        chat.dirty = true;
+        if save && status != Status::Working {
+            self.save_agent_chat(id, cx);
         }
         self.start_next_agent_parse(window, cx);
         self.request_agent_chat_frame(window, cx);

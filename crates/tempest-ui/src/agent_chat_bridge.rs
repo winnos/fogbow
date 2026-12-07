@@ -14,10 +14,14 @@ use crate::{foundation::Foundation, state::agent_chat::transcript::Status};
 
 impl Foundation {
     pub(crate) fn send_agent_chat_prompt(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.agent_discovery_scope().is_none() {
+        if self.agent_discovery_scope().is_none()
+            || self.agent_chat.sessions.loading_selection()
+            || self.agent_chat.active.starting
+            || self.agent_chat.active.needs_continue()
+        {
             return;
         }
-        let config = if self.agent_chat.session.is_none() {
+        let config = if self.agent_chat.active.session.is_none() {
             let Some(config) = self.agent_launch_config() else {
                 return;
             };
@@ -27,52 +31,105 @@ impl Foundation {
         };
         let panel = &mut self.agent_chat;
         let text = panel.composer.input.text();
-        if text.trim().is_empty() || !panel.conversation.begin_turn(text.clone(), Vec::new()) {
+        if text.trim().is_empty()
+            || !panel
+                .active
+                .conversation
+                .begin_turn(text.clone(), Vec::new())
+        {
             return;
         }
+        if let Some((agent, _)) = &config {
+            panel.active.conversation.session.agent = *agent;
+        }
         panel.composer.clear();
+        self.remember_active_agent_chat();
         let parts = vec![PromptPart::Text(text)];
-        if let Some(session) = &panel.session {
+        let id = self.agent_chat.active.id.clone();
+        if let Some(session) = &self.agent_chat.active.session {
             if !session.prompt(parts) {
-                self.agent_chat.session = None;
-                self.agent_chat_send_failed(window, cx);
+                self.agent_chat.active.session = None;
+                self.agent_chat_send_failed(&id, window, cx);
             }
             return;
         }
+        let (_, config) = config.expect("a new session requires a launch configuration");
+        self.launch_agent_chat(config, Some(parts), window, cx);
+    }
 
-        let (agent, config) = config.expect("a new session requires a launch configuration");
-        self.agent_chat.conversation.session.agent = agent;
+    pub(crate) fn continue_agent_chat(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.agent_chat.active.needs_continue() {
+            return;
+        }
+        let Some((_, mut config)) = self.agent_launch_config() else {
+            return;
+        };
+        config.resume = self
+            .agent_chat
+            .active
+            .conversation
+            .session
+            .agent_session_id
+            .clone();
+        self.launch_agent_chat(config, None, window, cx);
+    }
+
+    fn launch_agent_chat(
+        &mut self,
+        config: Config,
+        parts: Option<Vec<PromptPart>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.agent_chat.active.id.clone();
+        let resuming = config.resume.is_some();
+        self.agent_chat.active.starting = true;
+        if resuming {
+            self.agent_chat.active.conversation.session.status = Status::Idle;
+        }
         let startup = self.start_agent_chat_session(config, window, cx);
         cx.spawn_in(window, async move |view, cx| {
             let started = startup.await;
-            let _ = cx.update(|window, app| {
-                let _ = view.update(app, |view, cx| {
-                    let panel = &mut view.agent_chat;
-                    if panel.conversation.session.status != Status::Working {
-                        return;
-                    }
-                    match started {
-                        Ok(session) if session.prompt(parts) => {
-                            if panel.stopping {
+            let _ = view.update_in(cx, |view, window, cx| {
+                let Some(chat) = view.agent_chat.chat_mut(&id) else {
+                    return;
+                };
+                chat.starting = false;
+                if matches!(
+                    chat.conversation.session.status,
+                    Status::Exited | Status::ReadOnly
+                ) {
+                    return;
+                }
+                match started {
+                    Ok(session) => {
+                        if parts.is_some_and(|parts| !session.prompt(parts)) {
+                            view.agent_chat_send_failed(&id, window, cx);
+                        } else {
+                            if chat.stopping {
                                 session.interrupt();
                             }
-                            panel.session = Some(session);
+                            chat.session = Some(session);
                         }
-                        Ok(_) => view.agent_chat_send_failed(window, cx),
-                        Err(error) => view.apply_agent_chat_events(
-                            [AgentEvent::TurnEnd(TurnEnd::Error(error.to_string()))],
-                            window,
-                            cx,
-                        ),
                     }
-                });
+                    Err(error) => {
+                        let event = if resuming {
+                            AgentEvent::ResumeFailed(error.to_string())
+                        } else {
+                            AgentEvent::TurnEnd(TurnEnd::Error(error.to_string()))
+                        };
+                        view.apply_agent_chat_events_for(&id, [event], window, cx);
+                    }
+                }
+                view.request_agent_chat_frame(window, cx);
             });
         })
         .detach();
     }
 
-    fn agent_chat_send_failed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.apply_agent_chat_events(
+    fn agent_chat_send_failed(&mut self, id: &str, window: &Window, cx: &mut Context<Self>) {
+        self.apply_agent_chat_events_for(
+            id,
             [AgentEvent::TurnEnd(TurnEnd::Error(
                 "Could not send the prompt to the agent.".into(),
             ))],
@@ -82,7 +139,7 @@ impl Foundation {
     }
 
     pub(crate) fn stop_agent_chat_turn(&mut self) -> bool {
-        let panel = &mut self.agent_chat;
+        let panel = &mut self.agent_chat.active;
         if panel.conversation.session.status != Status::Working {
             return false;
         }
@@ -134,7 +191,8 @@ impl Foundation {
                     }
                 });
             });
-        self.agent_chat.events = Some(consume(receive, window, cx));
+        let chat = &mut self.agent_chat.active;
+        chat.events = Some(consume(chat.id.clone(), receive, window, cx));
         async move {
             worker?;
             startup
@@ -145,6 +203,7 @@ impl Foundation {
 }
 
 pub(crate) fn consume(
+    id: String,
     mut events: mpsc::UnboundedReceiver<AgentEvent>,
     window: &Window,
     cx: &Context<Foundation>,
@@ -163,7 +222,7 @@ pub(crate) fn consume(
             if !cx
                 .update(|window, app| {
                     view.update(app, |view, cx| {
-                        view.apply_agent_chat_events(pending.drain(..), window, cx);
+                        view.apply_agent_chat_events_for(&id, pending.drain(..), window, cx);
                     })
                     .is_ok()
                 })

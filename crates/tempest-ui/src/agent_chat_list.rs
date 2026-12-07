@@ -28,15 +28,23 @@ pub(crate) struct Conversation {
 
 impl Conversation {
     pub(crate) fn new(agent: AgentId) -> Self {
-        let rows = ListState::new(0, ListAlignment::Bottom, Pixels::ZERO);
+        Self::from_session(Session::new(agent))
+    }
+
+    pub(crate) fn from_session(session: Session) -> Self {
+        let rows = ListState::new(session.items().len(), ListAlignment::Bottom, Pixels::ZERO);
         rows.set_follow_mode(FollowMode::Tail);
-        Self {
-            session: Session::new(agent),
+        let mut conversation = Self {
+            session,
             rows,
             documents: BTreeMap::new(),
             pending: BTreeSet::new(),
             parse: None,
+        };
+        for row in 0..conversation.session.items().len() {
+            conversation.queue_parse(row);
         }
+        conversation
     }
 
     pub(crate) fn begin_turn(&mut self, text: String, chips: Vec<String>) -> bool {
@@ -158,11 +166,12 @@ thread_local! {
 
 impl Foundation {
     pub(crate) fn start_next_agent_parse(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let conversation = &mut self.agent_chat.conversation;
+        let conversation = &mut self.agent_chat.active.conversation;
         let Some((row, text)) = conversation.next_parse() else {
             return;
         };
-        let owner = cx.entity_id().as_u64();
+        let owner = self.agent_chat.active.parse_owner;
+        let id = self.agent_chat.active.id.clone();
         let parse = cx
             .background_executor()
             .spawn(async move { segments::parse_tail_for(owner, text).await });
@@ -170,7 +179,10 @@ impl Foundation {
             let document = parse.await;
             let _ = cx.update(|window, app| {
                 let _ = view.update(app, |view, cx| {
-                    let conversation = &mut view.agent_chat.conversation;
+                    let Some(chat) = view.agent_chat.chat_mut(&id) else {
+                        return;
+                    };
+                    let conversation = &mut chat.conversation;
                     conversation.parse = None;
                     if let Some(document) = document
                         && conversation.adopt(row, document)
@@ -184,7 +196,7 @@ impl Foundation {
     }
 
     pub(crate) fn agent_chat_list(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
-        let conversation = &self.agent_chat.conversation;
+        let conversation = &self.agent_chat.active.conversation;
         let rows = conversation.rows.clone();
         let perf_paint = crate::measurement::agent_chat_perf_active().then(|| {
             use crate::state::markdown::{Block, INPUT_LIMIT};
@@ -236,7 +248,7 @@ impl Foundation {
     fn agent_chat_row(&self, index: usize, a: &ThemeAdapter) -> AnyElement {
         #[cfg(test)]
         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-        let conversation = &self.agent_chat.conversation;
+        let conversation = &self.agent_chat.active.conversation;
         let row = conversation.session.dropped() + index;
         let item = &conversation.session.items()[index];
         let row_view = div()

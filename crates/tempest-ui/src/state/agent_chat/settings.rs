@@ -60,19 +60,23 @@ pub(crate) struct LaunchSettings {
 
 impl LaunchSettings {
     pub(crate) fn selected(settings: &Settings) -> Self {
-        let (command, mode) = match settings.agents_default {
-            AgentChoice::Claude => (&settings.agents_claude_path, settings.agents_claude_mode),
-            AgentChoice::Gemini => (&settings.agents_gemini_path, settings.agents_gemini_mode),
-            AgentChoice::Codex => (&settings.agents_codex_path, settings.agents_codex_mode),
-            AgentChoice::Custom => (&settings.agents_custom_command, settings.agents_custom_mode),
+        Self::for_agent(settings, settings.agents_default.preset().id)
+    }
+
+    pub(crate) fn for_agent(settings: &Settings, agent: AgentId) -> Self {
+        let (command, mode) = match agent {
+            AgentId::Claude => (&settings.agents_claude_path, settings.agents_claude_mode),
+            AgentId::Gemini => (&settings.agents_gemini_path, settings.agents_gemini_mode),
+            AgentId::Codex => (&settings.agents_codex_path, settings.agents_codex_mode),
+            AgentId::Custom => (&settings.agents_custom_command, settings.agents_custom_mode),
         };
-        let arguments = if settings.agents_default == AgentChoice::Custom {
+        let arguments = if agent == AgentId::Custom {
             settings.agents_custom_arguments.clone()
         } else {
             String::new()
         };
         Self {
-            preset: settings.agents_default.preset(),
+            preset: PRESETS.iter().find(|preset| preset.id == agent).unwrap(),
             command: command.clone(),
             mode: mode.into(),
             arguments,

@@ -349,6 +349,7 @@ impl Foundation {
         let app_quit = cx.on_app_quit(|this, cx| {
             crate::keep_awake::release(cx);
             this.flush_dock_layout();
+            this.flush_agent_chat();
             this.flush_analysis();
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
@@ -2220,6 +2221,7 @@ impl Render for Foundation {
         self.sync_git_history_visibility(cx);
         self.sync_annotations(cx);
         self.sync_agent_discovery(cx);
+        self.sync_agent_session_index(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let adapter = adapter.for_view_mode(self.view_mode.mode());
         let font = (

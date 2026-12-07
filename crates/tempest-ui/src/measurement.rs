@@ -2614,7 +2614,7 @@ impl crate::foundation::Foundation {
         readings.render_thread_parses = markdown::AGENT_PARSE_CALLS.get();
         readings.render_thread_highlights = markdown::AGENT_HIGHLIGHT_CALLS.get();
         record(|m| m.agent_chat = Some(readings))?;
-        let conversation = &mut self.agent_chat.conversation;
+        let conversation = &mut self.agent_chat.active.conversation;
         for index in 0..250 {
             assert!(conversation.begin_turn(format!("Review step {}", index + 1), Vec::new()));
             conversation.apply([
@@ -2646,7 +2646,7 @@ impl crate::foundation::Foundation {
     }
 
     pub fn scroll_perf_agent_chat(&self, bottom: bool, cx: &mut gpui::Context<Self>) {
-        let rows = &self.agent_chat.conversation.rows;
+        let rows = &self.agent_chat.active.conversation.rows;
         record(|m| m.agent_chat.as_mut().unwrap().request_scroll(now(), bottom));
         if bottom {
             rows.set_follow_mode(gpui::FollowMode::Tail);

@@ -142,7 +142,6 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
     use crate::state::agent_chat::transcript::{Content, Status};
     use serde_json::json;
     use std::{fs, path::Path};
-    use tempest_agent::{event::PromptPart, session::Config};
 
     let (project, owner, mut visual) = workbench(cx, Some(true));
     let bin = project.path().join("bin");
@@ -165,6 +164,8 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
             quote(&log)
         ),
     );
+    let sentinel = "SENTINEL-NOT-PERSISTED";
+    fs::write(project.path().join("example.txt"), "before\n").unwrap();
     let scenario = json!([
         {"expect":{"type":"control_request","request_id":"tempest-initialize","request":{"subtype":"initialize"}}},
         {"send":{"type":"control_response","response":{"request_id":"tempest-initialize","subtype":"success","response":{}}}},
@@ -172,6 +173,10 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
         {"expect":{"type":"user","message":{"role":"user","content":"hello"}}},
         {"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"text","text":"Hello."}]}}},
         {"wait_for_file":"{ROOT}/finish-turn"},
+        {"send":{"type":"assistant","message":{"id":"msg_fixture_02","content":[{"type":"tool_use","id":"toolu_fixture_01","name":"Write","input":{"file_path":"{ROOT}/example.txt","content":sentinel}}]}}},
+        {"wait_for_file":"{ROOT}/snapshot-ready"},
+        {"write":{"path":"{ROOT}/example.txt","text":sentinel}},
+        {"send":{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture_01","content":sentinel}]}}},
         {"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}},
         {"hold":true}
     ]);
@@ -181,33 +186,21 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
         visual.debug_bounds("agent-chat-agent-name").is_some()
     });
 
-    let config = Config::new(
-        project.path().to_owned(),
-        project.path().join("support"),
-        executable_path,
-        bin.into_os_string(),
-    );
-    let startup = visual.update(|window, app| {
-        owner.update(app, |view, cx| {
-            assert!(
-                view.agent_chat
-                    .conversation
-                    .begin_turn("hello".into(), Vec::new())
-            );
-            view.start_agent_chat_session(config, window, cx)
-        })
-    });
-    let session = futures::executor::block_on(startup).unwrap();
-    assert!(session.prompt(vec![PromptPart::Text("hello".into())]));
+    click(&mut visual, "agent-chat-composer");
+    visual.simulate_input("hello");
+    visual.simulate_keystrokes("enter");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            let model = &view.agent_chat.conversation.session;
+            let model = &view.agent_chat.active.conversation.session;
             assert_eq!(model.status, Status::Working);
             model.items().back().is_some_and(
                 |item| matches!(&item.content, Content::Markdown { text, .. } if text == "Hello."),
             )
         })
     });
+    let id = owner.read_with(&visual, |view, _| view.agent_chat.active.id.clone());
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-session-busy").is_some());
 
     visual.dispatch_action(actions::AgentChat);
     assert!(visual.debug_bounds("dock-tab-agent-chat").is_none());
@@ -215,11 +208,49 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
     fs::write(project.path().join("finish-turn"), "").unwrap();
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            let model = &view.agent_chat.conversation.session;
+            view.agent_chat
+                .active
+                .conversation
+                .session
+                .items()
+                .iter()
+                .any(
+                    |item| matches!(&item.content, Content::Card { title, .. } if title == "Write"),
+                )
+        })
+    });
+    fs::write(project.path().join("snapshot-ready"), "").unwrap();
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.active.conversation.session;
             model.status == Status::Idle && model.open_tail().is_none()
         })
     });
-    assert!(futures::executor::block_on(session.shutdown()).is_some());
+    let store = open_store(project.path());
+    crate::run_tests::wait(cx, |_| {
+        store.load(&id).unwrap().is_some_and(|saved| {
+            saved.items.iter().any(|item| {
+                matches!(item, Content::Markdown { text, .. } if text == "Hello.")
+            }) && saved.items.iter().any(|item| {
+                matches!(item, Content::Card { diff: Some(diff), .. }
+                    if diff.path == Path::new("example.txt") && diff.added == 1 && diff.removed == 1)
+            })
+        })
+    });
+    let parent = project.path().join("support/agent-chat/v1");
+    let saved = fs::read_dir(parent)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = fs::read(saved.join(format!("{id}.json"))).unwrap();
+    assert!(
+        !bytes
+            .windows(sentinel.len())
+            .any(|window| window == sentinel.as_bytes())
+    );
+    reap_composer_agent(&owner, &mut visual);
 }
 
 fn paint(visual: &mut VisualTestContext) {
@@ -285,7 +316,9 @@ fn mark_composer(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
 }
 
 fn reap_composer_agent(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
-    let session = owner.update(visual, |view, _| view.agent_chat.session.take().unwrap());
+    let session = owner.update(visual, |view, _| {
+        view.agent_chat.active.session.take().unwrap()
+    });
     assert!(futures::executor::block_on(session.shutdown()).is_some());
 }
 
@@ -329,7 +362,7 @@ fn the_configured_path_wins_and_full_access_applies_to_the_new_process(cx: &mut 
     visual.simulate_keystrokes("enter");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            let model = &view.agent_chat.conversation.session;
+            let model = &view.agent_chat.active.conversation.session;
             model.status == Status::Idle && model.agent_session_id.is_some()
         })
     });
@@ -345,7 +378,7 @@ fn the_configured_path_wins_and_full_access_applies_to_the_new_process(cx: &mut 
     visual.simulate_keystrokes("enter");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            let model = &view.agent_chat.conversation.session;
+            let model = &view.agent_chat.active.conversation.session;
             model.status == Status::Idle
                 && model.items().back().is_some_and(
                     |item| matches!(&item.content, Content::User { text, .. } if text == "again"),
@@ -415,7 +448,14 @@ fn a_multiline_prompt_streams_and_escape_stops_even_when_the_result_is_an_error(
     open_composer(cx, &mut visual);
     visual.simulate_keystrokes("enter");
     owner.read_with(&visual, |view, _| {
-        assert!(view.agent_chat.conversation.session.items().is_empty())
+        assert!(
+            view.agent_chat
+                .active
+                .conversation
+                .session
+                .items()
+                .is_empty()
+        )
     });
     assert!(!project.path().join("wire-log").exists());
     visual.simulate_input("first");
@@ -423,7 +463,7 @@ fn a_multiline_prompt_streams_and_escape_stops_even_when_the_result_is_an_error(
     visual.simulate_input("second");
     visual.simulate_keystrokes("enter");
     crate::run_tests::wait(cx, |cx| {
-        owner.read_with(cx, |view, _| view.agent_chat.conversation.session.items().back().is_some_and(
+        owner.read_with(cx, |view, _| view.agent_chat.active.conversation.session.items().back().is_some_and(
             |item| matches!(&item.content, Content::Markdown { text, .. } if text == "A streamed reply."),
         ))
     });
@@ -432,7 +472,7 @@ fn a_multiline_prompt_streams_and_escape_stops_even_when_the_result_is_an_error(
     assert!(visual.debug_bounds("agent-chat-stop").is_some());
     owner.read_with(&visual, |view, _| {
         assert!(matches!(
-            &view.agent_chat.conversation.session.items()[0].content,
+            &view.agent_chat.active.conversation.session.items()[0].content,
             Content::User { text, .. } if text == "first\nsecond"
         ));
     });
@@ -444,14 +484,17 @@ fn a_multiline_prompt_streams_and_escape_stops_even_when_the_result_is_an_error(
         let input = view.text_target().unwrap();
         assert!(input.composition().is_none());
         assert_eq!(input.text(), "next ");
-        assert_eq!(view.agent_chat.conversation.session.status, Status::Working);
-        assert_eq!(view.agent_chat.conversation.session.items().len(), 2);
-        assert!(!view.agent_chat.stopping);
+        assert_eq!(
+            view.agent_chat.active.conversation.session.status,
+            Status::Working
+        );
+        assert_eq!(view.agent_chat.active.conversation.session.items().len(), 2);
+        assert!(!view.agent_chat.active.stopping);
     });
     visual.simulate_keystrokes("escape");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            let model = &view.agent_chat.conversation.session;
+            let model = &view.agent_chat.active.conversation.session;
             model.status == Status::Idle
                 && matches!(
                     model.items().back().unwrap().content,
@@ -491,14 +534,14 @@ fn an_ignored_stop_restarts_the_agent_and_resumes_on_the_next_prompt(cx: &mut Te
     visual.simulate_keystrokes("enter");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            view.agent_chat.conversation.session.items().len() == 2
+            view.agent_chat.active.conversation.session.items().len() == 2
         })
     });
     paint(&mut visual);
     click(&mut visual, "agent-chat-stop");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            let model = &view.agent_chat.conversation.session;
+            let model = &view.agent_chat.active.conversation.session;
             model.status == Status::Idle
                 && matches!(
                     model.items().back().unwrap().content,
@@ -515,7 +558,7 @@ fn an_ignored_stop_restarts_the_agent_and_resumes_on_the_next_prompt(cx: &mut Te
     visual.simulate_keystrokes("enter");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            let model = &view.agent_chat.conversation.session;
+            let model = &view.agent_chat.active.conversation.session;
             model.status == Status::Idle && matches!(&model.items().back().unwrap().content, Content::Markdown { text, .. } if text == "Resumed.")
         })
     });
@@ -543,6 +586,7 @@ fn an_error_result_keeps_the_live_diagnostic_and_sign_in_hint(cx: &mut TestAppCo
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
             view.agent_chat
+                .active
                 .conversation
                 .session
                 .items()
@@ -576,7 +620,14 @@ fn assert_agent_mark_commits_only(cx: &mut TestAppContext, key: &str) {
         let input = view.text_target().unwrap();
         assert!(input.composition().is_none());
         assert_eq!(input.buffer.serialize(), "tiếng");
-        assert!(view.agent_chat.conversation.session.items().is_empty());
+        assert!(
+            view.agent_chat
+                .active
+                .conversation
+                .session
+                .items()
+                .is_empty()
+        );
     });
     assert!(!project.path().join("wire-log").exists());
 }
@@ -659,15 +710,17 @@ fn streaming_grows_the_tail_without_moving_a_scrolled_up_view(cx: &mut TestAppCo
     apply_events(&mut visual, &owner, cards(80));
     apply_events(&mut visual, &owner, [TextDelta("Streamed text".into())]);
     crate::run_tests::wait(cx, |cx| {
-        owner.read_with(cx, |view, _| view.agent_chat.conversation.settled())
+        owner.read_with(cx, |view, _| view.agent_chat.active.conversation.settled())
     });
     paint(&mut visual);
-    let rows = owner.read_with(&visual, |view, _| view.agent_chat.conversation.rows.clone());
+    let rows = owner.read_with(&visual, |view, _| {
+        view.agent_chat.active.conversation.rows.clone()
+    });
     assert!(rows.is_following_tail());
     let before = visual.debug_bounds("agent-chat-row-80").unwrap();
     apply_events(&mut visual, &owner, [TextDelta("  \ncontinued".repeat(25))]);
     crate::run_tests::wait(cx, |cx| {
-        owner.read_with(cx, |view, _| view.agent_chat.conversation.settled())
+        owner.read_with(cx, |view, _| view.agent_chat.active.conversation.settled())
     });
     paint(&mut visual);
     assert!(rows.is_following_tail());
@@ -695,7 +748,7 @@ fn streaming_grows_the_tail_without_moving_a_scrolled_up_view(cx: &mut TestAppCo
         ],
     );
     crate::run_tests::wait(cx, |cx| {
-        owner.read_with(cx, |view, _| view.agent_chat.conversation.settled())
+        owner.read_with(cx, |view, _| view.agent_chat.active.conversation.settled())
     });
     paint(&mut visual);
     assert!(!rows.is_following_tail());
@@ -722,7 +775,7 @@ fn rust_fence_is_colored_off_the_render_thread_and_copies_only_the_code(cx: &mut
         [TextDelta(format!("```rust\n{code}\n```"))],
     );
     crate::run_tests::wait(cx, |cx| {
-        owner.read_with(cx, |view, _| view.agent_chat.conversation.settled())
+        owner.read_with(cx, |view, _| view.agent_chat.active.conversation.settled())
     });
     DOCUMENT_RUNS.with(|runs| runs.borrow_mut().clear());
     paint(&mut visual);
@@ -754,7 +807,13 @@ fn a_hundred_deltas_advance_the_hidden_model_with_one_frame_notification(cx: &mu
     let notifications = Rc::new(Cell::new(0));
     let _observer = visual.update(|window, app| {
         owner.update(app, |view, cx| {
-            view.agent_chat.events = Some(crate::agent_chat_bridge::consume(receive, window, cx));
+            let chat = &mut view.agent_chat.active;
+            chat.events = Some(crate::agent_chat_bridge::consume(
+                chat.id.clone(),
+                receive,
+                window,
+                cx,
+            ));
             let notifications = notifications.clone();
             cx.observe(&owner, move |_, _, _| {
                 notifications.set(notifications.get() + 1)
@@ -768,11 +827,11 @@ fn a_hundred_deltas_advance_the_hidden_model_with_one_frame_notification(cx: &mu
         visual.run_until_parked();
     }
     crate::run_tests::wait(cx, |cx| {
-        owner.read_with(cx, |view, _| view.agent_chat.conversation.settled())
+        owner.read_with(cx, |view, _| view.agent_chat.active.conversation.settled())
     });
     owner.read_with(&visual, |view, _| {
         use crate::state::agent_chat::transcript::Content;
-        let conversation = &view.agent_chat.conversation;
+        let conversation = &view.agent_chat.active.conversation;
         assert_eq!(conversation.rows.item_count(), 1);
         let Content::Markdown { text, .. } = &conversation.session.items()[0].content else {
             panic!("expected streamed Markdown");
@@ -785,4 +844,258 @@ fn a_hundred_deltas_advance_the_hidden_model_with_one_frame_notification(cx: &mu
     assert_eq!(notifications.get(), 1);
     paint(&mut visual);
     assert_eq!(notifications.get(), 1);
+}
+
+fn open_store(project: &std::path::Path) -> crate::state::agent_chat::store::Store {
+    crate::state::agent_chat::store::Store::open(&project.join("support"), project).unwrap()
+}
+
+fn seed_saved_chat(
+    project: &std::path::Path,
+    id: &str,
+    title: &str,
+    agent: tempest_agent::preset::AgentId,
+    can_load: bool,
+) {
+    use crate::state::agent_chat::transcript::Session;
+    use tempest_agent::event::{AgentEvent, TurnEnd};
+
+    let mut session = Session::new(agent);
+    session.begin_turn(title.into(), Vec::new()).unwrap();
+    session.apply(AgentEvent::SessionReady {
+        session_id: "sess-fixture-0001".into(),
+        can_load,
+    });
+    session.apply(AgentEvent::TurnEnd(TurnEnd::EndTurn));
+    open_store(project).save(id, &session, 1, 1).unwrap();
+}
+
+fn choose_saved_chat(
+    cx: &mut TestAppContext,
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    id: &str,
+) {
+    let selector: &'static str = format!("agent-chat-session-{id}").leak();
+    crate::run_tests::wait(cx, |_| visual.debug_bounds(selector).is_some());
+    click(visual, selector);
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.agent_chat.active.id == id)
+    });
+    paint(visual);
+}
+
+#[gpui::test]
+fn saved_sessions_load_separately_and_claude_continues_with_the_canonical_cwd(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::agent_chat::transcript::{Content, Status};
+    use serde_json::json;
+    use tempest_agent::preset::AgentId;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    seed_saved_chat(project.path(), "first", "First", AgentId::Claude, true);
+    seed_saved_chat(project.path(), "second", "Second", AgentId::Custom, false);
+    let alias = tempfile::tempdir().unwrap();
+    let linked = alias.path().join("project");
+    std::os::unix::fs::symlink(project.path(), &linked).unwrap();
+    owner.update(&mut visual, |view, _| {
+        view.folder_trust = Some(FolderTrust::load(
+            linked.clone(),
+            project.path().join("support"),
+        ));
+        view.project_root = Some(linked);
+    });
+    let mut resumed = composer_start("continue first");
+    resumed.extend([
+        json!({"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!({"resume":resumed}));
+    // Changing the default does not change the agent for a saved conversation.
+    apply_agent_settings(&owner, &mut visual, r#"{"agents.default":"custom"}"#);
+    visual.dispatch_action(actions::AgentChat);
+    choose_saved_chat(cx, &owner, &mut visual, "first");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.agent_launch_config().is_some())
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-continue");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.agent_chat.active.session.is_some())
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-composer");
+    visual.simulate_input("continue first");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.active.conversation.session;
+            model.status == Status::Idle && model.items().len() == 2
+        })
+    });
+    let log = std::fs::read_to_string(project.path().join("wire-log")).unwrap();
+    let launch: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert!(
+        launch["argv"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|args| { args == [json!("--resume"), json!("sess-fixture-0001")] })
+    );
+    assert_eq!(launch["cwd"], json!(project.path().canonicalize().unwrap()));
+    choose_saved_chat(cx, &owner, &mut visual, "second");
+    assert!(visual.debug_bounds("agent-chat-composer").is_none());
+    assert!(visual.debug_bounds("agent-chat-continue").is_none());
+    owner.read_with(&visual, |view, _| {
+        let model = &view.agent_chat.active.conversation.session;
+        assert_eq!(model.status, Status::ReadOnly);
+        assert!(
+            matches!(&model.items()[0].content, Content::User { text, .. } if text == "Second")
+        );
+    });
+    click(&mut visual, "agent-chat-new-session");
+    owner.read_with(&visual, |view, _| {
+        assert!(
+            view.agent_chat
+                .active
+                .conversation
+                .session
+                .items()
+                .is_empty()
+        );
+    });
+    choose_saved_chat(cx, &owner, &mut visual, "first");
+    owner.read_with(&visual, |view, _| {
+        let model = &view.agent_chat.active.conversation.session;
+        assert!(matches!(&model.items()[0].content, Content::User { text, .. } if text == "First"));
+        assert!(matches!(&model.items()[1].content, Content::User { text, .. } if text == "continue first"));
+    });
+    reap_composer_agent(&owner, &mut visual);
+    let store = open_store(project.path());
+    crate::run_tests::wait(cx, |_| {
+        store.load("first").unwrap().unwrap().items.len() >= 2
+    });
+
+    let (_scratch, rebuilt, mut reopened) = setup_document(cx, "reopened.txt", b"");
+    rebuilt.update(&mut reopened, |view, cx| {
+        let root = project.path().to_owned();
+        let support = root.join("support");
+        view.open_project(root.clone(), cx);
+        view.config_directory = Some(support.clone());
+        view.run_environment = Some(root.join("bin").into_os_string());
+        view.folder_trust = Some(FolderTrust::load(root, support));
+    });
+    reopened.dispatch_action(actions::AgentChat);
+    choose_saved_chat(cx, &rebuilt, &mut reopened, "first");
+    rebuilt.read_with(&reopened, |view, _| {
+        assert!(view.agent_chat.active.conversation.session.items().len() >= 2);
+    });
+    choose_saved_chat(cx, &rebuilt, &mut reopened, "second");
+    rebuilt.read_with(&reopened, |view, _| {
+        assert_eq!(
+            view.agent_chat.active.conversation.session.title.as_deref(),
+            Some("Second")
+        );
+    });
+}
+
+#[gpui::test]
+fn a_rejected_claude_resume_keeps_the_transcript_read_only(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::{Content, Footer, Status};
+    use serde_json::json;
+    use tempest_agent::preset::AgentId;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    seed_saved_chat(project.path(), "old", "Old", AgentId::Claude, true);
+    staged_claude(project.path(), &json!({"resume":[{"exit":1}]}));
+    visual.dispatch_action(actions::AgentChat);
+    choose_saved_chat(cx, &owner, &mut visual, "old");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.agent_launch_config().is_some())
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-continue");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let model = &view.agent_chat.active.conversation.session;
+            model.status == Status::ReadOnly
+                && model.items().iter().any(|item| {
+                    matches!(
+                        item.content,
+                        Content::Footer {
+                            kind: Footer::ResumeFailed
+                        }
+                    )
+                })
+        })
+    });
+    let store = open_store(project.path());
+    crate::run_tests::wait(cx, |_| !store.load("old").unwrap().unwrap().can_load);
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-new-session").is_some());
+    assert!(visual.debug_bounds("agent-chat-composer").is_none());
+}
+
+#[gpui::test]
+fn a_saved_acp_session_loads_without_replaying_the_transcript(cx: &mut TestAppContext) {
+    use std::{fs, path::Path};
+    use tempest_agent::preset::AgentId;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    seed_saved_chat(project.path(), "acp", "Saved ACP", AgentId::Custom, true);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tempest-agent/tests/fixtures");
+    let scenario = project.path().join("scenario.json");
+    let log = project.path().join("wire-log");
+    fs::write(
+        &scenario,
+        include_str!("../../tempest-agent/tests/fixtures/acp/scenario-load.json")
+            .replace("{VERSION}", env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
+    let quote = |path: &Path| {
+        shlex::try_quote(path.to_str().unwrap())
+            .unwrap()
+            .into_owned()
+    };
+    executable(
+        &project.path().join("bin/custom"),
+        &format!(
+            "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+            quote(&fixtures.join("fake-acp-agent.py")),
+            quote(&scenario),
+            quote(&log),
+        ),
+    );
+    apply_agent_settings(
+        &owner,
+        &mut visual,
+        r#"{"agents.custom.command":"bin/custom"}"#,
+    );
+    visual.dispatch_action(actions::AgentChat);
+    choose_saved_chat(cx, &owner, &mut visual, "acp");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.agent_launch_config().is_some())
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-continue");
+    crate::run_tests::wait(cx, |_| {
+        fs::read_to_string(&log).is_ok_and(|log| log.contains("\"method\": \"session/load\""))
+    });
+    assert!(
+        futures::executor::block_on(
+            owner
+                .update(&mut visual, |view, _| view
+                    .agent_chat
+                    .active
+                    .session
+                    .take()
+                    .unwrap())
+                .shutdown()
+        )
+        .is_some()
+    );
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.agent_chat.active.conversation.session.items().len(), 1);
+    });
 }
