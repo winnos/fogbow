@@ -156,6 +156,48 @@ fn agents_page_is_under_tools_and_uses_the_staged_discovery_path(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn agent_settings_puts_a_heading_in_each_agent_block(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut work = workbench(root.path(), config.path(), false, cx);
+    open(&mut work);
+    let mut previous_block_end = None;
+    for (heading, status, permission) in [
+        (
+            "settings-agents-heading:Claude Code",
+            "settings-agents-claude-status",
+            "settings-agents-claude-ask",
+        ),
+        (
+            "settings-agents-heading:Gemini CLI",
+            "settings-agents-gemini-status",
+            "settings-agents-gemini-ask",
+        ),
+        (
+            "settings-agents-heading:Codex",
+            "settings-agents-codex-status",
+            "settings-agents-codex-ask",
+        ),
+        (
+            "settings-agents-heading:Custom ACP agent",
+            "settings-agents-custom-status",
+            "settings-agents-custom-ask",
+        ),
+    ] {
+        let heading = work.bounds(heading).unwrap();
+        let status = work.bounds(status).unwrap();
+        let permission = work.bounds(permission).unwrap();
+        assert!(heading.top() >= status.top());
+        assert!(heading.bottom() <= status.bottom());
+        assert!(status.bottom() < permission.top());
+        if let Some(end) = previous_block_end {
+            assert!(end < heading.top());
+        }
+        previous_block_end = Some(permission.bottom());
+    }
+}
+
+#[gpui::test]
 fn settings_does_not_check_agent_paths_in_an_untrusted_project(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();

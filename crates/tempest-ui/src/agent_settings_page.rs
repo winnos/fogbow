@@ -419,17 +419,19 @@ impl Foundation {
             None if self.agent_settings_discovery.is_some() => ("Checking…".into(), None),
             None => ("Open a trusted project to check".into(), None),
         };
+        let heading = agent.preset().name;
         let mut status = div()
             .debug_selector(move || format!("settings-agents-{}-status", agent.setting_value()))
+            .mt(length(s.space.step_2))
             .flex()
             .flex_wrap()
             .items_center()
             .gap(length(s.space.step_2))
             .text_color(color(c.text_secondary))
             .child(
-                div()
-                    .text_color(color(c.text_primary))
-                    .child(agent.preset().name),
+                page_heading(heading, a)
+                    .debug_selector(move || format!("settings-agents-heading:{heading}"))
+                    .text_color(color(c.text_primary)),
             )
             .child(detail);
         if let Some(hint) = hint {
