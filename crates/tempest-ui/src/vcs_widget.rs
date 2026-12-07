@@ -143,7 +143,11 @@ impl Foundation {
             .items_center()
             .gap(length(s.space.step_1_5))
             .text_color(color(c.text_secondary))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                if clickable || event.click_count >= 2 {
+                    cx.stop_propagation();
+                }
+            })
             .when(clickable, |el| {
                 el.hover(|style| style.bg(color(c.fill_hover)))
                     .on_click(|_, window, cx| {

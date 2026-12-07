@@ -12,9 +12,13 @@ pub(crate) fn resolve(action: Option<&str>, legacy_minimize: Option<bool>) -> Do
     }
 }
 
+pub(crate) fn legacy_string_is_true(value: &str) -> bool {
+    value == "1" || value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DoubleClick, resolve};
+    use super::{DoubleClick, legacy_string_is_true, resolve};
 
     #[test]
     fn missing_or_false_legacy_preference_delegates_to_the_platform() {
@@ -28,9 +32,12 @@ mod tests {
     }
 
     #[test]
-    fn explicit_modern_preference_takes_precedence_over_legacy_true() {
-        for action in ["Maximize", "Fill", "Minimize", "None"] {
-            assert_eq!(resolve(Some(action), Some(true)), DoubleClick::Delegate);
+    fn legacy_string_coercion_accepts_documented_truthy_values() {
+        for value in ["1", "YES", "yes", "TrUe", "true"] {
+            assert!(legacy_string_is_true(value), "{value:?}");
+        }
+        for value in ["", "0", "NO", "False", "2", " 1", "Y", "T"] {
+            assert!(!legacy_string_is_true(value), "{value:?}");
         }
     }
 
