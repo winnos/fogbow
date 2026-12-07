@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use serde::{Deserialize, Serialize};
+use super::clipboard::LineMetadata;
 
 pub const FILTER_PREFIX_BYTES: usize = 4 * 1024;
 const ROW_PREVIEW_CHARS: usize = 80;
@@ -132,14 +132,6 @@ fn row_preview(prefix: &str, truncated: bool) -> String {
         preview.push('…');
     }
     preview
-}
-
-// The serialized whole-line clipboard metadata accepted by editor paste.
-#[derive(Deserialize, Serialize)]
-struct LineMetadata {
-    #[serde(alias = "tempest_lines")]
-    fogbow_lines: usize,
-    text: String,
 }
 
 fn is_linewise(entry: &Entry) -> bool {

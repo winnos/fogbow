@@ -8,10 +8,39 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 #[derive(Serialize, Deserialize)]
-struct LineMetadata {
-    #[serde(alias = "tempest_lines")]
-    fogbow_lines: usize,
+#[serde(try_from = "LineMetadataKeys")]
+pub(super) struct LineMetadata {
+    pub(super) fogbow_lines: usize,
+    pub(super) text: String,
+}
+
+#[derive(Deserialize)]
+struct LineMetadataKeys {
+    #[serde(default, deserialize_with = "present_line_count")]
+    fogbow_lines: Option<serde_json::Value>,
+    #[serde(rename = "tempest_lines")] // Clipboard key under the former name.
+    legacy_lines: Option<serde_json::Value>,
     text: String,
+}
+
+fn present_line_count<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+impl TryFrom<LineMetadataKeys> for LineMetadata {
+    type Error = serde_json::Error;
+
+    fn try_from(keys: LineMetadataKeys) -> Result<Self, Self::Error> {
+        let count = keys.fogbow_lines.or(keys.legacy_lines).ok_or_else(|| {
+            <serde_json::Error as serde::de::Error>::missing_field("fogbow_lines")
+        })?;
+        Ok(Self {
+            fogbow_lines: usize::deserialize(count)?,
+            text: keys.text,
+        })
+    }
 }
 
 pub fn copy(
