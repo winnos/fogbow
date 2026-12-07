@@ -1,4 +1,5 @@
-use fogbow_json::{Mappings, Mode, Resolver, bundled_for_uri, parse};
+use fogbow_json::{Mappings, Mode, Resolver, bundled_for_uri, complete, parse, validate};
+use std::fs;
 use std::path::Path;
 
 #[test]
@@ -30,4 +31,54 @@ fn legacy_schema_uri_resolves_each_bundled_first_party_schema() {
         };
         assert_eq!(resolve(&legacy), resolve(&modern));
     }
+}
+
+#[test]
+fn nested_legacy_schema_ref_resolves_for_validation_and_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = "tempest://schemas/vscode-extensions.json";
+    let canonical = "fogbow://schemas/vscode-extensions.json";
+    let pointer = "#/properties/recommendations";
+    fs::write(
+        root.path().join("local.schema.json"),
+        serde_json::json!({
+            "properties": {
+                "extensions": {"$ref": legacy},
+                "recommendations": {"$ref": format!("{legacy}{pointer}")}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut resolver = Resolver::new();
+    let source = r#"{"$schema":"local.schema.json","extensions":{ },"recommendations":false}"#;
+    let document = parse(source, Mode::Json);
+    let resolved = resolver.resolve(
+        Path::new("source.json"),
+        root.path(),
+        &document,
+        &Mappings::default(),
+    );
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+    let schema = resolved.schema.unwrap();
+    let schemas = resolver.schemas();
+    let diagnostics = validate(schemas, schema, &document);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].keyword, Some("type"), "{diagnostics:?}");
+
+    let offset = source.find("{ }").unwrap() + 1;
+    assert!(
+        complete(schemas, schema, &document, offset)
+            .iter()
+            .any(|item| item.label == "recommendations")
+    );
+    assert_eq!(
+        schemas.lookup(&format!("{legacy}{pointer}")).unwrap(),
+        schemas.lookup(&format!("{canonical}{pointer}")).unwrap()
+    );
 }

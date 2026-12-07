@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::{Node, NodeKind};
+use crate::{Node, NodeKind, canonical_schema_uri};
 
 use super::RetainedTree;
 
@@ -72,7 +72,10 @@ pub(super) fn resolve(base: &str, reference: &str) -> String {
         resolved.push('#');
         resolved.push_str(fragment);
     }
-    resolved
+    match canonical_schema_uri(&resolved) {
+        Cow::Owned(canonical) => canonical,
+        Cow::Borrowed(_) => resolved,
+    }
 }
 
 struct Uri<'a> {
