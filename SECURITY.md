@@ -9,8 +9,8 @@ branch receives security fixes. There are no binary releases.
 
 Please report vulnerabilities privately through GitHub. Open the **Security**
 tab of this repository and choose **Report a vulnerability**. If the button
-is missing, open a public issue titled **Security contact request** with no
-vulnerability details, and a maintainer will reply with a private channel.
+is missing, use the **Security contact request** issue form without including
+any vulnerability details, and a maintainer will reply with a private channel.
 Never post vulnerability details in a public issue, pull request or discussion.
 
 Include the commit you built, your macOS version, the steps to reproduce and

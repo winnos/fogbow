@@ -99,14 +99,18 @@ See [AGENTS.md](AGENTS.md) for repository rules and agent workflows.
 
 ## Sign-off
 
-Pull requests from forks must sign off every non-merge commit under the
-[Developer Certificate of Origin 1.1](https://developercertificate.org/).
-Add the trailer with `git commit -s` using the commit author's email.
-To sign off commits you have already made, make sure your `upstream` remote
+Every author must sign off their own non-merge commits in a pull request from
+a fork under the [Developer Certificate of Origin 1.1](https://developercertificate.org/).
+Add your trailer with `git commit -s` using your author email.
+
+If you authored every commit being rebased, make sure your `upstream` remote
 points to the repository the pull request targets. Run `git fetch upstream`,
 then `git rebase --signoff upstream/main` (use the pull request's base branch
-in place of `main`) and `git push --force-with-lease`. CI checks the trailer
-on pull requests from forks only.
+in place of `main`). A commit authored by someone else needs that person's
+sign-off. Amend it with their `Signed-off-by` trailer only with their agreement,
+or ask them to sign off. After rewriting commits, update the pull request branch
+with `git push --force-with-lease`. CI checks the trailer on pull requests from
+forks only.
 
 ## Review, conduct and security
 
