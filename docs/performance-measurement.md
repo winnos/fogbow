@@ -1263,6 +1263,8 @@ The earlier separate snippet smoke on GIGABYTE G24F main at 60 Hz recorded
 4.524 ms keystroke p95, 7.755 ms accept, and 2.674 ms Tab. These belong to
 the earlier B49b release; all three formal slots have no snippet readings.
 
+The final review is a maintainer step that uses records outside the repository,
+and contributors do not need to run it.
 For the final review, make the DELL P2425H the main display at 100 Hz.
 The PR-P section of
 `<plans>/261119-1733-m2-daily-coding/manual-checks.md`

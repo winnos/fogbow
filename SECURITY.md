@@ -8,8 +8,10 @@ branch receives security fixes. There are no binary releases.
 ## Reporting a vulnerability
 
 Please report vulnerabilities privately through GitHub. Open the **Security**
-tab of this repository and choose **Report a vulnerability**. Do not open a
-public issue, pull request or discussion for a suspected vulnerability.
+tab of this repository and choose **Report a vulnerability**. If the button
+is missing, open a public issue titled **Security contact request** with no
+vulnerability details, and a maintainer will reply with a private channel.
+Never post vulnerability details in a public issue, pull request or discussion.
 
 Include the commit you built, your macOS version, the steps to reproduce and
 what an attacker gains. A small project that shows the problem helps most.

@@ -70,9 +70,10 @@ No dependency licence is replaced by Tempest's own licence.
 | alacritty_terminal | 0.26.0 | Apache-2.0 | [source](https://crates.io/crates/alacritty_terminal/0.26.0) |
 
 The toolkit also brings Ropey 2.0.0-beta.1 (MIT OR Apache-2.0).
-The Markdown highlight query in `crates/tempest-syntax/src/markdown.scm` shares
-only grammar node and capture names with the tree-sitter-md 0.5.4 highlight
-queries (MIT, by MDeiml).
+The Markdown highlight query in `crates/tempest-syntax/src/markdown.scm` follows
+the structure of the tree-sitter-md 0.5.4 highlight query, which credits
+nvim-treesitter. The crate's `Cargo.toml` lists MDeiml as the author and
+`MIT` as the SPDX license identifier.
 The exceptions listed above remain exact-version exceptions; this inventory
 adds no allowlist entry or exception. No Zed GPL editor source is copied into
 Tempest. The permitted toolkit crates keep their own Apache-2.0 licences.

@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -27,23 +27,37 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check sign-off on fork pull requests
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == true
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: |
           # The checkout is the pull request merge commit: HEAD^1 is the base tip it
           # merged into and HEAD^2 is the pull request head.
+          if ! base=$(git rev-parse --verify HEAD^1); then
+            echo "::error::Cannot resolve the pull request merge commit's base parent (HEAD^1)."
+            exit 1
+          fi
+          if ! head=$(git rev-parse --verify HEAD^2); then
+            echo "::error::Cannot resolve the pull request merge commit's head parent (HEAD^2)."
+            exit 1
+          fi
+          if ! commits=$(git rev-list --no-merges "$base..$head"); then
+            echo "::error::Cannot list the non-merge commits in the pull request."
+            exit 1
+          fi
+
           status=0
-          for commit in $(git rev-list --no-merges HEAD^1..HEAD^2); do
-            if [ -z "$(git show -s --format='%(trailers:key=Signed-off-by,valueonly)' "$commit")" ]; then
-              echo "::error::Commit $commit has no Signed-off-by trailer."
+          for commit in $commits; do
+            author_email=$(git show -s --format=%ae "$commit")
+            signoffs=$(git show -s --format='%(trailers:key=Signed-off-by,valueonly)' "$commit")
+            if [[ "$signoffs" != *"<$author_email>"* ]]; then
+              summary=$(git show -s --format='%h %s' "$commit")
+              echo "::error::Commit $summary needs a Signed-off-by trailer with the author's email."
               status=1
             fi
           done
           if [ "$status" -ne 0 ]; then
-            echo "Every commit in a pull request from a fork must be signed off (git commit -s)."
+            echo "Every non-merge commit in a pull request from a fork must be signed off (git commit -s)."
             echo "The sign-off certifies the Developer Certificate of Origin: https://developercertificate.org/"
-            echo "To sign off the commits on this branch: git rebase --signoff $BASE_SHA && git push --force-with-lease"
+            echo "Fetch the base repository with git fetch upstream. Then run git rebase --signoff upstream/main (use the PR's base branch in place of main) and git push --force-with-lease."
           fi
           exit "$status"
       - name: Toolchain

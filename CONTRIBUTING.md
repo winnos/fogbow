@@ -90,7 +90,7 @@ Vietnamese Telex composition and candidate placement.
 ## Commits and clean room
 
 Use one focused conventional commit per change: a single-line subject with no body or AI references.
-Commits in pull requests from forks also carry a `Signed-off-by` trailer; see [Sign-off](#sign-off).
+Non-merge commits in pull requests from forks also carry a `Signed-off-by` trailer. See [Sign-off](#sign-off).
 Keep new code and design assets original. Use permissively licensed
 dependencies and follow the repository's license policy. Do not copy GPL
 code, including Zed editor code, or use JetBrains assets, icons or wording.
@@ -99,11 +99,14 @@ See [AGENTS.md](AGENTS.md) for repository rules and agent workflows.
 
 ## Sign-off
 
-Pull requests from forks must sign off every commit under the
+Pull requests from forks must sign off every non-merge commit under the
 [Developer Certificate of Origin 1.1](https://developercertificate.org/).
-Add the trailer with `git commit -s`. To sign off commits you have already made,
-run `git rebase --signoff main` and push again. CI checks the trailer on pull
-requests from forks only.
+Add the trailer with `git commit -s` using the commit author's email.
+To sign off commits you have already made, make sure your `upstream` remote
+points to the repository the pull request targets. Run `git fetch upstream`,
+then `git rebase --signoff upstream/main` (use the pull request's base branch
+in place of `main`) and `git push --force-with-lease`. CI checks the trailer
+on pull requests from forks only.
 
 ## Review, conduct and security
 

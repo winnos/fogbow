@@ -19,5 +19,5 @@
 
 ## Contribution terms
 
-- [ ] Every commit is a single-line conventional commit. If this pull request comes from a fork, every commit is signed off (`git commit -s`).
+- [ ] Every commit is a single-line conventional commit. If this pull request comes from a fork, every non-merge commit is signed off (`git commit -s`).
 - [ ] The change contains no code copied from GPL projects and no JetBrains assets, icons or wording.
