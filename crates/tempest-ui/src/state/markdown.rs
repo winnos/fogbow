@@ -892,7 +892,22 @@ pub fn color_code_blocks(document: &mut Document) {
 }
 
 pub(crate) fn color_code_documents(documents: &mut [Document]) {
-    use tempest_syntax::Highlighter;
+    use tempest_syntax::{Highlighter, LanguageConfig};
+
+    fn fence_language(tag: &str) -> Option<&'static LanguageConfig> {
+        if tag == "jsx" {
+            return tempest_syntax::language_for_path("code.jsx");
+        }
+        let languages = tempest_syntax::languages();
+        languages
+            .iter()
+            .find(|language| language.id == tag)
+            .or_else(|| {
+                languages
+                    .iter()
+                    .find(|language| language.extensions.contains(&tag))
+            })
+    }
 
     fn blocks(
         children: &mut [Block],
@@ -907,19 +922,12 @@ pub(crate) fn color_code_documents(documents: &mut [Document]) {
                 } if text.len() <= 20_000 => {
                     #[cfg(test)]
                     tests::observe_coloring(text);
-                    let path = match language.as_str() {
-                        "ts" | "typescript" => "code.ts",
-                        "tsx" => "code.tsx",
-                        "js" | "javascript" => "code.js",
-                        "jsx" => "code.jsx",
-                        "json" => "code.json",
-                        _ => continue,
+                    let Some(config) = fence_language(language) else {
+                        continue;
                     };
-                    let config = tempest_syntax::language_for_path(path)
-                        .expect("supported documentation language");
                     let buffer = tempest_text::Buffer::new(text.as_str());
                     let highlighter = highlighters
-                        .entry(path)
+                        .entry(config.lsp_language_id)
                         .or_insert_with(|| Highlighter::new(config).ok());
                     if let (Ok(syntax), Some(highlighter)) = (
                         tempest_syntax::SyntaxState::new(config, &buffer),
@@ -1432,6 +1440,28 @@ pub(crate) mod tests {
                 spans: vec![]
             }]
         );
+    }
+    #[test]
+    fn fence_tags_match_syntax_languages_and_extensions() {
+        for (tag, code) in [
+            ("rust", "fn main() { let value = 42; }"),
+            ("rs", "fn main() { let value = 42; }"),
+            ("python", "def main(): return True"),
+            ("py", "def main(): return True"),
+            ("toml", "port = 80"),
+            ("yaml", "enabled: true"),
+            ("yml", "enabled: true"),
+            ("css", "main { color: red; }"),
+            ("html", "<main class=\"content\"></main>"),
+            ("brainfuck", "++[>++<-]"),
+        ] {
+            let mut doc = document(&format!("```{tag}\n{code}\n```"));
+            color_code_blocks(&mut doc);
+            let [Block::Code { spans, .. }] = doc.blocks.as_slice() else {
+                panic!("expected a code block for {tag}");
+            };
+            assert_eq!(spans.is_empty(), tag == "brainfuck", "{tag}");
+        }
     }
     #[test]
     fn plain_text_markup_is_never_parsed_as_markdown() {
