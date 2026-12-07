@@ -21,6 +21,7 @@ use tempest_text::Buffer;
 
 use crate::{
     actions,
+    agent_chat_cards::Preview,
     foundation::Foundation,
     git::ReadOutcome,
     state::{
@@ -63,6 +64,7 @@ pub(crate) struct TabUi {
     pub(crate) shaped: Rc<std::cell::RefCell<std::collections::BTreeSet<usize>>>,
     pub(crate) history: local_history_view::HistoryUi,
     revision_read: Option<Cancel>,
+    agent_chat_id: Option<String>,
 }
 
 impl Host {
@@ -230,6 +232,35 @@ impl Foundation {
         self.open_git_diff(path, DiffBase::Revisions(key), cx)
     }
 
+    pub(crate) fn open_agent_proposal(
+        &mut self,
+        id: &str,
+        row: usize,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DocumentId> {
+        let chat = self.agent_chat.chat(id)?;
+        let model = &chat.conversation.session;
+        let item = model.items().get(row.checked_sub(model.dropped())?)?;
+        let path = item.edit.as_ref()?.path.clone();
+        let Preview::Ready(Ok(rows)) = chat.conversation.previews.get(&row)? else {
+            return None;
+        };
+        let rows = Arc::clone(rows);
+        let base = DiffBase::AgentProposal {
+            session: chat.parse_owner,
+            row,
+        };
+        self.commit_composition();
+        self.flush_pending_command(cx);
+        self.break_edit_run();
+        let tab = self.open_diff_tab(path, base, cx);
+        self.documents.get_mut(tab)?.diff_mut()?.content = Some(Ok(rows));
+        self.diff.tabs.entry(tab).or_default().agent_chat_id = Some(id.to_owned());
+        self.focus_editor(window, cx);
+        Some(tab)
+    }
+
     fn open_diff_tab(
         &mut self,
         path: PathBuf,
@@ -305,7 +336,7 @@ impl Foundation {
         let id = doc.id;
         let request = self.diff_request(tab);
         let ui = self.diff.tabs.entry(id).or_default();
-        if ui.perf || ui.request == Some(request) {
+        if ui.perf || ui.agent_chat_id.is_some() || ui.request == Some(request) {
             return;
         }
         let path = tab.path.clone();
@@ -521,6 +552,17 @@ impl Foundation {
         }
         let tab = doc.diff()?;
         let ui = self.diff.tabs.get(&doc.id)?;
+        if let (DiffBase::AgentProposal { row, .. }, Some(id)) = (tab.base, &ui.agent_chat_id) {
+            let controls = self.agent_proposal_controls(id, row, a, cx);
+            return Some(self.diff_pane(
+                tab,
+                ui,
+                &tab.path,
+                "Preparing diff…",
+                Some(ChangeControl::Header(controls)),
+                cx,
+            ));
+        }
         if matches!(tab.base, DiffBase::Revisions(_)) {
             let path = self
                 .git
@@ -548,6 +590,11 @@ impl Foundation {
         change_control: Option<ChangeControl>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let (header_control, row_control) = match change_control {
+            Some(ChangeControl::Header(header)) => (Some(header), None),
+            Some(ChangeControl::Rows(rows)) => (None, Some(rows)),
+            None => (None, None),
+        };
         let a = self.editor_theme(cx);
         let s = &a.scales;
         let c = &a.theme.color;
@@ -643,7 +690,7 @@ impl Foundation {
                     .text_system()
                     .ch_advance(font, length(s.typography.code_md.size))
                     .unwrap_or(length(s.typography.code_md.size));
-                render_rows(Arc::clone(data), tab.mode, ui, advance, a, change_control)
+                render_rows(Arc::clone(data), tab.mode, ui, advance, a, row_control)
             }
             other => div()
                 .px(length(s.space.step_2))
@@ -664,6 +711,7 @@ impl Foundation {
             .flex_col()
             .overflow_hidden()
             .child(header)
+            .children(header_control)
             .child(body)
     }
 }
@@ -770,7 +818,12 @@ pub(crate) fn diff_button(
         .child(label)
 }
 
-type ChangeControl = Box<dyn Fn(usize, &gpui::App) -> Option<AnyElement>>;
+type RowControl = Box<dyn Fn(usize, &gpui::App) -> Option<AnyElement>>;
+
+enum ChangeControl {
+    Header(AnyElement),
+    Rows(RowControl),
+}
 
 pub(crate) fn render_rows(
     data: Arc<DiffRows>,
@@ -778,7 +831,7 @@ pub(crate) fn render_rows(
     ui: &TabUi,
     advance: Pixels,
     a: &ThemeAdapter,
-    change_control: Option<ChangeControl>,
+    change_control: Option<RowControl>,
 ) -> AnyElement {
     let s = &a.scales;
     let c = &a.theme.color;

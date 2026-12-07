@@ -214,6 +214,7 @@ impl Foundation {
                 );
         }
         let preview = active.conversation.previews.get(&row);
+        let open_chat = chat_id.clone();
         div()
             .flex()
             .flex_col()
@@ -224,7 +225,10 @@ impl Foundation {
                 card.child(div().px(length(a.scales.space.step_2)).child(title.clone()))
             })
             .when(expanded, |card| {
-                let detail = item.detail.as_deref().filter(|text| *text != heading(item));
+                let detail = item
+                    .detail
+                    .as_deref()
+                    .filter(|text| !is_edit || *text != heading(item));
                 card.child(
                     div()
                         .id(("agent-chat-card-detail", row))
@@ -251,7 +255,19 @@ impl Foundation {
             .when(
                 !active.stopping && *status == CardStatus::Request(RequestStatus::Pending),
                 |card| {
-                    card.child(self.agent_chat_request_controls(chat_id, row, item, preview, a, cx))
+                    card.child(self.agent_chat_request_controls(chat_id, row, item, false, a, cx))
+                },
+            )
+            .when(
+                expanded && matches!(preview, Some(Preview::Ready(Ok(_)))),
+                |card| {
+                    card.child(div().px(length(a.scales.space.step_2)).child(
+                        decision_button("open-diff", "Open Diff", row, a).on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.open_agent_proposal(&open_chat, row, window, cx);
+                            },
+                        )),
+                    ))
                 },
             )
     }
@@ -261,7 +277,7 @@ impl Foundation {
         chat_id: String,
         row: usize,
         item: &Item,
-        preview: Option<&Preview>,
+        in_diff: bool,
         a: &ThemeAdapter,
         cx: &Context<Self>,
     ) -> Div {
@@ -277,13 +293,23 @@ impl Foundation {
             .edit
             .as_ref()
             .is_some_and(|edit| self.agent_chat_edit_dirty(&edit.path));
-        let allow = !is_edit || (!dirty && matches!(preview, Some(Preview::Ready(Ok(_)))));
+        let ready = self.agent_chat.chat(&chat_id).is_some_and(|chat| {
+            matches!(
+                chat.conversation.previews.get(&row),
+                Some(Preview::Ready(Ok(_)))
+            )
+        });
+        let allow = !is_edit || (!dirty && (in_diff || ready));
         let reject_chat = chat_id.clone();
-        let (action, label, message) = if is_edit {
+        let (action, label, message) = if in_diff {
+            ("diff-accept", "Accept", "User rejected this edit.")
+        } else if is_edit {
             ("accept", "Accept", "User rejected this edit.")
         } else {
             ("allow", "Allow", "User rejected this request.")
         };
+        let reject = if in_diff { "diff-reject" } else { "reject" };
+        let notice = if in_diff { "diff-dirty" } else { "dirty" };
         let buttons = div()
             .flex()
             .items_center()
@@ -305,7 +331,7 @@ impl Foundation {
                 )))
             })
             .child(
-                decision_button("reject", "Reject", row, a).on_click(cx.listener(
+                decision_button(reject, "Reject", row, a).on_click(cx.listener(
                     move |view, _, _, cx| {
                         view.decide_agent_chat_request(
                             &reject_chat,
@@ -320,6 +346,7 @@ impl Foundation {
             );
         div()
             .flex()
+            .flex_shrink_0()
             .flex_col()
             .gap(length(a.scales.space.step_1))
             .px(length(a.scales.space.step_2))
@@ -328,7 +355,7 @@ impl Foundation {
             .when(dirty, |el| {
                 el.child(
                     div()
-                        .debug_selector(move || format!("agent-chat-dirty-{row}"))
+                        .debug_selector(move || format!("agent-chat-{notice}-{row}"))
                         .child(DIRTY_EDIT),
                 )
             })
@@ -369,10 +396,19 @@ impl Foundation {
         if conversation.previews.contains_key(&row) {
             return;
         }
-        let Some(edit) = row
+        let Some(item) = row
             .checked_sub(conversation.session.dropped())
             .and_then(|index| conversation.session.items().get(index))
-            .and_then(|item| item.edit.clone())
+        else {
+            return;
+        };
+        let (
+            Content::Card {
+                status: CardStatus::Applied | CardStatus::Request(_),
+                ..
+            },
+            Some(edit),
+        ) = (&item.content, item.edit.clone())
         else {
             return;
         };

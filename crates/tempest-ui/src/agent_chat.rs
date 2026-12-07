@@ -80,6 +80,47 @@ struct DiscoveryInput {
 }
 
 impl Foundation {
+    pub(crate) fn agent_proposal_controls(
+        &self,
+        id: &str,
+        row: usize,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use crate::state::agent_chat::transcript::{CardStatus, Content, RequestStatus};
+
+        let status = self.agent_chat.chat(id).and_then(|chat| {
+            let model = &chat.conversation.session;
+            let item = model.items().get(row.checked_sub(model.dropped())?)?;
+            let Content::Card { status, .. } = item.content else {
+                return None;
+            };
+            Some((chat, item, status))
+        });
+        let text = match status {
+            Some((chat, item, CardStatus::Request(RequestStatus::Pending)))
+                if chat.session.is_some() && !chat.stopping =>
+            {
+                return self
+                    .agent_chat_request_controls(id.to_owned(), row, item, true, a, cx)
+                    .into_any_element();
+            }
+            Some((_, _, CardStatus::Request(outcome))) if outcome != RequestStatus::Pending => {
+                crate::agent_chat_cards::request_outcome(outcome, true)
+            }
+            Some((_, _, CardStatus::Applied)) => "Applied",
+            _ => "Cancelled",
+        };
+        div()
+            .debug_selector(move || format!("agent-chat-diff-outcome-{text}"))
+            .flex_shrink_0()
+            .px(length(a.scales.space.step_2))
+            .py(length(a.scales.space.step_1))
+            .text_color(color(a.theme.color.text_secondary))
+            .child(text)
+            .into_any_element()
+    }
+
     pub(crate) fn agent_chat_status(&self) -> Option<AgentStatus> {
         let panel = &self.agent_chat;
         let mut idle = None;

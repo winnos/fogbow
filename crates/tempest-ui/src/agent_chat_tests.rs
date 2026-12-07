@@ -1735,3 +1735,151 @@ fn wait_for_agent_idle(cx: &mut TestAppContext, owner: &Entity<Foundation>) {
         })
     });
 }
+
+fn open_edit_diff(
+    cx: &mut TestAppContext,
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+) -> crate::state::documents::DocumentId {
+    wait_for_agent_control(cx, visual, "agent-chat-open-diff-1");
+    click(visual, "agent-chat-open-diff-1");
+    wait_for_agent_control(cx, visual, "agent-chat-diff-accept-1");
+    owner.read_with(visual, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.name(), "src/note.txt (Diff)");
+        assert!(matches!(
+            doc.diff().unwrap().base,
+            crate::state::git_view::DiffBase::AgentProposal { .. }
+        ));
+        assert_eq!(
+            doc.diff().unwrap().mode,
+            crate::state::git_view::DiffMode::SideBySide
+        );
+        doc.id
+    })
+}
+
+fn diff_scenario(after_permission: Vec<serde_json::Value>) -> serde_json::Value {
+    use serde_json::json;
+    let mut scenario = composer_start("edit");
+    scenario.push(claude_permission(
+        "edit",
+        "Write",
+        json!({
+            "file_path":"{ROOT}/src/note.txt","content":"proposal\n"
+        }),
+    ));
+    scenario.extend(after_permission);
+    json!(scenario)
+}
+
+#[gpui::test]
+fn an_edit_diff_opens_once_and_accept_in_the_tab_settles_the_card(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    std::fs::create_dir(project.path().join("src")).unwrap();
+    staged_claude(
+        project.path(),
+        &diff_scenario(vec![
+            claude_answer("edit", json!({"behavior":"allow"})),
+            json!({"write":{"path":"{ROOT}/src/note.txt","text":"proposal\n"}}),
+            json!({"send":{"type":"result","subtype":"success"}}),
+            json!({"hold":true}),
+        ]),
+    );
+    prompt_edit(cx, &mut visual);
+    let id = open_edit_diff(cx, &owner, &mut visual);
+    assert_eq!(open_edit_diff(cx, &owner, &mut visual), id);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.documents
+                .tabs
+                .iter()
+                .filter(|doc| doc.is_diff())
+                .count(),
+            1
+        );
+    });
+    click(&mut visual, "agent-chat-diff-accept-1");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-diff-outcome-Accepted");
+    assert!(visual.debug_bounds("agent-chat-card-allowed-1").is_some());
+    assert!(visual.debug_bounds("agent-chat-accept-1").is_none());
+    wait_for_agent_idle(cx, &owner);
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("src/note.txt")).unwrap(),
+        "proposal\n"
+    );
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn reject_in_the_card_leaves_the_edit_diff_tab_read_only(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    std::fs::create_dir(project.path().join("src")).unwrap();
+    staged_claude(
+        project.path(),
+        &diff_scenario(vec![
+            claude_answer(
+                "edit",
+                json!({"behavior":"deny","message":"User rejected this edit."}),
+            ),
+            json!({"send":{"type":"result","subtype":"success"}}),
+            json!({"hold":true}),
+        ]),
+    );
+    prompt_edit(cx, &mut visual);
+    open_edit_diff(cx, &owner, &mut visual);
+    click(&mut visual, "agent-chat-reject-1");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-diff-outcome-Rejected");
+    assert!(visual.debug_bounds("agent-chat-diff-accept-1").is_none());
+    wait_for_agent_idle(cx, &owner);
+    assert!(!project.path().join("src/note.txt").exists());
+    reap_composer_agent(&owner, &mut visual);
+}
+
+fn cancelled_edit_diff(cx: &mut TestAppContext, exits: bool) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    std::fs::create_dir(project.path().join("src")).unwrap();
+    let mut tail = vec![json!({"wait_for_file":"{ROOT}/cancel-edit"})];
+    if exits {
+        tail.push(json!({"exit":7}));
+    } else {
+        tail.extend([
+            json!({"send":{"type":"control_cancel_request","request_id":"edit"}}),
+            json!({"send":{"type":"result","subtype":"success"}}),
+            json!({"hold":true}),
+        ]);
+    }
+    staged_claude(project.path(), &diff_scenario(tail));
+    prompt_edit(cx, &mut visual);
+    open_edit_diff(cx, &owner, &mut visual);
+    std::fs::write(project.path().join("cancel-edit"), "").unwrap();
+    wait_for_agent_control(cx, &mut visual, "agent-chat-diff-outcome-Cancelled");
+    assert!(visual.debug_bounds("agent-chat-card-cancelled-1").is_some());
+    assert!(visual.debug_bounds("agent-chat-diff-accept-1").is_none());
+    assert!(visual.debug_bounds("agent-chat-diff-reject-1").is_none());
+    assert!(!project.path().join("src/note.txt").exists());
+    if exits {
+        crate::run_tests::wait(cx, |_| {
+            let pids = agent_pids(project.path());
+            !pids.is_empty() && pids.into_iter().all(|pid| !agent_alive(pid))
+        });
+    } else {
+        reap_composer_agent(&owner, &mut visual);
+    }
+}
+
+#[gpui::test]
+fn a_tool_cancellation_settles_the_open_diff(cx: &mut TestAppContext) {
+    cancelled_edit_diff(cx, false);
+}
+
+#[gpui::test]
+fn an_agent_exit_settles_the_open_diff(cx: &mut TestAppContext) {
+    cancelled_edit_diff(cx, true);
+}

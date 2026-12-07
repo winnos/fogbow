@@ -318,6 +318,8 @@ impl Foundation {
         let mut exits = Vec::new();
         for chat in std::iter::once(&mut panel.active).chain(panel.sessions.parked.values_mut()) {
             chat.events = None;
+            let change = chat.conversation.session.cancel_pending();
+            chat.conversation.sync_list(change);
             exits.extend(chat.session.take().map(|session| session.shutdown(true)));
             exits.extend(chat.closing.take().map(FutureExt::boxed));
         }

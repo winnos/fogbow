@@ -84,7 +84,7 @@ impl Conversation {
         }
     }
 
-    fn sync_list(&mut self, change: Change) {
+    pub(crate) fn sync_list(&mut self, change: Change) {
         let dropped = self.session.dropped();
         if change.dropped > 0 {
             self.rows.splice(0..change.dropped, 0);
