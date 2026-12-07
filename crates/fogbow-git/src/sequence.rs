@@ -358,8 +358,10 @@ impl Repository {
             [verb, "--abort"]
         };
         self.invoke_sequence(&args, None, &[], &Cancel::default())?;
-        if verb == "rebase" {
-            crate::rebase::remove_rebase_scratch(&dir)?;
+        if verb == "rebase"
+            && let Err(error) = crate::rebase::remove_rebase_scratch(&dir)
+        {
+            log_rebase_cleanup_error(&error);
         }
         Ok(())
     }
@@ -379,10 +381,14 @@ impl Repository {
                 .git_dir()
                 .and_then(|dir| crate::rebase::remove_rebase_scratch(&dir))
         {
-            return SequenceOutcome::Failed(error);
+            log_rebase_cleanup_error(&error);
         }
         outcome
     }
+}
+
+fn log_rebase_cleanup_error(error: &GitError) {
+    eprintln!("could not remove rebase scratch after Git completed: {error}");
 }
 
 impl Sequence {

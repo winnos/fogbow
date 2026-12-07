@@ -108,6 +108,34 @@ fn reports_a_stopped_rebase_with_done_and_remaining_steps() {
 }
 
 #[test]
+fn rebase_completion_survives_scratch_cleanup_errors() {
+    for abort in [true, false] {
+        let fixture = diverged();
+        assert_eq!(
+            fixture.git_output(&["rebase", "other"]).status.code(),
+            Some(1)
+        );
+        let repo = fixture.open(&fixture.root);
+        let scratch = fixture.root.join(".git/fogbow/rebase");
+        fs::create_dir_all(scratch.parent().unwrap()).unwrap();
+        fs::write(&scratch, "not a scratch directory").unwrap();
+        if abort {
+            repo.sequence_abort().unwrap();
+        } else {
+            assert!(matches!(
+                repo.sequence_skip(None),
+                fogbow_git::SequenceOutcome::Completed { .. }
+            ));
+        }
+        assert_eq!(repo.sequence().unwrap(), Sequence::None);
+        assert_eq!(
+            fs::read_to_string(scratch).unwrap(),
+            "not a scratch directory"
+        );
+    }
+}
+
+#[test]
 fn reports_a_cherry_pick_sequence_after_a_manual_commit() {
     let fixture = diverged();
     fixture.git(&["switch", "other"]);

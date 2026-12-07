@@ -389,11 +389,20 @@ impl Repository {
     }
 }
 
-const LEGACY_REBASE_SCRATCH: &str = "tempest/rebase";
+const LEGACY_REBASE_PARENT: &str = "tempest";
 
 pub(crate) fn remove_rebase_scratch(dir: &Path) -> Result<(), GitError> {
-    for scratch in ["fogbow/rebase", LEGACY_REBASE_SCRATCH] {
-        match fs::remove_dir_all(dir.join(scratch)) {
+    for parent in ["fogbow", LEGACY_REBASE_PARENT] {
+        let path = dir.join(parent);
+        if parent == LEGACY_REBASE_PARENT {
+            match path.symlink_metadata() {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(rebase_io(error)),
+            }
+        }
+        match fs::remove_dir_all(path.join("rebase")) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(rebase_io(error)),
