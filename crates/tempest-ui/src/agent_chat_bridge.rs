@@ -3,7 +3,7 @@
 use std::{io, path::Path, thread};
 
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{Context, Task, Window};
+use gpui::{AppContext, Context, Task, Window};
 use tempest_agent::{
     event::{AgentEvent, Decision, PromptPart, ToolKind, TurnEnd},
     session::{self, Config},
@@ -12,7 +12,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     foundation::Foundation,
-    state::agent_chat::transcript::{CardStatus, Content, RequestStatus, Status},
+    state::agent_chat::{
+        attachments::{self, Attachment, Chip, Source},
+        transcript::{CardStatus, Content, RequestStatus, Status},
+    },
 };
 
 pub(crate) struct Runtime {
@@ -208,6 +211,76 @@ impl Foundation {
     }
 
     pub(crate) fn send_agent_chat_prompt(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let panel = &self.agent_chat;
+        if !self.can_launch_agent_chat()
+            || panel.active.needs_continue()
+            || panel.composer.attachment_task.is_some()
+            || matches!(
+                panel.active.conversation.session.status,
+                Status::Working | Status::ReadOnly
+            )
+        {
+            return;
+        }
+        let text = panel.composer.input.text();
+        if text.trim().is_empty() {
+            return;
+        }
+        if let Some((path, buffer)) = self.agent_chat_current_file()
+            && !panel.composer.omit_current_file
+            && let Some(root) = self.project_root.clone()
+        {
+            let path = path.to_owned();
+            let buffer = buffer.map(tempest_text::Buffer::snapshot);
+            let scope = root.clone();
+            let resolve = cx.background_spawn(async move {
+                let dirty = buffer.map(|buffer| buffer.serialize());
+                attachments::resolve(
+                    &root,
+                    [Chip {
+                        path: &path,
+                        source: dirty.as_deref().map_or(Source::Reference, Source::Dirty),
+                    }],
+                )
+            });
+            self.agent_chat.composer.attachment_task =
+                Some(cx.spawn_in(window, async move |view, cx| {
+                    let result = resolve.await;
+                    let _ = cx.update(|window, app| {
+                        let _ = view.update(app, |view, cx| {
+                            let composer = &mut view.agent_chat.composer;
+                            composer.attachment_task = None;
+                            if view.project_root.as_ref() != Some(&scope)
+                                || composer.input.text() != text
+                                || composer.input.composition().is_some()
+                            {
+                                return;
+                            }
+                            match result {
+                                Ok(attachments) => {
+                                    view.dispatch_agent_chat_prompt(text, attachments, window, cx)
+                                }
+                                Err(_) => {
+                                    composer.attachment_error =
+                                        Some("Could not attach the current file.");
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    });
+                }));
+            return;
+        }
+        self.dispatch_agent_chat_prompt(text, Vec::new(), window, cx);
+    }
+
+    fn dispatch_agent_chat_prompt(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_launch_agent_chat() || self.agent_chat.active.needs_continue() {
             return;
         }
@@ -220,13 +293,16 @@ impl Foundation {
             None
         };
         let panel = &mut self.agent_chat;
-        let text = panel.composer.input.text();
-        if text.trim().is_empty()
-            || !panel
-                .active
-                .conversation
-                .begin_turn(text.clone(), Vec::new())
-        {
+        let mut labels = Vec::new();
+        let mut parts = vec![PromptPart::Text(text.clone())];
+        for attachment in attachments {
+            labels.push(match attachment.notice() {
+                Some(notice) => format!("{} ({notice})", attachment.label),
+                None => attachment.label,
+            });
+            parts.push(attachment.part);
+        }
+        if !panel.active.conversation.begin_turn(text, labels) {
             return;
         }
         if let Some((agent, _)) = &config {
@@ -234,7 +310,6 @@ impl Foundation {
         }
         panel.composer.clear();
         self.remember_active_agent_chat();
-        let parts = vec![PromptPart::Text(text)];
         if let Some((_, config)) = config {
             self.launch_agent_chat(config, window, cx);
         }
@@ -250,6 +325,7 @@ impl Foundation {
             self.reap_agent_chat(&id, true, cx);
             self.apply_agent_chat_events([send_failed()], window, cx);
         }
+        cx.notify();
     }
 
     fn can_launch_agent_chat(&self) -> bool {

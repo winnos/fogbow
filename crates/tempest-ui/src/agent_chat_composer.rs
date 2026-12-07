@@ -12,6 +12,9 @@ use crate::{
 pub(crate) struct Composer {
     pub(crate) input: LineInput,
     pub(crate) focus: FocusHandle,
+    pub(crate) omit_current_file: bool,
+    pub(crate) attachment_task: Option<Task<()>>,
+    pub(crate) attachment_error: Option<&'static str>,
     focused: bool,
     scroll: Point<Pixels>,
     bounds: Option<Bounds<Pixels>>,
@@ -22,6 +25,9 @@ impl Composer {
         Self {
             input: LineInput::multiline(""),
             focus,
+            omit_current_file: false,
+            attachment_task: None,
+            attachment_error: None,
             focused: false,
             scroll: Point::default(),
             bounds: None,
@@ -31,7 +37,24 @@ impl Composer {
     pub(crate) fn clear(&mut self) {
         self.input = LineInput::multiline("");
         self.scroll = Point::default();
+        self.omit_current_file = false;
+        self.attachment_task = None;
+        self.attachment_error = None;
     }
+}
+
+pub(crate) fn attachment_chip(label: String, a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    div()
+        .flex()
+        .items_center()
+        .min_w(Pixels::ZERO)
+        .gap(length(s.space.step_1))
+        .px(length(s.space.step_2))
+        .rounded(length(s.radius.sm))
+        .bg(color(a.theme.color.fill_hover))
+        .text_color(color(a.theme.color.text_secondary))
+        .child(div().min_w(Pixels::ZERO).truncate().child(label))
 }
 
 impl Foundation {
@@ -135,8 +158,43 @@ impl Foundation {
                         ),
                 )
             })
+            .children(self.agent_chat.composer.attachment_error.map(|message| {
+                div()
+                    .px(length(s.space.step_3))
+                    .text_color(color(a.theme.color.text_muted))
+                    .child(message)
+            }))
+            .children(self.agent_chat_current_file_chip(a, cx))
             .child(self.agent_chat_composer_view(a, cx))
             .into_any_element()
+    }
+
+    fn agent_chat_current_file_chip(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<Div> {
+        if self.agent_chat.composer.omit_current_file {
+            return None;
+        }
+        let (path, _) = self.agent_chat_current_file()?;
+        Some(
+            div().flex().px(length(a.scales.space.step_2)).child(
+                attachment_chip(path.display().to_string(), a)
+                    .debug_selector(|| "agent-chat-current-file".into())
+                    .child(
+                        div()
+                            .id("agent-chat-remove-current-file")
+                            .debug_selector(|| "agent-chat-remove-current-file".into())
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let composer = &mut this.agent_chat.composer;
+                                composer.omit_current_file = true;
+                                composer.attachment_task = None;
+                                composer.attachment_error = None;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            ),
+        )
     }
 
     fn agent_chat_composer_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {

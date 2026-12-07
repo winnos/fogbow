@@ -269,9 +269,23 @@ impl Foundation {
             .py(length(a.scales.space.step_2))
             .text_color(color(a.theme.color.text_primary));
         match &item.content {
-            Content::User { text, .. } => row_view
+            Content::User { text, chips } => row_view
                 .bg(color(a.theme.color.surface_chrome))
-                .child(text.clone()),
+                .child(text.clone())
+                .when(!chips.is_empty(), |view| {
+                    view.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(length(a.scales.space.step_1))
+                            .children(chips.iter().cloned().enumerate().map(|(index, label)| {
+                                crate::agent_chat_composer::attachment_chip(label, a)
+                                    .debug_selector(move || {
+                                        format!("agent-chat-chip-{row}-{index}")
+                                    })
+                            })),
+                    )
+                }),
             Content::Markdown { text, .. } => {
                 if let Some(document) = conversation.documents.get(&row) {
                     let link_prefix = format!("agent-chat-link-{row}");

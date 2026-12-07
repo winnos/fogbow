@@ -80,6 +80,14 @@ struct DiscoveryInput {
 }
 
 impl Foundation {
+    pub(crate) fn agent_chat_current_file(&self) -> Option<(&Path, Option<&tempest_text::Buffer>)> {
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let root = self.canonical_file_operation_root.as_deref()?;
+        let path = doc.key()?.path().strip_prefix(root).ok()?;
+        Some((path, doc.dirty.then_some(buffer)))
+    }
+
     pub(crate) fn agent_proposal_controls(
         &self,
         id: &str,

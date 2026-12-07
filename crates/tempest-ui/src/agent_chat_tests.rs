@@ -170,7 +170,7 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
         {"expect":{"type":"control_request","request_id":"tempest-initialize","request":{"subtype":"initialize"}}},
         {"send":{"type":"control_response","response":{"request_id":"tempest-initialize","subtype":"success","response":{}}}},
         {"send":{"type":"system","subtype":"init","session_id":"sess-fixture-0001"}},
-        {"expect":{"type":"user","message":{"role":"user","content":"hello"}}},
+        {"expect":{"type":"user","message":{"role":"user","content":"hello\n\n@example.txt"}}},
         {"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[{"type":"text","text":"Hello."}]}}},
         {"wait_for_file":"{ROOT}/finish-turn"},
         {"send":{"type":"assistant","message":{"id":"msg_fixture_02","content":[{"type":"tool_use","id":"toolu_fixture_01","name":"Write","input":{"file_path":"{ROOT}/example.txt","content":sentinel}}]}}},
@@ -288,12 +288,16 @@ fn staged_claude(project: &std::path::Path, scenario: &serde_json::Value) -> std
 }
 
 fn composer_start(prompt: &str) -> Vec<serde_json::Value> {
+    claude_prompt_start(&format!("{prompt}\n\n@example.txt"))
+}
+
+fn claude_prompt_start(content: &str) -> Vec<serde_json::Value> {
     use serde_json::json;
     vec![
         json!({"expect":{"type":"control_request","request_id":"tempest-initialize","request":{"subtype":"initialize"}}}),
         json!({"send":{"type":"control_response","response":{"request_id":"tempest-initialize","subtype":"success","response":{}}}}),
         json!({"send":{"type":"system","subtype":"init","session_id":"sess-fixture-0001"}}),
-        json!({"expect":{"type":"user","message":{"role":"user","content":prompt}}}),
+        json!({"expect":{"type":"user","message":{"role":"user","content":content}}}),
     ]
 }
 
@@ -470,7 +474,7 @@ fn the_configured_path_wins_and_full_access_applies_to_the_new_process(cx: &mut 
     let mut scenario = composer_start("hello");
     scenario.extend([
         json!({"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}}),
-        json!({"expect":{"type":"user","message":{"role":"user","content":"again"}}}),
+        json!({"expect":{"type":"user","message":{"role":"user","content":"again\n\n@example.txt"}}}),
         json!({"send":{"type":"result","subtype":"success","session_id":"sess-fixture-0001"}}),
         json!({"hold":true}),
     ]);
@@ -1572,7 +1576,7 @@ fn claude_dirty_edit_has_a_disk_diff_but_cannot_be_accepted(cx: &mut TestAppCont
             cx,
         );
     });
-    let mut scenario = composer_start("edit");
+    let mut scenario = claude_prompt_start("edit\n\nexample.txt\nunsaved");
     scenario.extend([
         claude_permission(
             "edit",
@@ -1730,8 +1734,9 @@ fn wait_for_agent_control(
 fn wait_for_agent_idle(cx: &mut TestAppContext, owner: &Entity<Foundation>) {
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            view.agent_chat.active.conversation.session.status
-                == crate::state::agent_chat::transcript::Status::Idle
+            let model = &view.agent_chat.active.conversation.session;
+            !model.items().is_empty()
+                && model.status == crate::state::agent_chat::transcript::Status::Idle
         })
     });
 }
@@ -1947,6 +1952,7 @@ fn open_acp(
         ),
     );
     open_composer(cx, visual);
+    click(visual, "agent-chat-remove-current-file");
     visual.simulate_input(prompt);
     visual.simulate_keystrokes("enter");
 }
@@ -2164,5 +2170,110 @@ fn acp_disables_accept_if_a_held_write_target_becomes_dirty(cx: &mut TestAppCont
         std::fs::read_to_string(project.path().join("example.txt")).unwrap(),
         ""
     );
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn current_file_is_attached_at_send_and_can_be_omitted_for_one_turn(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::Content;
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let alias = tempfile::tempdir().unwrap();
+    let linked = alias.path().join("alias");
+    std::os::unix::fs::symlink(project.path(), &linked).unwrap();
+    owner.update(&mut visual, |view, _| {
+        view.folder_trust = Some(FolderTrust::load(
+            linked.clone(),
+            project.path().join("support"),
+        ));
+        view.project_root = Some(linked);
+    });
+    let mut scenario = composer_start("clean");
+    scenario.extend([
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"expect":{"type":"user","message":{"content":"omitted"}}}),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"expect":{"type":"user","message":{"content":"dirty\n\nexample.txt\nunsaved"}}}),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    assert!(visual.debug_bounds("agent-chat-current-file").is_some());
+
+    for (index, prompt) in ["clean", "omitted", "dirty"].into_iter().enumerate() {
+        if index == 1 {
+            click(&mut visual, "agent-chat-remove-current-file");
+            assert!(visual.debug_bounds("agent-chat-current-file").is_none());
+        }
+        if index == 2 {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    view.focus_editor(window, cx);
+                    view.edit(
+                        tempest_text::EditCommand::Insert("unsaved"),
+                        tempest_text::EditKind::Isolated,
+                        cx,
+                    );
+                });
+            });
+            click(&mut visual, "agent-chat-composer");
+        }
+        visual.simulate_input(prompt);
+        visual.simulate_keystrokes("enter");
+        crate::run_tests::wait(cx, |cx| {
+            owner.read_with(cx, |view, _| {
+                let model = &view.agent_chat.active.conversation.session;
+                model.items().len() == index + 1
+                    && model.status == crate::state::agent_chat::transcript::Status::Idle
+            })
+        });
+        owner.read_with(&visual, |view, _| {
+            let item = &view.agent_chat.active.conversation.session.items()[index];
+            let Content::User { text, chips } = &item.content else {
+                panic!("expected user turn");
+            };
+            assert_eq!(text, prompt);
+            assert_eq!(
+                chips.as_slice(),
+                if index == 1 {
+                    &[][..]
+                } else {
+                    &["example.txt"][..]
+                }
+            );
+        });
+        paint(&mut visual);
+        assert!(visual.debug_bounds("agent-chat-current-file").is_some());
+    }
+    wait_for_agent_control(cx, &mut visual, "agent-chat-chip-0-0");
+    assert!(visual.debug_bounds("agent-chat-chip-1-0").is_none());
+    assert!(
+        !std::fs::read_to_string(project.path().join("example.txt"))
+            .unwrap()
+            .contains("unsaved")
+    );
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn no_editor_tab_means_no_current_file_chip(cx: &mut TestAppContext) {
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = claude_prompt_start("hello");
+    scenario.extend([
+        serde_json::json!({"send":{"type":"result","subtype":"success"}}),
+        serde_json::json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &serde_json::json!(scenario));
+    owner.update(&mut visual, |view, cx| {
+        view.close_document(view.documents.active.unwrap(), cx);
+    });
+    open_composer(cx, &mut visual);
+    assert!(visual.debug_bounds("agent-chat-current-file").is_none());
+    visual.simulate_input("hello");
+    visual.simulate_keystrokes("enter");
+    wait_for_agent_idle(cx, &owner);
+    assert!(visual.debug_bounds("agent-chat-chip-0-0").is_none());
     reap_composer_agent(&owner, &mut visual);
 }
