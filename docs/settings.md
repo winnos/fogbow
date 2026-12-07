@@ -136,6 +136,9 @@ Turning on `clipboard.history.persist` saves Paste from History entries in
 readable only by its owner. Turning the setting off deletes the file. Fogbow
 skips clipboard items marked concealed or transient by their source app.
 
+Migration keeps the old clipboard history file. To remove it, quit the old app
+and delete the file under its former name, `~/Library/Application Support/Tempest/clipboard-history.json`.
+
 Relative TypeScript SDK paths resolve inside the current project and require
 a trusted folder, as do absolute paths to a project-local SDK. **Select TypeScript Version…**
 updates `settings.json` and restarts the language server when the setting changes.

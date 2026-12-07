@@ -15,11 +15,19 @@ old directories and their contents in place. Fogbow uses `.migration.json` to
 recognize a completed migration. With no Tempest root, Fogbow writes a marker
 with `"source": null` so Tempest data appearing later will stay in its old root.
 
+A symlink you create from a Fogbow root to its Tempest counterpart deliberately
+shares that data. Writes and deletions through the Fogbow path affect the same
+files Tempest uses.
+
 The support copy includes settings, keybindings, trust, recent projects,
 plugins, clipboard history, scratch files and local history. Fogbow keeps the
 copied history index for each old scratch path and adds an index under each
 existing scratch file's new path. For a scratch file deleted before migration,
 the copied index remains under the old path.
+
+Turning off clipboard history in Fogbow leaves the Tempest copy in the old
+support directory. To remove it, quit Tempest, then delete
+`~/Library/Application Support/Tempest/clipboard-history.json`.
 
 On a case-insensitive volume, `Caches/tempest` and `Caches/Tempest` refer to the
 same directory. On a case-sensitive volume, Fogbow uses `Caches/tempest` if
@@ -64,8 +72,8 @@ entries. Quit Fogbow before restoring individual files from the saved directory.
 | Existing setting or integration | What Fogbow accepts |
 | --- | --- |
 | Project configuration | Reads `.tempest/` as a fallback and writes to `.fogbow/`. |
-| Plugins | Reads `tempest-plugin.json`, `engines.tempest` and existing `tempest.*` plugin IDs. New plugins use `fogbow-plugin.json` and `engines.fogbow`. |
-| Clipboard metadata | Reads `tempest_lines` and writes `fogbow_lines`. |
+| Plugins | Reads `tempest-plugin.json`, `engines.tempest` and existing `tempest.*` plugin IDs. `fogbow-plugin.json` and `engines.fogbow` take precedence. |
+| Clipboard metadata | Reads `tempest_lines` as a fallback and writes `fogbow_lines`. |
 | JSON schema URIs | Reads `tempest://schemas/` for settings, keymap, and the bundled VS Code launch, tasks and extensions schemas. The current prefix is `fogbow://schemas/`. |
 | Environment overrides | `FOGBOW_JS_DEBUG`, `FOGBOW_LSP_LOG` and `FOGBOW_TSSERVER_MAX_MEMORY_MB` take precedence over `TEMPEST_JS_DEBUG`, `TEMPEST_LSP_LOG` and `TEMPEST_TSSERVER_MAX_MEMORY_MB`, respectively. Empty values are treated as unset. |
 | Shell environment and Karma hooks | Exports both `FOGBOW_RESOLVING_ENVIRONMENT` and `TEMPEST_RESOLVING_ENVIRONMENT` during shell discovery, and both `FOGBOW_KARMA_COVERAGE` and `TEMPEST_KARMA_COVERAGE` when coverage is enabled. |
