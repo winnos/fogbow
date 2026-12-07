@@ -389,13 +389,22 @@ impl Repository {
     }
 }
 
+const LEGACY_REBASE_SCRATCH: &str = "tempest/rebase";
+
 pub(crate) fn remove_rebase_scratch(dir: &Path) -> Result<(), GitError> {
-    match fs::remove_dir_all(dir.join("fogbow/rebase")) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(rebase_io(error)),
+    for scratch in ["fogbow/rebase", LEGACY_REBASE_SCRATCH] {
+        match fs::remove_dir_all(dir.join(scratch)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(rebase_io(error)),
+        }
     }
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "legacy_rebase_scratch.rs"]
+mod legacy_rebase_scratch;
 
 fn rebase_io(error: io::Error) -> GitError {
     GitError::Process(ProcessError::Io(error))
