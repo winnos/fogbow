@@ -305,8 +305,15 @@ fn assert_reaped(profile: &Path) {
 #[test]
 #[ignore = "needs Chrome and js-debug; run scripts/test-browser-debug.sh"]
 fn chrome_binds_a_typescript_breakpoint_through_the_source_map_and_is_reaped() {
+    use fogbow_project::migration::{legacy_support_root, support_root};
+
     let home = env::home_dir().expect("home directory");
-    let support = home.join("Library/Application Support/Tempest");
+    let current = support_root(&home);
+    let support = if current.exists() {
+        current
+    } else {
+        legacy_support_root(&home)
+    };
     let adapter = locate(None, env::var_os(JS_DEBUG_ENV).as_deref(), &support)
         .expect("run scripts/prepare-js-debug.sh and export FOGBOW_JS_DEBUG");
     let path = env::var_os("PATH").unwrap_or_default();

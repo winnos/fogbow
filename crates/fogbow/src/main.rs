@@ -10,6 +10,7 @@ mod breakpoint_fixture;
 
 mod json_fixture;
 
+use fogbow_project::migration::{self, Outcome};
 use fogbow_ui::{assets::Assets, project_switch, theme_adapter};
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_component::Root;
@@ -75,10 +76,7 @@ fn main() {
     let trust_directory = temporary_trust
         .as_ref()
         .map(|temp| temp.path().to_owned())
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME for Fogbow app support"))
-                .join("Library/Application Support/Tempest")
-        });
+        .unwrap_or_else(migrated_support_directory);
     use fogbow_ui::state::scenes::ChromeScene;
     if matches!(
         chrome,
@@ -264,6 +262,37 @@ fn main() {
     });
     signal_handle.close();
     let _ = signal_thread.join();
+}
+
+fn migrated_support_directory() -> std::path::PathBuf {
+    let home =
+        std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME for Fogbow app support"));
+    let (support, outcomes) = migration::app_support(&home);
+    let caches = migration::caches(&home);
+    for (path, outcome) in [&support, &caches].into_iter().zip(outcomes) {
+        match outcome {
+            Outcome::Failed(error) => {
+                eprintln!("fogbow-migration-failed: {}: {error}", path.display());
+            }
+            Outcome::Migrated(report) => {
+                if let Some(name) = report.set_aside {
+                    eprintln!(
+                        "fogbow-migration-retried: {}: earlier data kept in {name}",
+                        path.display()
+                    );
+                } else if report.elapsed > std::time::Duration::from_secs(2) {
+                    eprintln!(
+                        "fogbow-migration-slow: {}: {} ms, {} entries",
+                        path.display(),
+                        report.elapsed.as_millis(),
+                        report.entries
+                    );
+                }
+            }
+            Outcome::Fresh | Outcome::AlreadyPresent => {}
+        }
+    }
+    support
 }
 
 fn initial_window_bounds(size: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {

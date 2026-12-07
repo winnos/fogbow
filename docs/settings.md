@@ -2,8 +2,8 @@
 
 Fogbow reads two user-level files on macOS:
 
-- `~/Library/Application Support/Tempest/settings.json`
-- `~/Library/Application Support/Tempest/keymap.json`
+- `~/Library/Application Support/Fogbow/settings.json`
+- `~/Library/Application Support/Fogbow/keymap.json`
 
 Open **Settings…** with ⌘, to edit `settings.json`. Run **Keyboard Shortcuts**
 from the Command Palette (⇧⌘P) to edit `keymap.json`; that action has no default
@@ -129,7 +129,7 @@ use their defaults. For example:
 <!-- /settings -->
 
 Turning on `clipboard.history.persist` saves Paste from History entries in
-`~/Library/Application Support/Tempest/clipboard-history.json`, a per-user file
+`~/Library/Application Support/Fogbow/clipboard-history.json`, a per-user file
 readable only by its owner. Turning the setting off deletes the file. Fogbow
 skips clipboard items marked concealed or transient by their source app.
 
@@ -911,7 +911,7 @@ its logical line numbers.
 ## Local History
 
 Fogbow stores saved project file revisions under
-`~/Library/Application Support/Tempest/local-history/v1/`. Each project has an
+`~/Library/Application Support/Fogbow/local-history/v1/`. Each project has an
 event log in `projects/`. File contents are stored once and shared across
 projects. Snapshots can contain sensitive text from the original files.
 
@@ -1156,7 +1156,7 @@ With a project open, press ⇧⌘N or choose **File → New Scratch File…**. T
 filter the installed languages or choose **Plain Text**. Press Enter or click
 to create and open the file.
 
-Fogbow saves scratch files in `~/Library/Application Support/Tempest/scratches/`.
+Fogbow saves scratch files in `~/Library/Application Support/Fogbow/scratches/`.
 It uses the first available name for the chosen extension, such as `scratch.ts`,
 `scratch_1.ts`, or `scratch_2.ts`. Pickers and project diagnostics display paths
 such as `Scratches/scratch.ts`.

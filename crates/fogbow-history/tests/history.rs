@@ -11,3 +11,6 @@ mod events;
 
 #[path = "history/worker.rs"]
 mod worker;
+
+#[path = "history/legacy_scratch_rekey.rs"]
+mod legacy_scratch_rekey;

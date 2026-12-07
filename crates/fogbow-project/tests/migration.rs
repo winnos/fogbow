@@ -1,0 +1,414 @@
+#[path = "support/migration_snapshot.rs"]
+mod migration_snapshot;
+
+use fogbow_project::migration::{self, Outcome};
+use migration_snapshot::snapshot;
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File, FileTimes, Permissions},
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        net::UnixListener,
+    },
+    path::{Path, PathBuf},
+    sync::Barrier,
+    time::{Duration, UNIX_EPOCH},
+};
+
+struct Roots {
+    temp: tempfile::TempDir,
+    old: PathBuf,
+    new: PathBuf,
+}
+
+impl Roots {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("Tempest");
+        let new = temp.path().join("Fogbow");
+        Self { temp, old, new }
+    }
+
+    fn sibling(&self, name: &str) -> PathBuf {
+        self.temp.path().join(name)
+    }
+
+    fn seed_old(&self) {
+        fs::create_dir(&self.old).unwrap();
+        fs::write(self.old.join("settings.json"), b"old").unwrap();
+    }
+
+    fn seed_new(&self) {
+        fs::create_dir(&self.new).unwrap();
+        fs::write(self.new.join("settings.json"), b"new").unwrap();
+    }
+
+    fn pending(&self, value: Value) {
+        fs::write(
+            self.sibling(".Fogbow.migration-pending.json"),
+            value.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn migrate(&self) -> Outcome {
+        let before = snapshot(&self.old);
+        let outcome = migration::migrate_root(&self.old, &self.new);
+        assert_eq!(snapshot(&self.old), before, "old root was changed");
+        outcome
+    }
+
+    fn no_work_files(&self) {
+        for name in [
+            ".Fogbow.migrating",
+            ".Fogbow.migrating.lock",
+            ".Fogbow.migration-pending.json",
+        ] {
+            assert!(
+                fs::symlink_metadata(self.sibling(name)).is_err(),
+                "{name} remains"
+            );
+        }
+    }
+}
+
+fn marker(root: &Path) -> Value {
+    serde_json::from_slice(&fs::read(root.join(".migration.json")).unwrap()).unwrap()
+}
+
+fn assert_copy(old: &Path, new: &Path) {
+    let mut copied = snapshot(new);
+    assert!(copied.remove(Path::new(".migration.json")).is_some());
+    assert_eq!(copied, snapshot(old));
+}
+
+#[test]
+fn fresh_install_creates_nothing() {
+    let roots = Roots::new();
+    assert!(matches!(roots.migrate(), Outcome::Fresh));
+    assert_eq!(fs::read_dir(roots.temp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn old_only_copies_complete_tree_modes_times_and_marker() {
+    let roots = Roots::new();
+    roots.seed_old();
+    let settings = roots.old.join("settings.json");
+    let private = roots.old.join("clipboard-history.json");
+    fs::write(&private, b"private test fixture").unwrap();
+    fs::set_permissions(&settings, Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&private, Permissions::from_mode(0o600)).unwrap();
+    let objects = roots.old.join("local-history/v1/objects/ab");
+    fs::create_dir_all(&objects).unwrap();
+    fs::set_permissions(&objects, Permissions::from_mode(0o700)).unwrap();
+    fs::write(objects.join("cd"), b"revision bytes").unwrap();
+    fs::create_dir(roots.old.join("empty")).unwrap();
+    let time = UNIX_EPOCH + Duration::from_secs(1_550_000_000);
+    for path in [&settings, &objects] {
+        File::open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+    let outcome = roots.migrate();
+    assert!(matches!(outcome, Outcome::Migrated(_)), "{outcome:?}");
+    assert_copy(&roots.old, &roots.new);
+    let marker = marker(&roots.new);
+    assert_eq!(marker["source"], roots.old.to_str().unwrap());
+    assert_eq!(
+        marker["resolved_source"],
+        roots.old.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(marker["entries"], 8);
+    assert_eq!(marker["bytes"], 3 + 20 + 14);
+    assert!(marker["completed_at"].is_u64());
+    assert!(marker["elapsed_ms"].is_u64());
+    assert!(marker["version"].is_string());
+    roots.no_work_files();
+}
+
+#[test]
+fn existing_destination_is_never_merged_or_replaced() {
+    let roots = Roots::new();
+    roots.seed_old();
+    for kind in ["populated", "empty", "file", "dangling link"] {
+        match kind {
+            "populated" => roots.seed_new(),
+            "empty" => fs::create_dir(&roots.new).unwrap(),
+            "file" => fs::write(&roots.new, b"keep this").unwrap(),
+            _ => symlink("missing", &roots.new).unwrap(),
+        }
+        fs::write(roots.sibling(".Fogbow.migrating.lock"), b"").unwrap();
+        let before = snapshot(&roots.new);
+        assert!(matches!(roots.migrate(), Outcome::AlreadyPresent), "{kind}");
+        assert_eq!(snapshot(&roots.new), before, "{kind}");
+        assert!(!roots.new.join(".migration.json").exists());
+        roots.no_work_files();
+        if fs::symlink_metadata(&roots.new).unwrap().is_dir() {
+            fs::remove_dir_all(&roots.new).unwrap();
+        } else {
+            fs::remove_file(&roots.new).unwrap();
+        }
+    }
+}
+
+#[test]
+fn partial_staging_is_discarded_and_next_launch_is_idempotent() {
+    let roots = Roots::new();
+    roots.seed_old();
+    let staging = roots.sibling(".Fogbow.migrating");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("settings.json"), b"partial").unwrap();
+    fs::write(staging.join("stray"), b"should not publish").unwrap();
+    fs::write(roots.sibling(".Fogbow.migrating.lock"), b"").unwrap();
+    roots.pending(json!({"state": "copying"}));
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    assert_copy(&roots.old, &roots.new);
+    roots.no_work_files();
+    let before = snapshot(&roots.new);
+    assert!(matches!(roots.migrate(), Outcome::AlreadyPresent));
+    assert_eq!(snapshot(&roots.new), before);
+}
+
+#[test]
+fn symlinked_old_root_and_internal_links_are_copied_safely() {
+    let roots = Roots::new();
+    let elsewhere = tempfile::tempdir_in("/tmp").unwrap();
+    let source = elsewhere.path().join("source");
+    let external = elsewhere.path().join("external");
+    fs::write(&external, b"outside").unwrap();
+    fs::create_dir_all(source.join("child")).unwrap();
+    fs::write(source.join("item"), b"inside").unwrap();
+    symlink(&external, source.join("outside")).unwrap();
+    symlink("item", source.join("sibling")).unwrap();
+    symlink(source.join("item"), source.join("absolute")).unwrap();
+    symlink("../external", source.join("escaping")).unwrap();
+    symlink("missing", source.join("dangling")).unwrap();
+    symlink("..", source.join("child/ancestor")).unwrap();
+    symlink(&source, &roots.old).unwrap();
+    let before = snapshot(elsewhere.path());
+    let Outcome::Migrated(report) = roots.migrate() else {
+        panic!("migration failed")
+    };
+    assert_eq!(snapshot(elsewhere.path()), before);
+    assert!(fs::symlink_metadata(&roots.new).unwrap().is_dir());
+    assert_eq!(fs::read_link(roots.new.join("outside")).unwrap(), external);
+    assert_eq!(
+        fs::read_link(roots.new.join("sibling")).unwrap(),
+        Path::new("item")
+    );
+    assert_eq!(
+        fs::read_link(roots.new.join("absolute")).unwrap(),
+        roots.new.canonicalize().unwrap().join("item")
+    );
+    assert_eq!(
+        fs::read_link(roots.new.join("escaping")).unwrap(),
+        external.canonicalize().unwrap()
+    );
+    assert_eq!(
+        fs::read_link(roots.new.join("dangling")).unwrap(),
+        Path::new("missing")
+    );
+    assert_eq!(
+        fs::read_link(roots.new.join("child/ancestor")).unwrap(),
+        Path::new("..")
+    );
+    assert_eq!(report.entries, 8);
+
+    // If the old root is reached through the staging name, removing staging
+    // would break the old root even if that entry is itself a symlink.
+    let overlap = Roots::new();
+    let stage = overlap.sibling(".Fogbow.migrating");
+    symlink(&source, &stage).unwrap();
+    symlink(&stage, &overlap.old).unwrap();
+    let before_overlap = snapshot(overlap.temp.path());
+    assert!(matches!(overlap.migrate(), Outcome::Failed(_)));
+    assert_eq!(snapshot(overlap.temp.path()), before_overlap);
+    assert_eq!(snapshot(elsewhere.path()), before);
+}
+
+#[test]
+fn unreadable_entries_and_special_files_are_skipped_but_unreadable_root_fails() {
+    let roots = Roots::new();
+    roots.seed_old();
+    let directory = roots.old.join("dir");
+    fs::create_dir(&directory).unwrap();
+    let file = roots.old.join("file");
+    fs::write(&file, b"unreadable").unwrap();
+    let socket = roots.old.join("sock");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    for path in [&directory, &file] {
+        fs::set_permissions(path, Permissions::from_mode(0)).unwrap();
+    }
+    let denied = File::open(&file).is_err();
+    let outcome = roots.migrate();
+    let mut skipped: Vec<_> = marker(&roots.new)["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect();
+    for path in [&directory, &file] {
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0);
+        fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(matches!(outcome, Outcome::Migrated(_)), "{outcome:?}");
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        if denied {
+            vec!["dir", "file", "sock"]
+        } else {
+            vec!["sock"]
+        }
+    );
+    assert_eq!(fs::read(roots.new.join("settings.json")).unwrap(), b"old");
+    if denied {
+        assert!(!roots.new.join("dir").exists());
+        assert!(!roots.new.join("file").exists());
+        fs::remove_dir_all(&roots.new).unwrap();
+        fs::set_permissions(&roots.old, Permissions::from_mode(0)).unwrap();
+        let outcome = roots.migrate();
+        fs::set_permissions(&roots.old, Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+        assert!(!roots.new.exists());
+        let pending: Value = serde_json::from_slice(
+            &fs::read(roots.sibling(".Fogbow.migration-pending.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pending["state"], "failed");
+    }
+}
+
+#[test]
+fn concurrent_launches_publish_exactly_one_complete_copy() {
+    let roots = Roots::new();
+    roots.seed_old();
+    for i in 0..30 {
+        fs::write(roots.old.join(i.to_string()), b"fixture").unwrap();
+    }
+    let before = snapshot(&roots.old);
+    let barrier = Barrier::new(2);
+    let outcomes = std::thread::scope(|scope| {
+        let run = || {
+            barrier.wait();
+            migration::migrate_root(&roots.old, &roots.new)
+        };
+        let first = scope.spawn(run);
+        let second = scope.spawn(run);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| matches!(o, Outcome::Migrated(_)))
+            .count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| matches!(o, Outcome::AlreadyPresent))
+            .count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(snapshot(&roots.old), before);
+    assert_copy(&roots.old, &roots.new);
+    roots.no_work_files();
+}
+
+#[test]
+fn retry_preserves_failed_session_and_recovers_a_crash_after_parking() {
+    let roots = Roots::new();
+    roots.seed_old();
+    roots.seed_new();
+    fs::write(roots.new.join("recent-projects.json"), b"failed session").unwrap();
+    roots.pending(json!({"state": "failed", "error": "disk full"}));
+    let session = snapshot(&roots.new);
+    let outcome = roots.migrate();
+    let Outcome::Migrated(report) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let name = report.set_aside.unwrap();
+    assert!(name.starts_with("Fogbow.after-failed-migration-"));
+    assert_eq!(snapshot(&roots.sibling(&name)), session);
+    assert_eq!(marker(&roots.new)["set_aside"], name);
+    assert_copy(&roots.old, &roots.new);
+    roots.no_work_files();
+
+    fs::remove_dir_all(&roots.new).unwrap();
+    roots.pending(json!({"state": "copying", "set_aside": name}));
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    assert_eq!(snapshot(&roots.sibling(&name)), session);
+    assert_eq!(marker(&roots.new)["set_aside"], name);
+    assert_copy(&roots.old, &roots.new);
+    roots.no_work_files();
+}
+
+#[test]
+fn marker_with_pending_record_recovers_after_publication() {
+    let roots = Roots::new();
+    roots.seed_old();
+    roots.seed_new();
+    fs::write(roots.new.join(".migration.json"), b"{}").unwrap();
+    roots.pending(json!({"state": "copying"}));
+    let before = snapshot(&roots.new);
+    assert!(matches!(roots.migrate(), Outcome::AlreadyPresent));
+    assert_eq!(snapshot(&roots.new), before);
+    assert_eq!(fs::read_dir(roots.temp.path()).unwrap().count(), 2);
+    roots.no_work_files();
+}
+
+#[test]
+fn orphaned_pending_record_is_cleared_with_or_without_new_root() {
+    let roots = Roots::new();
+    roots.pending(json!({"state": "failed"}));
+    assert!(matches!(roots.migrate(), Outcome::Fresh));
+    assert_eq!(fs::read_dir(roots.temp.path()).unwrap().count(), 0);
+    roots.seed_new();
+    let before = snapshot(&roots.new);
+    roots.pending(json!({"state": "failed"}));
+    assert!(matches!(roots.migrate(), Outcome::AlreadyPresent));
+    assert_eq!(snapshot(&roots.new), before);
+    roots.no_work_files();
+}
+
+#[test]
+fn app_support_migrates_both_roots_using_only_the_supplied_home() {
+    let home = tempfile::tempdir().unwrap();
+    let old_support = home.path().join("Library/Application Support/Tempest");
+    let old_cache = home.path().join("Library/Caches/Tempest");
+    fs::create_dir_all(&old_support).unwrap();
+    fs::create_dir_all(&old_cache).unwrap();
+    fs::write(old_support.join("settings.json"), b"settings").unwrap();
+    let lowercase_cache = home.path().join("Library/Caches/tempest");
+    let cache_spelling = if lowercase_cache.is_dir() {
+        lowercase_cache
+    } else {
+        old_cache.clone()
+    };
+    fs::write(cache_spelling.join("adapter"), b"cached").unwrap();
+    let old = [snapshot(&old_support), snapshot(&old_cache)];
+    let (support, outcomes) = migration::app_support(home.path());
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Outcome::Migrated(_))),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        support,
+        home.path().join("Library/Application Support/Fogbow")
+    );
+    let cache = home.path().join("Library/Caches/Fogbow");
+    assert_eq!(
+        fs::read(support.join("settings.json")).unwrap(),
+        b"settings"
+    );
+    assert_eq!(fs::read(cache.join("adapter")).unwrap(), b"cached");
+    assert_copy(&old_support, &support);
+    assert_copy(&old_cache, &cache);
+    assert_eq!([snapshot(&old_support), snapshot(&old_cache)], old);
+}

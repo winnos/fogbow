@@ -18,8 +18,8 @@ so the marks are available when you restore the file.
 ## Per-user storage
 
 `BookmarkStore::open` takes the caller's application support directory. With
-`~/Library/Application Support/Tempest/` as that directory on macOS, snapshots
-live at `~/Library/Application Support/Tempest/bookmarks/v2/<hash>.json`, where
+`~/Library/Application Support/Fogbow/` as that directory on macOS, snapshots
+live at `~/Library/Application Support/Fogbow/bookmarks/v2/<hash>.json`, where
 `<hash>` is the SHA-256 digest of the canonical project root. Each snapshot
 records the root, lists and branch sets, with project-relative bookmark paths,
 descriptions and anchor metadata. It stores hashes of trimmed lines and their immediate neighbours,

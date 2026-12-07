@@ -2,7 +2,7 @@
 
 `fogbow-history` provides synchronous file history for a background executor.
 Open a `HistoryStore` with the per-user app-support directory, such as
-`~/Library/Application Support/Tempest` on macOS. The caller invokes `record`
+`~/Library/Application Support/Fogbow` on macOS. The caller invokes `record`
 with the saved bytes after a successful save. Wiring that call into the editor
 save flow is part of the UI milestone. [History API](../crates/fogbow-history/src/lib.rs)
 · [File saving](file-saving.md)

@@ -6,7 +6,7 @@ fn creating_a_config_file_makes_missing_directories() {
     let parent = tempfile::tempdir().unwrap();
     let path = parent
         .path()
-        .join("Library/Application Support/Tempest/settings.json");
+        .join("Library/Application Support/Fogbow/settings.json");
     create_config_file(&path, b"{}\n").unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"{}\n");
 }

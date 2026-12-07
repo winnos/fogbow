@@ -59,11 +59,11 @@ vscode-js-debug was not found (checked: <paths>). Extract js-debug-dap-v1.140.1.
 ## Installing js-debug
 
 Download `js-debug-dap-v1.140.1.tar.gz` and extract it so the adapter directory
-is `~/Library/Application Support/Tempest/js-debug`.
+is `~/Library/Application Support/Fogbow/js-debug`.
 [vscode-js-debug v1.140.1 release](https://github.com/microsoft/vscode-js-debug/releases/tag/v1.140.1)
 
 ```sh
-app_support="$HOME/Library/Application Support/Tempest"
+app_support="$HOME/Library/Application Support/Fogbow"
 mkdir -p "$app_support"
 tar -xzf js-debug-dap-v1.140.1.tar.gz -C "$app_support"
 ```

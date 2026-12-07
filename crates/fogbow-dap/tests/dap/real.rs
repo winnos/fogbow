@@ -18,7 +18,15 @@ const ADAPTER_HELP: &str = "run scripts/prepare-js-debug.sh and export FOGBOW_JS
 
 fn prerequisites(test: &str) -> Option<(JsDebug, OsString)> {
     let support = env::home_dir()
-        .map(|home| home.join("Library/Application Support/Tempest"))
+        .map(|home| {
+            use fogbow_project::migration::{legacy_support_root, support_root};
+            let current = support_root(&home);
+            if current.exists() {
+                current
+            } else {
+                legacy_support_root(&home)
+            }
+        })
         .unwrap_or_default();
     let js_debug = match locate(None, env::var_os(JS_DEBUG_ENV).as_deref(), &support) {
         Ok(js_debug) => js_debug,

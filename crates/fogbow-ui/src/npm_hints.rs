@@ -40,9 +40,12 @@ pub(crate) struct Sources {
 
 impl Sources {
     fn user() -> Option<Self> {
+        if std::env::var_os("FOGBOW_SCENE").is_some() {
+            return None;
+        }
         let home = PathBuf::from(std::env::var_os("HOME")?);
         Some(Self {
-            cache_dir: home.join("Library/Caches/Tempest/npm-registry/v1"),
+            cache_dir: fogbow_project::migration::caches(&home).join("npm-registry/v1"),
             user_npmrc: Some(home.join(".npmrc")),
             env: Arc::new(|key| std::env::var(key).ok()),
             transport: Arc::new(Registry::default()),

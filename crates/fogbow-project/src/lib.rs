@@ -6,6 +6,7 @@ pub mod editorconfig;
 mod ignore_matcher;
 pub mod jsonc;
 pub mod legacy;
+pub mod migration;
 mod project_key;
 mod project_watch;
 mod walk;

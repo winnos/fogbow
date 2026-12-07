@@ -76,7 +76,7 @@ and disables upgrade fixes. Version hints remain available.
 ## Cache and offline behavior
 
 `Options::cache_dir` supplies the cache path. The intended macOS location is
-`~/Library/Caches/Tempest/npm-registry/v1/`. On Unix, the core creates the
+`~/Library/Caches/Fogbow/npm-registry/v1/`. On Unix, the core creates the
 cache directory with mode `0700`. Inside it, a registry bucket uses the first
 16 hex digits of the SHA-256 hash of its registry URL. The entry filename is
 the package name with a scoped slash encoded as `%2f`, followed by `.json`.

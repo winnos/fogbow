@@ -1857,7 +1857,15 @@ fn real_runner_debug_stops(kind: fogbow_test::RunnerKind, name: &str, prefix_col
         return;
     }
     let app_support = std::env::home_dir()
-        .map(|home| home.join("Library/Application Support/Tempest"))
+        .map(|home| {
+            use fogbow_project::migration::{legacy_support_root, support_root};
+            let current = support_root(&home);
+            if current.exists() {
+                current
+            } else {
+                legacy_support_root(&home)
+            }
+        })
         .unwrap_or_default();
     let adapter_env = std::env::var_os(JS_DEBUG_ENV);
     let adapter = match fogbow_dap::locate(None, adapter_env.as_deref(), &app_support) {
