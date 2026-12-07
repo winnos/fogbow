@@ -630,6 +630,7 @@ Source `f75175c`, release SHA-256:
 The same binary produced the PR-2 screenshots and remained byte-identical before
 and after the native attempts. A preserved copy is
 `<plans>/reports/cook-b11-evidence/pr2-release-tempest`.
+`<plans>` is the maintainer's evidence archive, which is not part of this repository.
 Every launch used the application's temporary scene configuration directory;
 no user settings or keymap was loaded. The large fixture stayed clean at pin
 `c63de15a992d37f0d6cec03ac7631872838602cb`.
