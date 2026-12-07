@@ -1,5 +1,7 @@
 # Strict theme schema and state guard conflict
 
+Fogbow was formerly named Tempest.
+
 The approved design data contains `font.ui.gpui` with value `.SystemUIFont`.
 The theme item requires the JSON keys unchanged, with strict named fields,
 inside `crates/tempest-ui/src/state/theme/`. The approved layering guard's

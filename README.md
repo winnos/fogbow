@@ -177,6 +177,8 @@ target/release/fogbow fixtures/ts-sample
 
 See [Getting started](docs/getting-started.md) for bundle launch commands, project tooling and troubleshooting.
 
+If you have an existing installation under the former name, see [Rename and data migration](docs/rename-migration.md).
+
 ## Documentation
 
 | Area | Guide | What it covers |

@@ -3,6 +3,9 @@
 Fogbow is built from source. Run the commands in this guide from the
 repository root unless a step directs you to your own project.
 
+If you have an existing installation under the former name, read [Rename and
+data migration](rename-migration.md) before opening Fogbow.
+
 ## Requirements
 
 - macOS and Xcode with the Metal toolchain available. Apple silicon is the

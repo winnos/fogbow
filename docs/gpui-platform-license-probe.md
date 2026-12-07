@@ -1,5 +1,7 @@
 # Native platform dependency licence probe
 
+Fogbow was formerly named Tempest.
+
 Checked on 2026-11-18 after the narrow licence approval. The approved policy
 adds 0BSD generally and version-scoped exceptions only for unmodified notify
 8.2.2 (CC0-1.0) and option-ext 0.2.0 (MPL-2.0).

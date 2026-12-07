@@ -5,6 +5,9 @@ Fogbow reads two user-level files on macOS:
 - `~/Library/Application Support/Fogbow/settings.json`
 - `~/Library/Application Support/Fogbow/keymap.json`
 
+For settings from an existing installation under the former name, see
+[Rename and data migration](rename-migration.md).
+
 Open **Settings…** with ⌘, to edit `settings.json`. Run **Keyboard Shortcuts**
 from the Command Palette (⇧⌘P) to edit `keymap.json`; that action has no default
 binding. Each action creates a commented default file if it is missing, then

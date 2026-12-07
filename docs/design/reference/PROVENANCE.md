@@ -1,5 +1,7 @@
 # Provenance of the design reference mockups
 
+Fogbow was formerly named Tempest.
+
 The 111 PNG files in this directory are the approved M1 and M2 design mockups
 for Tempest. They are not screenshots of the application.
 [The visual review](../../visual-review.md) compares application captures

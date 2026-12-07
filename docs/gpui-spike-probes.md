@@ -1,5 +1,7 @@
 # Pinned native toolkit probe
 
+Fogbow was formerly named Tempest.
+
 Checked 2026-11-18 on Apple M1 Max, macOS 26.6.2, rustc 1.100.0.
 The window opened by launching `target/debug/tempest` after a workspace build.
 The last-window exit callback is installed; closing behavior remains a user check.

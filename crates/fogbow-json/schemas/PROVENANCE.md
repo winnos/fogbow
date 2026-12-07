@@ -1,5 +1,7 @@
 # Bundled SchemaStore provenance
 
+Fogbow was formerly named Tempest.
+
 Upstream is [SchemaStore/schemastore](https://github.com/SchemaStore/schemastore).
 Each schema is a regular file checked into `src/schemas/json/` at the pinned commit.
 The root Apache-2.0 licence covers these files. The pinned tree also ships a root NOTICE.
