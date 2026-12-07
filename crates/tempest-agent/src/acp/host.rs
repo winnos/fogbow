@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempest_lsp::rpc::{Responder, ResponseError, Router};
+use tempest_project::atomic::WriteOutcome;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -37,7 +38,7 @@ pub trait FsHost: Send + Sync {
         path: &'a Path,
         content: &'a str,
         before: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), Refusal>>;
+    ) -> BoxFuture<'a, Result<WriteOutcome, Refusal>>;
 }
 
 struct Target {
@@ -370,7 +371,14 @@ impl TurnHost {
             }
         };
         if full_access || approval.is_some_and(|base| base == text_hash(old_text.as_deref())) {
-            let result = write(config, &target, &request.content, old_text.as_deref()).await;
+            let result = write(
+                config,
+                &target,
+                &request.content,
+                old_text.as_deref(),
+                events,
+            )
+            .await;
             if result.is_ok() {
                 self.held_paths.insert(target.canonical.clone());
                 if full_access {
@@ -449,7 +457,7 @@ impl TurnHost {
                 before,
             }) => {
                 let result = if decision == Decision::Allow {
-                    write(config, &target, &content, before.as_deref()).await
+                    write(config, &target, &content, before.as_deref(), events).await
                 } else {
                     Err(error(-32603, "The user rejected this write."))
                 };
@@ -617,7 +625,13 @@ async fn read(config: &Config, request: ReadFile) -> Reply {
     Ok(json!({"content": content}))
 }
 
-async fn write(config: &Config, target: &Target, content: &str, before: Option<&str>) -> Reply {
+async fn write(
+    config: &Config,
+    target: &Target,
+    content: &str,
+    before: Option<&str>,
+    events: &Events,
+) -> Reply {
     let host = config
         .acp_fs_host
         .as_deref()
@@ -626,9 +640,16 @@ async fn write(config: &Config, target: &Target, content: &str, before: Option<&
     if text_hash(current.as_deref()) != text_hash(before) {
         return Err(error(-32603, STALE_WRITE));
     }
-    host.write_text(&target.canonical, content, before)
+    let outcome = host
+        .write_text(&target.canonical, content, before)
         .await
         .map_err(|refusal| error(-32603, refusal.0))?;
+    if matches!(outcome, WriteOutcome::DirectorySyncFailed(_)) {
+        let _ = events.send(AgentEvent::FileWriteWarning(relative(
+            &config.root,
+            &target.canonical,
+        )));
+    }
     Ok(json!({}))
 }
 

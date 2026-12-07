@@ -324,6 +324,7 @@ impl Foundation {
                     Footer::Error => "The agent reported an error.",
                     Footer::Exited => "Agent exited.",
                     Footer::ResumeFailed => "Could not resume the session.",
+                    Footer::WriteWarning => "Edit saved. The directory could not be synced.",
                     Footer::AuthRequired => {
                         "Sign in with the agent's own CLI, then start a new session."
                     }

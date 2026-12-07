@@ -52,6 +52,7 @@ pub enum Footer {
     Exited,
     ResumeFailed,
     AuthRequired,
+    WriteWarning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -439,6 +440,9 @@ impl Session {
                 }
             }
             AgentEvent::FileChanged(_) => {}
+            AgentEvent::FileWriteWarning(path) => {
+                self.footer(Footer::WriteWarning, Some(path.display().to_string()));
+            }
             AgentEvent::TurnEnd(end) => {
                 updated = self.finish_turn(Status::Idle);
                 match end {

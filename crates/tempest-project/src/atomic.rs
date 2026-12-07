@@ -33,10 +33,31 @@ pub fn write_checked(
     bytes: &[u8],
     check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    match write_checked_outcome(path, bytes, check)? {
+        WriteOutcome::Synced => Ok(()),
+        WriteOutcome::DirectorySyncFailed(error) => Err(error),
+    }
+}
+
+#[derive(Debug)]
+pub enum WriteOutcome {
+    Synced,
+    DirectorySyncFailed(io::Error),
+}
+
+/// Report errors after publication separately from failures to publish.
+pub fn write_checked_outcome(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<WriteOutcome> {
     let staged = stage(path, bytes)?;
     check()?;
     staged.publish()?;
-    sync_parent(path)
+    Ok(match sync_parent(path) {
+        Ok(()) => WriteOutcome::Synced,
+        Err(error) => WriteOutcome::DirectorySyncFailed(error),
+    })
 }
 
 pub(crate) fn stage(path: &Path, bytes: &[u8]) -> io::Result<StagedWrite> {

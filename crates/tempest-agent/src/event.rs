@@ -54,6 +54,7 @@ pub enum AgentEvent {
         decision: Decision,
     },
     FileChanged(PathBuf),
+    FileWriteWarning(PathBuf),
     WriteRequest {
         request_id: String,
         edit: ProposedEdit,

@@ -145,7 +145,7 @@ pub(crate) fn write_agent_file(
     path: &Path,
     before: Option<&str>,
     text: &str,
-) -> io::Result<()> {
+) -> io::Result<atomic::WriteOutcome> {
     static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _write = WRITES
         .lock()
@@ -159,14 +159,14 @@ pub(crate) fn write_agent_file(
         Some(before) => {
             let bytes = before.as_bytes();
             let original = matches_bytes(path, bytes)?;
-            atomic::write_checked(path, text.as_bytes(), || {
+            atomic::write_checked_outcome(path, text.as_bytes(), || {
                 if matches_bytes(path, bytes)? != original {
                     return Err(io::Error::other(SaveError::Conflict));
                 }
                 Ok(())
             })
         }
-        None => write_new(root, path, text.as_bytes(), None).map(|_| ()),
+        None => write_new(root, path, text.as_bytes(), None).map(|_| atomic::WriteOutcome::Synced),
     }
 }
 

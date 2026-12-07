@@ -2099,6 +2099,94 @@ fn an_acp_edit_without_diff_explains_the_unavailable_preview(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn published_acp_edits_succeed_and_refresh_even_when_directory_sync_fails(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::{
+        CardStatus, Content, Footer, RequestStatus, Status,
+    };
+    use serde_json::json;
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    struct RestorePermission<'a>(&'a Path, fs::Permissions);
+    impl Drop for RestorePermission<'_> {
+        fn drop(&mut self) {
+            fs::set_permissions(self.0, self.1.clone()).unwrap();
+        }
+    }
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut steps = acp_prompt("apply");
+    steps.extend([
+        acp_write("update", "{ROOT}/example.txt", "published\n"),
+        json!({"expect":{"id":"update","result":{}}}),
+        json!({"send":{"id":3,"result":{"stopReason":"end_turn"}}}),
+        json!({"hold":true}),
+    ]);
+    staged_acp(project.path(), &json!(steps));
+    open_acp(cx, &owner, &mut visual, "ask", "apply");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-1");
+    let restore = RestorePermission(
+        project.path(),
+        fs::metadata(project.path()).unwrap().permissions(),
+    );
+    fs::set_permissions(project.path(), fs::Permissions::from_mode(0o300)).unwrap();
+    // Privileged test runners can still open a directory lacking read permission.
+    if fs::File::open(project.path()).is_ok() {
+        return;
+    }
+    assert_eq!(
+        fs::File::open(project.path()).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    click(&mut visual, "agent-chat-accept-1");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.agent_chat.active.conversation.session.status != Status::Working
+        })
+    });
+    assert_eq!(
+        fs::read_to_string(project.path().join("example.txt")).unwrap(),
+        "published\n"
+    );
+    drop(restore);
+    owner.read_with(&visual, |view, _| {
+        let session = &view.agent_chat.active.conversation.session;
+        let item = &session.items()[1];
+        assert!(
+            matches!(
+                item.content,
+                Content::Card {
+                    status: CardStatus::Request(RequestStatus::Accepted),
+                    ..
+                }
+            ),
+            "{item:?}"
+        );
+        assert!(session.items().iter().any(|item| {
+            matches!(
+                item.content,
+                Content::Footer {
+                    kind: Footer::WriteWarning
+                }
+            ) && item.detail.as_deref() == Some("example.txt")
+        }));
+        assert_eq!(session.status, Status::Idle);
+    });
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize()
+                == "published\n"
+        })
+    });
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
 fn acp_an_accepted_diff_authorizes_one_matching_write(cx: &mut TestAppContext) {
     let (project, owner, mut visual) = workbench(cx, Some(true));
     let path = project.path().join("note.txt");

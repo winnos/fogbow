@@ -21,7 +21,7 @@ use tempest_agent::{
     preset::Protocol,
     session::{self, Config, Session},
 };
-use tempest_project::TrustStore;
+use tempest_project::{TrustStore, atomic::WriteOutcome};
 use tokio::{runtime::Builder, sync::mpsc, time::timeout};
 
 const SESSION_ID: &str = "sess-fixture-0001";
@@ -138,7 +138,7 @@ impl FsHost for Files {
         path: &'a Path,
         content: &'a str,
         before: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), Refusal>> {
+    ) -> BoxFuture<'a, Result<WriteOutcome, Refusal>> {
         Box::pin(async move {
             assert!(
                 path.starts_with(&self.root),
@@ -148,7 +148,9 @@ impl FsHost for Files {
             if self.read_text(path).await?.as_deref() != before {
                 return Err(Refusal::new("The file changed on disk."));
             }
-            fs::write(path, content).map_err(|error| Refusal::new(error.to_string()))
+            fs::write(path, content)
+                .map(|_| WriteOutcome::Synced)
+                .map_err(|error| Refusal::new(error.to_string()))
         })
     }
 }

@@ -12,7 +12,7 @@ use tempest_agent::{
     acp::{FsHost, Refusal},
     confine,
 };
-use tempest_project::{OpenError, open_file_with_limit};
+use tempest_project::{OpenError, atomic::WriteOutcome, open_file_with_limit};
 use tempest_text::Buffer;
 use tokio::sync::{mpsc, oneshot};
 
@@ -30,7 +30,7 @@ enum Request {
         path: PathBuf,
         content: String,
         before: Option<String>,
-        reply: Reply<()>,
+        reply: Reply<WriteOutcome>,
     },
 }
 
@@ -158,7 +158,7 @@ impl FsHost for EditorFs {
         path: &'a Path,
         content: &'a str,
         before: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), Refusal>> {
+    ) -> BoxFuture<'a, Result<WriteOutcome, Refusal>> {
         Box::pin(self.request(move |reply| Request::Write {
             path: path.into(),
             content: content.into(),
