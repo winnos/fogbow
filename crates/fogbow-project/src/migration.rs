@@ -128,7 +128,11 @@ fn lock_for_migration(file: &File) -> io::Result<()> {
 }
 
 trait Ops {
-    fn copy(&self, source: &mut File, destination: &Path) -> Result<(), CopyError>;
+    fn copy(&self, source: &mut File, destination: &Path) -> Result<CopyKind, CopyError>;
+
+    fn sync(&self, file: &File, _: &Path) -> io::Result<()> {
+        file.sync_all()
+    }
 
     fn now(&self) -> SystemTime {
         SystemTime::now()
@@ -142,7 +146,7 @@ trait Ops {
 struct Filesystem;
 
 impl Ops for Filesystem {
-    fn copy(&self, source: &mut File, destination: &Path) -> Result<(), CopyError> {
+    fn copy(&self, source: &mut File, destination: &Path) -> Result<CopyKind, CopyError> {
         #[cfg(target_os = "macos")]
         {
             use std::{os::fd::AsRawFd, os::unix::ffi::OsStrExt};
@@ -155,11 +159,16 @@ impl Ops for Filesystem {
             if unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, path.as_ptr(), 0) }
                 == 0
             {
-                return Ok(());
+                return Ok(CopyKind::Clone);
             }
         }
         copy_bytes(source, destination)
     }
+}
+
+enum CopyKind {
+    Clone,
+    Stream,
 }
 
 #[derive(Debug)]
@@ -182,7 +191,7 @@ impl From<CopyError> for io::Error {
     }
 }
 
-fn copy_bytes(source: &mut impl Read, destination: &Path) -> Result<(), CopyError> {
+fn copy_bytes(source: &mut impl Read, destination: &Path) -> Result<CopyKind, CopyError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -191,7 +200,7 @@ fn copy_bytes(source: &mut impl Read, destination: &Path) -> Result<(), CopyErro
     let mut buffer = [0; 64 * 1024];
     loop {
         match source.read(&mut buffer) {
-            Ok(0) => return Ok(()),
+            Ok(0) => return Ok(CopyKind::Stream),
             Ok(read) => file.write_all(&buffer[..read])?,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(CopyError::Source(error)),
@@ -308,7 +317,7 @@ impl<'a> Paths<'a> {
                 self.top_up(old, ops, &mut marker)?;
             }
             if pending {
-                remove_file(&self.pending)?;
+                self.finish_publication(ops)?;
             }
             return Ok(Outcome::AlreadyPresent);
         }
@@ -320,7 +329,8 @@ impl<'a> Paths<'a> {
                 return Err(io::Error::other("Migration destination is not a directory"));
             }
             self.write_marker(self.new, None, ops, &Report::default(), &[], None)?;
-            remove_file(&self.pending)?;
+            self.sync_directory(self.new, ops)?;
+            self.finish_publication(ops)?;
             return Ok(if new_exists {
                 Outcome::AlreadyPresent
             } else {
@@ -351,8 +361,21 @@ impl<'a> Paths<'a> {
             let _ = self.write_pending(ops, report.set_aside.as_deref(), Some(&error));
             return Err(error);
         }
-        remove_file(&self.pending)?;
+        self.finish_publication(ops)?;
         Ok(Outcome::Migrated(report))
+    }
+
+    fn sync_directory(&self, path: &Path, ops: &dyn Ops) -> io::Result<()> {
+        ops.sync(&File::open(path)?, path)
+    }
+
+    fn finish_publication(&self, ops: &dyn Ops) -> io::Result<()> {
+        self.sync_directory(self.parent, ops)?;
+        if present(&self.pending)? {
+            remove_file(&self.pending)?;
+            self.sync_directory(self.parent, ops)?;
+        }
+        Ok(())
     }
 
     fn marker(&self) -> io::Result<Option<Value>> {
@@ -401,11 +424,14 @@ impl<'a> Paths<'a> {
             };
             walk.entry(&old.join(relative), &staged)?;
             for (path, metadata) in walk.directories.into_iter().rev() {
-                restore_metadata(&path, &metadata)?;
+                ops.sync(&restore_metadata(&path, &metadata)?, &path)?;
             }
             if present(&staged)? {
                 match rename_exclusive(&staged, &target) {
-                    Ok(()) => remaining.extend(skipped_entries(&report)),
+                    Ok(()) => {
+                        self.sync_directory(target.parent().expect("retry target parent"), ops)?;
+                        remaining.extend(skipped_entries(&report));
+                    }
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                     Err(error) => return Err(error),
                 }
@@ -416,6 +442,7 @@ impl<'a> Paths<'a> {
         if &remaining != skips {
             marker["skipped"] = json!(remaining);
             write_json(&self.new.join(MARKER), marker)?;
+            self.sync_directory(self.new, ops)?;
         }
         Ok(())
     }
@@ -462,8 +489,6 @@ impl<'a> Paths<'a> {
         };
         walk.directory(old, &self.staging, fs::metadata(old)?)?;
         walk.report.rekeyed = rekey_scratches(&self.staging, old, &new_final, ops)?;
-        walk.report.elapsed = started.elapsed();
-
         let parked = if set_aside {
             let mut name = format!(
                 "{}.before-migration-{}",
@@ -505,7 +530,7 @@ impl<'a> Paths<'a> {
                 parked.as_deref(),
             )?;
             for (path, metadata) in walk.directories.into_iter().rev() {
-                restore_metadata(&path, &metadata)?;
+                ops.sync(&restore_metadata(&path, &metadata)?, &path)?;
             }
             ops.publish(&self.staging, self.new)
         })();
@@ -525,6 +550,7 @@ impl<'a> Paths<'a> {
         if parked.is_some() {
             report.set_aside = parked;
         }
+        report.elapsed = started.elapsed();
         Ok(())
     }
 
@@ -832,15 +858,15 @@ impl Walk<'_> {
                     return Ok(());
                 }
             };
-            match self.ops.copy(&mut file, target) {
-                Ok(()) => {}
+            let copied = match self.ops.copy(&mut file, target) {
+                Ok(copied) => copied,
                 Err(CopyError::Source(error)) => {
                     remove_file(target)?;
                     self.skip(source, error);
                     return Ok(());
                 }
                 Err(CopyError::Destination(error)) => return Err(error),
-            }
+            };
             let after = fs::symlink_metadata(source).ok().filter(Metadata::is_file);
             match copy_decision(&before, after.as_ref(), retried) {
                 CopyDecision::Retry => {
@@ -856,7 +882,7 @@ impl Walk<'_> {
                 CopyDecision::Done => {}
             }
             fs::set_permissions(target, Permissions::from_mode(0o600))?;
-            restore_metadata(target, &before)?;
+            finish_file(target, &before, copied, self.ops)?;
             self.report.entries += 1;
             self.report.bytes += fs::metadata(target)?.len();
             break;
@@ -878,13 +904,27 @@ fn open_source(path: &Path) -> io::Result<(File, Metadata)> {
     Ok((file, metadata))
 }
 
-fn restore_metadata(path: &Path, metadata: &Metadata) -> io::Result<()> {
+fn finish_file(
+    path: &Path,
+    metadata: &Metadata,
+    copied: CopyKind,
+    ops: &dyn Ops,
+) -> io::Result<()> {
+    let file = restore_metadata(path, metadata)?;
+    if matches!(copied, CopyKind::Stream) {
+        ops.sync(&file, path)?;
+    }
+    Ok(())
+}
+
+fn restore_metadata(path: &Path, metadata: &Metadata) -> io::Result<File> {
     let file = File::open(path)?;
     let times = FileTimes::new()
         .set_accessed(metadata.accessed()?)
         .set_modified(metadata.modified()?);
     file.set_times(times)?;
-    file.set_permissions(metadata.permissions())
+    file.set_permissions(metadata.permissions())?;
+    Ok(file)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -988,8 +1028,8 @@ fn rekey_scratches(staging: &Path, old: &Path, new: &Path, ops: &dyn Ops) -> io:
                     && !present(&target)?
                 {
                     let (mut file, metadata) = open_source(&source)?;
-                    ops.copy(&mut file, &target)?;
-                    restore_metadata(&target, &metadata)?;
+                    let copied = ops.copy(&mut file, &target)?;
+                    finish_file(&target, &metadata, copied, ops)?;
                     rekeyed += 1;
                 }
             }
@@ -1099,7 +1139,7 @@ mod tests {
     fn hard_destination_failure_keeps_pending_and_rolls_back_failed_publication() {
         struct FullDisk(Cell<u8>);
         impl Ops for FullDisk {
-            fn copy(&self, source: &mut File, target: &Path) -> Result<(), CopyError> {
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
                 self.0.set(self.0.get() + 1);
                 if self.0.get() == 3 {
                     assert!(
@@ -1153,7 +1193,7 @@ mod tests {
 
         struct RejectPublication;
         impl Ops for RejectPublication {
-            fn copy(&self, source: &mut File, target: &Path) -> Result<(), CopyError> {
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
                 copy_bytes(source, target)
             }
 
@@ -1191,6 +1231,60 @@ mod tests {
     }
 
     #[test]
+    fn syncs_copied_files_and_directories_before_committing_the_marker() {
+        struct SyncTrace {
+            events: std::cell::RefCell<Vec<String>>,
+            parent: PathBuf,
+        }
+        impl Ops for SyncTrace {
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
+                copy_bytes(source, target)
+            }
+
+            fn sync(&self, file: &File, path: &Path) -> io::Result<()> {
+                let relative = path.strip_prefix(&self.parent).unwrap();
+                let event = if relative.as_os_str().is_empty() {
+                    assert!(path.join("Fogbow").join(MARKER).is_file());
+                    if path.join(".Fogbow.migration-pending.json").is_file() {
+                        "parent with pending".to_owned()
+                    } else {
+                        "parent without pending".to_owned()
+                    }
+                } else {
+                    relative.to_string_lossy().into_owned()
+                };
+                self.events.borrow_mut().push(event);
+                file.sync_all()
+            }
+
+            fn publish(&self, stage: &Path, new: &Path) -> io::Result<()> {
+                self.events.borrow_mut().push("publish".to_owned());
+                rename_exclusive(stage, new)
+            }
+        }
+        let roots = Roots::new();
+        fs::create_dir(roots.old.join("nested")).unwrap();
+        fs::write(roots.old.join("nested/data"), b"copy").unwrap();
+        let ops = SyncTrace {
+            events: Default::default(),
+            parent: roots.old.parent().unwrap().to_owned(),
+        };
+        let outcome = migrate_root_with(&roots.old, &roots.new, &ops);
+        assert!(matches!(outcome, Outcome::Migrated(_)), "{outcome:?}");
+        assert_eq!(
+            ops.events.into_inner(),
+            [
+                ".Fogbow.migrating/nested/data",
+                ".Fogbow.migrating/nested",
+                ".Fogbow.migrating",
+                "publish",
+                "parent with pending",
+                "parent without pending",
+            ],
+        );
+    }
+
+    #[test]
     fn read_error_after_partial_copy_does_not_publish_the_partial_file() {
         struct ReadFailure(bool);
 
@@ -1206,7 +1300,7 @@ mod tests {
 
         struct FaultySource;
         impl Ops for FaultySource {
-            fn copy(&self, source: &mut File, target: &Path) -> Result<(), CopyError> {
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
                 if target.ends_with("faulty") {
                     return copy_bytes(&mut ReadFailure(false), target);
                 }
@@ -1235,7 +1329,7 @@ mod tests {
     fn non_clone_copy_preserves_file_and_directory_times() {
         struct Stream;
         impl Ops for Stream {
-            fn copy(&self, source: &mut File, target: &Path) -> Result<(), CopyError> {
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
                 copy_bytes(source, target)
             }
         }
@@ -1283,15 +1377,15 @@ mod tests {
             copies: Cell<u8>,
         }
         impl Ops for Writer<'_> {
-            fn copy(&self, source: &mut File, target: &Path) -> Result<(), CopyError> {
-                copy_bytes(source, target)?;
+            fn copy(&self, source: &mut File, target: &Path) -> Result<CopyKind, CopyError> {
+                let copied = copy_bytes(source, target)?;
                 self.copies.set(self.copies.get() + 1);
                 // Simulate an independent writer after the stream completes.
                 OpenOptions::new()
                     .append(true)
                     .open(self.path)?
                     .write_all(b"+")?;
-                Ok(())
+                Ok(copied)
             }
         }
         let roots = Roots::new();

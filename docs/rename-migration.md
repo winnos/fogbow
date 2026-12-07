@@ -42,7 +42,9 @@ unreadable or special entries that were skipped, and any files that kept
 changing while Fogbow copied them. On subsequent launches, Fogbow retries
 entries it could not open or read and updates the marker. It leaves existing
 Fogbow entries in place. The presence of a marker also lets the next launch finish cleaning up
-after an interruption immediately following publication.
+after an interruption immediately following publication. Fogbow syncs files copied without
+APFS cloning and all staging directories before publishing the marker, then syncs the
+destination parent before and after clearing the pending record.
 
 Fogbow writes `.Fogbow.migration-pending.json` beside the destination before
 starting the copy. If the copy fails, Fogbow continues opening, reports the
