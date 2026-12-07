@@ -27,7 +27,11 @@ pub enum DiffBase {
     WorktreeVsIndex,
     LocalHistory,
     Revisions(RevisionKey),
-    AgentProposal { session: u64, row: usize },
+    AgentProposal {
+        session: u64,
+        row: usize,
+        edit_index: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

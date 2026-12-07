@@ -92,6 +92,7 @@ pub struct Item {
     pub subject: Option<ToolSubject>,
     pub detail: Option<String>,
     pub edit: Option<ProposedEdit>,
+    pub additional_edits: Vec<ProposedEdit>,
     pub request_id: Option<String>,
 }
 
@@ -102,6 +103,7 @@ impl Item {
             subject: None,
             detail: None,
             edit: None,
+            additional_edits: Vec::new(),
             request_id: None,
         }
     }
@@ -184,6 +186,10 @@ impl Item {
             });
         }
         content
+    }
+
+    pub fn edits(&self) -> impl Iterator<Item = &ProposedEdit> {
+        self.edit.iter().chain(&self.additional_edits)
     }
 }
 
@@ -378,6 +384,27 @@ impl Session {
                 edit,
             } => {
                 self.push_request(request_id, tool, title, detail, edit, &mut updated);
+            }
+            AgentEvent::MultiEditPermission {
+                request_id,
+                title,
+                detail,
+                edits,
+            } => {
+                let mut edits = edits.into_iter();
+                self.push_request(
+                    request_id,
+                    ToolKind::Edit,
+                    title,
+                    detail,
+                    edits.next(),
+                    &mut updated,
+                );
+                self.items
+                    .back_mut()
+                    .unwrap()
+                    .additional_edits
+                    .extend(edits);
             }
             AgentEvent::WriteRequest { request_id, edit } => {
                 self.push_request(

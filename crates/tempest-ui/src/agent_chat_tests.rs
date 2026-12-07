@@ -1396,7 +1396,7 @@ fn releasing_the_workbench_starts_shutdown_without_polling_its_exit_future(
 
 #[gpui::test]
 fn tool_cards_show_relative_paths_commands_status_and_read_only_edits(cx: &mut TestAppContext) {
-    use crate::agent_chat_cards::{Preview, heading};
+    use crate::agent_chat_cards::heading;
     use crate::state::agent_chat::transcript::{CardStatus, Content, Status};
     use serde_json::json;
     use std::fs;
@@ -1481,8 +1481,8 @@ fn tool_cards_show_relative_paths_commands_status_and_read_only_edits(cx: &mut T
     click(&mut visual, "agent-chat-card-4");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-            matches!(view.agent_chat.active.conversation.previews.get(&4),
-                Some(Preview::Ready(Ok(diff))) if diff.left.line(0) == "before" && diff.right.line(0) == "after")
+            matches!(view.agent_chat.active.conversation.previews.get(&4).and_then(|preview| preview.result(0)),
+                Some(Ok(diff)) if diff.left.line(0) == "before" && diff.right.line(0) == "after")
         })
     });
     paint(&mut visual);
@@ -1622,8 +1622,13 @@ fn claude_dirty_edit_has_a_disk_diff_but_cannot_be_accepted(cx: &mut TestAppCont
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
             matches!(
-                view.agent_chat.active.conversation.previews.get(&1),
-                Some(crate::agent_chat_cards::Preview::Ready(Ok(_)))
+                view.agent_chat
+                    .active
+                    .conversation
+                    .previews
+                    .get(&1)
+                    .and_then(|preview| preview.result(0)),
+                Some(Ok(_))
             )
         })
     });
@@ -2115,6 +2120,52 @@ fn acp_an_accepted_diff_authorizes_one_matching_write(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_acp_multi_edit_permission_shows_each_file_and_diff(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    std::fs::write(project.path().join("note.txt"), "original\n").unwrap();
+    std::fs::write(project.path().join("other.txt"), "before\n").unwrap();
+    let mut steps: Value = serde_json::from_str(include_str!(
+        "../../tempest-agent/tests/fixtures/acp/scenario-permission-diff.json"
+    ))
+    .unwrap();
+    steps[5]["send"]["params"]["toolCall"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "type":"diff", "path":"{ROOT}/other.txt", "oldText":"before\n", "newText":"after\n"
+        }));
+    steps[6]["expect"]["result"]["outcome"]["optionId"] = json!("no");
+    staged_acp(project.path(), &steps);
+    open_acp(cx, &owner, &mut visual, "ask", "Approve edit");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-open-diff-1-1");
+    assert!(visual.debug_bounds("agent-chat-edit-path-1-0").is_some());
+    assert!(visual.debug_bounds("agent-chat-edit-path-1-1").is_some());
+    assert!(visual.debug_bounds("agent-chat-card-diff-1").is_some());
+    assert!(visual.debug_bounds("agent-chat-card-diff-1-1").is_some());
+    click(&mut visual, "agent-chat-open-diff-1-1");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-diff-reject-1");
+    owner.read_with(&visual, |view, _| {
+        let diff = view.documents.active().unwrap().diff().unwrap();
+        assert_eq!(diff.path, std::path::Path::new("other.txt"));
+        let diff = diff.content.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(diff.left.line(0), "before");
+        assert_eq!(diff.right.line(0), "after");
+    });
+    click(&mut visual, "agent-chat-diff-reject-1");
+    wait_for_agent_idle(cx, &owner);
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("note.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("other.txt")).unwrap(),
+        "before\n"
+    );
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
 fn acp_authentication_failure_shows_sign_in_guidance(cx: &mut TestAppContext) {
     let (project, owner, mut visual) = workbench(cx, Some(true));
     let steps = serde_json::from_str(include_str!(
@@ -2138,7 +2189,6 @@ fn acp_authentication_failure_shows_sign_in_guidance(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn acp_edits_applied_by_the_agent_have_a_read_only_before_after_diff(cx: &mut TestAppContext) {
-    use crate::agent_chat_cards::Preview;
     use crate::state::agent_chat::transcript::{CardStatus, Content};
 
     let (project, owner, mut visual) = workbench(cx, Some(true));
@@ -2163,8 +2213,8 @@ fn acp_edits_applied_by_the_agent_have_a_read_only_before_after_diff(cx: &mut Te
     click(&mut visual, "agent-chat-card-3");
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
-        matches!(view.agent_chat.active.conversation.previews.get(&3),
-            Some(Preview::Ready(Ok(diff))) if diff.left.line(0) == "before" && diff.right.line(0) == "after")
+        matches!(view.agent_chat.active.conversation.previews.get(&3).and_then(|preview| preview.result(0)),
+            Some(Ok(diff)) if diff.left.line(0) == "before" && diff.right.line(0) == "after")
     })
     });
     paint(&mut visual);

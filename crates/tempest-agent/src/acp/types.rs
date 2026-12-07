@@ -261,7 +261,13 @@ pub(super) enum ToolContent {
 }
 
 pub(super) fn tool_edit(content: &[ToolContent]) -> Option<(&Path, &Option<String>, &str)> {
-    content.iter().find_map(|item| match item {
+    tool_edits(content).next()
+}
+
+pub(super) fn tool_edits(
+    content: &[ToolContent],
+) -> impl Iterator<Item = (&Path, &Option<String>, &str)> {
+    content.iter().filter_map(|item| match item {
         ToolContent::Diff {
             path,
             old_text,

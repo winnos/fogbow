@@ -182,10 +182,10 @@ impl Foundation {
         ) || item.edit.is_some();
         if edit
             && decision == Decision::Allow
-            && item
-                .edit
-                .as_ref()
-                .is_none_or(|edit| self.agent_chat_edit_dirty(&edit.path))
+            && (item.edit.is_none()
+                || item
+                    .edits()
+                    .any(|edit| self.agent_chat_edit_dirty(&edit.path)))
         {
             return;
         }

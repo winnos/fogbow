@@ -40,6 +40,12 @@ pub enum AgentEvent {
         detail: Option<String>,
         edit: Option<ProposedEdit>,
     },
+    MultiEditPermission {
+        request_id: String,
+        title: String,
+        detail: Option<String>,
+        edits: Vec<ProposedEdit>,
+    },
     PermissionCancelled {
         request_id: String,
     },

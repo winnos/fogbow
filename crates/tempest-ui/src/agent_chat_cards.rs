@@ -20,7 +20,16 @@ pub(crate) const DIRTY_EDIT: &str = "Save or revert the file first";
 
 pub(crate) enum Preview {
     Loading { _task: Task<()> },
-    Ready(Result<Arc<DiffRows>, String>),
+    Ready(Vec<Result<Arc<DiffRows>, String>>),
+}
+
+impl Preview {
+    pub(crate) fn result(&self, index: usize) -> Option<&Result<Arc<DiffRows>, String>> {
+        match self {
+            Self::Loading { .. } => None,
+            Self::Ready(diffs) => diffs.get(index),
+        }
+    }
 }
 
 pub(crate) fn heading(item: &Item) -> Cow<'_, str> {
@@ -78,12 +87,18 @@ pub(crate) fn decision_button(
         .child(label)
 }
 
-fn inline_preview(preview: &Preview, row: usize, a: &ThemeAdapter, cx: &App) -> Div {
-    let body = div().debug_selector(move || format!("agent-chat-card-diff-{row}"));
-    let data = match preview {
-        Preview::Loading { .. } => return body.child("Preparing diff…"),
-        Preview::Ready(Err(reason)) => return body.child(reason.clone()),
-        Preview::Ready(Ok(data)) => data,
+fn inline_preview(preview: &Preview, row: usize, index: usize, a: &ThemeAdapter, cx: &App) -> Div {
+    let body = div().debug_selector(move || {
+        if index == 0 {
+            format!("agent-chat-card-diff-{row}")
+        } else {
+            format!("agent-chat-card-diff-{row}-{index}")
+        }
+    });
+    let data = match preview.result(index) {
+        None => return body.child("Preparing diff…"),
+        Some(Err(reason)) => return body.child(reason.clone()),
+        Some(Ok(data)) => data,
     };
     let layout = data.layout(DiffMode::Unified);
     let Some(&first) = layout.changes.first() else {
@@ -214,6 +229,7 @@ impl Foundation {
                 );
         }
         let preview = active.conversation.previews.get(&row);
+        let grouped = !item.additional_edits.is_empty();
         let open_chat = chat_id.clone();
         div()
             .flex()
@@ -253,7 +269,39 @@ impl Foundation {
                                 )
                             },
                         )
-                        .children(preview.map(|preview| inline_preview(preview, row, a, cx)))
+                        .when_some(preview, |body, preview| {
+                            if !grouped {
+                                return body.child(inline_preview(preview, row, 0, a, cx));
+                            }
+                            body.children(item.edits().enumerate().map(|(index, edit)| {
+                                let chat_id = chat_id.clone();
+                                div()
+                                    .id(("agent-chat-edit", index))
+                                    .child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("agent-chat-edit-path-{row}-{index}")
+                                            })
+                                            .child(edit.path.display().to_string()),
+                                    )
+                                    .child(inline_preview(preview, row, index, a, cx))
+                                    .when(matches!(preview.result(index), Some(Ok(_))), |file| {
+                                        file.child(
+                                            decision_button("open-diff", "Open Diff", row, a)
+                                                .debug_selector(move || {
+                                                    format!("agent-chat-open-diff-{row}-{index}")
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |view, _, window, cx| {
+                                                        view.open_agent_proposal(
+                                                            &chat_id, row, index, window, cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    })
+                            }))
+                        })
                         .children(diff.as_ref().map(|summary| {
                             format!(
                                 "{} (+{} −{})",
@@ -271,12 +319,12 @@ impl Foundation {
                 },
             )
             .when(
-                expanded && matches!(preview, Some(Preview::Ready(Ok(_)))),
+                expanded && !grouped && matches!(preview.and_then(|p| p.result(0)), Some(Ok(_))),
                 |card| {
                     card.child(div().px(length(a.scales.space.step_2)).child(
                         decision_button("open-diff", "Open Diff", row, a).on_click(cx.listener(
                             move |view, _, window, cx| {
-                                view.open_agent_proposal(&open_chat, row, window, cx);
+                                view.open_agent_proposal(&open_chat, row, 0, window, cx);
                             },
                         )),
                     ))
@@ -302,16 +350,16 @@ impl Foundation {
                 }
             );
         let dirty = item
-            .edit
-            .as_ref()
-            .is_some_and(|edit| self.agent_chat_edit_dirty(&edit.path));
+            .edits()
+            .any(|edit| self.agent_chat_edit_dirty(&edit.path));
         let ready = self.agent_chat.chat(&chat_id).is_some_and(|chat| {
             matches!(
                 chat.conversation.previews.get(&row),
-                Some(Preview::Ready(Ok(_)))
+                Some(Preview::Ready(diffs)) if !diffs.is_empty() && diffs.iter().all(Result::is_ok)
             )
         });
-        let allow = !is_edit || (!dirty && (in_diff || ready));
+        let allow =
+            !is_edit || (!dirty && ((in_diff && item.additional_edits.is_empty()) || ready));
         let reject_chat = chat_id.clone();
         let (action, label, message) = if in_diff {
             ("diff-accept", "Accept", "User rejected this edit.")
@@ -414,21 +462,27 @@ impl Foundation {
         else {
             return;
         };
-        let (
+        if !matches!(
+            item.content,
             Content::Card {
                 status: CardStatus::Applied | CardStatus::Request(_),
                 ..
-            },
-            Some(edit),
-        ) = (&item.content, item.edit.clone())
-        else {
+            }
+        ) || item.edit.is_none()
+        {
             return;
-        };
+        }
+        let edits: Vec<_> = item.edits().cloned().collect();
         let preview = cx.background_spawn(async move {
-            DiffRows::build(
-                edit.old_text.as_deref().unwrap_or_default().as_bytes(),
-                edit.new_text.as_bytes(),
-            )
+            edits
+                .into_iter()
+                .map(|edit| {
+                    DiffRows::build(
+                        edit.old_text.as_deref().unwrap_or_default().as_bytes(),
+                        edit.new_text.as_bytes(),
+                    )
+                })
+                .collect()
         });
         let id = id.to_owned();
         let task = cx.spawn(async move |view, cx| {

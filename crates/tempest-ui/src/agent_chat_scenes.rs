@@ -294,8 +294,12 @@ impl Foundation {
         }
         let row = session.dropped() + index;
         if !matches!(
-            active.conversation.previews.get(&row),
-            Some(crate::agent_chat_cards::Preview::Ready(Ok(_)))
+            active
+                .conversation
+                .previews
+                .get(&row)
+                .and_then(|preview| preview.result(0)),
+            Some(Ok(_))
         ) {
             return false;
         }
@@ -309,11 +313,12 @@ impl Foundation {
                         == (DiffBase::AgentProposal {
                             session: active.parse_owner,
                             row,
+                            edit_index: 0,
                         })
                 })
         {
             let id = active.id.clone();
-            self.open_agent_proposal(&id, row, window, cx);
+            self.open_agent_proposal(&id, row, 0, window, cx);
             return false;
         }
         true

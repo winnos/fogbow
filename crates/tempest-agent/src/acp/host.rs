@@ -151,7 +151,7 @@ enum Pending {
         reply: Responder,
         allow: String,
         reject: Option<String>,
-        approval: Option<(Target, ProposedEdit)>,
+        approvals: Vec<(Target, ProposedEdit)>,
         edit_request: bool,
     },
     Write {
@@ -217,9 +217,9 @@ impl TurnHost {
             .map(|option| option.option_id.as_str());
         self.asked.insert(tool.tool_call_id.clone());
         let kind = tool.kind.map(ToolKind::from).unwrap_or(ToolKind::Other);
-        let diff = tool.content.as_deref().and_then(types::tool_edit);
-        let mut paths = tool.paths();
-        let path = if diff.is_some() || kind == ToolKind::Edit {
+        let content = tool.content.as_deref().unwrap_or_default();
+        let edit_request = kind == ToolKind::Edit || types::tool_edit(content).is_some();
+        let path = if edit_request {
             if let Some(outside) = tool
                 .paths()
                 .find(|path| confine(&config.root, path).is_err())
@@ -242,7 +242,7 @@ impl TurnHost {
                 });
                 return;
             }
-            paths.next()
+            tool.paths().next()
         } else {
             None
         };
@@ -273,19 +273,39 @@ impl TurnHost {
                     .to_string()
             })
             .or_else(|| tool.input_detail());
-        let edit = match diff.zip(target.as_ref()) {
-            Some(((_, _, new), target)) => match disk_text(&config.root, target) {
-                Ok(old_text) => Some(ProposedEdit {
+        let approvals: Result<Vec<_>, ResponseError> = types::tool_edits(content)
+            .map(|(path, _, new)| {
+                let target = Target::new(&config.root, path.into())?;
+                let edit = ProposedEdit {
                     path: relative(&config.root, &target.canonical),
-                    old_text,
+                    old_text: disk_text(&config.root, &target)?,
                     new_text: new.into(),
-                }),
-                Err(_) => {
-                    reply.respond(Ok(selected(reject)));
-                    return;
+                };
+                Ok((target, edit))
+            })
+            .collect();
+        let Ok(approvals) = approvals else {
+            reply.respond(Ok(selected(reject)));
+            return;
+        };
+        let mut edits: Vec<_> = approvals.iter().map(|(_, edit)| edit.clone()).collect();
+        let offer = |request_id, detail| {
+            if edits.len() > 1 {
+                AgentEvent::MultiEditPermission {
+                    request_id,
+                    title,
+                    detail,
+                    edits,
                 }
-            },
-            None => None,
+            } else {
+                AgentEvent::PermissionRequest {
+                    request_id,
+                    tool: kind,
+                    title,
+                    detail,
+                    edit: edits.pop(),
+                }
+            }
         };
         let Some(allow) = options
             .iter()
@@ -294,13 +314,10 @@ impl TurnHost {
         else {
             reply.respond(Ok(selected(reject)));
             let id = request_id(counter);
-            let _ = events.send(AgentEvent::PermissionRequest {
-                request_id: id.clone(),
-                tool: kind,
-                title,
-                detail: Some("The ACP agent offered no one-time approval.".into()),
-                edit,
-            });
+            let _ = events.send(offer(
+                id.clone(),
+                Some("The ACP agent offered no one-time approval.".into()),
+            ));
             let _ = events.send(AgentEvent::PermissionCancelled { request_id: id });
             return;
         };
@@ -308,8 +325,6 @@ impl TurnHost {
             reply.respond(Ok(selected(Some(allow))));
             return;
         }
-        let edit_request = kind == ToolKind::Edit || edit.is_some();
-        let approval = target.zip(edit.clone());
         let id = request_id(counter);
         self.pending.insert(
             id.clone(),
@@ -317,17 +332,11 @@ impl TurnHost {
                 reply,
                 allow: allow.into(),
                 reject: reject.map(str::to_owned),
-                approval,
+                approvals,
                 edit_request,
             },
         );
-        let _ = events.send(AgentEvent::PermissionRequest {
-            request_id: id,
-            tool: kind,
-            title,
-            detail,
-            edit,
-        });
+        let _ = events.send(offer(id, detail));
     }
 
     async fn write(
@@ -413,16 +422,11 @@ impl TurnHost {
                 reply,
                 allow,
                 reject,
-                approval,
+                approvals,
                 edit_request,
             }) => {
                 let decision = if decision == Decision::Allow && edit_request {
-                    match approval {
-                        Some((target, proposal)) => {
-                            self.accept_edit(config, target, proposal).await
-                        }
-                        None => deny("The edit has no file diff to review."),
-                    }
+                    self.accept_edits(config, approvals).await
                 } else {
                     decision
                 };
@@ -464,28 +468,33 @@ impl TurnHost {
         }
     }
 
-    async fn accept_edit(
+    async fn accept_edits(
         &mut self,
         config: &Config,
-        target: Target,
-        edit: ProposedEdit,
+        approvals: Vec<(Target, ProposedEdit)>,
     ) -> Decision {
+        if approvals.is_empty() {
+            return deny("The edit has no file diff to review.");
+        }
         let Some(host) = config.acp_fs_host.as_deref() else {
             return deny("File access is unavailable for this ACP session.");
         };
-        if let Err(refusal) = host.check_write(&target.canonical).await {
-            return deny(&refusal.0);
-        }
-        let base = text_hash(edit.old_text.as_deref());
-        match disk_text(&config.root, &target) {
-            Ok(text) if text_hash(text.as_deref()) == base => {
-                self.accepted
-                    .insert((target.canonical, hash(&edit.new_text)), base);
-                Decision::Allow
+        let mut accepted = Vec::with_capacity(approvals.len());
+        for (target, edit) in approvals {
+            if let Err(refusal) = host.check_write(&target.canonical).await {
+                return deny(&refusal.0);
             }
-            Ok(_) => deny(STALE_WRITE),
-            Err(error) => deny(&error.message),
+            let base = text_hash(edit.old_text.as_deref());
+            match disk_text(&config.root, &target) {
+                Ok(text) if text_hash(text.as_deref()) == base => {
+                    accepted.push(((target.canonical, hash(&edit.new_text)), base));
+                }
+                Ok(_) => return deny(STALE_WRITE),
+                Err(error) => return deny(&error.message),
+            }
         }
+        self.accepted.extend(accepted);
+        Decision::Allow
     }
 
     pub(super) fn cancel(&mut self, events: &Events) {

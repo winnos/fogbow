@@ -513,6 +513,7 @@ impl Foundation {
                         event,
                         AgentEvent::TextDelta(_)
                             | AgentEvent::PermissionRequest { .. }
+                            | AgentEvent::MultiEditPermission { .. }
                             | AgentEvent::WriteRequest { .. }
                     ));
             save |= matches!(

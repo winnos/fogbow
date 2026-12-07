@@ -1159,3 +1159,96 @@ fn stopping_a_stalled_initialize_reaps_the_agent_and_finishes_the_turn() {
         session.shutdown().await;
     });
 }
+
+#[test]
+fn a_multi_file_permission_grants_each_matching_write_once_or_rejects_all() {
+    run(async {
+        for decision in [Decision::Allow, deny()] {
+            let allow = decision == Decision::Allow;
+            let mut steps = fixture("permission-diff").as_array().unwrap().clone();
+            steps[5]["send"]["params"]["toolCall"]["content"].as_array_mut().unwrap().push(json!({
+                "type": "diff", "path": "{ALIAS}/other.txt", "oldText": "before", "newText": "after"
+            }));
+            steps[6]["expect"]["result"]["outcome"]["optionId"] =
+                json!(if allow { "yes" } else { "no" });
+            let tail = steps.split_off(7);
+            for (index, (path, content)) in [
+                ("note.txt", "A\n"),
+                ("other.txt", "after"),
+                ("note.txt", "A\n"),
+                ("other.txt", "after"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                steps.push(json!({"send": {"id": index, "method": "fs/write_text_file",
+                    "params": {"sessionId": SESSION_ID, "path": format!("{{ROOT}}/{path}"), "content": content}
+                }}));
+                steps.push(if allow && index < 2 {
+                    json!({"expect": {"id": index, "result": {}}})
+                } else {
+                    json!({"expect": {"id": index, "error": {"code": -32603, "message": "The user rejected this write."}}})
+                });
+            }
+            steps.extend(tail);
+            let fake = Fake::scenario(json!(steps));
+            fs::write(fake.canonical.join("note.txt"), "original\n").unwrap();
+            fs::write(fake.canonical.join("other.txt"), "before").unwrap();
+            let (session, mut events) = session::start(fake.config()).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            prompt(&session, "Approve edit");
+            let AgentEvent::MultiEditPermission {
+                request_id, edits, ..
+            } = next(&mut events).await
+            else {
+                panic!("expected both edits in the permission card");
+            };
+            assert_eq!(
+                edits,
+                [
+                    ProposedEdit {
+                        path: "note.txt".into(),
+                        old_text: Some("original\n".into()),
+                        new_text: "A\n".into(),
+                    },
+                    ProposedEdit {
+                        path: "other.txt".into(),
+                        old_text: Some("before".into()),
+                        new_text: "after".into(),
+                    },
+                ]
+            );
+            decide_edit(&session, &mut events, request_id, decision).await;
+            for path in if allow {
+                &["note.txt", "other.txt"][..]
+            } else {
+                &["note.txt", "other.txt", "note.txt", "other.txt"]
+            } {
+                let AgentEvent::WriteRequest { request_id, edit } = next(&mut events).await else {
+                    panic!("expected an unapproved write for {path}");
+                };
+                let expected_note = if allow { "A\n" } else { "original\n" };
+                let expected_other = if allow { "after" } else { "before" };
+                assert_eq!(
+                    fs::read_to_string(fake.canonical.join("note.txt")).unwrap(),
+                    expected_note
+                );
+                assert_eq!(
+                    fs::read_to_string(fake.canonical.join("other.txt")).unwrap(),
+                    expected_other
+                );
+                assert_eq!(edit.path, Path::new(path));
+                assert_eq!(
+                    edit.old_text.as_deref(),
+                    Some(if *path == "note.txt" {
+                        expected_note
+                    } else {
+                        expected_other
+                    })
+                );
+                decide_edit(&session, &mut events, request_id, deny()).await;
+            }
+            finish_turn(session, &mut events).await;
+        }
+    });
+}

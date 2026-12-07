@@ -21,7 +21,6 @@ use tempest_text::Buffer;
 
 use crate::{
     actions,
-    agent_chat_cards::Preview,
     foundation::Foundation,
     git::ReadOutcome,
     state::{
@@ -236,20 +235,26 @@ impl Foundation {
         &mut self,
         id: &str,
         row: usize,
+        edit_index: usize,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<DocumentId> {
         let chat = self.agent_chat.chat(id)?;
         let model = &chat.conversation.session;
         let item = model.items().get(row.checked_sub(model.dropped())?)?;
-        let path = item.edit.as_ref()?.path.clone();
-        let Preview::Ready(Ok(rows)) = chat.conversation.previews.get(&row)? else {
-            return None;
-        };
-        let rows = Arc::clone(rows);
+        let path = item.edits().nth(edit_index)?.path.clone();
+        let rows = Arc::clone(
+            chat.conversation
+                .previews
+                .get(&row)?
+                .result(edit_index)?
+                .as_ref()
+                .ok()?,
+        );
         let base = DiffBase::AgentProposal {
             session: chat.parse_owner,
             row,
+            edit_index,
         };
         self.commit_composition();
         self.flush_pending_command(cx);
