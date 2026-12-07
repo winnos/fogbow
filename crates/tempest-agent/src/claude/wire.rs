@@ -57,7 +57,8 @@ impl Permission {
             request_id: self.request_id.clone(),
             tool: tool_kind(&self.name),
             title: self.name.clone(),
-            detail: tool_detail(&self.name, &self.input),
+            detail: tool_detail(&self.name, &self.input)
+                .or_else(|| (!self.input.is_null()).then(|| self.input.to_string())),
             edit: None,
         }
     }

@@ -297,6 +297,131 @@ fn composer_start(prompt: &str) -> Vec<serde_json::Value> {
     ]
 }
 
+fn claude_permission(id: &str, tool: &str, input: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"send":{"type":"control_request","request_id":id,"request":{
+        "subtype":"can_use_tool","tool_name":tool,"input":input
+    }}})
+}
+
+fn claude_answer(id: &str, response: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"expect":{"type":"control_response","response":{
+        "request_id":id,"subtype":"success","response":response
+    }}})
+}
+
+#[gpui::test]
+fn tool_requests_allow_and_reject_independently(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("tools");
+    scenario.extend([
+        claude_permission("first", "Bash", json!({"command":"pwd"})),
+        claude_permission("second", "FixtureTool", json!({"operation":"inspect"})),
+        claude_answer(
+            "second",
+            json!({"behavior":"deny","message":"User rejected this request."}),
+        ),
+        claude_answer(
+            "first",
+            json!({"behavior":"allow","updatedInput":{"command":"pwd"}}),
+        ),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("tools");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |_| {
+        paint(&mut visual);
+        visual.debug_bounds("agent-chat-reject-2").is_some()
+    });
+    owner.read_with(&visual, |view, _| {
+        let items = view.agent_chat.active.conversation.session.items();
+        assert_eq!(items[1].detail.as_deref(), Some("pwd"));
+        assert_eq!(
+            items[2].detail.as_deref(),
+            Some(r#"{"operation":"inspect"}"#)
+        );
+    });
+    click(&mut visual, "agent-chat-reject-2");
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-reject-2").is_none());
+    assert!(visual.debug_bounds("agent-chat-card-rejected-2").is_some());
+    click(&mut visual, "agent-chat-allow-1");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.agent_chat.active.conversation.session.status
+                == crate::state::agent_chat::transcript::Status::Idle
+        })
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-allowed-1").is_some());
+    assert!(visual.debug_bounds("agent-chat-allow-1").is_none());
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn cancelled_tool_requests_ignore_late_decisions_and_stop_denies_pending(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("tools");
+    scenario.extend([
+        claude_permission("first", "Bash", json!({"command":"pwd"})),
+        claude_permission("second", "Bash", json!({"command":"ls"})),
+        json!({"wait_for_file":"{ROOT}/cancel-first"}),
+        json!({"send":{"type":"control_cancel_request","request_id":"first"}}),
+        claude_answer("second", json!({"behavior":"deny","interrupt":true})),
+        json!({"expect":{"type":"control_request","request":{"subtype":"interrupt"}}}),
+        json!({"send":{"type":"result","subtype":"success","is_error":true}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("tools");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |_| {
+        paint(&mut visual);
+        visual.debug_bounds("agent-chat-allow-1").is_some()
+    });
+    std::fs::write(project.path().join("cancel-first"), "").unwrap();
+    crate::run_tests::wait(cx, |_| {
+        paint(&mut visual);
+        visual.debug_bounds("agent-chat-card-cancelled-1").is_some()
+    });
+    assert!(visual.debug_bounds("agent-chat-allow-1").is_none());
+    owner.update(&mut visual, |view, cx| {
+        let id = view.agent_chat.active.id.clone();
+        view.decide_agent_chat_request(&id, 1, tempest_agent::event::Decision::Allow, cx);
+    });
+    visual.simulate_keystrokes("escape");
+    crate::run_tests::wait(cx, |cx| {
+        use crate::state::agent_chat::transcript::{Content, Footer};
+        owner.read_with(cx, |view, _| {
+            view.agent_chat
+                .active
+                .conversation
+                .session
+                .items()
+                .back()
+                .is_some_and(|item| {
+                    matches!(
+                        item.content,
+                        Content::Footer {
+                            kind: Footer::Stopped
+                        }
+                    )
+                })
+        })
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-cancelled-2").is_some());
+    assert!(visual.debug_bounds("agent-chat-allow-2").is_none());
+    reap_composer_agent(&owner, &mut visual);
+}
+
 fn open_composer(cx: &mut TestAppContext, visual: &mut VisualTestContext) {
     visual.dispatch_action(actions::AgentChat);
     crate::run_tests::wait(cx, |_| visual.debug_bounds("agent-chat-composer").is_some());

@@ -3,7 +3,7 @@
 use std::{borrow::Cow, fmt::Write as _};
 
 use gpui::{prelude::*, *};
-use tempest_agent::event::{ToolKind, ToolStatus, ToolSubject};
+use tempest_agent::event::{Decision, ToolKind, ToolStatus, ToolSubject};
 use tempest_diff::{LineKind, diff_lines};
 
 use crate::{
@@ -38,14 +38,38 @@ fn badge(status: CardStatus, a: &ThemeAdapter) -> (&'static str, &'static str, H
         | CardStatus::Request(RequestStatus::Pending) => {
             ("pending", "icons/circle.svg", color(c.status_busy))
         }
-        CardStatus::Tool(ToolStatus::Failed) | CardStatus::Request(RequestStatus::Rejected) => {
+        CardStatus::Tool(ToolStatus::Failed) => {
             ("failed", "icons/circle-x.svg", color(c.diag_error))
+        }
+        CardStatus::Request(RequestStatus::Accepted) => {
+            ("allowed", "icons/circle-check.svg", color(c.status_ready))
+        }
+        CardStatus::Request(RequestStatus::Rejected) => {
+            ("rejected", "icons/circle-x.svg", color(c.diag_error))
         }
         CardStatus::Request(RequestStatus::Cancelled) => {
             ("cancelled", "icons/x.svg", color(c.text_muted))
         }
         _ => ("done", "icons/circle-check.svg", color(c.status_ready)),
     }
+}
+
+pub(crate) fn decision_button(
+    action: &'static str,
+    label: &'static str,
+    row: usize,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    div()
+        .id((action, row))
+        .debug_selector(move || format!("agent-chat-{action}-{row}"))
+        .px(length(a.scales.space.step_2))
+        .py(length(a.scales.space.step_1))
+        .rounded(length(a.scales.radius.sm))
+        .bg(color(a.theme.color.surface_chrome))
+        .hover(|style| style.bg(color(a.theme.color.fill_hover)))
+        .cursor_pointer()
+        .child(label)
 }
 
 impl Foundation {
@@ -72,11 +96,14 @@ impl Foundation {
             ToolKind::Other => "Tool",
         };
         let active = &self.agent_chat.active;
-        let expanded = active.conversation.expanded.contains(&row);
-        let expandable = *status == CardStatus::Applied || item.detail.is_some() || diff.is_some();
+        let tool_request = *kind != ToolKind::Edit && matches!(status, CardStatus::Request(_));
+        let expanded = tool_request || active.conversation.expanded.contains(&row);
+        let expandable = !tool_request
+            && (*status == CardStatus::Applied || item.detail.is_some() || diff.is_some());
         let (state, icon, tint) = badge(*status, a);
         let name = single_line(&heading(item));
         let chat_id = active.id.clone();
+        let header_chat = chat_id.clone();
         let mut header = div()
             .id(("agent-chat-card", row))
             .debug_selector(move || format!("agent-chat-card-{row}"))
@@ -104,12 +131,21 @@ impl Foundation {
                 )
             })
             .child(div().min_w(Pixels::ZERO).flex_1().truncate().child(name));
+        if let CardStatus::Request(outcome) = status {
+            let text = match outcome {
+                RequestStatus::Pending => "Pending",
+                RequestStatus::Accepted => "Allowed",
+                RequestStatus::Rejected => "Rejected",
+                RequestStatus::Cancelled => "Cancelled",
+            };
+            header = header.child(div().flex_shrink_0().text_color(tint).child(text));
+        }
         if expandable {
             header = header
                 .cursor_pointer()
                 .hover(|style| style.bg(color(a.theme.color.fill_hover)))
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.agent_chat.active.id == chat_id {
+                    if view.agent_chat.active.id == header_chat {
                         view.toggle_agent_chat_card(row, cx);
                     }
                 }))
@@ -168,6 +204,45 @@ impl Foundation {
                         })),
                 )
             })
+            .when(
+                tool_request
+                    && !active.stopping
+                    && *status == CardStatus::Request(RequestStatus::Pending),
+                |card| {
+                    let reject_chat = chat_id.clone();
+                    card.child(
+                        div()
+                            .flex()
+                            .gap(length(a.scales.space.step_1))
+                            .px(length(a.scales.space.step_2))
+                            .py(length(a.scales.space.step_1))
+                            .child(
+                                decision_button("allow", "Allow", row, a).on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.decide_agent_chat_request(
+                                            &chat_id,
+                                            row,
+                                            Decision::Allow,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                            .child(decision_button("reject", "Reject", row, a).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.decide_agent_chat_request(
+                                        &reject_chat,
+                                        row,
+                                        Decision::Deny {
+                                            message: "User rejected this request.".into(),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    )
+                },
+            )
     }
 
     fn toggle_agent_chat_card(&mut self, row: usize, cx: &mut Context<Self>) {

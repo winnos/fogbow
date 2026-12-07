@@ -5,12 +5,15 @@ use std::{io, thread};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{Context, Task, Window};
 use tempest_agent::{
-    event::{AgentEvent, PromptPart, TurnEnd},
+    event::{AgentEvent, Decision, PromptPart, TurnEnd},
     session::{self, Config},
 };
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{foundation::Foundation, state::agent_chat::transcript::Status};
+use crate::{
+    foundation::Foundation,
+    state::agent_chat::transcript::{CardStatus, Content, RequestStatus, Status},
+};
 
 pub(crate) struct Runtime {
     commands: mpsc::UnboundedSender<Command>,
@@ -21,6 +24,7 @@ pub(crate) struct Runtime {
 enum Command {
     Prompt(Vec<PromptPart>),
     Interrupt,
+    Decide(String, Decision),
 }
 
 impl Runtime {
@@ -73,6 +77,7 @@ impl Runtime {
                                     }
                                 }
                                 Some(Command::Interrupt) => { session.interrupt(); }
+                                Some(Command::Decide(id, decision)) => { session.decide(id, decision); }
                                 None => break true,
                             },
                             update = updates.recv().fuse() => match update {
@@ -119,6 +124,52 @@ fn send_failed() -> AgentEvent {
 }
 
 impl Foundation {
+    pub(crate) fn decide_agent_chat_request(
+        &mut self,
+        id: &str,
+        row: usize,
+        decision: Decision,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.agent_chat.chat_mut(id) else {
+            return;
+        };
+        if chat.stopping {
+            return;
+        }
+        let model = &mut chat.conversation.session;
+        let Some(item) = row
+            .checked_sub(model.dropped())
+            .and_then(|index| model.items().get(index))
+        else {
+            return;
+        };
+        let (
+            Content::Card {
+                status: CardStatus::Request(RequestStatus::Pending),
+                ..
+            },
+            Some(request),
+        ) = (&item.content, &item.request_id)
+        else {
+            return;
+        };
+        if !chat.session.as_ref().is_some_and(|runtime| {
+            runtime
+                .commands
+                .send(Command::Decide(request.clone(), decision.clone()))
+                .is_ok()
+        }) {
+            return;
+        }
+        let request = request.clone();
+        if let Some(index) = model.decide(&request, &decision) {
+            chat.dirty = true;
+            chat.conversation.rows.remeasure_items(index..index + 1);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn send_agent_chat_prompt(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !self.can_launch_agent_chat() || self.agent_chat.active.needs_continue() {
             return;
