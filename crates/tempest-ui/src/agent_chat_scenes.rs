@@ -211,10 +211,15 @@ impl Foundation {
 
     fn arrange_agent_chat_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.agent_chat.active.id == READ_ONLY {
-            return self.agent_chat.active.conversation.settled()
+            let settled = self.agent_chat.active.conversation.settled()
                 && self
                     .agent_chat_status()
                     .is_some_and(|status| status.working == 1);
+            if settled && !self.agent_chat_session_menu_open() {
+                self.open_agent_chat_session_menu(cx);
+                return false;
+            }
+            return settled;
         }
         if self.agent_chat.sessions.loading_selection()
             || !self.arrange_agent_chat_saved(API_REVIEW, window, cx)

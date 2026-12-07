@@ -554,6 +554,7 @@ impl Foundation {
         let mut changed = Vec::new();
         let first = chat.conversation.session.dropped() + chat.conversation.session.items().len();
         let live = chat.session.is_some();
+        let previous_status = chat.conversation.session.status;
         chat.conversation.apply(events.into_iter().inspect(|event| {
             match event {
                 AgentEvent::FileChanged(path) => changed.push(path.clone()),
@@ -601,6 +602,9 @@ impl Foundation {
             chat.stopping = false;
         }
         chat.dirty = true;
+        if status != previous_status {
+            self.refresh_agent_chat_session_menu(id);
+        }
         if matches!(status, Status::Exited | Status::ReadOnly) {
             self.reap_agent_chat(id, true, cx);
         }

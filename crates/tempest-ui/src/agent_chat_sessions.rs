@@ -1,9 +1,11 @@
 //! Bind the project transcript store to the Agent Chat session list.
 
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     io,
     path::PathBuf,
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,14 +21,19 @@ use crate::{
     agent_chat::Panel,
     agent_chat_bridge::Runtime,
     agent_chat_list::Conversation,
+    dock_panels::header_control,
     foundation::Foundation,
     project_switch::Shutdown,
+    settings_dialog::settings_button,
     state::{
         agent_chat::{
             store::{Store, Summary},
             transcript::{self, Status},
         },
         dock::ToolWindowId,
+        label::single_line,
+        menu::Row as MenuRow,
+        tooltip::{Content as TooltipContent, Rect},
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -134,6 +141,8 @@ impl ProjectStore {
 pub(crate) struct Sessions {
     pub(crate) parked: BTreeMap<String, Chat>,
     index: Vec<Summary>,
+    menu_anchor: Rc<Cell<Rect>>,
+    pub(crate) menu_ids: Option<Vec<String>>,
     scope: Option<ProjectStore>,
     selection: Option<Task<()>>,
     error: Option<&'static str>,
@@ -151,6 +160,25 @@ impl Sessions {
 }
 
 impl Panel {
+    fn session_menu_row(&self, summary: &Summary, index: usize) -> MenuRow {
+        let agent = PRESETS
+            .iter()
+            .find(|preset| preset.id == summary.agent)
+            .unwrap();
+        let status = self
+            .chat(&summary.id)
+            .map(|chat| chat.conversation.session.status);
+        let prefix = match status {
+            Some(Status::Working) => "Working · ",
+            Some(Status::ReadOnly) => "Read-only · ",
+            _ => "",
+        };
+        let title = single_line(summary.title.as_deref().unwrap_or("Untitled session"));
+        let mut row = MenuRow::choice(format!("{prefix}{title} · {}", agent.name), index);
+        row.checked = self.active.id == summary.id;
+        row
+    }
+
     pub(crate) fn chat(&self, id: &str) -> Option<&Chat> {
         if self.active.id == id {
             Some(&self.active)
@@ -381,119 +409,172 @@ impl Foundation {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn agent_chat_session_list_contains(&self, id: &str) -> bool {
+        self.agent_chat
+            .sessions
+            .index
+            .iter()
+            .any(|entry| entry.id == id)
+    }
+
+    pub(crate) fn agent_chat_session_menu_open(&self) -> bool {
+        self.agent_chat.sessions.menu_ids.is_some()
+    }
+
+    pub(crate) fn open_agent_chat_session_menu(&mut self, cx: &mut Context<Self>) {
+        let panel = &self.agent_chat;
+        let anchor = panel.sessions.menu_anchor.get();
+        if panel.sessions.index.is_empty() || anchor.width <= 0. {
+            return;
+        }
+        let (ids, rows): (Vec<_>, Vec<_>) = panel
+            .sessions
+            .index
+            .iter()
+            .enumerate()
+            .map(|(index, summary)| (summary.id.clone(), panel.session_menu_row(summary, index)))
+            .unzip();
+        self.open_choice_menu(rows, anchor, cx);
+        self.menu.as_mut().unwrap().animate = false;
+        self.agent_chat.sessions.menu_ids = Some(ids);
+    }
+
+    pub(crate) fn refresh_agent_chat_session_menu(&mut self, id: &str) {
+        let panel = &self.agent_chat;
+        if let Some(index) = panel
+            .sessions
+            .menu_ids
+            .as_ref()
+            .and_then(|ids| ids.iter().position(|entry| entry == id))
+            && let Some(summary) = panel.sessions.index.iter().find(|entry| entry.id == id)
+            && let Some(menu) = self.menu.as_mut()
+        {
+            menu.state.levels[0].rows[index] = panel.session_menu_row(summary, index);
+        }
+    }
+
+    pub(crate) fn pick_agent_chat_session(
+        &mut self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self
+            .agent_chat
+            .sessions
+            .menu_ids
+            .take()
+            .and_then(|ids| ids.get(index).cloned());
+        self.clear_menu(cx);
+        if let Some(id) = id {
+            self.select_agent_chat(id, window, cx);
+        }
+    }
+
     pub(crate) fn agent_chat_sessions_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
         let panel = &self.agent_chat;
         let session = &panel.active.conversation.session;
-        let mut header = div()
+        let space = &a.scales.space;
+        let loading = panel.sessions.loading_selection();
+        let has_sessions = !panel.sessions.index.is_empty();
+        let anchor = panel.sessions.menu_anchor.clone();
+        let title = single_line(session.title.as_deref().unwrap_or("Untitled session"));
+        let picker = div()
+            .id("agent-chat-session-picker")
+            .debug_selector(|| "agent-chat-session-picker".into())
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w(length(a.scales.metric.icon_sm + 2. * space.step_2))
+            .items_center()
+            .gap(length(space.step_1))
+            .px(length(space.step_2))
+            .h(length(a.scales.metric.toolbar_button_height))
+            .rounded(length(a.scales.radius.sm))
+            .child(div().min_w(Pixels::ZERO).flex_1().truncate().child(title))
+            .when(has_sessions, |picker| {
+                picker
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(a.theme.color.fill_hover)))
+                    .child(
+                        svg()
+                            .path("icons/chevron-down.svg")
+                            .size(length(a.scales.metric.icon_sm))
+                            .flex_shrink_0()
+                            .text_color(color(a.theme.color.text_muted)),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                anchor.set(Rect {
+                                    x: bounds.origin.x.into(),
+                                    y: bounds.origin.y.into(),
+                                    width: bounds.size.width.into(),
+                                    height: bounds.size.height.into(),
+                                })
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.open_agent_chat_session_menu(cx)))
+            });
+        let icon = |id, title: &'static str, path| {
+            let control = header_control(id, "", path, true, a).gap(Pixels::ZERO);
+            self.tooltips
+                .anchor(id, TooltipContent::Text(title.into()), control, a)
+        };
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(length(space.step_1))
+            .child(picker)
+            .when(panel.active.listed || loading, |row| {
+                row.child(
+                    icon("agent-chat-new-session", "New session", "icons/plus.svg").on_click(
+                        cx.listener(|view, _, window, cx| {
+                            let next = Chat::new(view.settings.agents_default.preset().id);
+                            view.switch_agent_chat(next, window, cx);
+                        }),
+                    ),
+                )
+            })
+            .when(panel.active.listed && !loading, |row| {
+                row.child(
+                    icon("agent-chat-close-session", "Close session", "icons/x.svg").on_click(
+                        cx.listener(|view, _, window, cx| view.close_agent_chat(window, cx)),
+                    ),
+                )
+            })
+            .when(!loading && panel.active.needs_continue(), |row| {
+                row.child(settings_button(
+                    "agent-chat-continue",
+                    "Continue",
+                    self.agent_launch_config().is_some(),
+                    a,
+                    cx,
+                    |view, window, cx| view.continue_agent_chat(window, cx),
+                ))
+            });
+        div()
             .flex()
             .flex_col()
-            .gap(length(a.scales.space.step_1))
-            .p(length(a.scales.space.step_2))
+            .flex_shrink_0()
+            .gap(length(space.step_1))
+            .p(length(space.step_2))
             .border_b(length(a.scales.border.hairline))
-            .border_color(color(a.theme.color.border_subtle));
-        if panel.active.listed || panel.sessions.loading_selection() {
-            header = header.child(
-                session_button("agent-chat-new-session", "New session", a).on_click(cx.listener(
-                    |view, _, window, cx| {
-                        let next = Chat::new(view.settings.agents_default.preset().id);
-                        view.switch_agent_chat(next, window, cx);
-                    },
-                )),
-            );
-        }
-        if panel.active.listed && !panel.sessions.loading_selection() {
-            header = header.child(
-                session_button("agent-chat-close-session", "Close session", a).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        view.close_agent_chat(window, cx);
-                    }),
-                ),
-            );
-        }
-        if !panel.sessions.loading_selection() && panel.active.needs_continue() {
-            let can_start = self.agent_launch_config().is_some();
-            header = header.child(session_button("agent-chat-continue", "Continue", a).when(
-                can_start,
-                |button| {
-                    button.on_click(cx.listener(|view, _, window, cx| {
-                        view.continue_agent_chat(window, cx);
-                    }))
-                },
-            ));
-        }
-        if session.status == Status::ReadOnly {
-            header = header.child("Read-only session");
-        }
-        header
-            .child(
-                div()
-                    .id("agent-chat-sessions")
-                    .flex()
-                    .flex_col()
-                    .max_h(length(a.scales.metric.dock_height_min))
-                    .overflow_y_scroll()
-                    .gap(length(a.scales.space.step_1))
-                    .children(panel.sessions.index.iter().map(|summary| {
-                        let id = summary.id.clone();
-                        let selector = format!("agent-chat-session-{id}");
-                        let agent = PRESETS
-                            .iter()
-                            .find(|preset| preset.id == summary.agent)
-                            .unwrap();
-                        let busy = panel.chat(&id).is_some_and(|chat| {
-                            chat.conversation.session.status == Status::Working
-                        });
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector.clone())
-                            .flex()
-                            .items_center()
-                            .gap(length(a.scales.space.step_1))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .px(length(a.scales.space.step_2))
-                            .py(length(a.scales.space.step_1))
-                            .bg(color(if panel.active.id == id {
-                                a.theme.color.fill_hover
-                            } else {
-                                a.theme.color.surface_chrome
-                            }))
-                            .child(div().min_w(Pixels::ZERO).flex_1().truncate().child(format!(
-                                "{} · {}",
-                                summary.title.as_deref().unwrap_or("Untitled session"),
-                                agent.name
-                            )))
-                            .when(busy, |row| {
-                                row.child(
-                                    div()
-                                        .debug_selector(|| "agent-chat-session-busy".into())
-                                        .flex_shrink_0()
-                                        .text_color(color(a.theme.color.status_busy))
-                                        .child("●"),
-                                )
-                            })
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.select_agent_chat(id.clone(), window, cx);
-                            }))
-                    })),
-            )
+            .border_color(color(a.theme.color.border_subtle))
+            .child(row)
+            .when(session.status == Status::ReadOnly, |header| {
+                header.child(
+                    div()
+                        .text_color(color(a.theme.color.text_muted))
+                        .child("Read-only session"),
+                )
+            })
             .children(panel.sessions.error)
     }
-}
-
-pub(crate) fn session_button(
-    id: &'static str,
-    text: &'static str,
-    a: &ThemeAdapter,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .px(length(a.scales.space.step_2))
-        .py(length(a.scales.space.step_1))
-        .rounded(length(a.scales.radius.sm))
-        .bg(color(a.theme.color.surface_chrome))
-        .hover(|style| style.bg(color(a.theme.color.fill_hover)))
-        .cursor_pointer()
-        .child(text)
 }

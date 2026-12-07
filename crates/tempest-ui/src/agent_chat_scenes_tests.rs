@@ -187,6 +187,8 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
             let (_, config) = view.agent_launch_config().unwrap();
             assert_eq!(config.executable, bin.join("claude"));
             assert_eq!(config.path, bin.as_os_str());
+        } else if kind == AgentChatScene::Conversation {
+            assert_eq!(view.agent_chat.active.id, "conversation");
         } else if matches!(kind, AgentChatScene::Busy | AgentChatScene::Sessions) {
             let status = view.agent_chat_status().unwrap();
             assert_eq!(status.working, 1);
@@ -196,6 +198,17 @@ fn scene(name: &str, kind: AgentChatScene, appearance: Appearance, selectors: &[
                 crate::theme_adapter::color(adapter.theme.color.status_busy)
             );
             if kind == AgentChatScene::Sessions {
+                let ids = view.agent_chat.sessions.menu_ids.as_ref().unwrap();
+                let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+                for id in ["api-review", "readme-examples", "read-only"] {
+                    let index = ids.iter().position(|entry| entry == id).unwrap();
+                    if id == "api-review" {
+                        assert!(rows[index].title().starts_with("Working · "));
+                    } else if id == "read-only" {
+                        assert!(rows[index].checked);
+                        assert!(rows[index].title().starts_with("Read-only · "));
+                    }
+                }
                 assert_eq!(
                     view.agent_chat.active.conversation.session.status,
                     crate::state::agent_chat::transcript::Status::ReadOnly
@@ -308,7 +321,7 @@ fn conversation_scene_reaches_idle() {
             AgentChatScene::Conversation,
             appearance,
             &[
-                "agent-chat-session-conversation",
+                "agent-chat-session-picker",
                 "agent-chat-list",
                 "agent-chat-continue",
             ],
@@ -340,12 +353,7 @@ fn sessions_scene_reaches_idle_with_a_running_and_read_only_session() {
             "agent-chat-sessions",
             AgentChatScene::Sessions,
             appearance,
-            &[
-                "agent-chat-session-api-review",
-                "agent-chat-session-readme-examples",
-                "agent-chat-session-read-only",
-                "agent-chat-session-busy",
-            ],
+            &["menu-row-0-0", "menu-row-0-1", "menu-row-0-2"],
         );
     }
 }

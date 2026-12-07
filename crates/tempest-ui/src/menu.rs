@@ -400,6 +400,7 @@ impl Foundation {
     }
     pub(crate) fn clear_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
+        self.agent_chat.sessions.menu_ids = None;
         self.menu_target = None;
         self.tab_menu_target = None;
         self.find_window.menu_target = None;
@@ -814,6 +815,11 @@ impl Foundation {
             Effect::Pick(0) if self.cargo_run.gutter_menu.is_some() => {
                 if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
                     self.pick_cargo_gutter_menu(window, cx);
+                }
+            }
+            Effect::Pick(index) if self.agent_chat_session_menu_open() => {
+                if self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+                    self.pick_agent_chat_session(index, window, cx);
                 }
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),

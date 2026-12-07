@@ -211,7 +211,17 @@ fn agent_events_reach_the_transcript_while_the_window_is_hidden(cx: &mut TestApp
     });
     let id = owner.read_with(&visual, |view, _| view.agent_chat.active.id.clone());
     paint(&mut visual);
-    assert!(visual.debug_bounds("agent-chat-session-busy").is_some());
+    click(&mut visual, "agent-chat-session-picker");
+    assert!(visual.debug_bounds("menu-row-0-0").is_some());
+    owner.read_with(&visual, |view, _| {
+        let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+        assert!(row.title().starts_with("Working · "));
+    });
+    visual.simulate_keystrokes("escape");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    paint(&mut visual);
 
     visual.dispatch_action(actions::AgentChat);
     assert!(visual.debug_bounds("dock-tab-agent-chat").is_none());
@@ -1017,19 +1027,123 @@ fn seed_saved_chat(
     open_store(project).save(id, &session, 1, 1).unwrap();
 }
 
+fn open_chat_dropdown(
+    cx: &mut TestAppContext,
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    id: &str,
+) -> usize {
+    crate::run_tests::wait(cx, |_| {
+        visual.debug_bounds("agent-chat-session-picker").is_some()
+            && owner.read_with(visual, |view, _| view.agent_chat_session_list_contains(id))
+    });
+    paint(visual);
+    click(visual, "agent-chat-session-picker");
+    owner.read_with(visual, |view, _| {
+        let ids = view.agent_chat.sessions.menu_ids.as_ref().unwrap();
+        ids.iter().position(|entry| entry == id).unwrap()
+    })
+}
+
 fn choose_saved_chat(
     cx: &mut TestAppContext,
     owner: &Entity<Foundation>,
     visual: &mut VisualTestContext,
     id: &str,
 ) {
-    let selector: &'static str = format!("agent-chat-session-{id}").leak();
-    crate::run_tests::wait(cx, |_| visual.debug_bounds(selector).is_some());
-    click(visual, selector);
+    let index = open_chat_dropdown(cx, owner, visual, id);
+    click(visual, format!("menu-row-0-{index}").leak());
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| view.agent_chat.active.id == id)
     });
     paint(visual);
+}
+
+#[gpui::test]
+fn session_dropdown_shows_saved_and_read_only_chats_and_gates_continue(cx: &mut TestAppContext) {
+    use crate::state::agent_chat::transcript::Status;
+    use tempest_agent::preset::AgentId;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    seed_saved_chat(project.path(), "saved", "Saved work", AgentId::Claude, true);
+    seed_saved_chat(
+        project.path(),
+        "archived",
+        "Archived work",
+        AgentId::Custom,
+        false,
+    );
+    visual.dispatch_action(actions::AgentChat);
+    assert!(visual.debug_bounds("agent-chat-continue").is_none());
+    assert!(visual.debug_bounds("menu-panel-0").is_none());
+
+    choose_saved_chat(cx, &owner, &mut visual, "archived");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.agent_chat.active.conversation.session.status,
+            Status::ReadOnly
+        );
+    });
+    assert!(visual.debug_bounds("agent-chat-continue").is_none());
+    let index = open_chat_dropdown(cx, &owner, &mut visual, "saved");
+    assert!(visual.debug_bounds("menu-row-0-0").is_some());
+    assert!(visual.debug_bounds("menu-row-0-1").is_some());
+    owner.read_with(&visual, |view, _| {
+        let rows = &view.menu.as_ref().unwrap().state.levels[0].rows;
+        assert_eq!(rows[index].title(), "Saved work · Claude Code");
+        let archived = &rows[1 - index];
+        assert_eq!(
+            archived.title(),
+            "Read-only · Archived work · Custom ACP agent"
+        );
+        assert!(archived.checked);
+    });
+    click(&mut visual, format!("menu-row-0-{index}").leak());
+    wait_for_agent_control(cx, &mut visual, "agent-chat-continue");
+    assert!(visual.debug_bounds("menu-panel-0").is_none());
+    assert!(visual.debug_bounds("agent-chat-composer").is_none());
+}
+
+#[gpui::test]
+fn the_session_picker_preserves_marked_text_and_handles_menu_keys(cx: &mut TestAppContext) {
+    use tempest_agent::preset::AgentId;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    seed_saved_chat(project.path(), "saved", "Saved work", AgentId::Claude, true);
+    staged_claude(project.path(), &serde_json::json!([]));
+    open_composer(cx, &mut visual);
+    mark_composer(&owner, &mut visual);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.agent_chat.composer.input.composition().is_some());
+    });
+    open_chat_dropdown(cx, &owner, &mut visual, "saved");
+    owner.read_with(&visual, |view, _| {
+        assert!(view.agent_chat_session_menu_open());
+        let input = &view.agent_chat.composer.input;
+        assert!(input.composition().is_none());
+        assert_eq!(input.buffer.serialize(), "tiếng");
+        assert!(
+            view.agent_chat
+                .active
+                .conversation
+                .session
+                .items()
+                .is_empty()
+        );
+    });
+
+    visual.simulate_keystrokes("down");
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(
+            view.menu.as_ref().unwrap().state.levels[0].highlighted,
+            Some(0)
+        );
+    });
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| view.agent_chat.active.id == "saved")
+    });
+    assert!(!project.path().join("wire-log").exists());
 }
 
 #[gpui::test]
