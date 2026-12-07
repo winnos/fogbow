@@ -215,7 +215,14 @@ impl Worker {
                     Message::Event(event) => {
                         if let AgentEvent::ToolUpdate { id, status, .. } = &event {
                             let applied = turn.edit_completed(id, *status, &self.config);
+                            let changed = turn
+                                .approved_edits
+                                .remove(id)
+                                .filter(|_| *status == ToolStatus::Completed);
                             self.emit(event);
+                            if let Some(path) = changed {
+                                self.emit(AgentEvent::FileChanged(path));
+                            }
                             if let Some(applied) = applied {
                                 self.emit(applied);
                             }
@@ -365,6 +372,7 @@ struct Turn {
     pending: BTreeMap<String, PendingPermission>,
     edits: HashMap<String, Option<DiskEdit>>,
     asked: HashSet<String>,
+    approved_edits: HashMap<String, PathBuf>,
 }
 
 struct PendingPermission {
@@ -373,11 +381,21 @@ struct PendingPermission {
 }
 
 impl PendingPermission {
+    fn refusal(&self) -> Option<Decision> {
+        match self.base {
+            Some(Base::Outside) => Some(deny("The file is outside this project.")),
+            Some(Base::Unavailable) => Some(deny(STALE_EDIT)),
+            _ => None,
+        }
+    }
+
     fn current(request: &Permission, root: &Path) -> Option<(Base, Option<String>)> {
-        edit::supports(&request.name).then(|| {
+        (wire::tool_kind(&request.name) == ToolKind::Edit).then(|| {
             match tool_path(&request.name, &request.input).filter(|path| path.is_absolute()) {
-                Some(path) => Base::current(root, path),
+                Some(path) if edit::supports(&request.name) => Base::current(root, path),
+                Some(path) if project_path(root, path).is_none() => (Base::Outside, None),
                 None => (Base::Unavailable, None),
+                _ => (Base::Unavailable, None),
             }
         })
     }
@@ -472,8 +490,18 @@ impl Turn {
             let id = request.request_id.clone();
             let current = PendingPermission::current(&request, &config.root);
             let (pending, event) = PendingPermission::offer(request, &id, &config.root, current);
-            self.pending.insert(id, pending);
             let _ = events.send(event);
+            if let Some(decision) = pending.refusal() {
+                connection
+                    .answer(pending.request, decision.clone(), false)
+                    .await?;
+                let _ = events.send(AgentEvent::EditDecision {
+                    request_id: id,
+                    decision,
+                });
+                return Ok(());
+            }
+            self.pending.insert(id, pending);
             return Ok(());
         };
         connection
@@ -495,8 +523,7 @@ impl Turn {
             let root = &worker.config.root;
             let current = PendingPermission::current(&pending.request, root);
             let current_base = current.as_ref().map(|(base, _)| base);
-            if current_base != pending.base.as_ref() || pending.base == Some(Base::Unavailable) {
-                worker.emit(AgentEvent::PermissionCancelled { request_id: id });
+            if current_base != pending.base.as_ref() {
                 worker.permission_revision += 1;
                 let new_id = format!(
                     "{}:refresh:{}",
@@ -504,18 +531,40 @@ impl Turn {
                 );
                 let (pending, event) =
                     PendingPermission::offer(pending.request, &new_id, root, current);
-                if pending.base == Some(Base::Unavailable) {
-                    return connection
-                        .answer(pending.request, deny(STALE_EDIT), false)
-                        .await;
+                if let Some(decision) = pending.refusal() {
+                    connection
+                        .answer(pending.request, decision.clone(), false)
+                        .await?;
+                    worker.emit(AgentEvent::EditDecision {
+                        request_id: id,
+                        decision,
+                    });
+                    return Ok(());
                 }
                 // The old card's queued decisions cannot approve the revised diff.
+                worker.emit(AgentEvent::PermissionCancelled { request_id: id });
                 self.pending.insert(new_id, pending);
                 worker.emit(event);
                 return Ok(());
             }
         }
-        connection.answer(pending.request, decision, false).await
+        if let Some(Base::File { canonical, .. }) = &pending.base
+            && decision == Decision::Allow
+            && let Some(tool_id) = &pending.request.tool_use_id
+        {
+            self.approved_edits
+                .insert(tool_id.clone(), canonical.clone());
+        }
+        connection
+            .answer(pending.request, decision.clone(), false)
+            .await?;
+        if pending.base.is_some() {
+            worker.emit(AgentEvent::EditDecision {
+                request_id: id,
+                decision,
+            });
+        }
+        Ok(())
     }
 
     async fn interrupt(&mut self, connection: &mut Connection, events: &Events) -> io::Result<()> {

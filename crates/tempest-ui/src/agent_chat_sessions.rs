@@ -151,7 +151,7 @@ impl Sessions {
 }
 
 impl Panel {
-    fn chat(&self, id: &str) -> Option<&Chat> {
+    pub(crate) fn chat(&self, id: &str) -> Option<&Chat> {
         if self.active.id == id {
             Some(&self.active)
         } else {

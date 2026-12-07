@@ -334,7 +334,14 @@ fn ask_mode_round_trips_the_edit_input_when_the_user_allows_it() {
         assert_eq!(request_id, "perm-fixture-01");
         assert_eq!(tool, ToolKind::Edit);
         assert_eq!(detail.as_deref(), Some("new.txt"));
-        assert!(session.decide(request_id, Decision::Allow));
+        assert!(session.decide(&request_id, Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::EditDecision {
+                request_id,
+                decision: Decision::Allow,
+            }
+        );
         assert_eq!(
             next(&mut events).await,
             AgentEvent::TurnEnd(TurnEnd::EndTurn)
@@ -651,12 +658,16 @@ fn ask_mode_labels_an_external_edit_without_reading_its_target() {
         assert!(matches!(next(&mut events).await,
             AgentEvent::PermissionRequest { request_id, detail: Some(detail), edit: None, .. }
             if request_id == "outside" && detail == "/etc/hosts (outside this project)"));
-        assert!(session.decide(
-            "outside",
-            Decision::Deny {
-                message: "Declined.".into()
+        assert!(session.decide("outside", Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::EditDecision {
+                request_id: "outside".into(),
+                decision: Decision::Deny {
+                    message: "The file is outside this project.".into()
+                },
             }
-        ));
+        );
         assert_eq!(
             next(&mut events).await,
             AgentEvent::TurnEnd(TurnEnd::EndTurn)
@@ -786,7 +797,14 @@ fn accepting_a_changed_file_requires_the_refreshed_diff_to_be_accepted() {
             if request_id == "unrelated-read")
         );
         assert!(session.decide("unrelated-read", Decision::Allow));
-        assert!(session.decide(refreshed, Decision::Allow));
+        assert!(session.decide(&refreshed, Decision::Allow));
+        assert_eq!(
+            next(&mut events).await,
+            AgentEvent::EditDecision {
+                request_id: refreshed,
+                decision: Decision::Allow,
+            }
+        );
         assert_eq!(
             next(&mut events).await,
             AgentEvent::TurnEnd(TurnEnd::EndTurn)
@@ -823,12 +841,9 @@ fn an_edit_that_no_longer_matches_the_file_is_denied() {
             if request_id == "changed-edit" && edit.new_text == "proposal\n"));
         fs::write(&target, "new!\n").unwrap();
         assert!(session.decide("changed-edit", Decision::Allow));
-        assert_eq!(
-            next(&mut events).await,
-            AgentEvent::PermissionCancelled {
-                request_id: "changed-edit".into()
-            }
-        );
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::EditDecision { request_id, decision: Decision::Deny { message } }
+            if request_id == "changed-edit" && message.contains("stale")));
         assert_eq!(
             next(&mut events).await,
             AgentEvent::TurnEnd(TurnEnd::EndTurn)

@@ -397,8 +397,17 @@ impl Foundation {
         };
         let mut save = false;
         let mut started = false;
+        let mut changed = Vec::new();
+        let first = chat.conversation.session.dropped() + chat.conversation.session.items().len();
         let live = chat.session.is_some();
         chat.conversation.apply(events.into_iter().inspect(|event| {
+            match event {
+                AgentEvent::FileChanged(path) => changed.push(path.clone()),
+                AgentEvent::AppliedEdit {
+                    edit: Some(edit), ..
+                } => changed.push(edit.path.clone()),
+                _ => {}
+            }
             started |= matches!(event, AgentEvent::SessionReady { .. })
                 || (live
                     && matches!(
@@ -423,6 +432,16 @@ impl Foundation {
             model.status = Status::ReadOnly;
         }
         let status = model.status;
+        let previews: Vec<_> = model
+            .items()
+            .iter()
+            .enumerate()
+            .skip(first.saturating_sub(model.dropped()))
+            .filter_map(|(index, item)| {
+                (item.request_id.is_some() && item.edit.is_some())
+                    .then_some(model.dropped() + index)
+            })
+            .collect();
         if status != Status::Working {
             chat.stopping = false;
         }
@@ -432,6 +451,12 @@ impl Foundation {
         }
         if save && status != Status::Working {
             self.save_agent_chat(id, cx);
+        }
+        for row in previews {
+            self.prepare_agent_chat_preview(id, row, cx);
+        }
+        if !changed.is_empty() {
+            self.refresh_agent_edit_outputs(changed, cx);
         }
         self.start_next_agent_parse(window, cx);
         self.request_agent_chat_frame(window, cx);

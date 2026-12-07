@@ -1,29 +1,35 @@
 //! Compact tool rows. Live command details and edit previews stay in memory.
 
-use std::{borrow::Cow, fmt::Write as _};
+use std::{borrow::Cow, sync::Arc};
 
 use gpui::{prelude::*, *};
 use tempest_agent::event::{Decision, ToolKind, ToolStatus, ToolSubject};
-use tempest_diff::{LineKind, diff_lines};
 
 use crate::{
+    diff_view::RowStyle,
     foundation::Foundation,
     state::{
         agent_chat::transcript::{CardStatus, Content, Item, RequestStatus},
+        git_view::{DiffMode, DiffRows},
         label::single_line,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 
+pub(crate) const DIRTY_EDIT: &str = "Save or revert the file first";
+
 pub(crate) enum Preview {
     Loading { _task: Task<()> },
-    Ready(SharedString),
+    Ready(Result<Arc<DiffRows>, String>),
 }
 
 pub(crate) fn heading(item: &Item) -> Cow<'_, str> {
     let Content::Card { title, .. } = &item.content else {
         return "".into();
     };
+    if let Some(edit) = &item.edit {
+        return edit.path.to_string_lossy();
+    }
     match &item.subject {
         Some(ToolSubject::Path(path)) => path.to_string_lossy(),
         Some(ToolSubject::Command(command)) => Cow::Borrowed(command),
@@ -72,6 +78,53 @@ pub(crate) fn decision_button(
         .child(label)
 }
 
+fn inline_preview(preview: &Preview, row: usize, a: &ThemeAdapter, cx: &App) -> Div {
+    let body = div().debug_selector(move || format!("agent-chat-card-diff-{row}"));
+    let data = match preview {
+        Preview::Loading { .. } => return body.child("Preparing diff…"),
+        Preview::Ready(Err(reason)) => return body.child(reason.clone()),
+        Preview::Ready(Ok(data)) => data,
+    };
+    let layout = data.layout(DiffMode::Unified);
+    let Some(&first) = layout.changes.first() else {
+        return body.child("No text changes");
+    };
+    const INLINE_LINES: usize = 48;
+    let start = first.saturating_sub(3);
+    let end = (start + INLINE_LINES).min(layout.rows.len());
+    let style = RowStyle::new(data.line_count(), a, cx);
+    body.font_family(a.code_family())
+        .text_size(length(a.scales.typography.code_md.size))
+        .line_height(length(a.scales.typography.code_md.line))
+        .children((start..end).map(|index| {
+            let line = layout.rows[index];
+            let text = match (line.right, line.left) {
+                (Some(right), _) => data.right.line(right),
+                (None, Some(left)) => data.left.line(left),
+                _ => "",
+            };
+            style.preview_row(index, line, text, None)
+        }))
+        .when(
+            layout.changes.last().is_some_and(|&last| last >= end)
+                || layout
+                    .rows
+                    .get(end)
+                    .is_some_and(|row| row.kind != crate::state::diff_view::RowKind::Context),
+            |el| el.child("More changes in this file"),
+        )
+}
+
+pub(crate) fn request_outcome(outcome: RequestStatus, edit: bool) -> &'static str {
+    match outcome {
+        RequestStatus::Pending => "Pending",
+        RequestStatus::Accepted if edit => "Accepted",
+        RequestStatus::Accepted => "Allowed",
+        RequestStatus::Rejected => "Rejected",
+        RequestStatus::Cancelled => "Cancelled",
+    }
+}
+
 impl Foundation {
     pub(crate) fn agent_chat_card(
         &self,
@@ -96,14 +149,14 @@ impl Foundation {
             ToolKind::Other => "Tool",
         };
         let active = &self.agent_chat.active;
-        let tool_request = *kind != ToolKind::Edit && matches!(status, CardStatus::Request(_));
-        let expanded = tool_request || active.conversation.expanded.contains(&row);
-        let expandable = !tool_request
-            && (*status == CardStatus::Applied || item.detail.is_some() || diff.is_some());
+        let is_edit = *kind == ToolKind::Edit || item.edit.is_some();
+        let request = matches!(status, CardStatus::Request(_));
+        let expanded = request || active.conversation.expanded.contains(&row);
+        let expandable =
+            !request && (*status == CardStatus::Applied || item.detail.is_some() || diff.is_some());
         let (state, icon, tint) = badge(*status, a);
         let name = single_line(&heading(item));
         let chat_id = active.id.clone();
-        let header_chat = chat_id.clone();
         let mut header = div()
             .id(("agent-chat-card", row))
             .debug_selector(move || format!("agent-chat-card-{row}"))
@@ -132,20 +185,20 @@ impl Foundation {
             })
             .child(div().min_w(Pixels::ZERO).flex_1().truncate().child(name));
         if let CardStatus::Request(outcome) = status {
-            let text = match outcome {
-                RequestStatus::Pending => "Pending",
-                RequestStatus::Accepted => "Allowed",
-                RequestStatus::Rejected => "Rejected",
-                RequestStatus::Cancelled => "Cancelled",
-            };
-            header = header.child(div().flex_shrink_0().text_color(tint).child(text));
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(tint)
+                    .child(request_outcome(*outcome, is_edit)),
+            );
         }
         if expandable {
+            let chat_id = chat_id.clone();
             header = header
                 .cursor_pointer()
                 .hover(|style| style.bg(color(a.theme.color.fill_hover)))
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.agent_chat.active.id == header_chat {
+                    if view.agent_chat.active.id == chat_id {
                         view.toggle_agent_chat_card(row, cx);
                     }
                 }))
@@ -160,19 +213,18 @@ impl Foundation {
                         .text_color(color(a.theme.color.text_muted)),
                 );
         }
+        let preview = active.conversation.previews.get(&row);
         div()
             .flex()
             .flex_col()
             .rounded(length(a.scales.radius.sm))
             .bg(color(a.theme.color.surface_chrome))
             .child(header)
+            .when(*status == CardStatus::Applied, |card| {
+                card.child(div().px(length(a.scales.space.step_2)).child(title.clone()))
+            })
             .when(expanded, |card| {
-                let preview = match active.conversation.previews.get(&row) {
-                    Some(Preview::Loading { .. }) => Some(SharedString::from("Preparing diff…")),
-                    Some(Preview::Ready(text)) => Some(text.clone()),
-                    None => None,
-                };
-                let detail = item.detail.as_deref().map(str::to_owned);
+                let detail = item.detail.as_deref().filter(|text| *text != heading(item));
                 card.child(
                     div()
                         .id(("agent-chat-card-detail", row))
@@ -184,16 +236,8 @@ impl Foundation {
                         .overflow_y_scroll()
                         .px(length(a.scales.space.step_2))
                         .py(length(a.scales.space.step_1))
-                        .when(*status == CardStatus::Applied, |details| {
-                            details.child(title.clone())
-                        })
-                        .children(detail)
-                        .children(preview.map(|text| {
-                            div()
-                                .debug_selector(move || format!("agent-chat-card-diff-{row}"))
-                                .font(a.font(true, &a.scales.typography.code_sm, false))
-                                .child(text)
-                        }))
+                        .children(detail.map(str::to_owned))
+                        .children(preview.map(|preview| inline_preview(preview, row, a, cx)))
                         .children(diff.as_ref().map(|summary| {
                             format!(
                                 "{} (+{} −{})",
@@ -205,44 +249,89 @@ impl Foundation {
                 )
             })
             .when(
-                tool_request
-                    && !active.stopping
-                    && *status == CardStatus::Request(RequestStatus::Pending),
+                !active.stopping && *status == CardStatus::Request(RequestStatus::Pending),
                 |card| {
-                    let reject_chat = chat_id.clone();
-                    card.child(
-                        div()
-                            .flex()
-                            .gap(length(a.scales.space.step_1))
-                            .px(length(a.scales.space.step_2))
-                            .py(length(a.scales.space.step_1))
-                            .child(
-                                decision_button("allow", "Allow", row, a).on_click(cx.listener(
-                                    move |view, _, _, cx| {
-                                        view.decide_agent_chat_request(
-                                            &chat_id,
-                                            row,
-                                            Decision::Allow,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            )
-                            .child(decision_button("reject", "Reject", row, a).on_click(
-                                cx.listener(move |view, _, _, cx| {
-                                    view.decide_agent_chat_request(
-                                        &reject_chat,
-                                        row,
-                                        Decision::Deny {
-                                            message: "User rejected this request.".into(),
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            )),
-                    )
+                    card.child(self.agent_chat_request_controls(chat_id, row, item, preview, a, cx))
                 },
             )
+    }
+
+    pub(crate) fn agent_chat_request_controls(
+        &self,
+        chat_id: String,
+        row: usize,
+        item: &Item,
+        preview: Option<&Preview>,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Div {
+        let is_edit = item.edit.is_some()
+            || matches!(
+                item.content,
+                Content::Card {
+                    kind: ToolKind::Edit,
+                    ..
+                }
+            );
+        let dirty = item
+            .edit
+            .as_ref()
+            .is_some_and(|edit| self.agent_chat_edit_dirty(&edit.path));
+        let allow = !is_edit || (!dirty && matches!(preview, Some(Preview::Ready(Ok(_)))));
+        let reject_chat = chat_id.clone();
+        let (action, label, message) = if is_edit {
+            ("accept", "Accept", "User rejected this edit.")
+        } else {
+            ("allow", "Allow", "User rejected this request.")
+        };
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(length(a.scales.space.step_1))
+            .when(dirty, |el| {
+                el.child(
+                    div()
+                        .px(length(a.scales.space.step_2))
+                        .py(length(a.scales.space.step_1))
+                        .text_color(color(a.theme.color.text_disabled))
+                        .child("Accept"),
+                )
+            })
+            .when(allow, |el| {
+                el.child(decision_button(action, label, row, a).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.decide_agent_chat_request(&chat_id, row, Decision::Allow, cx);
+                    },
+                )))
+            })
+            .child(
+                decision_button("reject", "Reject", row, a).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.decide_agent_chat_request(
+                            &reject_chat,
+                            row,
+                            Decision::Deny {
+                                message: message.into(),
+                            },
+                            cx,
+                        );
+                    },
+                )),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(length(a.scales.space.step_1))
+            .px(length(a.scales.space.step_2))
+            .py(length(a.scales.space.step_1))
+            .child(buttons)
+            .when(dirty, |el| {
+                el.child(
+                    div()
+                        .debug_selector(move || format!("agent-chat-dirty-{row}"))
+                        .child(DIRTY_EDIT),
+                )
+            })
     }
 
     fn toggle_agent_chat_card(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -251,67 +340,66 @@ impl Foundation {
         let Some(index) = row.checked_sub(conversation.session.dropped()) else {
             return;
         };
-        let Some(item) = conversation.session.items().get(index) else {
+        if conversation.session.items().get(index).is_none() {
             return;
-        };
+        }
+        let id = chat.id.clone();
         if conversation.expanded.remove(&row) {
             conversation.previews.remove(&row);
         } else {
             conversation.expanded.insert(row);
-            if let Content::Card {
-                status: CardStatus::Applied,
-                ..
-            } = item.content
-                && let Some(edit) = item.edit.clone()
-            {
-                let id = chat.id.clone();
-                let preview = cx.background_spawn(async move {
-                    let mut text = format!("{}\n", edit.path.display());
-                    for hunk in diff_lines(
-                        edit.old_text.as_deref().unwrap_or_default().as_bytes(),
-                        edit.new_text.as_bytes(),
-                    ) {
-                        let _ = writeln!(
-                            text,
-                            "@@ -{},{} +{},{} @@",
-                            hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
-                        );
-                        for line in hunk.lines {
-                            let prefix = match line.kind {
-                                LineKind::Context => ' ',
-                                LineKind::Added => '+',
-                                LineKind::Removed => '-',
-                            };
-                            text.push(prefix);
-                            text.push_str(&String::from_utf8_lossy(&line.content));
-                            if line.no_newline {
-                                text.push('\n');
-                            }
-                        }
-                    }
-                    SharedString::from(text)
-                });
-                let task = cx.spawn(async move |view, cx| {
-                    let text = preview.await;
-                    let _ = view.update(cx, |view, cx| {
-                        let Some(chat) = view.agent_chat.chat_mut(&id) else {
-                            return;
-                        };
-                        let conversation = &mut chat.conversation;
-                        if let Some(slot) = conversation.previews.get_mut(&row) {
-                            *slot = Preview::Ready(text);
-                            let index = row - conversation.session.dropped();
-                            conversation.rows.remeasure_items(index..index + 1);
-                            cx.notify();
-                        }
-                    });
-                });
-                conversation
-                    .previews
-                    .insert(row, Preview::Loading { _task: task });
-            }
         }
         conversation.rows.remeasure_items(index..index + 1);
+        if conversation.expanded.contains(&row) {
+            self.prepare_agent_chat_preview(&id, row, cx);
+        }
         cx.notify();
+    }
+
+    pub(crate) fn prepare_agent_chat_preview(
+        &mut self,
+        id: &str,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.agent_chat.chat_mut(id) else {
+            return;
+        };
+        let conversation = &mut chat.conversation;
+        if conversation.previews.contains_key(&row) {
+            return;
+        }
+        let Some(edit) = row
+            .checked_sub(conversation.session.dropped())
+            .and_then(|index| conversation.session.items().get(index))
+            .and_then(|item| item.edit.clone())
+        else {
+            return;
+        };
+        let preview = cx.background_spawn(async move {
+            DiffRows::build(
+                edit.old_text.as_deref().unwrap_or_default().as_bytes(),
+                edit.new_text.as_bytes(),
+            )
+        });
+        let id = id.to_owned();
+        let task = cx.spawn(async move |view, cx| {
+            let result = preview.await;
+            let _ = view.update(cx, |view, cx| {
+                let Some(chat) = view.agent_chat.chat_mut(&id) else {
+                    return;
+                };
+                let conversation = &mut chat.conversation;
+                if let Some(slot) = conversation.previews.get_mut(&row) {
+                    *slot = Preview::Ready(result);
+                    let index = row - conversation.session.dropped();
+                    conversation.rows.remeasure_items(index..index + 1);
+                    cx.notify();
+                }
+            });
+        });
+        conversation
+            .previews
+            .insert(row, Preview::Loading { _task: task });
     }
 }

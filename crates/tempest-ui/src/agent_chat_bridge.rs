@@ -1,11 +1,11 @@
 //! Keep the agent's runtime and event stream alive independently of the dock.
 
-use std::{io, thread};
+use std::{io, path::Path, thread};
 
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{Context, Task, Window};
 use tempest_agent::{
-    event::{AgentEvent, Decision, PromptPart, TurnEnd},
+    event::{AgentEvent, Decision, PromptPart, ToolKind, TurnEnd},
     session::{self, Config},
 };
 use tokio::sync::{mpsc, oneshot};
@@ -124,6 +124,22 @@ fn send_failed() -> AgentEvent {
 }
 
 impl Foundation {
+    pub(crate) fn agent_chat_edit_dirty(&self, relative: &Path) -> bool {
+        let Some(root) = &self.canonical_file_operation_root else {
+            return true;
+        };
+        let path = root.join(relative);
+        self.documents.tabs.iter().any(|doc| {
+            doc.matches_file_path(&path)
+                && (doc.dirty
+                    || (self
+                        .documents
+                        .active()
+                        .is_some_and(|active| active.id == doc.id)
+                        && self.composition().is_some()))
+        })
+    }
+
     pub(crate) fn decide_agent_chat_request(
         &mut self,
         id: &str,
@@ -131,13 +147,13 @@ impl Foundation {
         decision: Decision,
         cx: &mut Context<Self>,
     ) {
-        let Some(chat) = self.agent_chat.chat_mut(id) else {
+        let Some(chat) = self.agent_chat.chat(id) else {
             return;
         };
         if chat.stopping {
             return;
         }
-        let model = &mut chat.conversation.session;
+        let model = &chat.conversation.session;
         let Some(item) = row
             .checked_sub(model.dropped())
             .and_then(|index| model.items().get(index))
@@ -154,6 +170,22 @@ impl Foundation {
         else {
             return;
         };
+        let edit = matches!(
+            item.content,
+            Content::Card {
+                kind: ToolKind::Edit,
+                ..
+            }
+        ) || item.edit.is_some();
+        if edit
+            && decision == Decision::Allow
+            && item
+                .edit
+                .as_ref()
+                .is_none_or(|edit| self.agent_chat_edit_dirty(&edit.path))
+        {
+            return;
+        }
         if !chat.session.as_ref().is_some_and(|runtime| {
             runtime
                 .commands
@@ -163,6 +195,11 @@ impl Foundation {
             return;
         }
         let request = request.clone();
+        if edit && model.agent == tempest_agent::preset::AgentId::Claude {
+            return;
+        }
+        let chat = self.agent_chat.chat_mut(id).unwrap();
+        let model = &mut chat.conversation.session;
         if let Some(index) = model.decide(&request, &decision) {
             chat.dirty = true;
             chat.conversation.rows.remeasure_items(index..index + 1);

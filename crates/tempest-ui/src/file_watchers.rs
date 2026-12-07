@@ -777,7 +777,7 @@ impl Foundation {
                 }
                 self.file_watchers.refused_notice = Some(rule);
             }
-            Update::Outputs(paths) => self.refresh_watcher_outputs(paths, cx),
+            Update::Outputs(paths) => self.refresh_file_outputs(paths, false, cx),
             Update::Event(WatcherEvent::RulesReloaded(_)) => return,
         }
         cx.notify();
@@ -895,7 +895,26 @@ impl Foundation {
         }
     }
 
-    fn refresh_watcher_outputs(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_agent_edit_outputs(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(root) = &self.canonical_file_operation_root {
+            self.refresh_file_outputs(
+                paths.into_iter().map(|path| root.join(path)).collect(),
+                true,
+                cx,
+            );
+        }
+    }
+
+    fn refresh_file_outputs(
+        &mut self,
+        paths: Vec<PathBuf>,
+        confined: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = &self.canonical_file_operation_root else {
             return;
         };
@@ -930,14 +949,21 @@ impl Foundation {
             })
             .collect();
         for (id, version, path) in reloads {
+            let root = confined.then(|| root.clone());
             let read = cx.background_spawn(async move {
+                if let Some(root) = root
+                    && !tempest_agent::confine(&root, &path).is_ok_and(|expected| expected == path)
+                {
+                    return None;
+                }
                 tempest_project::open_file_with_limit(
                     path,
                     crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
                 )
+                .ok()
             });
             cx.spawn(async move |view, cx| {
-                if let Ok(opened) = read.await {
+                if let Some(opened) = read.await {
                     let _ = view.update(cx, |view, cx| {
                         if view.composition().is_none()
                             && view

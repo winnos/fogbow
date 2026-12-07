@@ -1467,10 +1467,271 @@ fn tool_cards_show_relative_paths_commands_status_and_read_only_edits(cx: &mut T
     crate::run_tests::wait(cx, |cx| {
         owner.read_with(cx, |view, _| {
             matches!(view.agent_chat.active.conversation.previews.get(&4),
-                Some(Preview::Ready(text)) if text.contains("-before") && text.contains("+after"))
+                Some(Preview::Ready(Ok(diff))) if diff.left.line(0) == "before" && diff.right.line(0) == "after")
         })
     });
     paint(&mut visual);
     assert!(visual.debug_bounds("agent-chat-card-diff-4").is_some());
     reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn claude_edits_wait_for_accept_and_reload_a_clean_tab(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let path = project.path().join("example.txt");
+    std::fs::write(&path, "before\n").unwrap();
+    let input = json!({"file_path":"{ROOT}/example.txt","content":"after\n"});
+    let mut permission = claude_permission("edit", "Write", input.clone());
+    permission["send"]["request"]["tool_use_id"] = json!("edit-tool");
+    let mut scenario = composer_start("edit");
+    scenario.extend([
+        permission,
+        claude_answer("edit", json!({"behavior":"allow","updatedInput":input})),
+        json!({"write":{"path":"{ROOT}/example.txt","text":"after\n"}}),
+        json!({"send":{"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"edit-tool","content":"Written"}
+        ]}}}),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    prompt_edit(cx, &mut visual);
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-1");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
+    assert!(visual.debug_bounds("agent-chat-card-diff-1").is_some());
+    click(&mut visual, "agent-chat-accept-1");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let doc = view.documents.active().unwrap();
+            !doc.dirty && doc.buffer.as_ref().unwrap().serialize() == "after\n"
+        })
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "after\n");
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn claude_write_accept_rechecks_disk_and_requires_a_fresh_decision(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let path = project.path().join("new.txt");
+    let mut scenario = composer_start("edit");
+    scenario.extend([
+        claude_permission(
+            "edit",
+            "Write",
+            json!({"file_path":"{ROOT}/new.txt","content":"proposal\n"}),
+        ),
+        claude_answer(
+            "edit",
+            json!({"behavior":"deny","message":"User rejected this edit."}),
+        ),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    prompt_edit(cx, &mut visual);
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-1");
+    owner.read_with(&visual, |view, _| {
+        let item = &view.agent_chat.active.conversation.session.items()[1];
+        let edit = item.edit.as_ref().unwrap();
+        assert!(edit.old_text.is_none());
+        assert_eq!(edit.new_text, "proposal\n");
+    });
+    assert!(!path.exists());
+    std::fs::write(&path, "newer\n").unwrap();
+    click(&mut visual, "agent-chat-accept-1");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-2");
+    assert!(visual.debug_bounds("agent-chat-card-cancelled-1").is_some());
+    owner.read_with(&visual, |view, _| {
+        let item = &view.agent_chat.active.conversation.session.items()[2];
+        assert_eq!(
+            item.edit.as_ref().unwrap().old_text.as_deref(),
+            Some("newer\n")
+        );
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer\n");
+    click(&mut visual, "agent-chat-reject-2");
+    wait_for_agent_idle(cx, &owner);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "newer\n");
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn claude_dirty_edit_has_a_disk_diff_but_cannot_be_accepted(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    owner.update(&mut visual, |view, cx| {
+        view.edit(
+            tempest_text::EditCommand::Insert("unsaved"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+    });
+    let mut scenario = composer_start("edit");
+    scenario.extend([
+        claude_permission(
+            "edit",
+            "Write",
+            json!({"file_path":"{ROOT}/example.txt","content":"proposal\n"}),
+        ),
+        claude_answer(
+            "edit",
+            json!({"behavior":"deny","message":"User rejected this edit."}),
+        ),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    prompt_edit(cx, &mut visual);
+    wait_for_agent_control(cx, &mut visual, "agent-chat-dirty-1");
+    assert!(visual.debug_bounds("agent-chat-accept-1").is_none());
+    owner.update(&mut visual, |view, cx| {
+        let chat = &view.agent_chat.active;
+        assert_eq!(
+            chat.conversation.session.items()[1]
+                .edit
+                .as_ref()
+                .unwrap()
+                .old_text
+                .as_deref(),
+            Some("")
+        );
+        let id = chat.id.clone();
+        view.decide_agent_chat_request(&id, 1, tempest_agent::event::Decision::Allow, cx);
+    });
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            matches!(
+                view.agent_chat.active.conversation.previews.get(&1),
+                Some(crate::agent_chat_cards::Preview::Ready(Ok(_)))
+            )
+        })
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-reject-1");
+    wait_for_agent_idle(cx, &owner);
+    assert_eq!(crate::input::tests::state(&owner, &visual).0, "unsaved");
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("example.txt")).unwrap(),
+        ""
+    );
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn claude_stale_and_external_edits_are_rejected_before_any_click(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("edit");
+    scenario.extend([
+        claude_permission("stale", "Edit", json!({"file_path":"{ROOT}/example.txt","old_string":"missing","new_string":"proposal"})),
+        claude_answer("stale", json!({"behavior":"deny","message":"Edit preview is stale or unavailable. Read the file again before proposing an edit."})),
+        claude_permission("outside", "Write", json!({"file_path":"/etc/hosts","content":"proposal\n"})),
+        claude_answer("outside", json!({"behavior":"deny","message":"The file is outside this project."})),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    prompt_edit(cx, &mut visual);
+    wait_for_agent_idle(cx, &owner);
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-rejected-1").is_some());
+    assert!(visual.debug_bounds("agent-chat-card-rejected-2").is_some());
+    assert!(visual.debug_bounds("agent-chat-accept-1").is_none());
+    assert!(visual.debug_bounds("agent-chat-accept-2").is_none());
+    owner.read_with(&visual, |view, _| {
+        let items = view.agent_chat.active.conversation.session.items();
+        assert!(items[1].detail.as_ref().unwrap().contains("stale"));
+        assert!(
+            items[2]
+                .detail
+                .as_ref()
+                .unwrap()
+                .starts_with("/etc/hosts (outside this project)")
+        );
+        assert!(items[2].edit.is_none());
+    });
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn claude_full_access_shows_the_applied_diff_without_decision_buttons(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    apply_agent_settings(
+        &owner,
+        &mut visual,
+        r#"{"agents.claude.permissionMode":"fullAccess"}"#,
+    );
+    let path = project.path().join("example.txt");
+    std::fs::write(&path, "before\n").unwrap();
+    let input = json!({"file_path":"{ROOT}/example.txt","content":"after\n"});
+    let mut scenario = composer_start("edit");
+    scenario.extend([
+        json!({"send":{"type":"assistant","message":{"id":"msg_fixture_01","content":[
+            {"type":"tool_use","id":"edit-tool","name":"Write","input":input}
+        ]}}}),
+        claude_permission("edit", "Write", input.clone()),
+        claude_answer("edit", json!({"behavior":"allow","updatedInput":input})),
+        json!({"write":{"path":"{ROOT}/example.txt","text":"after\n"}}),
+        json!({"send":{"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"edit-tool","content":"Written"}
+        ]}}}),
+        json!({"send":{"type":"result","subtype":"success"}}),
+        json!({"hold":true}),
+    ]);
+    staged_claude(project.path(), &json!(scenario));
+    prompt_edit(cx, &mut visual);
+    wait_for_agent_idle(cx, &owner);
+    owner.read_with(&visual, |view, _| {
+        use crate::state::agent_chat::transcript::{CardStatus, Content};
+        let item = &view.agent_chat.active.conversation.session.items()[2];
+        assert!(matches!(
+            &item.content,
+            Content::Card { status: CardStatus::Applied, title, .. } if title == "Applied edit"
+        ));
+        let edit = item.edit.as_ref().unwrap();
+        assert_eq!(edit.old_text.as_deref(), Some("before\n"));
+        assert_eq!(edit.new_text, "after\n");
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-card-2");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-card-diff-2");
+    assert!(visual.debug_bounds("agent-chat-accept-2").is_none());
+    assert!(visual.debug_bounds("agent-chat-reject-2").is_none());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "after\n");
+    reap_composer_agent(&owner, &mut visual);
+}
+
+fn prompt_edit(cx: &mut TestAppContext, visual: &mut VisualTestContext) {
+    open_composer(cx, visual);
+    visual.simulate_input("edit");
+    visual.simulate_keystrokes("enter");
+}
+
+fn wait_for_agent_control(
+    cx: &mut TestAppContext,
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+) {
+    crate::run_tests::wait(cx, |_| {
+        paint(visual);
+        visual.debug_bounds(selector).is_some()
+    });
+}
+
+fn wait_for_agent_idle(cx: &mut TestAppContext, owner: &Entity<Foundation>) {
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            view.agent_chat.active.conversation.session.status
+                == crate::state::agent_chat::transcript::Status::Idle
+        })
+    });
 }

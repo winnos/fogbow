@@ -43,6 +43,11 @@ pub enum AgentEvent {
     PermissionCancelled {
         request_id: String,
     },
+    EditDecision {
+        request_id: String,
+        decision: Decision,
+    },
+    FileChanged(PathBuf),
     WriteRequest {
         request_id: String,
         edit: ProposedEdit,

@@ -373,6 +373,26 @@ impl Session {
             AgentEvent::PermissionCancelled { request_id } => {
                 updated.extend(self.settle(&request_id, RequestStatus::Cancelled));
             }
+            AgentEvent::EditDecision {
+                request_id,
+                decision,
+            } => {
+                if let Some(index) = self.decide(&request_id, &decision) {
+                    if let Decision::Deny { message } = decision {
+                        let detail = &mut self.items[index].detail;
+                        if let Some(existing) = detail {
+                            if !existing.contains(&message) {
+                                existing.push('\n');
+                                existing.push_str(&message);
+                            }
+                        } else {
+                            *detail = Some(message);
+                        }
+                    }
+                    updated.push(self.dropped + index);
+                }
+            }
+            AgentEvent::FileChanged(_) => {}
             AgentEvent::TurnEnd(end) => {
                 updated = self.finish_turn(Status::Idle);
                 match end {
