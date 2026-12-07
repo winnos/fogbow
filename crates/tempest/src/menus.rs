@@ -3,7 +3,7 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
 use std::path::PathBuf;
 use tempest_ui::{
-    actions,
+    actions::{self, Minimize, Zoom},
     project_switch::{OpenRecentProject, recent_projects},
     state::{
         actions::{ActionContext, ActionId, ActionSpec},
@@ -13,22 +13,12 @@ use tempest_ui::{
     },
 };
 
-gpui::actions!(system, [Hide, HideOthers, ShowAll, Minimize, Zoom]);
+gpui::actions!(system, [Hide, HideOthers, ShowAll]);
 
 pub fn install(cx: &mut App) {
     cx.on_action::<Hide>(|_, cx| cx.hide());
     cx.on_action::<HideOthers>(|_, cx| cx.hide_other_apps());
     cx.on_action::<ShowAll>(|_, cx| cx.unhide_other_apps());
-    cx.on_action::<Minimize>(|_, cx| {
-        if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, w, _| w.minimize_window());
-        }
-    });
-    cx.on_action::<Zoom>(|_, cx| {
-        if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, w, _| w.zoom_window());
-        }
-    });
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),

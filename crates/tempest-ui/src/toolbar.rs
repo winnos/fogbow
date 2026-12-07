@@ -338,10 +338,14 @@ impl Foundation {
                     action == ActionId::RunConfigurations && self.run_menu_target,
                     |el| el.bg(color(a.theme.color.fill_active)),
                 )
+                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    if enabled || event.click_count >= 2 {
+                        cx.stop_propagation();
+                    }
+                })
                 .when(enabled, |el| {
                     el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
                         .active(|style| style.bg(color(a.theme.color.fill_active)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             if let Some((id, false)) = run_action {
                                 if let Some(owner) = toolbar_owner(window, cx) {
@@ -495,6 +499,11 @@ impl Foundation {
             .h(length(s.metric.titlebar_height))
             .border_b(length(s.border.hairline))
             .border_color(color(a.theme.color.border_subtle))
+            .on_mouse_down(MouseButton::Left, |event, window, cx| {
+                if event.click_count == 2 {
+                    actions::WindowOperation::TitlebarDoubleClick.defer(window, cx);
+                }
+            })
             .child(left)
             .child(right)
             .when(title_width > 0., |el| {
@@ -556,15 +565,88 @@ mod tests {
         actions,
         foundation::Foundation,
         state::{actions::ActionId, theme::Appearance, toolbar::CONTROLS},
-        theme_adapter::ThemeAdapter,
+        theme_adapter::{ThemeAdapter, length},
     };
-    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui::{
+        Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+        TestAppContext, VisualTestContext, point,
+    };
+    use std::{cell::Cell, rc::Rc};
     fn init(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_component::init(app);
             app.set_global(ThemeAdapter::new(Appearance::Dark));
             app.bind_keys(actions::key_bindings(app));
         });
+    }
+
+    #[gpui::test]
+    fn double_clicking_empty_titlebar_space_requests_the_titlebar_action(cx: &mut TestAppContext) {
+        init(cx);
+        let requests = count_titlebar_requests(cx);
+        let project_dir = tempfile::tempdir().unwrap();
+        let root = project_dir.path().canonicalize().unwrap();
+        let document = root.join("notes.txt");
+        std::fs::write(&document, "notes").unwrap();
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root);
+            view.open_document(document, cx);
+            view
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(length(1200.), length(620.)));
+        visual.run_until_parked();
+
+        let project = visual.debug_bounds("toolbar-project").unwrap();
+        let title = visual.debug_bounds("toolbar-title").unwrap();
+        assert!(project.right() < title.left());
+        let gap = gpui::point((project.right() + title.left()) / 2., title.center().y);
+        visual.update(|window, cx| {
+            assert!(
+                !window.is_action_available(actions::action(ActionId::RunSelected).as_ref(), cx)
+            );
+            assert!(window.is_action_available(actions::action(ActionId::Settings).as_ref(), cx));
+        });
+        for (target, position, click_count, expected) in [
+            ("empty title-bar gap", gap, 1, 0),
+            ("empty title-bar gap", gap, 2, 1),
+            ("toolbar-title", title.center(), 2, 1),
+            (
+                "toolbar-run",
+                visual.debug_bounds("toolbar-run").unwrap().center(),
+                2,
+                0,
+            ),
+            (
+                "toolbar-settings",
+                visual.debug_bounds("toolbar-settings").unwrap().center(),
+                2,
+                0,
+            ),
+            ("toolbar-project", project.center(), 2, 0),
+        ] {
+            requests.set(0);
+            visual.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            visual.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+            });
+            visual.run_until_parked();
+            assert_eq!(
+                requests.get(),
+                expected,
+                "{target} with click count {click_count}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -995,5 +1077,614 @@ mod tests {
             project.right() < config.left(),
             "a long project name must shrink before it reaches the right widgets"
         );
+    }
+
+    fn count_titlebar_requests(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
+        let requests = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let requests = requests.clone();
+            cx.set_global(actions::ObserveWindowOperation(Box::new(
+                move |operation, _| {
+                    assert_eq!(operation, actions::WindowOperation::TitlebarDoubleClick);
+                    requests.set(requests.get() + 1);
+                },
+            )));
+        });
+        requests
+    }
+
+    fn press(visual: &mut VisualTestContext, position: Point<Pixels>, click_count: usize) {
+        visual.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count,
+        });
+    }
+
+    /// AppKit delivers a double click as a first press counted 1 and a second press counted 2.
+    fn titlebar_requests(
+        visual: &mut VisualTestContext,
+        requests: &Rc<Cell<usize>>,
+        at: Point<Pixels>,
+        double: bool,
+    ) -> usize {
+        requests.set(0);
+        press(visual, at, 1);
+        if double {
+            press(visual, at, 2);
+        }
+        visual.run_until_parked();
+        requests.get()
+    }
+
+    fn dismiss_popups(visual: &mut VisualTestContext, owner: &gpui::Entity<Foundation>) {
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        // A dismissed menu stays mounted until its close animation timer fires.
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+        owner.read_with(visual, |view, _| {
+            assert!(view.menu.is_none(), "menu still open");
+            assert!(view.dialog.is_none(), "dialog still open");
+            assert!(view.popup.is_none(), "popup still open");
+        });
+    }
+
+    const WIDE_PROJECT_TITLEBAR: [&str; 8] = [
+        "Back",
+        "Forward",
+        "toolbar-project",
+        "toolbar-title",
+        "toolbar-configurations",
+        "toolbar-run",
+        "toolbar-debug",
+        "toolbar-settings",
+    ];
+
+    /// Every empty point and the path text request the title-bar action on a double click
+    /// only; a single click there, or a double click below the title bar, requests nothing.
+    fn assert_empty_titlebar_regions(
+        visual: &mut VisualTestContext,
+        requests: &Rc<Cell<usize>>,
+        targets: impl IntoIterator<Item = &'static str>,
+    ) {
+        let header = visual.debug_bounds("titlebar").unwrap();
+        let mut occupied: Vec<(&str, Bounds<Pixels>)> = targets
+            .into_iter()
+            .map(|target| (target, visual.debug_bounds(target).expect(target)))
+            .collect();
+        occupied.sort_by(|a, b| a.1.left().partial_cmp(&b.1.left()).unwrap());
+        let (first, first_bounds) = occupied[0];
+        let (last, last_bounds) = occupied[occupied.len() - 1];
+        let row = first_bounds.center().y;
+        let one = length(1.);
+        let left_inset = header.left()
+            + visual.update(|_, cx| {
+                let s = &cx.global::<ThemeAdapter>().scales;
+                length(s.space.step_8 * 2. + s.space.step_2 + s.border.hairline - 2.)
+            });
+        assert!(left_inset > header.left() && left_inset < first_bounds.left());
+        assert!(header.right() - last_bounds.right() > one);
+        assert!(header.bottom() - first_bounds.bottom() > one);
+        let mut points = vec![
+            (
+                format!("left inset right of the traffic lights, before {first}"),
+                point(left_inset, row),
+            ),
+            (
+                format!("right inset after {last}"),
+                point((last_bounds.right() + header.right()) / 2., row),
+            ),
+            (
+                format!("strip below {first}"),
+                point(
+                    first_bounds.center().x,
+                    (first_bounds.bottom() + header.bottom()) / 2.,
+                ),
+            ),
+        ];
+        if let Some((_, title)) = occupied
+            .iter()
+            .find(|(target, _)| *target == "toolbar-title")
+        {
+            points.push(("path text".into(), title.center()));
+        }
+        for pair in occupied.windows(2) {
+            let ((before, a), (after, b)) = (pair[0], pair[1]);
+            if b.left() - a.right() > one {
+                points.push((
+                    format!("gap between {before} and {after}"),
+                    point((a.right() + b.left()) / 2., row),
+                ));
+            }
+        }
+        for (name, at) in &points {
+            assert_eq!(
+                titlebar_requests(visual, requests, *at, false),
+                0,
+                "single click on {name}"
+            );
+            assert_eq!(
+                titlebar_requests(visual, requests, *at, true),
+                1,
+                "double click on {name}"
+            );
+        }
+        let header = visual.debug_bounds("titlebar").unwrap();
+        let below = point(header.center().x, header.bottom() + length(4.));
+        assert_eq!(
+            titlebar_requests(visual, requests, below, true),
+            0,
+            "double click just below the title bar"
+        );
+    }
+
+    fn center_of(visual: &mut VisualTestContext, target: &'static str) -> Point<Pixels> {
+        visual.debug_bounds(target).expect(target).center()
+    }
+
+    fn assert_unavailable(visual: &mut VisualTestContext, ids: &[ActionId]) {
+        visual.update(|window, cx| {
+            for id in ids {
+                assert!(
+                    !window.is_action_available(actions::action(*id).as_ref(), cx),
+                    "{id:?} must be disabled"
+                );
+            }
+        });
+    }
+
+    fn assert_available(visual: &mut VisualTestContext, ids: &[ActionId]) {
+        visual.update(|window, cx| {
+            for id in ids {
+                assert!(
+                    window.is_action_available(actions::action(*id).as_ref(), cx),
+                    "{id:?} must be enabled"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn titlebar_double_click_operates_on_the_clicked_window(cx: &mut TestAppContext) {
+        init(cx);
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let document = root.join("notes.txt");
+        std::fs::write(&document, "notes").unwrap();
+        let clicked = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root);
+            view.open_document(document, cx);
+            view
+        });
+        let other = cx.add_window(Foundation::new);
+        let other_id = gpui::AnyWindowHandle::from(other).window_id();
+        other
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        let operated_on = Rc::new(Cell::new(None));
+        cx.update(|cx| {
+            assert_eq!(cx.active_window().unwrap().window_id(), other_id);
+            let operated_on = operated_on.clone();
+            cx.set_global(actions::ObserveWindowOperation(Box::new(
+                move |operation, window| {
+                    assert_eq!(operation, actions::WindowOperation::TitlebarDoubleClick);
+                    assert!(operated_on.replace(Some(window.window_id())).is_none());
+                },
+            )));
+        });
+        let mut visual = VisualTestContext::from_window(clicked.into(), cx);
+        visual.simulate_resize(gpui::size(length(1200.), length(620.)));
+        visual.run_until_parked();
+
+        let project = visual.debug_bounds("toolbar-project").unwrap();
+        let title = visual.debug_bounds("toolbar-title").unwrap();
+        assert!(project.right() < title.left());
+        let at = point((project.right() + title.left()) / 2., title.center().y);
+        press(&mut visual, at, 1);
+        assert_eq!(operated_on.get(), None);
+        press(&mut visual, at, 2);
+        visual.run_until_parked();
+        assert_eq!(
+            operated_on.get(),
+            Some(gpui::AnyWindowHandle::from(clicked).window_id())
+        );
+        cx.read(|cx| assert_eq!(cx.active_window().unwrap().window_id(), other_id));
+    }
+
+    #[gpui::test]
+    fn window_menu_and_keymap_operations_reach_the_dispatched_window(cx: &mut TestAppContext) {
+        use actions::{Minimize, WindowOperation, Zoom};
+        init(cx);
+        let window = cx.add_window(Foundation::new);
+        let other = cx.add_window(Foundation::new);
+        let id = gpui::AnyWindowHandle::from(window).window_id();
+        let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let calls = calls.clone();
+            cx.set_global(actions::ObserveWindowOperation(Box::new(
+                move |operation, window| {
+                    calls.borrow_mut().push((operation, window.window_id()));
+                },
+            )));
+            cx.bind_keys([gpui::KeyBinding::new("cmd-m", Minimize, None)]);
+            assert!(cx.is_action_available(&Zoom));
+            assert!(cx.is_action_available(&Minimize));
+            cx.dispatch_action(&Zoom);
+            cx.dispatch_action(&Minimize);
+        });
+        other
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "cmd-m");
+        assert_eq!(
+            *calls.borrow(),
+            [
+                (WindowOperation::Zoom, id),
+                (WindowOperation::Minimize, id),
+                (WindowOperation::Minimize, id)
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn disabled_titlebar_controls_swallow_double_clicks_that_empty_space_turns_into_the_action(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::state::git::{Off, Repo};
+        init(cx);
+        let requests = count_titlebar_requests(cx);
+        let project_dir = tempfile::tempdir().unwrap();
+        let root = project_dir.path().canonicalize().unwrap();
+        let document = root.join("notes.txt");
+        std::fs::write(&document, "notes").unwrap();
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.tooltips = crate::tooltip::TooltipHost::new(0.);
+            view.project_root = Some(root);
+            view.git.state.repo = Repo::Off(Off::GitNotFound);
+            view.open_document(document.clone(), cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(length(1200.), length(620.)));
+        visual.run_until_parked();
+        assert_unavailable(
+            &mut visual,
+            &[
+                ActionId::Back,
+                ActionId::Forward,
+                ActionId::RunConfigurations,
+                ActionId::RunSelected,
+                ActionId::DebugSelected,
+            ],
+        );
+        owner.read_with(&visual, |view, _| assert!(!view.vcs_widget_clickable()));
+
+        let debug = center_of(&mut visual, "toolbar-debug");
+        visual.simulate_mouse_move(debug, None, Modifiers::default());
+        visual.run_until_parked();
+        assert!(owner.read_with(&visual, |view, _| view.tooltip_visible()));
+        assert_eq!(titlebar_requests(&mut visual, &requests, debug, false), 0);
+        assert!(
+            !owner.read_with(&visual, |view, _| view.tooltip_visible()),
+            "a single click on disabled Debug must reach the tooltip dismissal handler"
+        );
+
+        assert_empty_titlebar_regions(
+            &mut visual,
+            &requests,
+            WIDE_PROJECT_TITLEBAR.into_iter().chain(["toolbar-vcs"]),
+        );
+        for target in [
+            "Back",
+            "Forward",
+            "toolbar-vcs",
+            "toolbar-configurations",
+            "toolbar-run",
+            "toolbar-debug",
+        ] {
+            let at = center_of(&mut visual, target);
+            for double in [false, true] {
+                assert_eq!(
+                    titlebar_requests(&mut visual, &requests, at, double),
+                    0,
+                    "disabled {target}, double click {double}"
+                );
+            }
+            owner.read_with(&visual, |view, _| {
+                assert_eq!(view.documents.active().unwrap().path, document);
+                assert!(view.menu.is_none() && view.dialog.is_none() && view.popup.is_none());
+                assert!(view.runs.model.entries().is_empty());
+                assert!(view.debug_commands().is_empty());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn enabled_navigation_project_vcs_and_settings_keep_their_click_without_the_titlebar_action(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::state::{
+            dialog::Choice,
+            git::{Off, Repo},
+            navigation::Location,
+        };
+        init(cx);
+        let requests = count_titlebar_requests(cx);
+        let project_dir = tempfile::tempdir().unwrap();
+        let root = project_dir.path().canonicalize().unwrap();
+        let (first, second) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&first, "first").unwrap();
+        std::fs::write(&second, "second").unwrap();
+        let settings = tempfile::tempdir().unwrap();
+        let settings_dir = settings.path().canonicalize().unwrap();
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(root.clone());
+            view.config_directory = Some(settings_dir.clone());
+            view.begin_git_trust(settings_dir.join("trust"));
+            view.git.state.repo = Repo::Off(Off::UntrustedWorktree(root.clone()));
+            view.open_document(first.clone(), cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        owner.update(&mut visual, |view, cx| {
+            let origin = Location::active(&view.documents).unwrap();
+            let opened = tempest_project::open_file(second.clone()).unwrap();
+            let key = opened.disk.key().clone();
+            let id = view
+                .documents
+                .activate_navigation(&key, Some(opened))
+                .unwrap();
+            view.history.jumped(origin, Location { key, byte: 0 });
+            view.place_navigation(id, 0, cx);
+        });
+        visual.simulate_resize(gpui::size(length(1200.), length(620.)));
+        visual.run_until_parked();
+        assert_available(&mut visual, &[ActionId::Back, ActionId::Settings]);
+        owner.read_with(&visual, |view, _| assert!(view.vcs_widget_clickable()));
+
+        assert_empty_titlebar_regions(
+            &mut visual,
+            &requests,
+            WIDE_PROJECT_TITLEBAR.into_iter().chain(["toolbar-vcs"]),
+        );
+        let active = |visual: &mut VisualTestContext| {
+            owner.read_with(visual, |view, _| {
+                view.documents.active().unwrap().path.clone()
+            })
+        };
+        let at = center_of(&mut visual, "Back");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        assert_eq!(active(&mut visual), first, "Back still navigates");
+        assert_available(&mut visual, &[ActionId::Forward]);
+        let at = center_of(&mut visual, "Forward");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        assert_eq!(active(&mut visual), second, "Forward still navigates");
+        let at = center_of(&mut visual, "toolbar-project");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        owner.read_with(&visual, |view, _| {
+            assert!(view.project_menu_target && view.menu.is_some())
+        });
+        dismiss_popups(&mut visual, &owner);
+        let at = center_of(&mut visual, "toolbar-vcs");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        owner.read_with(&visual, |view, _| {
+            assert!(
+                view.dialog.is_some(),
+                "the VCS widget asks to trust the repository"
+            )
+        });
+        // The trust dialog has no Escape binding; answer it and re-arm the untrusted repository.
+        let answer_trust = |visual: &mut VisualTestContext| {
+            owner.update(visual, |view, cx| {
+                view.respond_dialog(Choice::DontTrustRepository, cx);
+                view.git.state.repo = Repo::Off(Off::UntrustedWorktree(root.clone()));
+                cx.notify();
+            });
+            visual.run_until_parked();
+        };
+        answer_trust(&mut visual);
+        dismiss_popups(&mut visual, &owner);
+
+        for (target, action, expected) in [
+            ("Back", ActionId::Back, &first),
+            ("Forward", ActionId::Forward, &second),
+        ] {
+            assert_available(&mut visual, &[action]);
+            let at = center_of(&mut visual, target);
+            assert_eq!(
+                titlebar_requests(&mut visual, &requests, at, true),
+                0,
+                "double click on enabled {target}"
+            );
+            assert_eq!(&active(&mut visual), expected);
+        }
+        let at = center_of(&mut visual, "toolbar-project");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
+        owner.read_with(&visual, |view, _| {
+            assert!(view.project_menu_target && view.menu.is_some())
+        });
+        dismiss_popups(&mut visual, &owner);
+        let at = center_of(&mut visual, "toolbar-vcs");
+        assert_eq!(
+            titlebar_requests(&mut visual, &requests, at, true),
+            0,
+            "double click on enabled toolbar-vcs"
+        );
+        owner.read_with(&visual, |view, _| assert!(view.dialog.is_some()));
+        answer_trust(&mut visual);
+        dismiss_popups(&mut visual, &owner);
+
+        let at = center_of(&mut visual, "toolbar-settings");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
+        assert_eq!(active(&mut visual), settings_dir.join("settings.json"));
+        let at = center_of(&mut visual, "toolbar-settings");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        assert_eq!(active(&mut visual), settings_dir.join("settings.json"));
+    }
+
+    #[gpui::test]
+    fn run_and_stop_keep_their_click_without_the_titlebar_action(cx: &mut TestAppContext) {
+        use crate::run_tests::{Fixture, JOB, wait};
+        let f = Fixture::new(cx, true);
+        let requests = count_titlebar_requests(cx);
+        f.manager(JOB);
+        let document = f.project.join("notes.txt");
+        std::fs::write(&document, "notes").unwrap();
+        f.view(cx).update(cx, |view, cx| {
+            view.open_document(document, cx);
+            view.run_configs.record_script(tempest_run::Target::Script {
+                package_dir: f.project.clone(),
+                script: "build".into(),
+            });
+            view.recheck_run_selection();
+            cx.notify();
+        });
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        visual.simulate_resize(gpui::size(length(1200.), length(620.)));
+        visual.run_until_parked();
+        assert_available(
+            &mut visual,
+            &[ActionId::RunSelected, ActionId::RunConfigurations],
+        );
+        assert!(visual.debug_bounds("toolbar-stop").is_none());
+        assert_empty_titlebar_regions(&mut visual, &requests, WIDE_PROJECT_TITLEBAR);
+
+        let at = center_of(&mut visual, "toolbar-run");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        let first = f.wait_for_job("build", 0, cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("toolbar-stop").is_some());
+        assert_empty_titlebar_regions(
+            &mut visual,
+            &requests,
+            WIDE_PROJECT_TITLEBAR.into_iter().chain(["toolbar-stop"]),
+        );
+        let at = center_of(&mut visual, "toolbar-stop");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        wait(cx, |_| first.stopped());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("toolbar-stop").is_none());
+
+        let at = center_of(&mut visual, "toolbar-run");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
+        let second = f.wait_for_job("build", 1, cx);
+        visual.run_until_parked();
+        let at = center_of(&mut visual, "toolbar-stop");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
+        wait(cx, |_| second.stopped());
+        cx.quit();
+    }
+
+    #[gpui::test]
+    fn debug_and_configurations_keep_their_click_without_the_titlebar_action(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = crate::debug_tests::node_fixture(cx, true);
+        let requests = count_titlebar_requests(cx);
+        let owner = fixture.view(cx);
+        let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+        visual.simulate_resize(gpui::size(length(1200.), length(620.)));
+        visual.run_until_parked();
+        assert_available(
+            &mut visual,
+            &[
+                ActionId::RunConfigurations,
+                ActionId::RunSelected,
+                ActionId::DebugSelected,
+            ],
+        );
+        assert_empty_titlebar_regions(&mut visual, &requests, WIDE_PROJECT_TITLEBAR);
+
+        let at = center_of(&mut visual, "toolbar-configurations");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        owner.read_with(&visual, |view, _| {
+            assert!(view.run_menu_target && view.menu.is_some())
+        });
+        dismiss_popups(&mut visual, &owner);
+        let at = center_of(&mut visual, "toolbar-configurations");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
+        dismiss_popups(&mut visual, &owner);
+
+        let at = center_of(&mut visual, "toolbar-debug");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
+        owner.read_with(&visual, |view, _| {
+            assert!(
+                view.debug_commands()
+                    .iter()
+                    .any(|command| matches!(command, crate::state::debug::DebugCommand::Launch(_))),
+                "{:?}",
+                view.debug_commands()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_narrow_overflow_button_keeps_its_click_without_the_titlebar_action(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let requests = count_titlebar_requests(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.project_root = Some(std::path::PathBuf::from("a-long-project-name".repeat(8)));
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(length(320.), length(620.)));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("toolbar-title").is_none());
+        assert_empty_titlebar_regions(
+            &mut visual,
+            &requests,
+            ["toolbar-project", "toolbar-run", "toolbar-overflow"],
+        );
+        let at = center_of(&mut visual, "toolbar-overflow");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, false), 0);
+        owner.read_with(&visual, |view, _| assert!(view.menu.is_some()));
+        dismiss_popups(&mut visual, &owner);
+        let at = center_of(&mut visual, "toolbar-overflow");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
+    }
+
+    #[gpui::test]
+    fn the_welcome_header_turns_only_empty_space_into_the_titlebar_action(cx: &mut TestAppContext) {
+        init(cx);
+        let requests = count_titlebar_requests(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.welcome = Some(crate::welcome::Welcome::new());
+            view
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert_empty_titlebar_regions(
+            &mut visual,
+            &requests,
+            ["toolbar-title", "toolbar-settings"],
+        );
+        let at = center_of(&mut visual, "toolbar-settings");
+        assert_eq!(titlebar_requests(&mut visual, &requests, at, true), 0);
     }
 }
