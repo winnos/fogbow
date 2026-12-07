@@ -2056,6 +2056,33 @@ fn acp_held_writes_require_a_decision_and_keep_newer_disk_content(cx: &mut TestA
 }
 
 #[gpui::test]
+fn an_acp_edit_without_diff_explains_the_unavailable_preview(cx: &mut TestAppContext) {
+    use serde_json::Value;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut steps: Value = serde_json::from_str(include_str!(
+        "../../tempest-agent/tests/fixtures/acp/scenario-permission-diff.json"
+    ))
+    .unwrap();
+    steps[5]["send"]["params"]["toolCall"] = serde_json::json!({
+        "toolCallId":"fixture-edit", "kind":"edit", "title":"Edit example",
+        "locations":[{"path":"{ROOT}/example.txt"}]
+    });
+    steps[6]["expect"]["result"]["outcome"]["optionId"] = serde_json::json!("no");
+    staged_acp(project.path(), &steps);
+    open_acp(cx, &owner, &mut visual, "ask", "Approve edit");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-reject-1");
+    assert!(visual.debug_bounds("agent-chat-accept-1").is_none());
+    assert!(
+        visual.debug_bounds("agent-chat-no-diff-1").is_some(),
+        "the card gives no reason"
+    );
+    click(&mut visual, "agent-chat-reject-1");
+    wait_for_agent_idle(cx, &owner);
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
 fn acp_an_accepted_diff_authorizes_one_matching_write(cx: &mut TestAppContext) {
     let (project, owner, mut visual) = workbench(cx, Some(true));
     let path = project.path().join("note.txt");

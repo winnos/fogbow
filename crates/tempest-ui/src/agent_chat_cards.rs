@@ -241,6 +241,18 @@ impl Foundation {
                         .px(length(a.scales.space.step_2))
                         .py(length(a.scales.space.step_1))
                         .children(detail.map(str::to_owned))
+                        .when(
+                            is_edit
+                                && *status == CardStatus::Request(RequestStatus::Pending)
+                                && item.edit.is_none(),
+                            |body| {
+                                body.child(
+                                    div()
+                                        .debug_selector(move || format!("agent-chat-no-diff-{row}"))
+                                        .child("No diff to review"),
+                                )
+                            },
+                        )
                         .children(preview.map(|preview| inline_preview(preview, row, a, cx)))
                         .children(diff.as_ref().map(|summary| {
                             format!(
