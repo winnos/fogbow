@@ -287,6 +287,37 @@ fn unreadable_entries_and_special_files_are_skipped_but_unreadable_root_fails() 
 }
 
 #[test]
+fn later_launch_tops_up_only_skipped_entries_that_are_still_absent() {
+    let roots = Roots::new();
+    roots.seed_old();
+    fs::create_dir(&roots.old.join("nested")).unwrap();
+    for name in ["nested/recovered", "nested/conflict"] {
+        let path = roots.old.join(name);
+        fs::write(&path, b"old data").unwrap();
+        fs::set_permissions(path, Permissions::from_mode(0)).unwrap();
+    }
+    assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
+    assert_eq!(marker(&roots.new)["skipped"].as_array().unwrap().len(), 2);
+    for name in ["nested/recovered", "nested/conflict"] {
+        fs::set_permissions(roots.old.join(name), Permissions::from_mode(0o600)).unwrap();
+    }
+    fs::write(roots.new.join("nested/conflict"), b"live data").unwrap();
+    fs::write(roots.old.join("unrelated"), b"new legacy data").unwrap();
+    assert!(matches!(roots.migrate(), Outcome::AlreadyPresent));
+    assert_eq!(
+        fs::read(roots.new.join("nested/recovered")).unwrap(),
+        b"old data"
+    );
+    assert_eq!(
+        fs::read(roots.new.join("nested/conflict")).unwrap(),
+        b"live data"
+    );
+    assert!(!roots.new.join("unrelated").exists());
+    assert_eq!(marker(&roots.new)["skipped"], json!([]));
+    roots.no_work_files();
+}
+
+#[test]
 fn concurrent_launches_publish_exactly_one_complete_copy() {
     let roots = Roots::new();
     roots.seed_old();

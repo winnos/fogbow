@@ -35,8 +35,9 @@ projects in those folders.
 A successful copy publishes `.migration.json` inside the corresponding Fogbow
 root. It records where the data came from, the file counts and duration, any
 unreadable or special entries that were skipped, and any files that kept
-changing while Fogbow copied them. Check the old root for items named in the
-marker. The presence of a marker also lets the next launch finish cleaning up
+changing while Fogbow copied them. On subsequent launches, Fogbow retries
+entries it could not open or read and updates the marker. It leaves existing
+Fogbow entries in place. The presence of a marker also lets the next launch finish cleaning up
 after an interruption immediately following publication.
 
 Fogbow writes `.Fogbow.migration-pending.json` beside the destination before
