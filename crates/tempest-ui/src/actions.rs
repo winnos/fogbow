@@ -30,10 +30,10 @@ pub fn handle_titlebar_double_click(window: &gpui::Window) {
 #[cfg(target_os = "macos")]
 fn macos_titlebar_double_click() -> crate::state::titlebar::DoubleClick {
     use crate::state::titlebar::resolve;
-    use objc2_foundation::{NSNumber, NSString, NSUserDefaults};
+    use objc2_foundation::{NSString, NSUserDefaults};
 
-    let Some(settings) = NSUserDefaults::standardUserDefaults()
-        .persistentDomainForName(&NSString::from_str("NSGlobalDomain"))
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let Some(settings) = defaults.persistentDomainForName(&NSString::from_str("NSGlobalDomain"))
     else {
         return resolve(None, None);
     };
@@ -41,11 +41,8 @@ fn macos_titlebar_double_click() -> crate::state::titlebar::DoubleClick {
         .objectForKey(&NSString::from_str("AppleActionOnDoubleClick"))
         .and_then(|value| value.downcast::<NSString>().ok())
         .map(|value| value.to_string());
-    let legacy_minimize = settings
-        .objectForKey(&NSString::from_str("AppleMiniaturizeOnDoubleClick"))
-        .and_then(|value| value.downcast::<NSNumber>().ok())
-        .map(|value| value.integerValue() == 1);
-    resolve(action.as_deref(), legacy_minimize)
+    let legacy_minimize = defaults.boolForKey(&NSString::from_str("AppleMiniaturizeOnDoubleClick"));
+    resolve(action.as_deref(), Some(legacy_minimize))
 }
 
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {

@@ -30,11 +30,7 @@ pub fn install(cx: &mut App) {
         }
     });
     #[cfg(target_os = "macos")]
-    cx.on_action::<actions::TitlebarDoubleClick>(|_, cx| {
-        if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, w, _| actions::handle_titlebar_double_click(w));
-        }
-    });
+    install_titlebar_double_click(cx, actions::handle_titlebar_double_click);
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
@@ -42,6 +38,19 @@ pub fn install(cx: &mut App) {
     ]);
     tempest_ui::analysis::observe_menu_checkmarks(cx, refresh);
     refresh(cx);
+}
+
+#[cfg(target_os = "macos")]
+fn install_titlebar_double_click(cx: &mut App, operate: impl Fn(&gpui::Window) + Clone + 'static) {
+    cx.on_action::<actions::TitlebarDoubleClick>(move |_, cx| {
+        if let Some(window) = cx.active_window() {
+            // Window action dispatch holds the window until the effect completes.
+            let operate = operate.clone();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| operate(window));
+            });
+        }
+    });
 }
 
 pub fn refresh(cx: &mut App) {
@@ -608,5 +617,85 @@ mod keymap_tests {
                 gpui_component::ThemeMode::Dark
             );
         });
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod titlebar_tests {
+    use super::*;
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext,
+    };
+    use std::{cell::Cell, rc::Rc};
+    use tempest_ui::{
+        foundation::Foundation,
+        state::theme::Appearance,
+        theme_adapter::{ThemeAdapter, length},
+    };
+
+    #[gpui::test]
+    fn titlebar_double_click_reaches_the_window_operation(cx: &mut TestAppContext) {
+        let operated_on = Rc::new(Cell::new(None));
+        let active_at_dispatch = Rc::new(Cell::new(None));
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            let operated_on = operated_on.clone();
+            install_titlebar_double_click(app, move |window| {
+                operated_on.set(Some(window.window_handle().window_id()));
+            });
+            let active_at_dispatch = active_at_dispatch.clone();
+            app.on_action::<actions::TitlebarDoubleClick>(move |_, app| {
+                active_at_dispatch.set(app.active_window().map(|window| window.window_id()));
+                app.propagate();
+            });
+        });
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let document = root.join("notes.txt");
+        std::fs::write(&document, "notes").unwrap();
+        let window = cx.open_window(gpui::size(length(1200.), length(620.)), |window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_project(root, cx);
+            view.open_document(document, cx);
+            view
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, _| window.activate_window());
+        visual.run_until_parked();
+        let window_id = gpui::AnyWindowHandle::from(window).window_id();
+
+        let project = visual.debug_bounds("toolbar-project").unwrap();
+        let title = visual.debug_bounds("toolbar-title").unwrap();
+        assert!(project.right() < title.left());
+        let position = gpui::point((project.right() + title.left()) / 2., title.center().y);
+        for click_count in [1, 2] {
+            visual.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            visual.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+            });
+        }
+        visual.run_until_parked();
+
+        assert_eq!(
+            active_at_dispatch.get(),
+            Some(window_id),
+            "the gap should dispatch the action with the test window active"
+        );
+        assert_eq!(
+            operated_on.get(),
+            Some(window_id),
+            "the title-bar action should reach the active window operation"
+        );
     }
 }
