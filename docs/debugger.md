@@ -60,7 +60,7 @@ vscode-js-debug was not found (checked: <paths>). Extract js-debug-dap-v1.140.1.
 
 Download `js-debug-dap-v1.140.1.tar.gz` and extract it so the adapter directory
 is `~/Library/Application Support/Fogbow/js-debug`. The first Fogbow launch
-imports Tempest data even if you install the adapter first.
+imports your data from the former app even if you install the adapter first.
 [vscode-js-debug v1.140.1 release](https://github.com/microsoft/vscode-js-debug/releases/tag/v1.140.1)
 
 ```sh

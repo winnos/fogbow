@@ -277,8 +277,12 @@ fn main() {
 fn migrated_support_directory() -> std::path::PathBuf {
     let home =
         std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME for Fogbow app support"));
-    let (support, outcomes) = migration::app_support(&home);
-    let caches = migration::caches(&home);
+    migrated_support_directory_in(&home)
+}
+
+fn migrated_support_directory_in(home: &std::path::Path) -> std::path::PathBuf {
+    let (support, outcomes) = migration::app_support(home);
+    let caches = migration::caches(home);
     for (path, outcome) in [&support, &caches].into_iter().zip(outcomes) {
         match outcome {
             Outcome::Failed(error) => {
@@ -321,6 +325,73 @@ mod tests {
     use super::*;
     use fogbow_ui::theme_adapter::length;
     use gpui::{point, size};
+
+    #[gpui::test]
+    fn first_launch_welcome_lists_the_migrated_recent_projects(cx: &mut gpui::TestAppContext) {
+        use fogbow_project::TrustStore;
+        use fogbow_ui::state::theme::Appearance;
+        use gpui::VisualTestContext;
+        use std::fs;
+
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let legacy = migration::legacy_support_root(&home);
+        let expected = migration::support_root(&home);
+        let projects = [home.join("a"), home.join("b")];
+        let mut trust = TrustStore::load(&legacy);
+        for project in &projects {
+            fs::create_dir(project).unwrap();
+            trust.trust(project).unwrap();
+        }
+        let recents = fs::read(legacy.join("trust.json")).unwrap();
+        fs::write(legacy.join("recent-projects.json"), &recents).unwrap();
+        assert!(!expected.exists());
+
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(app);
+        });
+        let marker = expected.join(".migration.json");
+        let mut published = None;
+        for _ in 0..2 {
+            let support = migrated_support_directory_in(&home);
+            let _session = migration::hold_session(&support).unwrap();
+            assert_eq!(support, expected);
+            cx.update(|app| {
+                project_switch::install_for_launch(support.clone(), None, |_| {}, app);
+            });
+            let window = cx.add_window(|window, cx| {
+                let view = project_switch::build_welcome_root(
+                    window,
+                    cx,
+                    support.clone(),
+                    Ok(Default::default()),
+                );
+                window.activate_window();
+                Root::new(view, window, cx)
+            });
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            cx.read(|app| assert_eq!(project_switch::recent_projects(app), &projects));
+            assert!(visual.debug_bounds("welcome-row-0").is_some());
+            assert!(visual.debug_bounds("welcome-row-1").is_some());
+            assert!(visual.debug_bounds("welcome-empty").is_none());
+            assert_eq!(
+                fs::read(support.join("recent-projects.json")).unwrap(),
+                recents
+            );
+            let marker_bytes = fs::read(&marker).unwrap();
+            if let Some(first) = &published {
+                assert_eq!(first, &marker_bytes);
+            }
+            published = Some(marker_bytes);
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+    }
 
     #[gpui::test]
     fn centered_window_origins_use_whole_points_without_changing_size(
