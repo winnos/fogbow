@@ -197,6 +197,42 @@ impl Session {
         }
     }
 
+    pub(super) fn restore(
+        agent: AgentId,
+        agent_session_id: Option<String>,
+        can_load: bool,
+        title: Option<String>,
+        dropped: usize,
+        items: Vec<Content>,
+    ) -> Self {
+        let can_load = can_load && agent_session_id.is_some();
+        let status = if can_load {
+            Status::Idle
+        } else {
+            Status::ReadOnly
+        };
+        let items = items
+            .into_iter()
+            .map(|mut content| {
+                if let Content::Card { status, .. } = &mut content
+                    && *status == CardStatus::Request(RequestStatus::Pending)
+                {
+                    *status = CardStatus::Request(RequestStatus::Cancelled);
+                }
+                Item::new(content)
+            })
+            .collect();
+        Self {
+            agent_session_id,
+            can_load,
+            status,
+            title,
+            dropped,
+            items,
+            ..Self::new(agent)
+        }
+    }
+
     pub fn items(&self) -> &VecDeque<Item> {
         &self.items
     }
