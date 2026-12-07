@@ -493,6 +493,12 @@ impl Foundation {
                     .scales
                     .metric
                     .dock_height_default,
+            )
+            .with_agent_chat_width(
+                cx.global::<ThemeAdapter>()
+                    .scales
+                    .metric
+                    .agent_chat_dock_width,
             ),
             terminal: None,
             terminal_environment: Default::default(),

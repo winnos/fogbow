@@ -342,6 +342,7 @@
     "status-item.slot.width": 24,
     "status-item.count-slot.width": 44,
     "status-popover.width": 480,
-    "status-popover.max-rows": 8
+    "status-popover.max-rows": 8,
+    "agent-chat.dock.width": 420
   }
 }

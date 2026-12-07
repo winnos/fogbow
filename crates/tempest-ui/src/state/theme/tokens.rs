@@ -498,6 +498,7 @@ tokens!(Metric {
     status_item_count_slot_width: f32 => "status-item.count-slot.width",
     status_popover_width: f32 => "status-popover.width",
     status_popover_max_rows: f32 => "status-popover.max-rows",
+    agent_chat_dock_width: f32 => "agent-chat.dock.width",
 });
 
 tokens!(UiFont {

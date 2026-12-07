@@ -107,6 +107,8 @@ impl LayoutWriter {
                 .filter(|size| size.is_finite() && *size >= 0.)
             {
                 dock.extent = size;
+                // Older layouts stored only the size. Preserve it on restore.
+                dock.default_extent = row["sizeIsDefault"].as_bool() == Some(true);
             }
             if let Some(id) = row["active"].as_str() {
                 dock.active = window_id(id);
@@ -135,6 +137,8 @@ impl LayoutWriter {
             let mut row = json!({ "visible": dock.visible, "size": dock.extent, "active": active });
             if side == Side::Bottom {
                 row["maximized"] = json!(layout.maximized && dock.visible);
+            } else if dock.default_extent {
+                row["sizeIsDefault"] = json!(true);
             }
             docks.insert(side.name().into(), row);
         }

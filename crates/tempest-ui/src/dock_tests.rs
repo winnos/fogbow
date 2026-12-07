@@ -826,6 +826,37 @@ fn persisted_shell(
 }
 
 #[gpui::test]
+fn agent_chat_uses_its_default_width_and_restores_a_resize(cx: &mut TestAppContext) {
+    init(cx);
+    let project = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let (owner, mut v) = persisted_shell(project.path(), support.path(), cx);
+    let (width, height) = (1200., 800.);
+    v.simulate_resize(size(px(width), px(height)));
+    owner.update_in(&mut v, |view, window, cx| {
+        view.show_tool_window(ToolWindowId::AgentChat, window, cx);
+    });
+    v.run_until_parked();
+    let default_width = 420.;
+    assert_eq!(
+        v.debug_bounds("dock-right").unwrap().size.width,
+        px(default_width)
+    );
+
+    drag_side_splitter("dock-resize-right", -60., &mut v);
+    let resized = v.debug_bounds("dock-right").unwrap().size.width;
+    assert!(resized > px(default_width));
+    owner.update(&mut v, |view, _| view.flush_dock_layout());
+
+    let mut restart = cx.new_app();
+    init(&mut restart);
+    let (_, mut v) = persisted_shell(project.path(), support.path(), &mut restart);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    assert_eq!(v.debug_bounds("dock-right").unwrap().size.width, resized);
+}
+
+#[gpui::test]
 fn project_rows_start_at_the_top_of_the_dock_panel(cx: &mut TestAppContext) {
     init(cx);
     let project = tempfile::tempdir().unwrap();

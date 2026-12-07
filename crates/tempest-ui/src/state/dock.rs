@@ -287,12 +287,15 @@ pub struct DocksLayout {
 pub(super) struct SideLayout {
     pub(super) visible: bool,
     pub(super) extent: f32,
+    pub(super) default_extent: bool,
     pub(super) active: Option<ToolWindowId>,
     pub(super) preserve_unknown_active: bool,
 }
 
 pub struct Docks {
     sides: [Dock; 3],
+    default_extents: [bool; 3],
+    agent_chat_width: f32,
     placements: Vec<(ToolWindowId, Side)>,
     preserve_unknown_active: [bool; 3],
     focused: Side,
@@ -311,6 +314,8 @@ impl Docks {
         project.visible = true;
         Self {
             sides: [project, Dock::new(side_width), Dock::new(bottom_height)],
+            default_extents: [true, true, false],
+            agent_chat_width: side_width,
             placements: Vec::new(),
             preserve_unknown_active: [false; 3],
             focused: Side::Bottom,
@@ -321,6 +326,11 @@ impl Docks {
             last_window: None,
             last_run_window: None,
         }
+    }
+
+    pub(crate) fn with_agent_chat_width(mut self, width: f32) -> Self {
+        self.agent_chat_width = width;
+        self
     }
 
     pub(super) fn default_side(id: ToolWindowId) -> Side {
@@ -364,6 +374,12 @@ impl Docks {
     }
 
     pub fn extent(&self, side: Side) -> f32 {
+        if side != Side::Bottom
+            && self.default_extents[side.index()]
+            && self.active_on(side) == Some(ToolWindowId::AgentChat)
+        {
+            return self.agent_chat_width;
+        }
         self.sides[side.index()].height
     }
 
@@ -549,7 +565,11 @@ impl Docks {
             }
             None => body,
         };
-        self.sides[side.index()].resize(extent, body, limits);
+        let previous = self.extent(side);
+        if limits.clamp(extent, body) != previous {
+            self.sides[side.index()].resize(extent, body, limits);
+            self.default_extents[side.index()] = false;
+        }
     }
 
     pub fn move_to(
@@ -592,13 +612,15 @@ impl Docks {
         SideLayout {
             active,
             visible: active.is_some() && self.visible_on(side),
-            extent: self.extent(side),
+            extent: self.sides[side.index()].height,
+            default_extent: self.default_extents[side.index()],
             preserve_unknown_active: self.preserve_unknown_active[side.index()],
         }
     }
 
     fn restore_side(&mut self, side: Side, layout: SideLayout) {
         self.preserve_unknown_active[side.index()] = layout.preserve_unknown_active;
+        self.default_extents[side.index()] = layout.default_extent;
         self.sides[side.index()].restore(Layout {
             visible: layout.visible,
             height: layout.extent,
