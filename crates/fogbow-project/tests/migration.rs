@@ -83,10 +83,15 @@ fn assert_copy(old: &Path, new: &Path) {
 }
 
 #[test]
-fn fresh_install_creates_nothing() {
+fn fresh_install_marks_the_root_and_prevents_later_import() {
     let roots = Roots::new();
     assert!(matches!(roots.migrate(), Outcome::Fresh));
-    assert_eq!(fs::read_dir(roots.temp.path()).unwrap().count(), 0);
+    assert_eq!(marker(&roots.new)["source"], Value::Null);
+    fs::write(roots.new.join("settings.json"), b"live").unwrap();
+    roots.seed_old();
+    assert!(matches!(roots.migrate(), Outcome::AlreadyPresent));
+    assert_eq!(fs::read(roots.new.join("settings.json")).unwrap(), b"live");
+    roots.no_work_files();
 }
 
 #[test]
@@ -128,28 +133,29 @@ fn old_only_copies_complete_tree_modes_times_and_marker() {
 }
 
 #[test]
-fn existing_destination_is_never_merged_or_replaced() {
+fn unmarked_destination_is_parked_and_missing_entries_are_carried_over() {
     let roots = Roots::new();
     roots.seed_old();
-    for kind in ["populated", "empty", "file", "dangling link"] {
-        match kind {
-            "populated" => roots.seed_new(),
-            "empty" => fs::create_dir(&roots.new).unwrap(),
-            "file" => fs::write(&roots.new, b"keep this").unwrap(),
-            _ => symlink("missing", &roots.new).unwrap(),
-        }
-        fs::write(roots.sibling(".Fogbow.migrating.lock"), b"").unwrap();
-        let before = snapshot(&roots.new);
-        assert!(matches!(roots.migrate(), Outcome::AlreadyPresent), "{kind}");
-        assert_eq!(snapshot(&roots.new), before, "{kind}");
-        assert!(!roots.new.join(".migration.json").exists());
-        roots.no_work_files();
-        if fs::symlink_metadata(&roots.new).unwrap().is_dir() {
-            fs::remove_dir_all(&roots.new).unwrap();
-        } else {
-            fs::remove_file(&roots.new).unwrap();
-        }
-    }
+    roots.seed_new();
+    fs::create_dir(roots.new.join("js-debug")).unwrap();
+    fs::write(roots.new.join("js-debug/adapter"), b"adapter").unwrap();
+    let before = snapshot(&roots.new);
+    let outcome = roots.migrate();
+    let Outcome::Migrated(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let parked = report.set_aside.unwrap();
+    assert!(parked.starts_with("Fogbow.before-migration-"));
+    assert_eq!(snapshot(&roots.sibling(&parked)), before);
+    assert_eq!(fs::read(roots.new.join("settings.json")).unwrap(), b"old");
+    assert_eq!(
+        fs::read(roots.new.join("js-debug/adapter")).unwrap(),
+        b"adapter"
+    );
+    let record = marker(&roots.new);
+    assert_eq!(record["set_aside"], parked);
+    assert_eq!(record["carried_over"], json!(["js-debug"]));
+    roots.no_work_files();
 }
 
 #[test]
@@ -266,7 +272,7 @@ fn unreadable_entries_and_special_files_are_skipped_but_unreadable_root_fails() 
     if denied {
         assert!(!roots.new.join("dir").exists());
         assert!(!roots.new.join("file").exists());
-        fs::remove_dir_all(&roots.new).unwrap();
+        fs::rename(&roots.new, roots.sibling("previous-copy")).unwrap();
         fs::set_permissions(&roots.old, Permissions::from_mode(0)).unwrap();
         let outcome = roots.migrate();
         fs::set_permissions(&roots.old, Permissions::from_mode(0o700)).unwrap();
@@ -332,18 +338,28 @@ fn retry_preserves_failed_session_and_recovers_a_crash_after_parking() {
         panic!("{outcome:?}")
     };
     let name = report.set_aside.unwrap();
-    assert!(name.starts_with("Fogbow.after-failed-migration-"));
+    assert!(name.starts_with("Fogbow.before-migration-"));
     assert_eq!(snapshot(&roots.sibling(&name)), session);
     assert_eq!(marker(&roots.new)["set_aside"], name);
-    assert_copy(&roots.old, &roots.new);
+    assert_eq!(
+        fs::read(roots.new.join("recent-projects.json")).unwrap(),
+        b"failed session"
+    );
     roots.no_work_files();
 
-    fs::remove_dir_all(&roots.new).unwrap();
+    fs::rename(&roots.new, roots.sibling("previous-copy")).unwrap();
     roots.pending(json!({"state": "copying", "set_aside": name}));
     assert!(matches!(roots.migrate(), Outcome::Migrated(_)));
     assert_eq!(snapshot(&roots.sibling(&name)), session);
     assert_eq!(marker(&roots.new)["set_aside"], name);
-    assert_copy(&roots.old, &roots.new);
+    assert_eq!(
+        marker(&roots.new)["carried_over"],
+        json!(["recent-projects.json"])
+    );
+    assert_eq!(
+        fs::read(roots.new.join("recent-projects.json")).unwrap(),
+        b"failed session"
+    );
     roots.no_work_files();
 }
 
@@ -366,12 +382,13 @@ fn orphaned_pending_record_is_cleared_with_or_without_new_root() {
     let roots = Roots::new();
     roots.pending(json!({"state": "failed"}));
     assert!(matches!(roots.migrate(), Outcome::Fresh));
-    assert_eq!(fs::read_dir(roots.temp.path()).unwrap().count(), 0);
+    assert_eq!(marker(&roots.new)["source"], Value::Null);
+    let roots = Roots::new();
     roots.seed_new();
-    let before = snapshot(&roots.new);
     roots.pending(json!({"state": "failed"}));
     assert!(matches!(roots.migrate(), Outcome::AlreadyPresent));
-    assert_eq!(snapshot(&roots.new), before);
+    assert_eq!(marker(&roots.new)["source"], Value::Null);
+    assert_eq!(fs::read(roots.new.join("settings.json")).unwrap(), b"new");
     roots.no_work_files();
 }
 

@@ -30,7 +30,7 @@ fn fogbow(home: &Path, temp: &Path) -> Command {
 }
 
 #[test]
-fn normal_launch_migrates_before_opening_settings_and_stores() {
+fn normal_launch_copies_legacy_settings_and_stores() {
     let home = tempfile::tempdir().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let old = home.path().join("Library/Application Support/Tempest");

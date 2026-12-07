@@ -137,27 +137,8 @@ impl<'a> Paths<'a> {
     }
 
     fn run(&self, ops: &dyn Ops) -> io::Result<Outcome> {
-        if !present(&self.pending)? {
-            if present(self.new)? {
-                if let Ok(Some(lock)) = lock_current(&self.lock, false) {
-                    if !present(&self.pending)? {
-                        if old_directory(self.old)
-                            .is_ok_and(|old| self.check_separate(old.as_deref()).is_ok())
-                        {
-                            remove_file(&self.lock)?;
-                        }
-                        return Ok(Outcome::AlreadyPresent);
-                    }
-                    drop(lock);
-                } else {
-                    // A concurrent copy may still be clearing its record.
-                    if !present(&self.pending)? {
-                        return Ok(Outcome::AlreadyPresent);
-                    }
-                }
-            } else if old_directory(self.old)?.is_none() {
-                return Ok(Outcome::Fresh);
-            }
+        if has_marker(self.new)? && !present(&self.pending)? {
+            return Ok(Outcome::AlreadyPresent);
         }
 
         // A user can symlink the old root elsewhere. Check that none of the
@@ -197,13 +178,20 @@ impl<'a> Paths<'a> {
     fn run_locked(&self, ops: &dyn Ops) -> io::Result<Outcome> {
         let pending = present(&self.pending)?;
         let new_exists = present(self.new)?;
-        if new_exists && (!pending || has_marker(self.new)?) {
+        if has_marker(self.new)? {
             if pending {
                 remove_file(&self.pending)?;
             }
             return Ok(Outcome::AlreadyPresent);
         }
         let Some(old) = old_directory(self.old)? else {
+            if !new_exists {
+                create_private_dir(self.new)?;
+            }
+            if !fs::symlink_metadata(self.new)?.is_dir() {
+                return Err(io::Error::other("Migration destination is not a directory"));
+            }
+            self.write_marker(self.new, None, ops, &Report::default(), &[], None)?;
             remove_file(&self.pending)?;
             return Ok(if new_exists {
                 Outcome::AlreadyPresent
@@ -287,7 +275,7 @@ impl<'a> Paths<'a> {
 
         let parked = if set_aside {
             let mut name = format!(
-                "{}.after-failed-migration-{}",
+                "{}.before-migration-{}",
                 self.name,
                 epoch_seconds(ops.now())
             );
@@ -301,16 +289,36 @@ impl<'a> Paths<'a> {
         } else {
             None
         };
-        self.write_marker(old, ops, walk.report, parked.as_deref())?;
-        for (path, metadata) in walk.directories.into_iter().rev() {
-            restore_metadata(&path, &metadata)?;
-        }
-
         if let Some(name) = &parked {
             self.write_pending(ops, Some(name), None)?;
             rename_exclusive(self.new, &self.parent.join(name))?;
         }
-        if let Err(error) = ops.publish(&self.staging, self.new) {
+        let result = (|| {
+            let mut carried_over = Vec::new();
+            for name in parked.iter().chain(walk.report.set_aside.iter()) {
+                self.carry_over(
+                    name,
+                    &new_final,
+                    ops,
+                    &mut walk.directories,
+                    &mut carried_over,
+                )?;
+            }
+            walk.report.elapsed = started.elapsed();
+            self.write_marker(
+                &self.staging,
+                Some(old),
+                ops,
+                walk.report,
+                &carried_over,
+                parked.as_deref(),
+            )?;
+            for (path, metadata) in walk.directories.into_iter().rev() {
+                restore_metadata(&path, &metadata)?;
+            }
+            ops.publish(&self.staging, self.new)
+        })();
+        if let Err(error) = result {
             if let Some(name) = parked {
                 let parked = self.parent.join(&name);
                 if let Err(restore) = rename_exclusive(&parked, self.new) {
@@ -329,11 +337,57 @@ impl<'a> Paths<'a> {
         Ok(())
     }
 
+    fn carry_over(
+        &self,
+        name: &str,
+        new_final: &Path,
+        ops: &dyn Ops,
+        directories: &mut Vec<(PathBuf, Metadata)>,
+        carried_over: &mut Vec<String>,
+    ) -> io::Result<()> {
+        if Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name)
+            || !["before-migration", "after-failed-migration"]
+                .iter()
+                .any(|kind| name.starts_with(&format!("{}.{kind}-", self.name)))
+        {
+            return Ok(());
+        }
+        let parked = self.parent.join(name);
+        if !fs::symlink_metadata(&parked).is_ok_and(|metadata| metadata.is_dir()) {
+            return Ok(());
+        }
+        let parked = parked.canonicalize()?;
+        let mut report = Report::default();
+        let mut walk = Walk {
+            old: &parked,
+            new_final,
+            ops,
+            report: &mut report,
+            directories: Vec::new(),
+        };
+        for child in fs::read_dir(&parked)? {
+            let child = child?;
+            let name = child.file_name();
+            let target = self.staging.join(&name);
+            if name != MARKER && !present(&target)? {
+                walk.entry(&child.path(), &target)?;
+                if present(&target)? {
+                    carried_over.push(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        directories.extend(walk.directories);
+        carried_over.sort();
+        Ok(())
+    }
+
     fn write_marker(
         &self,
-        old: &Path,
+        root: &Path,
+        old: Option<&Path>,
         ops: &dyn Ops,
         report: &Report,
+        carried_over: &[String],
         parked: Option<&str>,
     ) -> io::Result<()> {
         let skipped: Vec<_> = report
@@ -347,10 +401,10 @@ impl<'a> Paths<'a> {
             .map(|path| path.to_string_lossy())
             .collect();
         write_json(
-            &self.staging.join(MARKER),
+            &root.join(MARKER),
             &json!({
-                "source": self.old.to_string_lossy(),
-                "resolved_source": old.to_string_lossy(),
+                "source": old.map(|_| self.old.to_string_lossy()),
+                "resolved_source": old.map(Path::to_string_lossy),
                 "version": env!("CARGO_PKG_VERSION"),
                 "completed_at": epoch_seconds(ops.now()),
                 "entries": report.entries,
@@ -360,6 +414,7 @@ impl<'a> Paths<'a> {
                 "changed_during_copy": changed,
                 "rekeyed": report.rekeyed,
                 "set_aside": parked.or(report.set_aside.as_deref()),
+                "carried_over": carried_over,
             }),
         )
     }
@@ -390,7 +445,11 @@ fn present(path: &Path) -> io::Result<bool> {
 
 fn has_marker(root: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(root) {
-        Ok(metadata) if metadata.is_dir() => present(&root.join(MARKER)),
+        Ok(metadata) if metadata.is_dir() => match fs::symlink_metadata(root.join(MARKER)) {
+            Ok(marker) => Ok(marker.is_file()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        },
         Ok(_) => Ok(false),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
@@ -852,8 +911,7 @@ mod tests {
             fn publish(&self, _: &Path, new: &Path) -> io::Result<()> {
                 assert!(!new.exists());
                 assert_eq!(
-                    fs::read(new.with_file_name("Fogbow.after-failed-migration-1234-2/session"))
-                        .unwrap(),
+                    fs::read(new.with_file_name("Fogbow.before-migration-1234-2/session")).unwrap(),
                     b"keep me"
                 );
                 Err(ErrorKind::PermissionDenied.into())
@@ -862,9 +920,7 @@ mod tests {
         fs::create_dir(&roots.new).unwrap();
         fs::write(roots.new.join("session"), b"keep me").unwrap();
         let session = snapshot(&roots.new);
-        let collision = roots
-            .new
-            .with_file_name("Fogbow.after-failed-migration-1234");
+        let collision = roots.new.with_file_name("Fogbow.before-migration-1234");
         fs::create_dir(&collision).unwrap();
         let earlier = snapshot(&collision);
         let outcome = migrate_root_with(&roots.old, &roots.new, &RejectPublication);

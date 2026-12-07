@@ -11,8 +11,9 @@ first time. Changes made by Tempest after the copy stay in the old data.
 | `~/Library/Caches/Tempest/` | `~/Library/Caches/Fogbow/` |
 
 Fogbow copies each root independently before opening its stores. It keeps the
-old directories and their contents in place. An existing Fogbow root is kept
-as-is, except when a pending record identifies an interrupted migration.
+old directories and their contents in place. Fogbow uses `.migration.json` to
+recognize a completed migration. With no Tempest root, Fogbow writes a marker
+with `"source": null` so Tempest data appearing later will stay in its old root.
 
 The support copy includes settings, keybindings, trust, recent projects,
 plugins, clipboard history, scratch files and local history. Fogbow keeps the
@@ -43,18 +44,12 @@ starting the copy. If the copy fails, Fogbow continues opening, reports the
 error to stderr, and retries on the next normal launch. Free disk space or
 restore access to the old directory, then quit and reopen Fogbow.
 
-If a session wrote data to the new root after a failed copy, a successful
-retry keeps that entire root beside the new copy as
-`Fogbow.after-failed-migration-<unix-seconds>`. A numeric suffix distinguishes
-names that already exist. The marker names the saved directory. Quit Fogbow
-before restoring individual files from it, and compare them with the migrated
-versions before replacing anything.
-
-To keep an existing Fogbow root and stop retrying its migration, quit Fogbow
-and remove the corresponding `.Fogbow.migration-pending.json` from
-`~/Library/Application Support/` or `~/Library/Caches/`. If the Fogbow root is
-still absent and the old root is available, the next launch will start a
-first-time copy.
+If a Fogbow root exists without a marker, Fogbow sets it aside as
+`Fogbow.before-migration-<unix-seconds>` when importing Tempest data. A numeric
+suffix distinguishes names that already exist. Fogbow carries over top-level
+entries missing from the Tempest copy, such as a debugger adapter installed
+before first launch. The marker records the saved directory and carried-over
+entries. Quit Fogbow before restoring individual files from the saved directory.
 
 ## Compatibility with the former name
 
