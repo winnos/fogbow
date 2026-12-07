@@ -349,10 +349,10 @@ impl Foundation {
         let app_quit = cx.on_app_quit(|this, cx| {
             crate::keep_awake::release(cx);
             this.flush_dock_layout();
-            this.flush_agent_chat();
             this.flush_analysis();
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
+            this.flush_agent_chat();
             if let Some(session) = this.take_language_server_for_shutdown() {
                 exits.push(Box::pin(session.shutdown()));
             }

@@ -8,16 +8,19 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use futures::FutureExt;
 use gpui::{prelude::*, *};
 use tempest_agent::{
+    event::{AgentEvent, TurnEnd},
     preset::{AgentId, PRESETS},
-    session::Session,
 };
 
 use crate::{
     agent_chat::Panel,
+    agent_chat_bridge::Runtime,
     agent_chat_list::Conversation,
     foundation::Foundation,
+    project_switch::Shutdown,
     state::{
         agent_chat::{
             store::{Store, Summary},
@@ -32,9 +35,9 @@ pub(crate) struct Chat {
     pub(crate) id: String,
     pub(crate) parse_owner: u64,
     pub(crate) conversation: Conversation,
-    pub(crate) session: Option<Session>,
+    pub(crate) session: Option<Runtime>,
     pub(crate) events: Option<Task<()>>,
-    pub(crate) starting: bool,
+    pub(crate) closing: Option<Shutdown>,
     pub(crate) stopping: bool,
     pub(crate) listed: bool,
     pub(crate) dirty: bool,
@@ -61,7 +64,7 @@ impl Chat {
             conversation: Conversation::new(agent),
             session: None,
             events: None,
-            starting: false,
+            closing: None,
             stopping: false,
             listed: false,
             dirty: false,
@@ -84,7 +87,7 @@ impl Chat {
 
     pub(crate) fn needs_continue(&self) -> bool {
         self.session.is_none()
-            && !self.starting
+            && self.closing.is_none()
             && self.conversation.session.can_load
             && self.conversation.session.status != Status::ReadOnly
     }
@@ -286,6 +289,51 @@ impl Foundation {
         cx.notify();
     }
 
+    fn close_agent_chat(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let chat = &mut self.agent_chat.active;
+        let id = chat.id.clone();
+        chat.events = None;
+        chat.stopping = false;
+        self.reap_agent_chat(&id, false, cx);
+        let chat = &mut self.agent_chat.active;
+        if chat.conversation.session.status == Status::Working {
+            chat.conversation
+                .apply([AgentEvent::TurnEnd(TurnEnd::Cancelled)]);
+        }
+        if !chat.conversation.session.can_load {
+            chat.conversation.session.status = Status::ReadOnly;
+        }
+        chat.dirty = true;
+        self.save_agent_chat(&id, cx);
+        self.switch_agent_chat(
+            Chat::new(self.settings.agents_default.preset().id),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn reap_agent_chat(&mut self, id: &str, immediate: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.agent_chat.chat_mut(id) else {
+            return;
+        };
+        let Some(process) = chat.session.take() else {
+            return;
+        };
+        let exit = process.shutdown(immediate).shared();
+        chat.closing = Some(exit.clone());
+        let id = id.to_owned();
+        cx.spawn(async move |view, cx| {
+            exit.await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(chat) = view.agent_chat.chat_mut(&id) {
+                    chat.closing = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn select_agent_chat(&mut self, id: String, window: &Window, cx: &mut Context<Self>) {
         let Some(scope) = self.agent_store_scope() else {
             return;
@@ -344,6 +392,15 @@ impl Foundation {
                         view.switch_agent_chat(next, window, cx);
                     },
                 )),
+            );
+        }
+        if panel.active.listed && !panel.sessions.loading_selection() {
+            header = header.child(
+                session_button("agent-chat-close-session", "Close session", a).on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.close_agent_chat(window, cx);
+                    }),
+                ),
             );
         }
         if !panel.sessions.loading_selection() && panel.active.needs_continue() {

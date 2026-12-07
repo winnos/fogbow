@@ -322,7 +322,7 @@ impl Foundation {
             .child(content)
             .when(
                 !self.agent_chat.sessions.loading_selection()
-                    && (!self.agent_chat.active.starting || model.status == Status::Working)
+                    && self.agent_chat.active.closing.is_none()
                     && !self.agent_chat.active.needs_continue()
                     && model.status != Status::ReadOnly
                     && (self.agent_chat.active.session.is_some()
@@ -375,10 +375,10 @@ impl Foundation {
         if status != Status::Working {
             chat.stopping = false;
         }
-        if matches!(status, Status::Exited | Status::ReadOnly) {
-            chat.session = None;
-        }
         chat.dirty = true;
+        if matches!(status, Status::Exited | Status::ReadOnly) {
+            self.reap_agent_chat(id, true, cx);
+        }
         if save && status != Status::Working {
             self.save_agent_chat(id, cx);
         }

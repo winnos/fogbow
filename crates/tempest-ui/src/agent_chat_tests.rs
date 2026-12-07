@@ -316,10 +316,16 @@ fn mark_composer(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
 }
 
 fn reap_composer_agent(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
-    let session = owner.update(visual, |view, _| {
-        view.agent_chat.active.session.take().unwrap()
+    let (session, root) = owner.update(visual, |view, _| {
+        (
+            view.agent_chat.active.session.take().unwrap(),
+            view.project_root.clone().unwrap(),
+        )
     });
-    assert!(futures::executor::block_on(session.shutdown()).is_some());
+    let pids = agent_pids(&root);
+    assert!(!pids.is_empty());
+    wait_for_agent_exits(vec![session.shutdown(false)]);
+    assert!(pids.into_iter().all(|pid| !agent_alive(pid)));
 }
 
 fn apply_agent_settings(owner: &Entity<Foundation>, visual: &mut VisualTestContext, source: &str) {
@@ -1082,20 +1088,167 @@ fn a_saved_acp_session_loads_without_replaying_the_transcript(cx: &mut TestAppCo
     crate::run_tests::wait(cx, |_| {
         fs::read_to_string(&log).is_ok_and(|log| log.contains("\"method\": \"session/load\""))
     });
-    assert!(
-        futures::executor::block_on(
-            owner
-                .update(&mut visual, |view, _| view
-                    .agent_chat
-                    .active
-                    .session
-                    .take()
-                    .unwrap())
-                .shutdown()
-        )
-        .is_some()
-    );
+    reap_composer_agent(&owner, &mut visual);
     owner.read_with(&visual, |view, _| {
         assert_eq!(view.agent_chat.active.conversation.session.items().len(), 1);
     });
+}
+
+fn agent_pids(project: &std::path::Path) -> Vec<libc::pid_t> {
+    std::fs::read_to_string(project.join("wire-log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|event| event["pid"].as_i64().map(|pid| pid as libc::pid_t))
+        .collect()
+}
+
+fn agent_alive(pid: libc::pid_t) -> bool {
+    (unsafe { libc::kill(pid, 0) }) == 0
+}
+
+fn wait_for_agent_exits(exits: Vec<futures::future::BoxFuture<'static, ()>>) {
+    use futures::future::{Either, join_all, select};
+    let deadline = crate::project_switch::deadline(std::time::Duration::from_secs(10));
+    assert!(
+        matches!(
+            futures::executor::block_on(select(join_all(exits), deadline)),
+            Either::Left(_)
+        ),
+        "agent exit futures missed the deadline"
+    );
+}
+
+#[gpui::test]
+fn shutdown_reaps_both_the_active_and_parked_agent_processes(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut scenario = composer_start("work");
+    scenario.push(json!({"hold":true}));
+    staged_claude(project.path(), &json!(scenario));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("work");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |_| agent_pids(project.path()).len() == 1);
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-new-session");
+    crate::run_tests::wait(cx, |_| visual.debug_bounds("agent-chat-composer").is_some());
+    click(&mut visual, "agent-chat-composer");
+    visual.simulate_input("work");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |_| agent_pids(project.path()).len() == 2);
+    let pids = agent_pids(project.path());
+    assert!(pids.iter().copied().all(agent_alive));
+    let exits = owner.update(&mut visual, |view, cx| view.kill_child_processes(cx));
+    wait_for_agent_exits(exits);
+    assert!(pids.into_iter().all(|pid| !agent_alive(pid)));
+}
+
+fn stage_reap_agent(bin: &std::path::Path) {
+    executable(
+        &bin.join("claude"),
+        r#"#!/usr/bin/python3
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+
+stubborn = Path("ignore-term").exists()
+
+def term(_, __):
+    Path("term-received").touch()
+    if not stubborn:
+        sys.exit(0)
+
+signal.signal(signal.SIGTERM, term)
+with Path("wire-log").open("a", buffering=1) as log:
+    request = json.loads(sys.stdin.readline())
+    request_id = request["request_id"]
+    print(json.dumps({"type": "control_response", "response": {"request_id": request_id, "subtype": "success", "response": {}}}), flush=True)
+    print(json.dumps({"pid": os.getpid()}), file=log)
+    if stubborn:
+        while True:
+            signal.pause()
+    else:
+        for line in sys.stdin:
+            pass
+        Path("stdin-closed").touch()
+"#,
+    );
+}
+
+#[gpui::test]
+fn closing_the_session_allows_eof_before_signalling(cx: &mut TestAppContext) {
+    let (project, _owner, mut visual) = workbench(cx, Some(true));
+    stage_reap_agent(&project.path().join("bin"));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("work");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |_| !agent_pids(project.path()).is_empty());
+    let pid = agent_pids(project.path())[0];
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-close-session");
+    crate::run_tests::wait(cx, |_| !agent_alive(pid));
+    assert!(project.path().join("stdin-closed").exists());
+    assert!(!project.path().join("term-received").exists());
+}
+
+#[gpui::test]
+fn project_switch_reaps_a_term_ignoring_agent_before_replacing_the_root(cx: &mut TestAppContext) {
+    let fixture = crate::run_tests::Fixture::new(cx, true);
+    stage_reap_agent(&fixture.project.parent().unwrap().join("bin"));
+    std::fs::write(fixture.project.join("ignore-term"), "").unwrap();
+    let mut visual = VisualTestContext::from_window(fixture.window.into(), cx);
+    open_composer(cx, &mut visual);
+    visual.simulate_input("work");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |_| !agent_pids(&fixture.project).is_empty());
+    let pid = agent_pids(&fixture.project)[0];
+
+    cx.update(|app| {
+        app.dispatch_action(&crate::project_switch::OpenRecentProject {
+            path: fixture.next.clone(),
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut observed_term = false;
+    loop {
+        cx.run_until_parked();
+        if fixture.project.join("term-received").exists() {
+            observed_term = true;
+        }
+        if fixture.view(cx).read_with(cx, |view, _| {
+            view.project_root.as_ref() == Some(&fixture.next)
+        }) {
+            assert!(observed_term, "SIGTERM must reach the fake before exit");
+            assert!(
+                !agent_alive(pid),
+                "the former agent survived the root replacement"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "project switch did not settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn releasing_the_workbench_starts_shutdown_without_polling_its_exit_future(
+    cx: &mut TestAppContext,
+) {
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    stage_reap_agent(&project.path().join("bin"));
+    open_composer(cx, &mut visual);
+    visual.simulate_input("work");
+    visual.simulate_keystrokes("enter");
+    crate::run_tests::wait(cx, |_| !agent_pids(project.path()).is_empty());
+    let pid = agent_pids(project.path())[0];
+    drop(owner);
+    visual.update(|window, _| window.remove_window());
+    crate::run_tests::wait(cx, |_| !agent_alive(pid));
 }

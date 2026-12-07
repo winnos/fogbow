@@ -2,23 +2,125 @@
 
 use std::{io, thread};
 
+use futures::{FutureExt, future::BoxFuture};
 use gpui::{Context, Task, Window};
 use tempest_agent::{
     event::{AgentEvent, PromptPart, TurnEnd},
-    process::SpawnError,
-    session::{self, Config, Session},
+    session::{self, Config},
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{foundation::Foundation, state::agent_chat::transcript::Status};
 
+pub(crate) struct Runtime {
+    commands: mpsc::UnboundedSender<Command>,
+    shutdown: oneshot::Sender<bool>,
+    exit: BoxFuture<'static, ()>,
+}
+
+enum Command {
+    Prompt(Vec<PromptPart>),
+    Interrupt,
+}
+
+impl Runtime {
+    fn start(config: Config, events: mpsc::UnboundedSender<AgentEvent>) -> io::Result<Self> {
+        let (commands, mut pending) = mpsc::unbounded_channel();
+        let (shutdown, mut closing) = oneshot::channel();
+        let (exited, exit) = oneshot::channel::<()>();
+        thread::Builder::new()
+            .name("agent-chat".into())
+            .spawn(move || {
+                // Resolve the exit future on every path, even if startup has not run yet.
+                let _exited = exited;
+                if !matches!(closing.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                    return;
+                }
+                let resuming = config.resume.is_some();
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                let report_start_failure = |error: String| {
+                    let event = if resuming {
+                        AgentEvent::ResumeFailed(error)
+                    } else {
+                        AgentEvent::ProtocolError(error)
+                    };
+                    let _ = events.send(event);
+                };
+                let runtime = match runtime {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        report_start_failure(error.to_string());
+                        return;
+                    }
+                };
+                runtime.block_on(async {
+                    let (session, mut updates) = match session::start(config) {
+                        Ok(started) => started,
+                        Err(error) => {
+                            report_start_failure(error.to_string());
+                            return;
+                        }
+                    };
+                    let immediate = loop {
+                        futures::select_biased! {
+                            close = (&mut closing).fuse() => break close.unwrap_or(true),
+                            command = pending.recv().fuse() => match command {
+                                Some(Command::Prompt(parts)) => {
+                                    if !session.prompt(parts) {
+                                        let _ = events.send(send_failed());
+                                    }
+                                }
+                                Some(Command::Interrupt) => { session.interrupt(); }
+                                None => break true,
+                            },
+                            update = updates.recv().fuse() => match update {
+                                Some(update) => { let _ = events.send(update); }
+                                None => break true,
+                            }
+                        }
+                    };
+                    if immediate {
+                        session.shutdown_now().await;
+                    } else {
+                        session.shutdown().await;
+                    }
+                });
+            })?;
+        Ok(Self {
+            commands,
+            shutdown,
+            exit: async move {
+                let _ = exit.await;
+            }
+            .boxed(),
+        })
+    }
+
+    fn prompt(&self, parts: Vec<PromptPart>) -> bool {
+        self.commands.send(Command::Prompt(parts)).is_ok()
+    }
+
+    fn interrupt(&self) {
+        let _ = self.commands.send(Command::Interrupt);
+    }
+
+    pub(crate) fn shutdown(self, immediate: bool) -> BoxFuture<'static, ()> {
+        let _ = self.shutdown.send(immediate);
+        self.exit
+    }
+}
+
+fn send_failed() -> AgentEvent {
+    AgentEvent::TurnEnd(TurnEnd::Error(
+        "Could not send the prompt to the agent.".into(),
+    ))
+}
+
 impl Foundation {
     pub(crate) fn send_agent_chat_prompt(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.agent_discovery_scope().is_none()
-            || self.agent_chat.sessions.loading_selection()
-            || self.agent_chat.active.starting
-            || self.agent_chat.active.needs_continue()
-        {
+        if !self.can_launch_agent_chat() || self.agent_chat.active.needs_continue() {
             return;
         }
         let config = if self.agent_chat.active.session.is_none() {
@@ -45,20 +147,33 @@ impl Foundation {
         panel.composer.clear();
         self.remember_active_agent_chat();
         let parts = vec![PromptPart::Text(text)];
-        let id = self.agent_chat.active.id.clone();
-        if let Some(session) = &self.agent_chat.active.session {
-            if !session.prompt(parts) {
-                self.agent_chat.active.session = None;
-                self.agent_chat_send_failed(&id, window, cx);
-            }
-            return;
+        if let Some((_, config)) = config {
+            self.launch_agent_chat(config, window, cx);
         }
-        let (_, config) = config.expect("a new session requires a launch configuration");
-        self.launch_agent_chat(config, Some(parts), window, cx);
+        if !self
+            .agent_chat
+            .active
+            .session
+            .as_ref()
+            .is_some_and(|session| session.prompt(parts))
+            && self.agent_chat.active.conversation.session.status == Status::Working
+        {
+            let id = self.agent_chat.active.id.clone();
+            self.reap_agent_chat(&id, true, cx);
+            self.apply_agent_chat_events([send_failed()], window, cx);
+        }
+    }
+
+    fn can_launch_agent_chat(&self) -> bool {
+        !self.quit_started
+            && !self.project_switch_waiting
+            && self.agent_discovery_scope().is_some()
+            && !self.agent_chat.sessions.loading_selection()
+            && self.agent_chat.active.closing.is_none()
     }
 
     pub(crate) fn continue_agent_chat(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.agent_chat.active.needs_continue() {
+        if !self.can_launch_agent_chat() || !self.agent_chat.active.needs_continue() {
             return;
         }
         let Some((_, mut config)) = self.agent_launch_config() else {
@@ -71,134 +186,54 @@ impl Foundation {
             .session
             .agent_session_id
             .clone();
-        self.launch_agent_chat(config, None, window, cx);
+        self.agent_chat.active.conversation.session.status = Status::Idle;
+        self.launch_agent_chat(config, window, cx);
     }
 
-    fn launch_agent_chat(
-        &mut self,
-        config: Config,
-        parts: Option<Vec<PromptPart>>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = self.agent_chat.active.id.clone();
+    fn launch_agent_chat(&mut self, config: Config, window: &Window, cx: &mut Context<Self>) {
+        let (send, receive) = mpsc::unbounded_channel();
         let resuming = config.resume.is_some();
-        self.agent_chat.active.starting = true;
-        if resuming {
-            self.agent_chat.active.conversation.session.status = Status::Idle;
-        }
-        let startup = self.start_agent_chat_session(config, window, cx);
-        cx.spawn_in(window, async move |view, cx| {
-            let started = startup.await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                let Some(chat) = view.agent_chat.chat_mut(&id) else {
-                    return;
+        match Runtime::start(config, send) {
+            Ok(runtime) => {
+                let chat = &mut self.agent_chat.active;
+                chat.session = Some(runtime);
+                chat.events = Some(consume(chat.id.clone(), receive, window, cx));
+                self.request_agent_chat_frame(window, cx);
+            }
+            Err(error) => {
+                let event = if resuming {
+                    AgentEvent::ResumeFailed(error.to_string())
+                } else {
+                    AgentEvent::TurnEnd(TurnEnd::Error(error.to_string()))
                 };
-                chat.starting = false;
-                if matches!(
-                    chat.conversation.session.status,
-                    Status::Exited | Status::ReadOnly
-                ) {
-                    return;
-                }
-                match started {
-                    Ok(session) => {
-                        if parts.is_some_and(|parts| !session.prompt(parts)) {
-                            view.agent_chat_send_failed(&id, window, cx);
-                        } else {
-                            if chat.stopping {
-                                session.interrupt();
-                            }
-                            chat.session = Some(session);
-                        }
-                    }
-                    Err(error) => {
-                        let event = if resuming {
-                            AgentEvent::ResumeFailed(error.to_string())
-                        } else {
-                            AgentEvent::TurnEnd(TurnEnd::Error(error.to_string()))
-                        };
-                        view.apply_agent_chat_events_for(&id, [event], window, cx);
-                    }
-                }
-                view.request_agent_chat_frame(window, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn agent_chat_send_failed(&mut self, id: &str, window: &Window, cx: &mut Context<Self>) {
-        self.apply_agent_chat_events_for(
-            id,
-            [AgentEvent::TurnEnd(TurnEnd::Error(
-                "Could not send the prompt to the agent.".into(),
-            ))],
-            window,
-            cx,
-        );
+                self.apply_agent_chat_events([event], window, cx);
+            }
+        }
     }
 
     pub(crate) fn stop_agent_chat_turn(&mut self) -> bool {
-        let panel = &mut self.agent_chat.active;
-        if panel.conversation.session.status != Status::Working {
+        let chat = &mut self.agent_chat.active;
+        if chat.conversation.session.status != Status::Working {
             return false;
         }
-        if !panel.stopping {
-            panel.stopping = true;
-            if let Some(session) = &panel.session {
+        if !chat.stopping {
+            chat.stopping = true;
+            if let Some(session) = &chat.session {
                 session.interrupt();
             }
         }
         true
     }
 
-    pub(crate) fn start_agent_chat_session(
-        &mut self,
-        config: Config,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl Future<Output = Result<Session, SpawnError>> + use<> {
-        let (started, startup) = oneshot::channel();
-        let (send, receive) = mpsc::unbounded_channel();
-        let worker = thread::Builder::new()
-            .name("agent-chat".into())
-            .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        let _ = started.send(Err(error.into()));
-                        return;
-                    }
-                };
-                runtime.block_on(async move {
-                    match session::start(config) {
-                        Ok((session, mut events)) => {
-                            if let Err(Ok(session)) = started.send(Ok(session)) {
-                                session.shutdown_now().await;
-                                return;
-                            }
-                            while let Some(event) = events.recv().await {
-                                // Keep driving shutdown even if the view has dropped its receiver.
-                                let _ = send.send(event);
-                            }
-                        }
-                        Err(error) => {
-                            let _ = started.send(Err(error));
-                        }
-                    }
-                });
-            });
-        let chat = &mut self.agent_chat.active;
-        chat.events = Some(consume(chat.id.clone(), receive, window, cx));
-        async move {
-            worker?;
-            startup
-                .await
-                .map_err(|_| io::Error::other("Agent session worker exited"))?
+    pub(crate) fn shutdown_agent_chats(&mut self) -> Vec<BoxFuture<'static, ()>> {
+        let panel = &mut self.agent_chat;
+        let mut exits = Vec::new();
+        for chat in std::iter::once(&mut panel.active).chain(panel.sessions.parked.values_mut()) {
+            chat.events = None;
+            exits.extend(chat.session.take().map(|session| session.shutdown(true)));
+            exits.extend(chat.closing.take().map(FutureExt::boxed));
         }
+        exits
     }
 }
 
