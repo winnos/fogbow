@@ -123,18 +123,30 @@ impl FsHost for Files {
         })
     }
 
+    fn check_write<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(async move {
+            assert!(path.starts_with(&self.root));
+            if path == self.dirty {
+                return Err(Refusal::new("The file has unsaved changes in the editor."));
+            }
+            Ok(())
+        })
+    }
+
     fn write_text<'a>(
         &'a self,
         path: &'a Path,
         content: &'a str,
+        before: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), Refusal>> {
         Box::pin(async move {
             assert!(
                 path.starts_with(&self.root),
                 "host received an outside path"
             );
-            if path == self.dirty {
-                return Err(Refusal::new("The file has unsaved changes in the editor."));
+            self.check_write(path).await?;
+            if self.read_text(path).await?.as_deref() != before {
+                return Err(Refusal::new("The file changed on disk."));
             }
             fs::write(path, content).map_err(|error| Refusal::new(error.to_string()))
         })
@@ -247,6 +259,22 @@ async fn held_write(events: &mut Events, old: Option<&str>, new: &str) -> String
     request_id
 }
 
+async fn decide_edit(
+    session: &Session,
+    events: &mut Events,
+    request_id: String,
+    decision: Decision,
+) {
+    assert!(session.decide(&request_id, decision.clone()));
+    assert_eq!(
+        next(events).await,
+        AgentEvent::EditDecision {
+            request_id,
+            decision
+        }
+    );
+}
+
 #[test]
 fn approval_and_rejection_choose_only_the_matching_once_option() {
     run(async {
@@ -254,11 +282,12 @@ fn approval_and_rejection_choose_only_the_matching_once_option() {
             let mut steps = fixture("permission-diff");
             steps[6]["expect"]["result"]["outcome"]["optionId"] = json!(option);
             let fake = Fake::scenario(steps);
+            fs::write(fake.canonical.join("note.txt"), "original\n").unwrap();
             let (session, mut events) = session::start(fake.config()).unwrap();
             assert_eq!(next(&mut events).await, ready(false));
             prompt(&session, "Approve edit");
             let request = diff_permission(&mut events).await;
-            assert!(session.decide(request, decision));
+            decide_edit(&session, &mut events, request, decision).await;
             finish_turn(session, &mut events).await;
             assert_eq!(
                 fake.log().last().unwrap()["received"]["result"]["outcome"]["optionId"],
@@ -322,6 +351,9 @@ fn full_access_auto_allows_once_and_surfaces_file_host_refusals() {
         let (session, mut events) = session::start(config).unwrap();
         assert_eq!(next(&mut events).await, ready(false));
         prompt(&session, "Apply");
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::AppliedEdit { edit: Some(edit), .. }
+            if edit.path == Path::new("note.txt") && edit.new_text == "applied"));
         finish_turn(session, &mut events).await;
         assert_eq!(
             fs::read_to_string(fake.canonical.join("note.txt")).unwrap(),
@@ -384,7 +416,13 @@ fn held_write_only_changes_the_file_on_accept_and_refuses_external_paths() {
             ));
             let request = held_write(&mut events, None, "body\n").await;
             assert!(!path.exists());
-            assert!(session.decide(request, if accept { Decision::Allow } else { deny() }));
+            decide_edit(
+                &session,
+                &mut events,
+                request,
+                if accept { Decision::Allow } else { deny() },
+            )
+            .await;
             let status = if accept {
                 ToolStatus::Completed
             } else {
@@ -419,10 +457,11 @@ fn accepting_a_diff_does_not_apply_different_content_to_the_same_path() {
         let (session, mut events) = session::start(fake.config()).unwrap();
         assert_eq!(next(&mut events).await, ready(false));
         prompt(&session, "Write approved content");
-        assert!(session.decide(diff_permission(&mut events).await, Decision::Allow));
+        let permission = diff_permission(&mut events).await;
+        decide_edit(&session, &mut events, permission, Decision::Allow).await;
         let request = held_write(&mut events, Some("original\n"), "B\n").await;
         assert_eq!(fs::read_to_string(&path).unwrap(), "original\n");
-        assert!(session.decide(request, deny()));
+        decide_edit(&session, &mut events, request, deny()).await;
         finish_turn(session, &mut events).await;
         assert_eq!(fs::read_to_string(path).unwrap(), "original\n");
     });
@@ -437,10 +476,11 @@ fn a_matching_approval_applies_once_across_canonical_path_aliases() {
         let (session, mut events) = session::start(fake.config()).unwrap();
         assert_eq!(next(&mut events).await, ready(false));
         prompt(&session, "Write approved content");
-        assert!(session.decide(diff_permission(&mut events).await, Decision::Allow));
+        let permission = diff_permission(&mut events).await;
+        decide_edit(&session, &mut events, permission, Decision::Allow).await;
         let request = held_write(&mut events, Some("A\n"), "A\n").await;
         assert_eq!(fs::read_to_string(&path).unwrap(), "A\n");
-        assert!(session.decide(request, deny()));
+        decide_edit(&session, &mut events, request, deny()).await;
         finish_turn(session, &mut events).await;
         assert_eq!(fs::read_to_string(path).unwrap(), "A\n");
     });
@@ -467,7 +507,11 @@ fn a_held_write_rechecks_the_path_before_applying() {
         ));
         let request = held_write(&mut events, None, "body\n").await;
         symlink(outside.join("existing.txt"), path).unwrap();
-        assert!(session.decide(request, Decision::Allow));
+        assert!(session.decide(&request, Decision::Allow));
+        assert!(matches!(next(&mut events).await,
+            AgentEvent::EditDecision { request_id, decision: Decision::Deny { message } }
+            if request_id == request && message == "The file path changed or is outside this project."
+        ));
         assert!(matches!(
             next(&mut events).await,
             AgentEvent::ToolUpdate {
@@ -505,14 +549,15 @@ fn unused_approvals_expire_at_the_end_of_the_turn() {
         let (session, mut events) = session::start(fake.config()).unwrap();
         assert_eq!(next(&mut events).await, ready(false));
         prompt(&session, "Approve edit");
-        assert!(session.decide(diff_permission(&mut events).await, Decision::Allow));
+        let permission = diff_permission(&mut events).await;
+        decide_edit(&session, &mut events, permission, Decision::Allow).await;
         assert_eq!(
             next(&mut events).await,
             AgentEvent::TurnEnd(TurnEnd::EndTurn)
         );
         prompt(&session, "Write approved content");
         let request = held_write(&mut events, Some("original\n"), "A\n").await;
-        assert!(session.decide(request, deny()));
+        decide_edit(&session, &mut events, request, deny()).await;
         finish_turn(session, &mut events).await;
         assert_eq!(fs::read_to_string(path).unwrap(), "original\n");
     });
@@ -906,5 +951,46 @@ fn agent_exit_mid_turn_settles_before_reporting_the_exit_status() {
         );
         assert_reaped(&fake.log()[0]);
         assert_eq!(session.shutdown().await.unwrap().code(), Some(7));
+    });
+}
+
+#[test]
+fn a_changed_base_cannot_be_approved_or_reused_for_an_acp_write() {
+    run(async {
+        for changed_before_accept in [true, false] {
+            let mut steps = fixture("fs-write-accepted").as_array().unwrap().clone();
+            if changed_before_accept {
+                steps[6]["expect"]["result"]["outcome"]["optionId"] = json!("no");
+                steps.drain(7..11);
+            } else {
+                steps[8] = json!({"expect": {
+                    "id": "first", "error": {"code": -32603, "message": "The user rejected this write."}
+                }});
+                steps.drain(9..11);
+                steps.insert(7, json!({"wait_for_file":"{ROOT}/change-ready"}));
+            }
+            let fake = Fake::scenario(json!(steps));
+            let path = fake.canonical.join("note.txt");
+            fs::write(&path, "original\n").unwrap();
+            let (session, mut events) = session::start(fake.config()).unwrap();
+            assert_eq!(next(&mut events).await, ready(false));
+            prompt(&session, "Write approved content");
+            let permission = diff_permission(&mut events).await;
+            if changed_before_accept {
+                fs::write(&path, "newer\n").unwrap();
+                assert!(session.decide(&permission, Decision::Allow));
+                assert!(matches!(next(&mut events).await,
+                    AgentEvent::EditDecision { request_id, decision: Decision::Deny { message } }
+                    if request_id == permission && message.contains("changed on disk")));
+            } else {
+                decide_edit(&session, &mut events, permission, Decision::Allow).await;
+                fs::write(&path, "newer\n").unwrap();
+                fs::write(fake.canonical.join("change-ready"), "").unwrap();
+                let request = held_write(&mut events, Some("newer\n"), "A\n").await;
+                decide_edit(&session, &mut events, request, deny()).await;
+            }
+            finish_turn(session, &mut events).await;
+            assert_eq!(fs::read_to_string(path).unwrap(), "newer\n");
+        }
     });
 }

@@ -140,6 +140,36 @@ pub(super) fn matches_bytes(path: &Path, expected: &[u8]) -> io::Result<Stamp> {
     Ok(stamp)
 }
 
+pub(crate) fn write_agent_file(
+    root: &Path,
+    path: &Path,
+    before: Option<&str>,
+    text: &str,
+) -> io::Result<()> {
+    static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _write = WRITES
+        .lock()
+        .map_err(|_| io::Error::other("Agent file writer is unavailable."))?;
+    if tempest_agent::confine(root, path).ok().as_deref() != Some(path) {
+        return Err(io::Error::other(
+            "The file path changed or is outside this project.",
+        ));
+    }
+    match before {
+        Some(before) => {
+            let bytes = before.as_bytes();
+            let original = matches_bytes(path, bytes)?;
+            atomic::write_checked(path, text.as_bytes(), || {
+                if matches_bytes(path, bytes)? != original {
+                    return Err(io::Error::other(SaveError::Conflict));
+                }
+                Ok(())
+            })
+        }
+        None => write_new(root, path, text.as_bytes(), None).map(|_| ()),
+    }
+}
+
 /// A write can fail while syncing its parent after the atomic replacement.
 pub(super) fn write_bytes(
     path: &Path,

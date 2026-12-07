@@ -228,7 +228,7 @@ impl Worker {
                         }
                     }
                     Some(Command::Decide(id, decision)) if stop.is_none() => {
-                        let decide = turn.host.decide(&id, decision, &self.config);
+                        let decide = turn.host.decide(&id, decision, &self.config, &self.events);
                         if let Some(end) = serve(decide, &mut self.closing, &mut self.commands, &mut queued, &mut connection.incoming).await {
                             if matches!(end, PromptEnd::Disconnected) {
                                 turn.host.cancel(&self.events);
@@ -600,10 +600,9 @@ impl Turn {
                 .take()
                 .and_then(|snapshot| snapshot.finish(root));
             let ask = worker.config.permission_mode == PermissionMode::Ask;
-            if !ask
-                || !self
-                    .host
-                    .saw_approval(&tool.tool_call_id, state.target.as_deref())
+            if !self
+                .host
+                .saw_approval(&tool.tool_call_id, state.target.as_deref(), ask)
             {
                 worker.emit(AgentEvent::AppliedEdit {
                     id: tool.tool_call_id,

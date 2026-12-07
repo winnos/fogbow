@@ -11,6 +11,7 @@ use tempest_lsp::rpc::{Responder, ResponseError, Router};
 use tokio::sync::mpsc;
 
 use crate::{
+    claude::edit::file_text,
     event::{AgentEvent, Decision, PermissionMode, ProposedEdit, ToolKind},
     session::Config,
 };
@@ -28,10 +29,14 @@ type Events = mpsc::UnboundedSender<AgentEvent>;
 pub trait FsHost: Send + Sync {
     /// Returns `None` for a missing file.
     fn read_text<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<Option<String>, Refusal>>;
+    /// Check editor state before offering or committing a write.
+    fn check_write<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<(), Refusal>>;
+    /// Write only if the disk still matches `before`. A missing base requires a new file.
     fn write_text<'a>(
         &'a self,
         path: &'a Path,
         content: &'a str,
+        before: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), Refusal>>;
 }
 
@@ -136,7 +141,7 @@ impl PeerRequest {
 #[derive(Default)]
 pub(super) struct TurnHost {
     pending: HashMap<String, Pending>,
-    accepted: HashSet<(PathBuf, [u8; 32])>,
+    accepted: HashMap<(PathBuf, [u8; 32]), Option<[u8; 32]>>,
     asked: HashSet<String>,
     held_paths: HashSet<PathBuf>,
 }
@@ -146,12 +151,14 @@ enum Pending {
         reply: Responder,
         allow: String,
         reject: Option<String>,
-        approval: Option<(Target, [u8; 32])>,
+        approval: Option<(Target, ProposedEdit)>,
+        edit_request: bool,
     },
     Write {
         reply: Responder,
         target: Target,
         content: String,
+        before: Option<String>,
     },
 }
 
@@ -217,7 +224,9 @@ impl TurnHost {
         } else {
             None
         };
-        if kind == ToolKind::Edit && paths.any(|path| confine(&config.root, path).is_err()) {
+        if (kind == ToolKind::Edit || diff.is_some())
+            && paths.any(|path| confine(&config.root, path).is_err())
+        {
             reply.respond(Ok(selected(reject)));
             return;
         }
@@ -236,18 +245,32 @@ impl TurnHost {
             .as_deref()
             .unwrap_or("Tool permission")
             .to_owned();
-        let detail = target.as_ref().map(|target| {
-            relative(&config.root, &target.canonical)
-                .display()
-                .to_string()
-        });
-        let edit = diff
-            .zip(target.as_ref())
-            .map(|((_, old, new), target)| ProposedEdit {
-                path: relative(&config.root, &target.canonical),
-                old_text: old.clone(),
-                new_text: new.into(),
-            });
+        if kind == ToolKind::Edit && target.is_none() {
+            reply.respond(Ok(selected(reject)));
+            return;
+        }
+        let detail = target
+            .as_ref()
+            .map(|target| {
+                relative(&config.root, &target.canonical)
+                    .display()
+                    .to_string()
+            })
+            .or_else(|| tool.input_detail());
+        let edit = match diff.zip(target.as_ref()) {
+            Some(((_, _, new), target)) => match disk_text(&config.root, target) {
+                Ok(old_text) => Some(ProposedEdit {
+                    path: relative(&config.root, &target.canonical),
+                    old_text,
+                    new_text: new.into(),
+                }),
+                Err(_) => {
+                    reply.respond(Ok(selected(reject)));
+                    return;
+                }
+            },
+            None => None,
+        };
         let Some(allow) = options
             .iter()
             .find(|option| option.kind == OptionKind::AllowOnce)
@@ -269,7 +292,8 @@ impl TurnHost {
             reply.respond(Ok(selected(Some(allow))));
             return;
         }
-        let approval = target.zip(diff.map(|(_, _, new)| hash(new)));
+        let edit_request = kind == ToolKind::Edit || edit.is_some();
+        let approval = target.zip(edit.clone());
         let id = request_id(counter);
         self.pending.insert(
             id.clone(),
@@ -278,6 +302,7 @@ impl TurnHost {
                 allow: allow.into(),
                 reject: reject.map(str::to_owned),
                 approval,
+                edit_request,
             },
         );
         let _ = events.send(AgentEvent::PermissionRequest {
@@ -304,25 +329,44 @@ impl TurnHost {
                 return;
             }
         };
-        if config.permission_mode == PermissionMode::FullAccess
-            || self
-                .accepted
-                .remove(&(target.canonical.clone(), hash(&request.content)))
-        {
-            reply.respond(write(config, &target, &request.content).await);
+        let full_access = config.permission_mode == PermissionMode::FullAccess;
+        let approval = self
+            .accepted
+            .remove(&(target.canonical.clone(), hash(&request.content)));
+        if let Err(refusal) = host.check_write(&target.canonical).await {
+            reply.respond(Err(error(-32603, refusal.0)));
             return;
         }
-        let old_text = match host.read_text(&target.canonical).await {
-            Ok(old_text) => old_text,
+        let old_text = match disk_text(&config.root, &target) {
+            Ok(text) => text,
             Err(refusal) => {
-                reply.respond(Err(error(-32002, refusal.0)));
+                reply.respond(Err(refusal));
                 return;
             }
         };
+        if full_access || approval.is_some_and(|base| base == text_hash(old_text.as_deref())) {
+            let result = write(config, &target, &request.content, old_text.as_deref()).await;
+            if result.is_ok() {
+                self.held_paths.insert(target.canonical.clone());
+                if full_access {
+                    let _ = events.send(AgentEvent::AppliedEdit {
+                        id: request_id(counter),
+                        title: "Applied edit".into(),
+                        edit: Some(ProposedEdit {
+                            path: relative(&config.root, &target.canonical),
+                            old_text,
+                            new_text: request.content,
+                        }),
+                    });
+                }
+            }
+            reply.respond(result);
+            return;
+        }
         let id = request_id(counter);
         let edit = ProposedEdit {
             path: relative(&config.root, &target.canonical),
-            old_text,
+            old_text: old_text.clone(),
             new_text: request.content.clone(),
         };
         self.held_paths.insert(target.canonical.clone());
@@ -332,6 +376,7 @@ impl TurnHost {
                 reply,
                 target,
                 content: request.content,
+                before: old_text,
             },
         );
         let _ = events.send(AgentEvent::WriteRequest {
@@ -340,22 +385,38 @@ impl TurnHost {
         });
     }
 
-    pub(super) async fn decide(&mut self, id: &str, decision: Decision, config: &Config) {
+    pub(super) async fn decide(
+        &mut self,
+        id: &str,
+        decision: Decision,
+        config: &Config,
+        events: &Events,
+    ) {
         match self.pending.remove(id) {
             Some(Pending::Permission {
                 reply,
                 allow,
                 reject,
                 approval,
+                edit_request,
             }) => {
-                let allowed = decision == Decision::Allow
-                    && approval
-                        .as_ref()
-                        .is_none_or(|(target, _)| target.recheck(&config.root).is_ok());
-                if allowed && let Some((target, hash)) = approval {
-                    self.accepted.insert((target.canonical, hash));
+                let decision = if decision == Decision::Allow && edit_request {
+                    match approval {
+                        Some((target, proposal)) => {
+                            self.accept_edit(config, target, proposal).await
+                        }
+                        None => deny("The edit has no file diff to review."),
+                    }
+                } else {
+                    decision
+                };
+                if edit_request {
+                    let _ = events.send(AgentEvent::EditDecision {
+                        request_id: id.into(),
+                        decision: decision.clone(),
+                    });
                 }
-                reply.respond(Ok(selected(if allowed {
+                reply.respond(Ok(selected(if decision == Decision::Allow {
                     Some(&allow)
                 } else {
                     reject.as_deref()
@@ -365,15 +426,49 @@ impl TurnHost {
                 reply,
                 target,
                 content,
+                before,
             }) => {
                 let result = if decision == Decision::Allow {
-                    write(config, &target, &content).await
+                    write(config, &target, &content, before.as_deref()).await
                 } else {
                     Err(error(-32603, "The user rejected this write."))
                 };
+                let decision = match &result {
+                    Ok(_) => Decision::Allow,
+                    Err(reason) if decision == Decision::Allow => deny(&reason.message),
+                    Err(_) => decision,
+                };
+                let _ = events.send(AgentEvent::EditDecision {
+                    request_id: id.into(),
+                    decision,
+                });
                 reply.respond(result);
             }
             None => {}
+        }
+    }
+
+    async fn accept_edit(
+        &mut self,
+        config: &Config,
+        target: Target,
+        edit: ProposedEdit,
+    ) -> Decision {
+        let Some(host) = config.acp_fs_host.as_deref() else {
+            return deny("File access is unavailable for this ACP session.");
+        };
+        if let Err(refusal) = host.check_write(&target.canonical).await {
+            return deny(&refusal.0);
+        }
+        let base = text_hash(edit.old_text.as_deref());
+        match disk_text(&config.root, &target) {
+            Ok(text) if text_hash(text.as_deref()) == base => {
+                self.accepted
+                    .insert((target.canonical, hash(&edit.new_text)), base);
+                Decision::Allow
+            }
+            Ok(_) => deny(STALE_WRITE),
+            Err(error) => deny(&error.message),
         }
     }
 
@@ -388,9 +483,9 @@ impl TurnHost {
         }
     }
 
-    pub(super) fn saw_approval(&mut self, tool_id: &str, path: Option<&Path>) -> bool {
+    pub(super) fn saw_approval(&mut self, tool_id: &str, path: Option<&Path>, ask: bool) -> bool {
         let held = path.is_some_and(|path| self.held_paths.remove(path));
-        self.asked.remove(tool_id) || held
+        (self.asked.remove(tool_id) && ask) || held
     }
 }
 
@@ -443,6 +538,23 @@ fn hash(content: &str) -> [u8; 32] {
     Sha256::digest(content.as_bytes()).into()
 }
 
+fn text_hash(content: Option<&str>) -> Option<[u8; 32]> {
+    content.map(hash)
+}
+
+const STALE_WRITE: &str = "The file changed on disk. Ask the agent to propose the edit again.";
+
+fn deny(message: &str) -> Decision {
+    Decision::Deny {
+        message: message.into(),
+    }
+}
+
+fn disk_text(root: &Path, target: &Target) -> Result<Option<String>, ResponseError> {
+    target.recheck(root)?;
+    file_text(&target.canonical).map_err(|_| error(-32002, "Could not read the edit target."))
+}
+
 fn relative(root: &Path, canonical: &Path) -> PathBuf {
     canonical.strip_prefix(root).unwrap_or(canonical).to_owned()
 }
@@ -480,13 +592,16 @@ async fn read(config: &Config, request: ReadFile) -> Reply {
     Ok(json!({"content": content}))
 }
 
-async fn write(config: &Config, target: &Target, content: &str) -> Reply {
-    target.recheck(&config.root)?;
+async fn write(config: &Config, target: &Target, content: &str, before: Option<&str>) -> Reply {
     let host = config
         .acp_fs_host
         .as_deref()
         .ok_or_else(|| error(-32002, "File access is unavailable for this ACP session."))?;
-    host.write_text(&target.canonical, content)
+    let current = disk_text(&config.root, target)?;
+    if text_hash(current.as_deref()) != text_hash(before) {
+        return Err(error(-32603, STALE_WRITE));
+    }
+    host.write_text(&target.canonical, content, before)
         .await
         .map_err(|refusal| error(-32603, refusal.0))?;
     Ok(json!({}))

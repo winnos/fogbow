@@ -1883,3 +1883,286 @@ fn a_tool_cancellation_settles_the_open_diff(cx: &mut TestAppContext) {
 fn an_agent_exit_settles_the_open_diff(cx: &mut TestAppContext) {
     cancelled_edit_diff(cx, true);
 }
+
+fn staged_acp(project: &std::path::Path, scenario: &serde_json::Value) {
+    use std::{fs, path::Path};
+
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tempest-agent/tests/fixtures/fake-acp-agent.py");
+    let script = project.join("scenario.json");
+    let log = project.join("wire-log");
+    let quote = |path: &Path| {
+        shlex::try_quote(path.to_str().unwrap())
+            .unwrap()
+            .into_owned()
+    };
+    fs::write(
+        &script,
+        scenario
+            .to_string()
+            .replace("{VERSION}", env!("CARGO_PKG_VERSION"))
+            .replace("{ALIAS}", "{ROOT}"),
+    )
+    .unwrap();
+    executable(
+        &project.join("bin/custom"),
+        &format!(
+            "#!/bin/sh\nexec /usr/bin/python3 {} --script {} --log {} \"$@\"\n",
+            quote(&fake),
+            quote(&script),
+            quote(&log)
+        ),
+    );
+}
+
+fn acp_prompt(what: &str) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let mut steps: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../tempest-agent/tests/fixtures/acp/scenario-text-turn.json"
+    ))
+    .unwrap();
+    steps.truncate(5);
+    steps[4]["expect"]["params"]["prompt"] = json!([{"type":"text","text":what}]);
+    steps
+}
+
+fn acp_write(id: &str, path: &str, content: &str) -> serde_json::Value {
+    serde_json::json!({"send":{"id":id,"method":"fs/write_text_file","params":{
+        "sessionId":"sess-fixture-0001","path":path,"content":content
+    }}})
+}
+
+fn open_acp(
+    cx: &mut TestAppContext,
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    mode: &str,
+    prompt: &str,
+) {
+    apply_agent_settings(
+        owner,
+        visual,
+        &format!(
+            r#"{{"agents.default":"custom","agents.custom.command":"bin/custom","agents.custom.permissionMode":"{mode}"}}"#
+        ),
+    );
+    open_composer(cx, visual);
+    visual.simulate_input(prompt);
+    visual.simulate_keystrokes("enter");
+}
+
+#[gpui::test]
+fn acp_reads_the_unsaved_buffer_and_refuses_dirty_and_external_writes(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), project.path().join("link-out")).unwrap();
+    std::fs::write(project.path().join("closed.txt"), "on disk\n").unwrap();
+    owner.update(&mut visual, |view, cx| {
+        view.edit(
+            tempest_text::EditCommand::Insert("unsaved"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+    });
+    let mut steps = acp_prompt("apply");
+    steps.extend([
+        json!({"send":{"id":"read","method":"fs/read_text_file","params":{"sessionId":"sess-fixture-0001","path":"{ROOT}/example.txt"}}}),
+        json!({"expect":{"id":"read","result":{"content":"unsaved"}}}),
+        json!({"send":{"id":"read-disk","method":"fs/read_text_file","params":{"sessionId":"sess-fixture-0001","path":"{ROOT}/closed.txt"}}}),
+        json!({"expect":{"id":"read-disk","result":{"content":"on disk\n"}}}),
+        json!({"send":{"id":"read-out","method":"fs/read_text_file","params":{"sessionId":"sess-fixture-0001","path":"/etc/hosts"}}}),
+        json!({"expect":{"id":"read-out","error":{"code":-32002,"message":"The file is outside this project or could not be resolved."}}}),
+        acp_write("dirty", "{ROOT}/example.txt", "refuse"),
+        json!({"expect":{"id":"dirty","error":{"code":-32603,"message":"The file has unsaved changes in the editor."}}}),
+        acp_write("inside", "{ROOT}/new.txt", "applied\n"),
+        json!({"expect":{"id":"inside","result":{}}}),
+        acp_write("outside", "{ROOT}/link-out/new.txt", "refuse"),
+        json!({"expect":{"id":"outside","error":{"code":-32002,"message":"The file is outside this project or could not be resolved."}}}),
+        json!({"send":{"method":"session/update","params":{"sessionId":"sess-fixture-0001",
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Applied inside the project."}}
+        }}}),
+        json!({"send":{"id":3,"result":{"stopReason":"end_turn"}}}),
+        json!({"hold":true}),
+    ]);
+    staged_acp(project.path(), &json!(steps));
+    open_acp(cx, &owner, &mut visual, "fullAccess", "apply");
+    wait_for_agent_idle(cx, &owner);
+    assert_eq!(crate::input::tests::state(&owner, &visual).0, "unsaved");
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("example.txt")).unwrap(),
+        ""
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("new.txt")).unwrap(),
+        "applied\n"
+    );
+    assert!(!outside.path().join("new.txt").exists());
+    owner.read_with(&visual, |view, _| {
+        use crate::state::agent_chat::transcript::{CardStatus, Content};
+        let items = view.agent_chat.active.conversation.session.items();
+        assert_eq!(items.len(), 3);
+        assert!(matches!(&items[1].content, Content::Card { status: CardStatus::Applied, .. }));
+        assert!(matches!(&items[2].content, Content::Markdown { text, .. } if text == "Applied inside the project."));
+    });
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn acp_held_writes_require_a_decision_and_keep_newer_disk_content(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut steps = acp_prompt("apply");
+    steps.extend([
+        acp_write("update", "{ROOT}/example.txt", "updated\n"),
+        json!({"expect":{"id":"update","result":{}}}),
+        acp_write("reject", "{ROOT}/example.txt", "reject me\n"),
+        json!({"expect":{"id":"reject","error":{"code":-32603,"message":"The user rejected this write."}}}),
+        acp_write("stale", "{ROOT}/example.txt", "older proposal\n"),
+        json!({"expect":{"id":"stale","error":{"code":-32603,"message":"The file changed on disk. Ask the agent to propose the edit again."}}}),
+        json!({"send":{"id":3,"result":{"stopReason":"end_turn"}}}),
+        json!({"hold":true}),
+    ]);
+    staged_acp(project.path(), &json!(steps));
+    open_acp(cx, &owner, &mut visual, "ask", "apply");
+    let path = project.path().join("example.txt");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-1");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    click(&mut visual, "agent-chat-accept-1");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-reject-2");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "updated\n");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+            let doc = view.documents.active().unwrap();
+            !doc.dirty && doc.buffer.as_ref().unwrap().serialize() == "updated\n"
+        })
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-reject-2");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-3");
+    std::fs::write(&path, "newer\n").unwrap();
+    click(&mut visual, "agent-chat-accept-3");
+    wait_for_agent_idle(cx, &owner);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer\n");
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn acp_an_accepted_diff_authorizes_one_matching_write(cx: &mut TestAppContext) {
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let path = project.path().join("note.txt");
+    std::fs::write(&path, "original\n").unwrap();
+    let steps = serde_json::from_str(include_str!(
+        "../../tempest-agent/tests/fixtures/acp/scenario-fs-write-accepted.json"
+    ))
+    .unwrap();
+    staged_acp(project.path(), &steps);
+    open_acp(cx, &owner, &mut visual, "ask", "Write approved content");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-1");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+    click(&mut visual, "agent-chat-accept-1");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-reject-2");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "A\n");
+    click(&mut visual, "agent-chat-reject-2");
+    wait_for_agent_idle(cx, &owner);
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn acp_authentication_failure_shows_sign_in_guidance(cx: &mut TestAppContext) {
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let steps = serde_json::from_str(include_str!(
+        "../../tempest-agent/tests/fixtures/acp/scenario-auth-required.json"
+    ))
+    .unwrap();
+    staged_acp(project.path(), &steps);
+    open_acp(cx, &owner, &mut visual, "ask", "prompt");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-footer-1");
+    owner.read_with(&visual, |view, _| {
+        use crate::state::agent_chat::transcript::{Content, Footer};
+        let items = view.agent_chat.active.conversation.session.items();
+        assert!(matches!(
+            items[1].content,
+            Content::Footer {
+                kind: Footer::AuthRequired
+            }
+        ));
+    });
+}
+
+#[gpui::test]
+fn acp_edits_applied_by_the_agent_have_a_read_only_before_after_diff(cx: &mut TestAppContext) {
+    use crate::agent_chat_cards::Preview;
+    use crate::state::agent_chat::transcript::{CardStatus, Content};
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    std::fs::write(project.path().join("note.txt"), "before\n").unwrap();
+    let steps = serde_json::from_str(include_str!(
+        "../../tempest-agent/tests/fixtures/acp/scenario-tool-turn.json"
+    ))
+    .unwrap();
+    staged_acp(project.path(), &steps);
+    open_acp(cx, &owner, &mut visual, "ask", "Edit");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-card-2");
+    std::fs::write(project.path().join("snapshot-ready"), "").unwrap();
+    wait_for_agent_idle(cx, &owner);
+    owner.read_with(&visual, |view, _| {
+        let items = view.agent_chat.active.conversation.session.items();
+        assert!(
+            matches!(&items[3].content, Content::Card { status: CardStatus::Applied, title, .. }
+            if title == "Applied without asking (allowed by the agent's own settings)")
+        );
+    });
+    paint(&mut visual);
+    click(&mut visual, "agent-chat-card-3");
+    crate::run_tests::wait(cx, |cx| {
+        owner.read_with(cx, |view, _| {
+        matches!(view.agent_chat.active.conversation.previews.get(&3),
+            Some(Preview::Ready(Ok(diff))) if diff.left.line(0) == "before" && diff.right.line(0) == "after")
+    })
+    });
+    paint(&mut visual);
+    assert!(visual.debug_bounds("agent-chat-card-diff-3").is_some());
+    assert!(visual.debug_bounds("agent-chat-accept-3").is_none());
+    assert!(visual.debug_bounds("agent-chat-reject-3").is_none());
+    reap_composer_agent(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn acp_disables_accept_if_a_held_write_target_becomes_dirty(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let (project, owner, mut visual) = workbench(cx, Some(true));
+    let mut steps = acp_prompt("apply");
+    steps.extend([
+        acp_write("held", "{ROOT}/example.txt", "proposal\n"),
+        json!({"expect":{"id":"held","error":{"code":-32603,"message":"The user rejected this write."}}}),
+        json!({"send":{"id":3,"result":{"stopReason":"end_turn"}}}),
+        json!({"hold":true}),
+    ]);
+    staged_acp(project.path(), &json!(steps));
+    open_acp(cx, &owner, &mut visual, "ask", "apply");
+    wait_for_agent_control(cx, &mut visual, "agent-chat-accept-1");
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.focus_editor(window, cx);
+            view.edit(
+                tempest_text::EditCommand::Insert("unsaved"),
+                tempest_text::EditKind::Isolated,
+                cx,
+            );
+        })
+    });
+    wait_for_agent_control(cx, &mut visual, "agent-chat-dirty-1");
+    assert!(visual.debug_bounds("agent-chat-accept-1").is_none());
+    click(&mut visual, "agent-chat-reject-1");
+    wait_for_agent_idle(cx, &owner);
+    assert_eq!(crate::input::tests::state(&owner, &visual).0, "unsaved");
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("example.txt")).unwrap(),
+        ""
+    );
+    reap_composer_agent(&owner, &mut visual);
+}

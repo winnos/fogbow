@@ -311,7 +311,9 @@ impl Foundation {
                     Footer::Error => "The agent reported an error.",
                     Footer::Exited => "Agent exited.",
                     Footer::ResumeFailed => "Could not resume the session.",
-                    Footer::AuthRequired => "Sign in with the agent’s own CLI.",
+                    Footer::AuthRequired => {
+                        "Sign in with the agent's own CLI, then start a new session."
+                    }
                 };
                 let detail = item.detail.as_deref();
                 let show_hint = conversation.session.agent == AgentId::Claude

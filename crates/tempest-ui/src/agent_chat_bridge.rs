@@ -195,7 +195,7 @@ impl Foundation {
             return;
         }
         let request = request.clone();
-        if edit && model.agent == tempest_agent::preset::AgentId::Claude {
+        if edit {
             return;
         }
         let chat = self.agent_chat.chat_mut(id).unwrap();
@@ -278,7 +278,12 @@ impl Foundation {
         self.launch_agent_chat(config, window, cx);
     }
 
-    fn launch_agent_chat(&mut self, config: Config, window: &Window, cx: &mut Context<Self>) {
+    fn launch_agent_chat(&mut self, mut config: Config, window: &Window, cx: &mut Context<Self>) {
+        if config.protocol == tempest_agent::preset::Protocol::Acp
+            && let Some(root) = self.canonical_file_operation_root.clone()
+        {
+            config.acp_fs_host = Some(crate::agent_chat_fs::EditorFs::bind(root, cx));
+        }
         let (send, receive) = mpsc::unbounded_channel();
         let resuming = config.resume.is_some();
         match Runtime::start(config, send) {

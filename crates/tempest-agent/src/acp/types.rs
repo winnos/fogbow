@@ -159,6 +159,12 @@ pub(super) struct Tool {
 }
 
 impl Tool {
+    pub(super) fn input_detail(&self) -> Option<String> {
+        self.command()
+            .map(str::to_owned)
+            .or_else(|| self.raw_input.as_ref().map(Value::to_string))
+    }
+
     pub(super) fn command(&self) -> Option<&str> {
         self.raw_input.as_ref()?.get("command")?.as_str()
     }
