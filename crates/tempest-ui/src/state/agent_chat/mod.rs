@@ -3,3 +3,5 @@
 pub mod transcript;
 
 pub mod segments;
+
+pub mod attachments;
