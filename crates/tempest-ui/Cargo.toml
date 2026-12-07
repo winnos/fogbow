@@ -47,6 +47,7 @@ tempest-npm = { path = "../tempest-npm" }
 nodejs-semver.workspace = true
 tempest-audit = { path = "../tempest-audit" }
 tempest-python = { path = "../tempest-python" }
+tempest-agent = { path = "../tempest-agent" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
